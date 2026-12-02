@@ -52,6 +52,19 @@ function functionNodeKey(connectionId: string, fn: DatabaseFunctionInfo): string
 
 type Connection = { id: string; name: string; engine: DatabaseEngine; database?: string; path?: string };
 
+// Emitted by the preserved compiled object browser when its "查询前 100 条"
+// action is used while a source overlay page is mounted. The source workbench
+// owns the visible SQL editor, so it must open and run the draft itself.
+type TablePreviewRequest = {
+  connectionId: string;
+  connectionName?: string;
+  engine: string;
+  schema: string;
+  table: string;
+  sql: string;
+  at: number;
+};
+
 // A query window owns its SQL text, database context and execution state, so
 // switching windows never overwrites another window's work and the single
 // object browser simply follows the active window (Navicat-style).
@@ -599,6 +612,43 @@ export default function SqlWorkbenchPage() {
     const listener = (event: Event) => connectionQueryAction.current((event as CustomEvent<string>).detail);
     window.addEventListener("db-studio:connection-new-query", listener);
     return () => window.removeEventListener("db-studio:connection-new-query", listener);
+  }, []);
+  const tablePreviewAction = useRef<(detail: TablePreviewRequest) => void>(() => undefined);
+  tablePreviewAction.current = (detail) => {
+    const queryId = openQuery({
+      connectionId: detail.connectionId,
+      schema: detail.schema || "",
+      title: detail.table || "查询前 100 条",
+      sql: detail.sql,
+    });
+    const operationId = crypto.randomUUID();
+    patchQuery(queryId, {
+      busy: true,
+      error: undefined,
+      operationId,
+      canCancel: QUERY_CANCELLABLE_ENGINES.has(detail.engine as DatabaseEngine),
+    });
+    void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId).then((data) => {
+      patchQuery(queryId, { result: data, busy: false, operationId: undefined, canCancel: false });
+      message.success(`已读取 ${detail.table} · ${data.rowCount} 行。`);
+    }).catch((cause) => {
+      patchQuery(queryId, {
+        error: cause instanceof Error ? cause.message : String(cause),
+        busy: false, operationId: undefined, canCancel: false,
+      });
+    });
+  };
+  useEffect(() => {
+    const listener = (event: Event) => tablePreviewAction.current((event as CustomEvent<TablePreviewRequest>).detail);
+    window.addEventListener("db-studio:table-preview", listener);
+    const pendingKey = "__dbStudioPendingTablePreview" as const;
+    const host = window as unknown as { [pendingKey]?: TablePreviewRequest };
+    const pending = host[pendingKey];
+    if (pending && Date.now() - pending.at < 10_000) {
+      delete host[pendingKey];
+      tablePreviewAction.current(pending);
+    }
+    return () => window.removeEventListener("db-studio:table-preview", listener);
   }, []);
   useEffect(() => {
     const listeners: Array<[string, (id: string) => void]> = [
