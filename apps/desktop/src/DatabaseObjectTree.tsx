@@ -112,6 +112,18 @@ export default function DatabaseObjectTree({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Refresh re-fetches top-level schemas/tables/functions via `onRefresh`, and
+  // must also drop lazily-loaded per-table Fields/Foreign Keys/Indexes caches
+  // so they reload from the database instead of showing stale data.
+  const handleRefresh = useCallback(() => {
+    setFieldCache({});
+    setForeignKeyCache({});
+    setForeignKeyErrors({});
+    setIndexCache({});
+    setIndexErrors({});
+    onRefresh();
+  }, [onRefresh]);
+
   // Filter tree by table/schema name; keep ancestors of matches.
   const treeData = useMemo(() => {
     const term = filter.trim().toLowerCase();
@@ -256,7 +268,7 @@ export default function DatabaseObjectTree({
             <WbToolButton ariaLabel="搜索数据库对象" icon={<Search size={13} />} onClick={() => searchRef.current?.focus()} />
           </Tooltip>
           <Tooltip title="刷新对象列表">
-            <WbToolButton ariaLabel="刷新对象列表" icon={<RefreshCw size={13} />} onClick={onRefresh} />
+            <WbToolButton ariaLabel="刷新对象列表" icon={<RefreshCw size={13} />} onClick={handleRefresh} />
           </Tooltip>
         </Space>
       }

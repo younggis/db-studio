@@ -1,0 +1,1 @@
+import{j as r}from"./jsx-runtime-compat-CxlxcNTA.js";import{n as a}from"./Table-DOSmdmJy-Cz35PILy.js";import"./index-Bc4eXiSK.js";import"./App-D3avBeWb-chAOWzY_.js";function p(t){return r(a,{...t})}export{p as default};
