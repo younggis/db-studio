@@ -27,6 +27,150 @@ export function quoteQualifiedTable(engine: DatabaseEngine, schema: string, tabl
   return `${quoteIdentifier(engine, schema)}.${quoteIdentifier(engine, table)}`;
 }
 
+export function buildViewDefinitionQuery(engine: Exclude<DatabaseEngine, "mongodb">, schema: string, view: string) {
+  switch (engine) {
+    case "sqlite":
+      return { sql: `SELECT sql AS definition FROM ${quoteIdentifier(engine, schema)}.sqlite_schema WHERE type = 'view' AND name = ?`, parameters: [view] };
+    case "postgres":
+      return { sql: "SELECT definition FROM pg_catalog.pg_views WHERE schemaname = $1 AND viewname = $2", parameters: [schema, view] };
+    case "mysql":
+    case "mariadb":
+      return { sql: "SELECT VIEW_DEFINITION AS definition FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", parameters: [schema, view] };
+    case "sqlserver":
+      return {
+        sql: "SELECT m.definition FROM sys.views v JOIN sys.schemas s ON s.schema_id = v.schema_id JOIN sys.sql_modules m ON m.object_id = v.object_id WHERE s.name = @p1 AND v.name = @p2",
+        parameters: [schema, view],
+      };
+    case "oracle":
+      return { sql: 'SELECT TEXT AS "definition" FROM ALL_VIEWS WHERE OWNER = :1 AND VIEW_NAME = :2', parameters: [schema, view] };
+  }
+}
+
+export function buildRenameTableSql(
+  engine: Exclude<DatabaseEngine, "mongodb">,
+  schema: string,
+  table: string,
+  newName: string,
+): string {
+  const source = quoteQualifiedTable(engine, schema, table);
+  if (engine === "sqlserver") {
+    return `EXEC sys.sp_rename @objname = N'${source.replaceAll("'", "''")}', @newname = N'${newName.replaceAll("'", "''")}', @objtype = 'OBJECT';`;
+  }
+  if (engine === "mysql" || engine === "mariadb") {
+    return `RENAME TABLE ${source} TO ${quoteQualifiedTable(engine, schema, newName)};`;
+  }
+  return `ALTER TABLE ${source} RENAME TO ${quoteIdentifier(engine, newName)};`;
+}
+
+export function buildRenameColumnSql(
+  engine: Exclude<DatabaseEngine, "mongodb">,
+  schema: string,
+  table: string,
+  column: string,
+  newName: string,
+): string {
+  if (!column.trim() || !newName.trim()) throw new Error("字段名称不能为空。");
+  const source = quoteQualifiedTable(engine, schema, table);
+  if (engine === "sqlserver") {
+    const qualifiedColumn = `${source}.${quoteIdentifier(engine, column)}`;
+    return `EXEC sys.sp_rename @objname = N'${qualifiedColumn.replaceAll("'", "''")}', @newname = N'${newName.replaceAll("'", "''")}', @objtype = 'COLUMN';`;
+  }
+  return `ALTER TABLE ${source} RENAME COLUMN ${quoteIdentifier(engine, column)} TO ${quoteIdentifier(engine, newName)};`;
+}
+
+export function buildDuplicateTableSql(
+  engine: Exclude<DatabaseEngine, "mongodb">,
+  schema: string,
+  sourceName: string,
+  targetName: string,
+): string {
+  const source = quoteQualifiedTable(engine, schema, sourceName);
+  const target = quoteQualifiedTable(engine, schema, targetName);
+  switch (engine) {
+    case "postgres":
+      return `CREATE TABLE ${target} (LIKE ${source} INCLUDING ALL);\nINSERT INTO ${target} SELECT * FROM ${source};`;
+    case "mysql":
+    case "mariadb":
+      return `CREATE TABLE ${target} LIKE ${source};\nINSERT INTO ${target} SELECT * FROM ${source};`;
+    case "sqlserver":
+      return `SELECT * INTO ${target} FROM ${source};`;
+    case "sqlite":
+    case "oracle":
+      return `CREATE TABLE ${target} AS SELECT * FROM ${source};`;
+  }
+}
+
+export function buildTableGrantSql(
+  engine: Exclude<DatabaseEngine, "mongodb" | "sqlite">,
+  schema: string,
+  table: string,
+  role: string,
+): string {
+  const target = quoteQualifiedTable(engine, schema, table);
+  const privileges = "SELECT, INSERT, UPDATE, DELETE";
+  if (engine === "mysql" || engine === "mariadb") {
+    const account = `'${role.replaceAll("'", "''")}'@'%'`;
+    return `GRANT ${privileges} ON ${target} TO ${account};`;
+  }
+  if (engine === "sqlserver") {
+    return `GRANT ${privileges}, REFERENCES ON OBJECT::${target} TO ${quoteIdentifier(engine, role)};`;
+  }
+  if (engine === "oracle") {
+    return `GRANT ${privileges}, REFERENCES ON ${target} TO ${quoteIdentifier(engine, role)};`;
+  }
+  return `GRANT ${privileges}, TRUNCATE, REFERENCES, TRIGGER ON TABLE ${target} TO ${quoteIdentifier(engine, role)};`;
+}
+
+export interface TableMaintenanceDraft {
+  key: string;
+  label: string;
+  sql: string;
+}
+
+export function buildTableMaintenanceDrafts(
+  engine: Exclude<DatabaseEngine, "mongodb">,
+  schema: string,
+  table: string,
+): TableMaintenanceDraft[] {
+  const target = quoteQualifiedTable(engine, schema, table);
+  const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
+  switch (engine) {
+    case "postgres":
+      return [
+        { key: "analyze", label: "ANALYZE", sql: `ANALYZE ${target};` },
+        { key: "vacuum", label: "VACUUM", sql: `VACUUM ${target};` },
+        { key: "reindex", label: "REINDEX TABLE", sql: `REINDEX TABLE ${target};` },
+      ];
+    case "mysql":
+    case "mariadb":
+      return ["ANALYZE", "OPTIMIZE", "CHECK", "REPAIR"].map((operation) => ({
+        key: operation.toLowerCase(),
+        label: `${operation} TABLE`,
+        sql: `${operation} TABLE ${target};`,
+      }));
+    case "sqlserver":
+      return [
+        { key: "update-statistics", label: "UPDATE STATISTICS", sql: `UPDATE STATISTICS ${target};` },
+        {
+          key: "check-table",
+          label: "DBCC CHECKTABLE",
+          sql: `DBCC CHECKTABLE (N${sqlString(`${schema}.${table}`)}) WITH NO_INFOMSGS;`,
+        },
+      ];
+    case "oracle":
+      return [{
+        key: "gather-statistics",
+        label: "收集表统计信息",
+        sql: `BEGIN\n  DBMS_STATS.GATHER_TABLE_STATS(ownname => ${sqlString(schema)}, tabname => ${sqlString(table)}, estimate_percent => DBMS_STATS.AUTO_SAMPLE_SIZE, cascade => TRUE);\nEND;\n/`,
+      }];
+    case "sqlite":
+      return [
+        { key: "analyze", label: "ANALYZE", sql: `ANALYZE ${target};` },
+        { key: "reindex", label: "REINDEX", sql: `REINDEX ${target};` },
+      ];
+  }
+}
+
 export function buildTablePreviewSql(
   engine: DatabaseEngine,
   schema: string,

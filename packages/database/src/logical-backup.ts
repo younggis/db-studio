@@ -154,8 +154,8 @@ export function splitSqlStatements(sql: string): string[] {
       }
       continue;
     }
-    if (char === "-" && next === "-") { lineComment = true; current += char; index++; continue; }
-    if (char === "/" && next === "*") { blockComment = true; index++; continue; }
+    if (char === "-" && next === "-") { lineComment = true; index++; continue; }
+    if (char === "/" && next === "*") { blockComment = true; current += " "; index++; continue; }
     if (char === "'" || char === '"' || char === "`") { quote = char; current += char; continue; }
     if (char === "[" && !current.trim()) { quote = "["; current += char; continue; }
     if (char === "]" && quote === "[") { quote = null; current += char; continue; }

@@ -23,6 +23,8 @@ describe("IPC argument contracts", () => {
   it("accepts valid arguments for representative channels", () => {
     expect(validateIpcArgs("connections:save", [validConnection])).toBeUndefined();
     expect(validateIpcArgs("database:query", ["conn-1", "SELECT 1", [1, "two"]])).toBeUndefined();
+    expect(validateIpcArgs("database:query", ["conn-1", "SELECT 1", [], "query-1"])).toBeUndefined();
+    expect(validateIpcArgs("database:query:cancel", ["query-1"])).toBeUndefined();
     expect(validateIpcArgs("database:tables", ["conn-1", "public", { limit: 2000 }])).toBeUndefined();
     expect(validateIpcArgs("database:tables", ["conn-1", "public"])).toBeUndefined();
     expect(validateIpcArgs("database:update-rows", ["conn-1", {
@@ -49,6 +51,7 @@ describe("IPC argument contracts", () => {
 
   it("rejects oversized batches and out-of-range ports", () => {
     expect(validateIpcArgs("database:query", ["conn-1", "SELECT 1", new Array(2001).fill(1)]))?.toBeDefined();
+    expect(validateIpcArgs("database:query", ["conn-1", "SELECT 1", [], "x".repeat(129)]))?.toBeDefined();
     const badPort = validateIpcArgs("connections:save", [{ ...validConnection, port: 99999 }]);
     expect(badPort).toBeDefined();
     const tooManyChanges = validateIpcArgs("database:update-rows", ["conn-1", {

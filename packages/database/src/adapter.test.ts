@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildTableTransferPageQuery, groupForeignKeyRows } from "./adapter.js";
+import { buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows } from "./adapter.js";
 
 describe("groupForeignKeyRows", () => {
   it("keeps composite foreign-key column pairs in metadata order", () => {
@@ -35,6 +35,26 @@ describe("groupForeignKeyRows", () => {
       { name: "fk_a", columns: ["a_id"], referencedSchema: undefined, referencedTable: "a", referencedColumns: ["id"] },
       { name: "fk_b", columns: ["b_id"], referencedSchema: undefined, referencedTable: "b", referencedColumns: ["id"] },
     ]);
+  });
+});
+
+describe("groupTableIndexRows", () => {
+  it("groups composite indexes in key-column order and preserves uniqueness metadata", () => {
+    expect(groupTableIndexRows([
+      { name: "pk_orders", column_name: "tenant_id", is_unique: 1, is_primary_key: 1, method: "BTREE" },
+      { name: "pk_orders", column_name: "order_id", is_unique: 1, is_primary_key: 1, method: "BTREE" },
+      { name: "ix_status", column_name: "status", is_unique: false, is_primary_key: false },
+    ])).toEqual([
+      { name: "pk_orders", columns: ["tenant_id", "order_id"], unique: true, primaryKey: true, method: "BTREE" },
+      { name: "ix_status", columns: ["status"], unique: false, primaryKey: false },
+    ]);
+  });
+
+  it("retains metadata-only indexes and ignores unnamed rows", () => {
+    expect(groupTableIndexRows([
+      { name: "ix_expression", is_unique: "YES", is_primary_key: "0" },
+      { name: "", column_name: "ignored", is_unique: true },
+    ])).toEqual([{ name: "ix_expression", columns: [], unique: true, primaryKey: false }]);
   });
 });
 

@@ -40,7 +40,7 @@ import {
   quoteIdentifier,
   type BackupTable,
 } from "@db-studio/database";
-import { isQueryStreamCell, parseExcelWorkbook, parseTabularData, queryResultToXlsx, type ColumnInfo, type DatabaseEngine, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type SpatialTransferValue, type TableForeignKeyInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
+import { isQueryStreamCell, parseExcelWorkbook, parseTabularData, queryResultToXlsx, type ColumnInfo, type DatabaseEngine, type DatabaseFunctionInfo, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type SpatialTransferValue, type TableForeignKeyInfo, type TableIndexInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
 import { convertTransferValue, spatialTypeOf, supportsSpatialTransfer } from "./table-transfer-conversion.js";
 import {
   GisOperationError,
@@ -363,8 +363,8 @@ export class CoreService {
     return this.testConnection();
   }
 
-  async query(sql: string, parameters: unknown[] = []): Promise<QueryResult> {
-    return this.withDatabase((adapter) => adapter.query(sql, parameters));
+  async query(sql: string, parameters: unknown[] = [], options: { signal?: AbortSignal } = {}): Promise<QueryResult> {
+    return this.withDatabase((adapter) => adapter.query(sql, parameters, options));
   }
 
   async *queryStream(
@@ -423,12 +423,20 @@ export class CoreService {
     return this.withDatabase((adapter) => adapter.listTables(schema, options));
   }
 
+  async listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]> {
+    return this.withDatabase((adapter) => adapter.listFunctions(schema));
+  }
+
   async getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]> {
     return this.withDatabase((adapter) => adapter.getTableColumns(table, schema));
   }
 
   async getTableForeignKeys(table: string, schema?: string): Promise<TableForeignKeyInfo[]> {
     return this.withDatabase((adapter) => adapter.getTableForeignKeys(table, schema));
+  }
+
+  async getTableIndexes(table: string, schema?: string): Promise<TableIndexInfo[]> {
+    return this.withDatabase((adapter) => adapter.getTableIndexes(table, schema));
   }
 
   /** Precise column types for backup/DDL; catalog helpers often drop length/precision. */

@@ -2,7 +2,7 @@ import oracledb from "oracledb";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function oracleConfigFromEnvironment(env = process.env) {
     const user = env.ORACLE_USER?.trim();
     if (!user)
@@ -179,14 +179,29 @@ export class OracleAdapter {
         const startTime = new Date();
         let status = 'success';
         let errorMessage;
+        const signal = options.signal;
+        let abortHandler;
         try {
+            throwIfQueryAborted(signal);
             const statement = removeTrailingSemicolon(sql);
             if (!statement)
                 throw new Error("SQL statement cannot be empty.");
-            const result = await (await this.connect()).execute(statement, parameters, {
+            const connection = await this.connect();
+            abortHandler = () => {
+                try {
+                    void Promise.resolve(connection.break()).catch(() => undefined);
+                }
+                catch { /* the query result reports cancellation */ }
+            };
+            signal?.addEventListener("abort", abortHandler, { once: true });
+            throwIfQueryAborted(signal);
+            const executeOptions = options.fetchTypeHandler
+                ? { fetchTypeHandler: options.fetchTypeHandler }
+                : {};
+            const result = await connection.execute(statement, parameters, {
                 outFormat: oracledb.OUT_FORMAT_OBJECT,
                 autoCommit: true,
-                ...options,
+                ...executeOptions,
             });
             const endTime = new Date();
             const rows = (result.rows ?? []);
@@ -222,6 +237,10 @@ export class OracleAdapter {
                 errorMessage,
             };
             throw enhancedError;
+        }
+        finally {
+            if (abortHandler)
+                signal?.removeEventListener("abort", abortHandler);
         }
     }
     async *queryStream(sql, parameters = [], options = {}) {
@@ -328,6 +347,56 @@ export class OracleAdapter {
             type: String(row.type) === "view" ? "view" : "table",
         }));
     }
+    async listFunctions(schema = this.defaultSchema()) {
+        const owner = schema.toUpperCase();
+        const result = await this.query(`SELECT p.owner AS "schema", p.object_name AS "object_name",
+              p.procedure_name AS "procedure_name", p.object_type AS "object_type",
+              p.subprogram_id AS "subprogram_id", a.position AS "position",
+              a.argument_name AS "argument_name", a.data_type AS "data_type"
+       FROM all_procedures p
+       LEFT JOIN all_arguments a
+         ON a.owner = p.owner
+        AND a.object_name = NVL(p.procedure_name, p.object_name)
+        AND ((p.object_type = 'PACKAGE' AND a.package_name = p.object_name)
+          OR (p.object_type = 'FUNCTION' AND a.package_name IS NULL))
+       WHERE p.owner = :1
+         AND (p.object_type = 'FUNCTION' OR (p.object_type = 'PACKAGE' AND EXISTS (
+           SELECT 1 FROM all_arguments r
+           WHERE r.owner = p.owner AND r.package_name = p.object_name
+             AND r.object_name = p.procedure_name AND r.position = 0
+         )))
+       ORDER BY p.object_name, p.procedure_name, p.subprogram_id, a.position`, [owner]);
+        const functions = new Map();
+        for (const row of result.rows) {
+            const objectType = String(row.object_type ?? "");
+            const packageName = objectType === "PACKAGE" ? String(row.object_name ?? "") : undefined;
+            const name = String(row.procedure_name ?? row.object_name ?? "");
+            const subprogramId = Number(row.subprogram_id ?? 0);
+            const key = `${packageName ?? ""}:${name}:${subprogramId}`;
+            let fn = functions.get(key);
+            if (!fn) {
+                fn = {
+                    schema: owner,
+                    name,
+                    signature: "",
+                    ...(packageName ? { packageName } : {}),
+                    parameters: [],
+                    subprogramId,
+                };
+                functions.set(key, fn);
+            }
+            const position = Number(row.position ?? -1);
+            const dataType = row.data_type == null ? "" : String(row.data_type);
+            if (position === 0 && dataType)
+                fn.returnType = dataType;
+            else if (position > 0 && dataType) {
+                const argumentName = row.argument_name == null ? "" : String(row.argument_name);
+                fn.parameters.push(argumentName ? `${argumentName} ${dataType}` : dataType);
+            }
+        }
+        return [...functions.values()]
+            .map(({ parameters, subprogramId: _subprogramId, ...fn }) => ({ ...fn, signature: parameters.join(", ") }));
+    }
     async getTableColumns(table, schema = this.defaultSchema()) {
         const result = await this.query(`SELECT c.column_name AS "name",
               c.data_type AS "data_type",
@@ -370,6 +439,20 @@ export class OracleAdapter {
             "WHERE fk.constraint_type = 'R' AND fk.owner = :1 AND fk.table_name = :2 " +
             "ORDER BY fk.constraint_name, fkc.position", [schema.toUpperCase(), table]);
         return groupForeignKeyRows(result.rows);
+    }
+    async getTableIndexes(table, schema = this.defaultSchema()) {
+        const result = await this.query("SELECT i.index_name AS name, c.column_name AS column_name, " +
+            "CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END AS is_unique, " +
+            "CASE WHEN EXISTS (SELECT 1 FROM all_constraints pk " +
+            "WHERE pk.owner = i.table_owner AND pk.table_name = i.table_name " +
+            "AND pk.index_name = i.index_name AND pk.constraint_type = 'P') THEN 1 ELSE 0 END AS is_primary_key, " +
+            "i.index_type AS method " +
+            "FROM all_indexes i LEFT JOIN all_ind_columns c " +
+            "ON c.index_owner = i.owner AND c.index_name = i.index_name " +
+            "AND c.table_owner = i.table_owner AND c.table_name = i.table_name " +
+            "WHERE i.table_owner = :1 AND i.table_name = :2 " +
+            "ORDER BY i.index_name, c.column_position", [schema.toUpperCase(), table.toUpperCase()]);
+        return groupTableIndexRows(result.rows);
     }
     async readTable(table, schema = this.defaultSchema()) {
         return this.query(`SELECT * FROM ${quoteIdentifier(schema)}.${quoteIdentifier(table)}`);

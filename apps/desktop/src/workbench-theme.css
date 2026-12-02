@@ -5,27 +5,32 @@
 
 :root {
   /* surfaces */
+  --wb-bg-app: #edf1f5;
+  --wb-bg-header: #172534;
+  --wb-header-border: #293a4b;
+  --wb-header-text: #f4f7fb;
+  --wb-header-muted: #a9b7c6;
   --wb-bg-toolbar: #f3f4f6;
   --wb-bg-surface: #ffffff;
-  --wb-bg-hover: #eaecef;
-  --wb-bg-selected: #e6f0fa;
-  --wb-bg-subtle: #f7f8fa;
-  --wb-border: #e2e4e8;
-  --wb-border-strong: #c9cdd4;
+  --wb-bg-hover: #f0f4f8;
+  --wb-bg-selected: #e9f1ff;
+  --wb-bg-subtle: #f7f9fb;
+  --wb-border: #d8dee6;
+  --wb-border-strong: #bec8d3;
 
   /* brand + semantic states */
   --wb-brand: #1677ff;
   --wb-brand-hover: #0958d9;
-  --wb-brand-soft: #e6f0fa;
+  --wb-brand-soft: #e8f0ff;
   --wb-success: #00b42a;
   --wb-warning: #ff7d00;
   --wb-danger: #f53f3f;
   --wb-info: #1677ff;
 
   /* text */
-  --wb-text: #1f2329;
-  --wb-text-secondary: #646a73;
-  --wb-text-muted: #8f959e;
+  --wb-text: #202b38;
+  --wb-text-secondary: #526173;
+  --wb-text-muted: #788696;
   --wb-text-inverse: #ffffff;
 
   /* typography */
@@ -50,8 +55,8 @@
   --wb-space-3: 12px;
   --wb-space-4: 16px;
 
-  /* object tree geometry (E2E-locked: 28px rows, 16px slots, 6px gap) */
-  --wb-tree-row-h: 28px;
+  /* object tree geometry (compact rows, fixed 16px slots and 6px icon gap) */
+  --wb-tree-row-h: 24px;
   --wb-tree-slot: 16px;
   --wb-tree-gap: 6px;
   --wb-tree-font-size: 11px;
@@ -66,16 +71,22 @@
 }
 
 [data-theme="dark"] {
-  --wb-bg-toolbar: #1f2329;
-  --wb-bg-surface: #171a1f;
-  --wb-bg-hover: #2a2f36;
-  --wb-bg-selected: #10293f;
-  --wb-bg-subtle: #1d2126;
-  --wb-border: #2e333a;
-  --wb-border-strong: #414751;
-  --wb-text: #e5e6eb;
-  --wb-text-secondary: #a3a8b0;
-  --wb-text-muted: #6b717a;
+  --wb-bg-app: #111820;
+  --wb-bg-header: #0d1721;
+  --wb-header-border: #243343;
+  --wb-header-text: #eef3f8;
+  --wb-header-muted: #9aaabc;
+  --wb-bg-toolbar: #1c2732;
+  --wb-bg-surface: #18212b;
+  --wb-bg-hover: #253442;
+  --wb-bg-selected: #17314b;
+  --wb-bg-subtle: #1b2631;
+  --wb-border: #2d3b49;
+  --wb-border-strong: #435363;
+  --wb-brand-soft: #193550;
+  --wb-text: #e7edf4;
+  --wb-text-secondary: #b4c0cd;
+  --wb-text-muted: #8998a8;
 }
 
 /* Scoped reset: only applies to workbench pages that opt in with .wb-app. */

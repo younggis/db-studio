@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import type { editor as MonacoEditor, IPosition } from "monaco-editor";
 import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisFieldTargetType, GisGeometryValidationReport, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
+import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
 import { queryResultToCsv } from "@db-studio/shared/format";
 import type { ColumnInfo, DatabaseEngine, QueryResult, TableInfo } from "@db-studio/shared";
 import type { SqlAssistantTask } from "@db-studio/ai";
@@ -727,7 +728,11 @@ export default function App() {
       setTargetTable(suggestedGisTargetTable(firstLayer?.name, activeConnection?.engine));
       const detectedCrs = firstLayer?.crs ?? "";
       setSourceCrs(detectedCrs.length <= 48 ? detectedCrs : "");
-      const preview = await window.dbStudio.gis.preview(input, { ...inputOptions, sourceLayer: firstLayer?.name, limit: 8 });
+      const preview = await window.dbStudio.gis.preview(input, {
+        ...inputOptions,
+        sourceLayer: firstLayer?.name,
+        limit: gisPreviewFeatureLimit(firstLayer),
+      });
       setGisPreview(preview);
     } catch (error) { message.error(errorText(error)); }
     finally { setGisBusy(false); }
@@ -747,7 +752,7 @@ export default function App() {
         sourceLayer: layer || undefined,
         sourceEncoding: encoding.trim() || undefined,
         zipFilenameEncoding: zipFilenameEncoding.trim() || undefined,
-        limit: 8,
+        limit: gisPreviewFeatureLimit(gisInfo?.layers.find((item) => item.name === layer)),
       });
       setGisPreview(preview);
     } catch (error) { setGisPreview(undefined); message.error(errorText(error)); }

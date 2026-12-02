@@ -1,6 +1,6 @@
 import sql from "mssql";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function sqlServerConfigFromEnvironment(env = process.env) {
     const connectionString = env.DBSTUDIO_SQLSERVER_URL?.trim() || env.SQLSERVER_URL?.trim();
     const connectionTimeout = positiveInteger(env.SQLSERVER_CONNECT_TIMEOUT, 10_000, "SQLSERVER_CONNECT_TIMEOUT");
@@ -54,14 +54,20 @@ export class SqlServerAdapter {
             throw new Error("SQL Server returned no connection details.");
         return { database: row.database, serverVersion: row.server_version };
     }
-    async query(statement, parameters = []) {
+    async query(statement, parameters = [], options = {}) {
         const startTime = new Date();
         let status = 'success';
         let errorMessage;
+        const signal = options.signal;
+        let abortHandler;
         try {
+            throwIfQueryAborted(signal);
             const pool = await this.connect();
             const request = pool.request();
             bindParameters(request, parameters);
+            abortHandler = () => { request.cancel(); };
+            signal?.addEventListener("abort", abortHandler, { once: true });
+            throwIfQueryAborted(signal);
             const result = await request.query(statement);
             const endTime = new Date();
             return queryResult(result, statement, { startTime, endTime, status });
@@ -80,6 +86,10 @@ export class SqlServerAdapter {
                 errorMessage,
             };
             throw enhancedError;
+        }
+        finally {
+            if (abortHandler)
+                signal?.removeEventListener("abort", abortHandler);
         }
     }
     async *queryStream(statement, parameters = [], options = {}) {
@@ -169,6 +179,31 @@ export class SqlServerAdapter {
             type: row.table_type === "VIEW" ? "view" : "table",
         }));
     }
+    async listFunctions(schema = "dbo") {
+        const request = (await this.connect()).request();
+        request.input("schema", schema);
+        const result = await request.query(`SELECT o.name AS name, p.parameter_id, p.name AS parameter_name,
+              TYPE_NAME(p.user_type_id) AS type_name
+       FROM sys.objects AS o
+       JOIN sys.schemas AS s ON s.schema_id = o.schema_id
+       LEFT JOIN sys.parameters AS p ON p.object_id = o.object_id
+       WHERE s.name = @schema AND o.type IN ('FN', 'IF', 'TF', 'FS', 'FT', 'AF')
+       ORDER BY o.name, p.parameter_id`);
+        const functions = new Map();
+        for (const row of result.recordset) {
+            let fn = functions.get(row.name);
+            if (!fn) {
+                fn = { schema, name: row.name, signature: "", parameters: [] };
+                functions.set(row.name, fn);
+            }
+            if (row.parameter_id === 0 && row.type_name)
+                fn.returnType = row.type_name;
+            else if (row.parameter_id && row.parameter_id > 0 && row.type_name) {
+                fn.parameters.push(`${row.parameter_name || `@arg${row.parameter_id}`} ${row.type_name}`);
+            }
+        }
+        return [...functions.values()].map(({ parameters, ...fn }) => ({ ...fn, signature: parameters.join(", ") }));
+    }
     async getTableColumns(table, schema = "dbo") {
         const request = (await this.connect()).request();
         request.input("schema", schema);
@@ -222,6 +257,22 @@ export class SqlServerAdapter {
             "WHERE fk.TABLE_SCHEMA = @schema AND fk.TABLE_NAME = @table " +
             "ORDER BY fk.CONSTRAINT_NAME, fk.ORDINAL_POSITION");
         return groupForeignKeyRows(result.recordset);
+    }
+    async getTableIndexes(table, schema = "dbo") {
+        const request = (await this.connect()).request();
+        request.input("schema", schema);
+        request.input("table", table);
+        const result = await request.query("SELECT i.name AS name, c.name AS column_name, " +
+            "CONVERT(bit, i.is_unique) AS is_unique, CONVERT(bit, i.is_primary_key) AS is_primary_key, " +
+            "i.type_desc AS method " +
+            "FROM sys.indexes AS i " +
+            "JOIN sys.tables AS t ON t.object_id = i.object_id " +
+            "JOIN sys.schemas AS s ON s.schema_id = t.schema_id " +
+            "LEFT JOIN sys.index_columns AS ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0 " +
+            "LEFT JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id " +
+            "WHERE s.name = @schema AND t.name = @table AND i.name IS NOT NULL AND i.is_hypothetical = 0 " +
+            "ORDER BY i.name, ic.key_ordinal");
+        return groupTableIndexRows(result.recordset);
     }
     async readTable(table, schema = "dbo") {
         return this.query(`SELECT * FROM ${quoteIdentifier(schema)}.${quoteIdentifier(table)}`);

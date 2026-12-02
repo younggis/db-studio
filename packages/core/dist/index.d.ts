@@ -1,5 +1,5 @@
 import { type DatabaseAdapter, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
-import { type ColumnInfo, type DatabaseEngine, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableForeignKeyInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
+import { type ColumnInfo, type DatabaseEngine, type DatabaseFunctionInfo, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableForeignKeyInfo, type TableIndexInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
 import { GdalService, type GdalOperationOptions, type GdalRuntimeStatus, type GisAttributePreview, type GisCrsOptions, type GisConversionOptions, type GisDatasetInfo, type GisExportOptions, type GisFieldMapping, type GisInputOptions, type GisLayerInfo, type GisOperationReport, type GisSpatialExtent } from "@db-studio/gis";
 export { GisOperationError } from "@db-studio/gis";
 export { spatialIndexCapability, assertSpatialIndexSupported, type SpatialIndexCapability } from "./spatial-index-capability.js";
@@ -63,7 +63,9 @@ export declare class CoreService {
         database: string;
         serverVersion: string;
     }>;
-    query(sql: string, parameters?: unknown[]): Promise<QueryResult>;
+    query(sql: string, parameters?: unknown[], options?: {
+        signal?: AbortSignal;
+    }): Promise<QueryResult>;
     queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateTableRows(engine: DatabaseEngine, schema: string, table: string, changes: TableRowChange[]): Promise<QueryResult[]>;
     queryPostgres(sql: string, parameters?: unknown[]): Promise<QueryResult>;
@@ -74,8 +76,10 @@ export declare class CoreService {
     listTables(schema?: string, options?: {
         limit?: number;
     }): Promise<TableInfo[]>;
+    listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
+    getTableIndexes(table: string, schema?: string): Promise<TableIndexInfo[]>;
     /** Precise column types for backup/DDL; catalog helpers often drop length/precision. */
     private preciseColumns;
     private readIndexes;

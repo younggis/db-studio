@@ -29,6 +29,10 @@ function Bridge() {
           if (!element.classList.contains(sharedClass)) element.classList.add(sharedClass);
         });
       }
+      document.querySelectorAll<HTMLElement>(".connection-card[data-connection-id]").forEach((card) => {
+        const engine = connectionEngines.get(card.dataset.connectionId ?? "");
+        if (engine && card.dataset.engine !== engine) card.dataset.engine = engine;
+      });
       const isSql = !!document.querySelector(".query-workspace");
       setSqlActive(isSql);
       // Place the source-ized object tree directly below the compiled
@@ -42,10 +46,27 @@ function Bridge() {
         || document.querySelector(".status-ready")?.textContent?.trim();
       if (state) setStatus(state.slice(0, 80));
     };
+
+    let connectionEngines = new Map<string, string>();
+    const refreshConnectionEngines = async () => {
+      try {
+        const items = await window.dbStudio.connections.list();
+        if (disposed) return;
+        connectionEngines = new Map(items.map((item) => [item.id, String(item.engine).toLowerCase()]));
+        apply();
+      } catch { /* Keep generic database icons available if profile listing fails. */ }
+    };
+
     apply();
     const observer = new MutationObserver(apply);
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
-    return () => { disposed = true; observer.disconnect(); };
+    void refreshConnectionEngines();
+    window.addEventListener("db-studio:profiles-changed", refreshConnectionEngines);
+    return () => {
+      disposed = true;
+      observer.disconnect();
+      window.removeEventListener("db-studio:profiles-changed", refreshConnectionEngines);
+    };
   }, []);
 
   if (!sqlActive) return null;

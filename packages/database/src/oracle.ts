@@ -2,8 +2,8 @@ import oracledb from "oracledb";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import type { BindParameters, Connection, ExecuteOptions, Lob } from "oracledb";
-import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb, type ColumnInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type TableTransferReadOptions } from "./adapter.js";
+import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface OracleConnectionConfig {
   user: string;
@@ -198,19 +198,31 @@ export class OracleAdapter implements DatabaseAdapter {
   async query(
     sql: string,
     parameters: unknown[] = [],
-    options: Pick<ExecuteOptions, "fetchTypeHandler"> = {},
+    options: Pick<ExecuteOptions, "fetchTypeHandler"> & QueryExecutionOptions = {},
   ): Promise<QueryResult> {
     const startTime = new Date();
     let status: 'success' | 'error' = 'success';
     let errorMessage: string | undefined;
+    const signal = options.signal;
+    let abortHandler: (() => void) | undefined;
 
     try {
+      throwIfQueryAborted(signal);
       const statement = removeTrailingSemicolon(sql);
       if (!statement) throw new Error("SQL statement cannot be empty.");
-      const result = await (await this.connect()).execute(statement, parameters, {
+      const connection = await this.connect();
+      abortHandler = () => {
+        try { void Promise.resolve(connection.break()).catch(() => undefined); } catch { /* the query result reports cancellation */ }
+      };
+      signal?.addEventListener("abort", abortHandler, { once: true });
+      throwIfQueryAborted(signal);
+      const executeOptions = options.fetchTypeHandler
+        ? { fetchTypeHandler: options.fetchTypeHandler }
+        : {};
+      const result = await connection.execute(statement, parameters, {
         outFormat: oracledb.OUT_FORMAT_OBJECT,
         autoCommit: true,
-        ...options,
+        ...executeOptions,
       });
       const endTime = new Date();
       const rows = (result.rows ?? []) as Array<Record<string, unknown>>;
@@ -247,6 +259,8 @@ export class OracleAdapter implements DatabaseAdapter {
         errorMessage,
       };
       throw enhancedError;
+    } finally {
+      if (abortHandler) signal?.removeEventListener("abort", abortHandler);
     }
   }
 
@@ -357,6 +371,59 @@ export class OracleAdapter implements DatabaseAdapter {
     }));
   }
 
+  async listFunctions(schema = this.defaultSchema()): Promise<DatabaseFunctionInfo[]> {
+    const owner = schema.toUpperCase();
+    const result = await this.query(
+      `SELECT p.owner AS "schema", p.object_name AS "object_name",
+              p.procedure_name AS "procedure_name", p.object_type AS "object_type",
+              p.subprogram_id AS "subprogram_id", a.position AS "position",
+              a.argument_name AS "argument_name", a.data_type AS "data_type"
+       FROM all_procedures p
+       LEFT JOIN all_arguments a
+         ON a.owner = p.owner
+        AND a.object_name = NVL(p.procedure_name, p.object_name)
+        AND ((p.object_type = 'PACKAGE' AND a.package_name = p.object_name)
+          OR (p.object_type = 'FUNCTION' AND a.package_name IS NULL))
+       WHERE p.owner = :1
+         AND (p.object_type = 'FUNCTION' OR (p.object_type = 'PACKAGE' AND EXISTS (
+           SELECT 1 FROM all_arguments r
+           WHERE r.owner = p.owner AND r.package_name = p.object_name
+             AND r.object_name = p.procedure_name AND r.position = 0
+         )))
+       ORDER BY p.object_name, p.procedure_name, p.subprogram_id, a.position`,
+      [owner],
+    );
+    const functions = new Map<string, DatabaseFunctionInfo & { parameters: string[]; subprogramId: number }>();
+    for (const row of result.rows) {
+      const objectType = String(row.object_type ?? "");
+      const packageName = objectType === "PACKAGE" ? String(row.object_name ?? "") : undefined;
+      const name = String(row.procedure_name ?? row.object_name ?? "");
+      const subprogramId = Number(row.subprogram_id ?? 0);
+      const key = `${packageName ?? ""}:${name}:${subprogramId}`;
+      let fn = functions.get(key);
+      if (!fn) {
+        fn = {
+          schema: owner,
+          name,
+          signature: "",
+          ...(packageName ? { packageName } : {}),
+          parameters: [],
+          subprogramId,
+        };
+        functions.set(key, fn);
+      }
+      const position = Number(row.position ?? -1);
+      const dataType = row.data_type == null ? "" : String(row.data_type);
+      if (position === 0 && dataType) fn.returnType = dataType;
+      else if (position > 0 && dataType) {
+        const argumentName = row.argument_name == null ? "" : String(row.argument_name);
+        fn.parameters.push(argumentName ? `${argumentName} ${dataType}` : dataType);
+      }
+    }
+    return [...functions.values()]
+      .map(({ parameters, subprogramId: _subprogramId, ...fn }) => ({ ...fn, signature: parameters.join(", ") }));
+  }
+
   async getTableColumns(table: string, schema = this.defaultSchema()): Promise<ColumnInfo[]> {
     const result = await this.query(
       `SELECT c.column_name AS "name",
@@ -408,6 +475,24 @@ export class OracleAdapter implements DatabaseAdapter {
     return groupForeignKeyRows(result.rows as Array<{
       name: unknown; column_name: unknown; referenced_schema?: unknown; referenced_table: unknown; referenced_column: unknown;
     }>);
+  }
+
+  async getTableIndexes(table: string, schema = this.defaultSchema()) {
+    const result = await this.query(
+      "SELECT i.index_name AS name, c.column_name AS column_name, " +
+      "CASE WHEN i.uniqueness = 'UNIQUE' THEN 1 ELSE 0 END AS is_unique, " +
+      "CASE WHEN EXISTS (SELECT 1 FROM all_constraints pk " +
+      "WHERE pk.owner = i.table_owner AND pk.table_name = i.table_name " +
+      "AND pk.index_name = i.index_name AND pk.constraint_type = 'P') THEN 1 ELSE 0 END AS is_primary_key, " +
+      "i.index_type AS method " +
+      "FROM all_indexes i LEFT JOIN all_ind_columns c " +
+      "ON c.index_owner = i.owner AND c.index_name = i.index_name " +
+      "AND c.table_owner = i.table_owner AND c.table_name = i.table_name " +
+      "WHERE i.table_owner = :1 AND i.table_name = :2 " +
+      "ORDER BY i.index_name, c.column_position",
+      [schema.toUpperCase(), table.toUpperCase()],
+    );
+    return groupTableIndexRows(result.rows as unknown as TableIndexMetadataRow[]);
   }
 
   async readTable(table: string, schema = this.defaultSchema()): Promise<QueryResult> {

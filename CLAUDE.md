@@ -1,24 +1,24 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. For the most current, high-signal constraints (overlay architecture, E2E selectors, IPC additions), read `AGENTS.md` first — the working tree contains substantial uncommitted changes that some older design docs do not yet describe.
 
 ## Project Overview
 
 DB Studio is a Windows desktop application and CLI tool for database management and GIS vector data ETL. It supports PostgreSQL, MySQL, MariaDB, SQLite, SQL Server, Oracle, and MongoDB with integrated AI-powered SQL assistance, GIS file conversion, and cross-database data transfer.
 
-The desktop app ships with bundled GDAL/OGR and PROJ runtimes for GIS operations without requiring external dependencies.
+The desktop app ships with bundled GDAL/OGR and PROJ runtimes for GIS operations without requiring external dependencies. Recent work adds a Navicat-style object browser (Tables/Views/Functions groups), dialect-aware query builder, PostGIS processing and spatial DDL draft builders, cancellable SQL queries, a source-ized multi-window SQL workbench, an offline spatial-result canvas viewer, and a unified "product skin" over the shared workbench design tokens.
 
 ## Workspace Structure
 
 This is a pnpm monorepo with TypeScript packages:
 
-- **`packages/shared`**: Common types, utilities, and data structures shared across all packages
-- **`packages/database`**: Database adapters using `pg`, `mysql2`, `mssql`, `oracledb`, `mongodb`, and Node's built-in `node:sqlite`
-- **`packages/gis`**: GDAL/OGR subprocess boundary for vector file inspection, conversion, and PostGIS import/export
-- **`packages/ai`**: AI SQL assistant with OpenAI-compatible chat, embedding, and DashScope rerank integration
-- **`packages/core`**: Electron-independent orchestration layer that coordinates database, GIS, and AI operations
-- **`apps/desktop`**: Electron + React desktop application with IPC handlers in `electron/` and UI in `src/`
-- **`apps/cli`**: Commander-based independent CLI that uses Core services directly
+- **`packages/shared`**: Common types, utilities, and data structures shared across all packages. Public subpaths include `./format`, `./query-history`, `./schema-table-key`, `./ipc-contracts`, `./structured-log`. New types: `DatabaseFunctionInfo`, `TableIndexInfo`.
+- **`packages/database`**: Database adapters using `pg`, `mysql2`, `mssql`, `oracledb`, `mongodb`, and Node's built-in `node:sqlite`. The adapter interface now accepts `{ signal?: AbortSignal }` on `query()` and exposes `listFunctions()` / `getTableIndexes()`.
+- **`packages/gis`**: GDAL/OGR subprocess boundary for vector file inspection, conversion, validation, and PostGIS import/export. New subpath `@db-studio/gis/preview` (`src/preview.ts`) holds preview ceilings and simplification tolerance.
+- **`packages/ai`**: AI SQL assistant with OpenAI-compatible chat, embedding, and DashScope rerank integration.
+- **`packages/core`**: Electron-independent orchestration layer that coordinates database, GIS, and AI operations. `CoreService.query` forwards cancellation options; `OperationRegistry` now tracks `"database-query"` alongside GIS/AI/transfer operations.
+- **`apps/desktop`**: Electron + React desktop application with IPC handlers in `electron/` and UI in `src/`. The compiled vendor shell is preserved and page replacements mount as body-level overlays.
+- **`apps/cli`**: Commander-based independent CLI that uses Core services directly.
 
 Business logic belongs in packages; Electron is not a dependency of Core. Both CLI and desktop call the same Core services.
 
@@ -41,6 +41,9 @@ pnpm run test
 
 # Start desktop app in development mode
 pnpm --filter @db-studio/desktop run dev
+
+# Run desktop E2E (attaches to Electron over CDP; see AGENTS.md)
+pnpm --filter @db-studio/desktop run test:e2e
 
 # Build Windows MSI installer with bundled GDAL runtime
 pnpm --filter @db-studio/desktop run build
@@ -102,19 +105,25 @@ pnpm --filter @db-studio/ai run test
 - **GIS operations**: `packages/gis` spawns GDAL/OGR as a subprocess. Feature data streams through the OGR process without accumulating in Node.js memory. PostGIS transfers use OGR's PostgreSQL driver separately from the SQL adapter.
 - **Core orchestration**: `packages/core` constructs adapters at operation boundaries and closes them in `finally` blocks. It accepts `AbortSignal` for cancellation and progress callbacks.
 - **Entry points**: CLI and Electron IPC handlers both call Core services; Electron is never imported by Core or business packages.
+- **Cancellation registry**: `OperationRegistry` tracks cancellable operations by id, sender, and connection. `OperationType` includes `"gis-import"`, `"gis-export"`, `"ai-chat"`, `"ai-schema-index"`, `"ai-mongo"`, `"table-transfer"`, and now `"database-query"`. The desktop main process keeps a separate `activeDatabaseQueries` registry for SQL queries.
+- **IPC validation**: `packages/shared/src/ipc-contracts.ts` defines `ipcArgSchemas` and `validateIpcArgs`; the preload `invoke()` wrapper validates before `ipcRenderer.invoke`. New validated channels include `database:query` (optional 4th `operationId`, 1–128 chars), `database:query:cancel`, `database:functions`, `database:foreign-keys`, `database:table-indexes`.
 
 ### Database Adapters
 
 Each database adapter exposes:
 - Connection testing with environment-based credentials
-- Parameterized query execution
-- Database/schema/table/column metadata
+- Parameterized query execution, now optionally cancellable via `query(sql, parameters?, { signal })`
+- Database/schema/table/column metadata, plus `listFunctions(schema?)` and `getTableIndexes(table, schema?)`
 - Transactional CSV/JSON/XLSX import/export
 - Cross-database table transfer (all 30 directions among 6 relational engines verified)
 
+Cancellation behavior is vendor-specific: PostgreSQL checks out a reserved `PoolClient` and calls `pg_cancel_backend(pid)`; MySQL/MariaDB destroy the connection; SQL Server calls `request.cancel()`; Oracle calls `connection.break()`; SQLite (synchronous driver) only checks the signal before preparing. `throwIfQueryAborted(signal)` and `groupTableIndexRows(rows)` are shared helpers exported from `adapter.ts`.
+
 MongoDB uses a separate `MongoDocumentAdapter` and service with native Find/Aggregate, GeoJSON conversion, and `2dsphere` spatial index support.
 
-SQLite uses Node's built-in `node:sqlite` (synchronous API, requires Node ≥22.13) to avoid native addon dependencies.
+SQLite uses Node's built-in `node:sqlite` (synchronous API, requires Node ≥22.13) to avoid native addon dependencies. `listFunctions()` returns `[]` for SQLite because functions are connection-registered, not persistent schema objects; `getTableIndexes()` reads `PRAGMA index_list`/`index_info`.
+
+Database scopes: `database:open-scope` allows opening a named database on an existing postgres/mysql/mariadb/sqlserver connection, returns a `db-scope-*` key capped at 1024 scopes, and `database:schemas` reports only the scoped database for MySQL/MariaDB. `connections:duplicate` clones a saved connection with a new UUID and a `副本` name suffix.
 
 ### GIS Operations
 
@@ -124,12 +133,14 @@ SQLite uses Node's built-in `node:sqlite` (synchronous API, requires Node ≥22.
 - **CRS transformation**: Delegated to PROJ; missing source CRS must be supplied explicitly
 - **Multi-layer files**: User selects one source layer for import
 - **Staging**: File exports write to temporary location and move into place only on success
+- **Validation**: `checkGeometry` uses unified `gdal` when available and falls back to `ogr2ogr -dialect SQLite` with `ST_IsValid`/`ST_IsValidReason`/`ST_PointOnSurface`
+- **Preview budgets** (`packages/gis/src/preview.ts`): point layers 100,000 features, multipoint 50,000, lines 40,000, polygons/unknown 10,000; simplification tolerance `span / 2048` for line/polygon layers; `previewAttributes` accepts limits up to 100,000 and uses a 64 MB stdout buffer.
 
 GIS operations report progress via callbacks and clean up on cancellation or failure.
 
 ### AI SQL Assistant
 
-The AI assistant generates SQL drafts that are **never automatically executed**. Users review and explicitly run the SQL.
+The AI assistant generates SQL drafts that are **never automatically executed**. Users review and explicitly run the SQL. The same rule applies to renderer-side `query-builder.ts`, `postgis-processing.ts`, and `spatial-ddl.ts` drafts.
 
 - **Desktop**: Renderer requests AI operations from Main via IPC. Main reads encrypted settings and database schema (with user consent).
 - **CLI**: Uses environment variables for model credentials (never persisted in config files)
@@ -140,25 +151,30 @@ The AI assistant generates SQL drafts that are **never automatically executed**.
 
 Encrypted settings use Windows DPAPI (desktop) or Electron `safeStorage` (other platforms). Schema embeddings and rerank are optional enhancements; fallback to keyword matching when unavailable.
 
-### Electron IPC Architecture
+### Desktop Composition and IPC Architecture
 
 Main process (`apps/desktop/electron/main.ts`):
 - Registers IPC handlers for database, GIS, and AI operations
 - Manages encrypted connection store, query history, and AI settings
 - Spawns Core service operations with cancellation support
-- Uses `OperationRegistry` to track cancellable operations
+- Uses `OperationRegistry` to track cancellable operations, including new SQL query cancellation (`database:query` with `operationId`, `database:query:cancel`)
 - SSH tunnel management via `SshTunnelManager`
+- Scopes alternate databases through `databaseScopes`; duplicates connections through `connections:duplicate`
+- New metadata handlers: `database:functions`, `database:foreign-keys`, `database:table-indexes`
 
 Renderer (`apps/desktop/src/`):
-- React + Zustand for state management
-- Monaco Editor for SQL editing with schema-aware completion
-- Ant Design UI components
-- TanStack Query for async state
-- MapLibre GL for GIS preview maps
+- React 19 + Zustand for state management, Ant Design 6, TanStack Query, Monaco Editor, and a lightweight SVG preview for GIS (no MapLibre dependency)
+- `main.tsx` imports the preserved vendor entry as a side effect, then mounts four separate React roots under `body`: phase-3 launcher, GIS page overlay, compiled-workbench bridge, SQL workbench overlay. There is only one `QueryClientProvider` — the compiled one.
+- Body classes `sql-wb-active`, `gis-page-active`, `mongo-page-active` hide compiled nodes while overlays render fixed roots; never inject into React-managed containers or add a second provider. `vite.config.ts` aliases React entry points to vendor-backed compat shims until every vendor chunk is source-ized.
+- The SQL page supports multiple query windows (`wb-query-tabs`, `type="editable-card"`); each window owns SQL, result, error, busy/operationId, and database context. Editor and results are vertical panes with a persisted splitter share (`localStorage:db-studio:sql-editor-share`).
+- `workbench-theme.css` owns the `wb-*` tokens; `design-system.css`/`product-skin.css` add `--ds-*`, `navicat-workbench.css` adds Navicat-style compact overrides. Drawers use `wb-app-drawer`, never `rootClassName="wb-app"`.
+- Spatial results use an offline canvas viewer (`SpatialResultPanel`) with browser-side WKB parsing (`wkb-browser.ts`), geometry-class sampling (200,000 vertices total / 16,000 per feature), and `PanelErrorBoundary`. No Node `Buffer` in the renderer.
+- Object tree groups (`tree-navicat.ts`) present Tables/Views/Functions and Fields/Indexes/Foreign Keys; functions come from `database.functions`.
 
 Preload script (`apps/desktop/electron/preload.cjs`):
 - Bundled with esbuild (not tsc) as CommonJS
-- Exposes typed IPC bridge to renderer via `contextBridge`
+- Exposes typed IPC bridge via `contextBridge`; validates most channels with `validateIpcArgs`
+- New methods: `connections.duplicate`, `database.openScope`, `database.functions`, `database.foreignKeys`, `database.indexes`, `database.cancelQuery`, 4-arg `database.query`, `files.pathForFile` (`webUtils.getPathForFile`)
 
 ## Code Conventions
 
@@ -184,9 +200,10 @@ Preload script (`apps/desktop/electron/preload.cjs`):
 
 ### Testing
 
-- Unit tests: Vitest, colocated with source as `*.test.ts`
+- Unit tests: Vitest, colocated with source as `*.test.ts`. New coverage includes `gis-preview-map.test.ts`, `wkb-browser.test.ts`, `postgis-processing.test.ts`, `query-builder.test.ts`, `spatial-ddl.test.ts`, `spatial-preview-sampling.test.ts`, `DatabaseObjectTree.partition.test.ts`, and `table-data-edit.test.ts`.
 - Integration tests: Standalone `.mjs` scripts in `tests/integration/`
 - Integration tests require real database containers (see `docker/README.md`)
+- Desktop E2E: Playwright over CDP; see `AGENTS.md` and `apps/desktop/e2e/core-journeys.spec.ts` for exact selectors and token values
 - Use temporary/prefixed resources and always clean up in `finally`
 
 ## Key Files
@@ -197,6 +214,8 @@ Preload script (`apps/desktop/electron/preload.cjs`):
 - `docs/ai-sql-assistant.md`: AI assistant architecture and security (Chinese)
 - `docs/database-capability-matrix.md`: Feature support by database engine
 - `docs/gis-format-matrix.md`: Vector format capabilities and limitations
+- `docs/workbench-design-system-20261125.md`: Workbench tokens and compiled-shell migration notes
+- `AGENTS.md`: Repo-specific agent instructions, overlay architecture, E2E contract, known gaps
 - `docker/README.md`: Database container setup for development
 
 ## Environment Variables
@@ -243,17 +262,17 @@ MODEL_EMBEDDING_MODEL=embedding-model
 MODEL_RERANK_MODEL=rerank-model
 ```
 
-Desktop app stores encrypted credentials and AI settings in app user data directory; does not read environment variables for credentials.
+Desktop app stores encrypted credentials and AI settings in app user data directory; does not read environment variables for credentials. Desktop E2E can override the Electron runtime with `DBSTUDIO_E2E_ELECTRON`.
 
 ## Common Patterns
 
 ### Adding a Database Feature
 
-1. Add capability declaration to adapter interface in `packages/shared`
+1. Add capability declaration to adapter interface in `packages/shared` if needed
 2. Implement in database adapter (`packages/database/src/<engine>-adapter.ts`)
 3. Add Core service method (`packages/core/src/index.ts`)
-4. Add CLI command (`apps/cli/src/index.ts`)
-5. Add Electron IPC handler (`apps/desktop/electron/main.ts`)
+4. Add IPC channel + preload method, and extend `ipcArgSchemas` in `packages/shared/src/ipc-contracts.ts`
+5. Add CLI command (`apps/cli/src/index.ts`)
 6. Add renderer UI (`apps/desktop/src/`)
 7. Write unit tests in adapter and Core
 8. Add integration test script in `tests/integration/`
@@ -278,9 +297,11 @@ Desktop app stores encrypted credentials and AI settings in app user data direct
 - GDAL optional datum-shift grids not included; configure PROJ data directory if needed
 - Shapefile/TAB/KML/GeoJSON have field/type/precision/CRS limitations (documented in operation reports)
 - GDAL runtime license audit incomplete for 51 bundled DLLs (see `docs/gdal-runtime.md`)
-- SQLite uses synchronous API; long-running queries block the process
+- SQLite uses synchronous API; long-running queries block the process; cancellation only checks the signal before `prepare`
 - Oracle AST parsing not available; SQL validation is conservative keyword-based only
 - Excel import/export have size limits: 50 MiB compressed, 128 MiB expanded, 100K rows, 2K columns
+- The compiled vendor shell cannot be replaced wholesale; SQL is source-ized through an overlay instead
+- Renderer spatial preview is budget-bounded by geometry class and vertex counts, not a fixed row cap (no `MAX_ROWS` constant)
 
 ## Windows-Specific Notes
 
@@ -289,6 +310,7 @@ Desktop app stores encrypted credentials and AI settings in app user data direct
 - Encrypted storage uses Windows DPAPI (current user scope)
 - Build scripts assume PowerShell environment
 - File paths use forward slashes in code; Node.js normalizes automatically
+- Many dated `electron-builder.*.cjs` MSI configs exist; most are thin output-directory wrappers and are not wired into `package.json` scripts
 
 ## Git Branch Strategy
 

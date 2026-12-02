@@ -4,22 +4,21 @@ body.sql-wb-active > #root .shell .query-workspace { display: none !important; }
    hide the compiled duplicate tree — exactly one tree is visible on the page. */
 body.sql-wb-active > #root .shell .sidebar .object-tree { display: none !important; }
 body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
-body.sql-wb-active #sql-wb-overlay-root { left: 258px !important; top: 46px !important; }
 
 #sql-wb-overlay-root {
   pointer-events: none;
 }
 #sql-wb-overlay-root:has(.sql-workbench) {
   pointer-events: auto;
+  background: var(--wb-bg-surface);
 }
 #sql-wb-overlay-root {
   position: fixed;
-  top: 90px;
+  top: var(--sql-workbench-top, 90px);
   left: 258px;
   right: 0;
   bottom: 24px;
   z-index: 520;
-  background: var(--wb-bg-surface);
   overflow: hidden;
 }
 #sql-wb-overlay-root .wb-app.sql-wb { height: 100%; }
@@ -95,4 +94,24 @@ body.sql-wb-active #sql-wb-overlay-root { left: 258px !important; top: 46px !imp
 .wb-selection-hint { color: var(--wb-text-muted); }
 .wb-selection-bar button { margin-left: auto; border: 0; background: none; color: var(--wb-brand); cursor: pointer; padding: 0; font-size: inherit; }
 .wb-results-head { padding: 3px 8px; font-size: var(--wb-font-size-sm); color: var(--wb-text-muted); border-bottom: 1px solid var(--wb-border); }
+.query-builder-modal .query-builder-form { display: grid; gap: 8px; }
+.query-builder-modal .query-builder-form > label, .query-builder-order label {
+  color: var(--wb-text-secondary); font-size: var(--wb-font-size-sm); font-weight: 600;
+}
+.query-builder-modal .query-builder-columns {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 12px;
+  max-height: 190px; overflow: auto; padding: 6px 8px; border: 1px solid var(--wb-border);
+  border-radius: var(--wb-radius); background: var(--wb-bg-surface);
+}
+.query-builder-modal .query-builder-columns .ant-checkbox-wrapper { display: flex; align-items: center; min-width: 0; }
+.query-builder-modal .query-builder-columns .ant-checkbox + span { display: flex; min-width: 0; flex: 1; gap: 8px; }
+.query-builder-type { margin-left: auto; overflow: hidden; color: var(--wb-text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.query-builder-empty { color: var(--wb-text-muted); font-size: var(--wb-font-size-sm); }
+.query-builder-order { display: grid; grid-template-columns: minmax(0, 1fr) 110px 130px; gap: 10px; }
+.query-builder-order > div { display: grid; gap: 5px; }
+.postgis-processing-modal .postgis-processing-form { display: grid; gap: 8px; }
+.postgis-processing-modal .postgis-processing-form > label {
+  color: var(--wb-text-secondary); font-size: var(--wb-font-size-sm); font-weight: 600;
+}
+.postgis-processing-helper { color: var(--wb-text-muted); font-size: var(--wb-font-size-sm); }
 .wb-error { color: var(--wb-danger); padding: var(--wb-space-2); font-size: var(--wb-font-size-sm); }

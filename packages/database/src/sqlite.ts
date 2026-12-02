@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
-import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue, type ColumnInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type TableTransferReadOptions } from "./adapter.js";
+import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface SqliteConnectionConfig {
   path: string;
@@ -36,12 +36,13 @@ export class SqliteAdapter {
     };
   }
 
-  async query(sql: string, parameters: unknown[] = []): Promise<QueryResult> {
+  async query(sql: string, parameters: unknown[] = [], options: QueryExecutionOptions = {}): Promise<QueryResult> {
     const startTime = new Date();
     let status: 'success' | 'error' = 'success';
     let errorMessage: string | undefined;
 
     try {
+      throwIfQueryAborted(options.signal);
       const statement = this.database.prepare(sql);
       const bindings = normalizeParameters(parameters);
       const columns = statement.columns().map((column) => column.name);
@@ -182,6 +183,12 @@ export class SqliteAdapter {
     }));
   }
 
+  async listFunctions(_schema = "main"): Promise<DatabaseFunctionInfo[]> {
+    // SQLite functions are registered by the current connection and are not
+    // persistent schema objects, so there is nothing to show in the browser.
+    return [];
+  }
+
   async getTableColumns(table: string, schema = "main"): Promise<ColumnInfo[]> {
     const databaseNames = await this.listDatabases();
     if (schema !== "temp" && !databaseNames.includes(schema)) {
@@ -229,6 +236,41 @@ export class SqliteAdapter {
       referenced_table: row.table,
       referenced_column: row.to,
     })));
+  }
+
+  async getTableIndexes(table: string, schema = "main") {
+    const databaseNames = await this.listDatabases();
+    if (schema !== "temp" && !databaseNames.includes(schema)) {
+      throw new Error(`SQLite schema '${schema}' is not attached to this connection.`);
+    }
+    const quotedSchema = `"${schema.replaceAll('"', '""')}"`;
+    const quotedTable = `"${table.replaceAll('"', '""')}"`;
+    const indexes = this.database
+      .prepare(`PRAGMA ${quotedSchema}.index_list(${quotedTable})`)
+      .all() as Array<{ name: string; unique: number; origin: string }>;
+    const rows: TableIndexMetadataRow[] = [];
+    for (const index of indexes) {
+      const quotedIndex = `"${index.name.replaceAll('"', '""')}"`;
+      const columns = this.database
+        .prepare(`PRAGMA ${quotedSchema}.index_info(${quotedIndex})`)
+        .all() as Array<{ seqno: number; name: string | null }>;
+      for (const column of columns) {
+        rows.push({
+          name: index.name,
+          column_name: column.name ?? `[expression ${column.seqno + 1}]`,
+          is_unique: index.unique,
+          is_primary_key: index.origin === "pk",
+        });
+      }
+      if (columns.length === 0) {
+        rows.push({
+          name: index.name,
+          is_unique: index.unique,
+          is_primary_key: index.origin === "pk",
+        });
+      }
+    }
+    return groupTableIndexRows(rows);
   }
 
   async readTable(table: string, schema = "main"): Promise<QueryResult> {

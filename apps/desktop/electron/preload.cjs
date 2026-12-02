@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require("electron");
+const { contextBridge, ipcRenderer, webUtils } = require("electron");
 const { createGisExportBridge } = require("./gis-export-bridge.cjs");
 const { createAiCancellationBridge } = require("./ai-cancellation-bridge.cjs");
 const gisExportBridge = createGisExportBridge(ipcRenderer);
@@ -43,15 +43,21 @@ contextBridge.exposeInMainWorld("dbStudio", {
     list: () => ipcRenderer.invoke("connections:list"),
     backupAndResetUnreadable: () => ipcRenderer.invoke("connections:backup-and-reset-unreadable"),
     save: (connection) => invoke("connections:save", connection),
+    duplicate: (id) => ipcRenderer.invoke("connections:duplicate", id),
     remove: (id) => invoke("connections:remove", id),
     test: (id) => invoke("connections:test", id),
   },
   database: {
     databases: (id) => ipcRenderer.invoke("database:databases", id),
+    openScope: (id, database) => ipcRenderer.invoke("database:open-scope", id, database),
     schemas: (id) => ipcRenderer.invoke("database:schemas", id),
     tables: (id, schema, options) => invoke("database:tables", id, schema, options),
+    functions: (id, schema) => invoke("database:functions", id, schema),
     columns: (id, table, schema) => invoke("database:columns", id, table, schema),
-    query: (id, sql, parameters) => invoke("database:query", id, sql, parameters),
+    foreignKeys: (id, table, schema) => invoke("database:foreign-keys", id, table, schema),
+    indexes: (id, table, schema) => invoke("database:table-indexes", id, table, schema),
+    query: (id, sql, parameters, operationId) => invoke("database:query", id, sql, parameters, operationId),
+    cancelQuery: (operationId) => invoke("database:query:cancel", operationId),
     updateRows: (id, input) => invoke("database:update-rows", id, input),
     exportTable: (id, table, schema) => ipcRenderer.invoke("database:export-table", id, table, schema),
     importTable: (id, table, schema) => ipcRenderer.invoke("database:import-table", id, table, schema),
@@ -112,6 +118,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     },
   },
   files: {
+    pathForFile: (file) => webUtils.getPathForFile(file),
     openSql: () => ipcRenderer.invoke("files:open-sql"),
     saveSql: (initial, text) => ipcRenderer.invoke("files:save-sql", initial, text),
     saveResult: (format, content) => ipcRenderer.invoke("files:save-result", format, content),

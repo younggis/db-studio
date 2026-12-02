@@ -1,6 +1,6 @@
 import { Pool } from "pg";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function postgresConfigFromEnvironment(env = process.env) {
     const connectionString = env.DBSTUDIO_DATABASE_URL || env.DATABASE_URL;
     if (connectionString) {
@@ -27,7 +27,9 @@ export class PostgresAdapter {
     pool;
     streamCursorSequence = 0;
     constructor(config) {
-        this.pool = new Pool({ max: 4, idleTimeoutMillis: 10_000, ...config });
+        // Keep one extra session available for pg_cancel_backend while a query is
+        // occupying its checked-out client.
+        this.pool = new Pool({ ...config, max: Math.max(config.max ?? 4, 2), idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000 });
     }
     async testConnection() {
         const result = await this.pool.query("SELECT current_database() AS database, current_setting('server_version') AS server_version");
@@ -36,12 +38,27 @@ export class PostgresAdapter {
             throw new Error("PostgreSQL returned no connection details.");
         return { database: row.database, serverVersion: row.server_version };
     }
-    async query(sql, parameters = []) {
+    async query(sql, parameters = [], options = {}) {
         const startTime = new Date();
         let status = 'success';
         let errorMessage;
+        let client;
+        let abortHandler;
         try {
-            const result = await this.pool.query(sql, parameters);
+            const signal = options.signal;
+            throwIfQueryAborted(signal);
+            client = await this.pool.connect();
+            const processIdResult = await client.query("SELECT pg_backend_pid() AS pid");
+            const processId = Number(processIdResult.rows[0]?.pid);
+            if (!Number.isSafeInteger(processId) || processId <= 0) {
+                throw new Error("PostgreSQL did not return the active query process id.");
+            }
+            abortHandler = () => {
+                void this.pool.query("SELECT pg_cancel_backend($1)", [processId]).catch(() => undefined);
+            };
+            signal?.addEventListener("abort", abortHandler, { once: true });
+            throwIfQueryAborted(signal);
+            const result = await client.query(sql, parameters);
             const endTime = new Date();
             const rowCount = result.rowCount ?? result.rows.length;
             // Extract column names
@@ -106,6 +123,11 @@ export class PostgresAdapter {
                 errorMessage,
             };
             throw enhancedError;
+        }
+        finally {
+            if (abortHandler)
+                options.signal?.removeEventListener("abort", abortHandler);
+            client?.release();
         }
     }
     async *queryStream(sql, parameters = [], options = {}) {
@@ -222,6 +244,21 @@ export class PostgresAdapter {
             parentName: row.parent_name,
         }));
     }
+    async listFunctions(schema = "public") {
+        const result = await this.pool.query(`SELECT p.proname AS name,
+              pg_get_function_identity_arguments(p.oid) AS signature,
+              pg_get_function_result(p.oid) AS return_type
+       FROM pg_catalog.pg_proc AS p
+       JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+       WHERE n.nspname = $1 AND p.prokind IN ('f', 'w', 'a')
+       ORDER BY p.proname, signature`, [schema]);
+        return result.rows.map((row) => ({
+            schema,
+            name: row.name,
+            signature: row.signature,
+            ...(row.return_type ? { returnType: row.return_type } : {}),
+        }));
+    }
     async getTableColumns(table, schema = "public") {
         const result = await this.pool.query(`SELECT
          c.column_name AS name,
@@ -279,6 +316,21 @@ export class PostgresAdapter {
             "WHERE con.contype = 'f' AND source_namespace.nspname = $1 AND source_table.relname = $2 " +
             "ORDER BY con.conname, source_key.ordinality", [schema, table]);
         return groupForeignKeyRows(result.rows);
+    }
+    async getTableIndexes(table, schema = "public") {
+        const result = await this.pool.query("SELECT index_class.relname AS name, " +
+            "pg_catalog.pg_get_indexdef(index_data.indexrelid, index_key.ordinality::integer, true) AS column_name, " +
+            "index_data.indisunique AS is_unique, index_data.indisprimary AS is_primary_key, " +
+            "access_method.amname AS method " +
+            "FROM pg_catalog.pg_class AS table_class " +
+            "JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace " +
+            "JOIN pg_catalog.pg_index AS index_data ON index_data.indrelid = table_class.oid " +
+            "JOIN pg_catalog.pg_class AS index_class ON index_class.oid = index_data.indexrelid " +
+            "JOIN pg_catalog.pg_am AS access_method ON access_method.oid = index_class.relam " +
+            "JOIN LATERAL generate_series(1, index_data.indnatts) WITH ORDINALITY AS index_key(position, ordinality) ON true " +
+            "WHERE namespace.nspname = $1 AND table_class.relname = $2 " +
+            "ORDER BY index_class.relname, index_key.ordinality", [schema, table]);
+        return groupTableIndexRows(result.rows);
     }
     async readTable(table, schema = "public") {
         return this.query(`SELECT * FROM ${quoteIdentifier(schema)}.${quoteIdentifier(table)}`);

@@ -3,8 +3,9 @@ import type { Key } from "react";
 import { Dropdown, Space, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import type { DataNode } from "antd/es/tree";
-import { RefreshCw, Search } from "lucide-react";
-import { groupTablesByParent } from "./tree-partition";
+import { ChevronUp, RefreshCw, Search } from "lucide-react";
+import type { TableForeignKeyInfo, TableIndexInfo } from "@db-studio/shared";
+import { navicatTransform } from "./tree-navicat";
 import { WbTreeSidebar, WbToolButton } from "./workbench/Workbench";
 
 interface DatabaseObjectTreeProps {
@@ -24,7 +25,7 @@ function parseTableRef(key: string): TableRef | undefined {
   const colon = key.indexOf(":");
   if (colon < 0) return undefined;
   const connectionId = key.slice(0, colon);
-  const qualified = key.slice(colon + 1).replace(/:fields$/, "");
+  const qualified = key.slice(colon + 1).replace(/:(fields|foreign-keys|indexes)$/, "");
   const dot = qualified.indexOf(".");
   if (dot < 0) return undefined;
   return { connectionId, schema: qualified.slice(0, dot), table: qualified.slice(dot + 1) };
@@ -32,68 +33,8 @@ function parseTableRef(key: string): TableRef | undefined {
 
 function isFieldsNode(key: string) { return key.endsWith(":fields"); }
 function isFieldLeaf(key: string) { return key.includes(":fields:"); }
-
-// Navicat-style grouping: Tables group with a lazy Fields child. Partition
-// children are folded under their parent table so a heavily partitioned table
-// does not produce thousands of sibling rows.
-interface PartitionedDataNode extends DataNode {
-  parentName?: string | null;
-}
-
-function tableNode(table: DataNode, extraChildren: DataNode[] = []): DataNode {
-  return {
-    ...table,
-    isLeaf: false,
-    icon: undefined,
-    className: "tree-chevron-only",
-    children: [
-      ...extraChildren,
-      {
-        key: `${String(table.key)}:fields`,
-        title: "Fields",
-        isLeaf: false,
-        className: "tree-chevron-only",
-      },
-    ],
-  };
-}
-
-export function navicatTransform(nodes: DataNode[]): DataNode[] {
-  return nodes.map((node) => {
-    if (!node.children?.length) return node;
-    return {
-      ...node,
-      children: node.children.map((schema) => {
-        if (!schema.children?.length) return schema;
-        const tagged = (schema.children as PartitionedDataNode[]).map((node) => ({
-          key: String(node.key),
-          title: String(node.title),
-          parentName: node.parentName,
-          node,
-        }));
-        const tables = groupTablesByParent(tagged).map((group) => {
-          const partitionNodes = group.partitions.map((child) => tableNode(child.node));
-          const extra = partitionNodes.length ? [{
-            key: `${group.key}:partitions`,
-            title: `分区 (${partitionNodes.length})`,
-            className: "tree-chevron-only",
-            children: partitionNodes,
-          }] : [];
-          return tableNode(group.node, extra);
-        });
-        return {
-          ...schema,
-          children: [{
-            key: `${String(schema.key)}:tables`,
-            title: "Tables",
-            className: "tree-chevron-only",
-            children: tables,
-          }],
-        };
-      }),
-    };
-  });
-}
+function isForeignKeysNode(key: string) { return key.endsWith(":foreign-keys"); }
+function isIndexesNode(key: string) { return key.endsWith(":indexes"); }
 
 export default function DatabaseObjectTree({
   data,
@@ -105,8 +46,17 @@ export default function DatabaseObjectTree({
   getContextMenuItems,
 }: DatabaseObjectTreeProps) {
   const [fieldCache, setFieldCache] = useState<Record<string, FieldInfo[]>>({});
+  const [foreignKeyCache, setForeignKeyCache] = useState<Record<string, TableForeignKeyInfo[]>>({});
+  const [foreignKeyErrors, setForeignKeyErrors] = useState<Record<string, string>>({});
+  const [indexCache, setIndexCache] = useState<Record<string, TableIndexInfo[]>>({});
+  const [indexErrors, setIndexErrors] = useState<Record<string, string>>({});
   const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
   const [filter, setFilter] = useState("");
+  const [contextMenu, setContextMenu] = useState<{
+    x: number;
+    y: number;
+    items: NonNullable<MenuProps["items"]>;
+  }>();
   const searchRef = useRef<HTMLInputElement>(null);
   const treeHostRef = useRef<HTMLDivElement>(null);
   const [treeHeight, setTreeHeight] = useState(1);
@@ -127,9 +77,28 @@ export default function DatabaseObjectTree({
   // Default: expand only the connection(s), never the whole tree.
   useEffect(() => {
     if (data.length && !expandedKeys.length) {
-      setExpandedKeys(data.map((node) => node.key).filter((key): key is Key => key != null));
+      setExpandedKeys(data.flatMap((node) => [
+        node.key,
+        ...(node.children ?? []).filter((child) => String(child.key).startsWith("db:")).map((child) => child.key),
+      ]).filter((key): key is Key => key != null));
     }
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const expandNode = (keys: Key[]) => {
+    const newlyExpanded = keys.find((key) => !expandedKeys.includes(key));
+    setExpandedKeys(keys);
+    if (newlyExpanded == null) return;
+
+    // Expanding a schema is the Navicat-style lazy-load affordance: selecting
+    // the schema updates the query context, whose metadata request fills the
+    // already-expanded branch with Tables and Views.
+    const schemaNodes = rawTreeData
+      .flatMap((root) => root.children ?? [])
+      .flatMap((database) => database.children ?? []);
+    if (schemaNodes.some((node) => String(node.key) === String(newlyExpanded))) {
+      onSelect([newlyExpanded]);
+    }
+  };
 
   // Cmd/Ctrl+P focuses the tree filter.
   useEffect(() => {
@@ -160,27 +129,48 @@ export default function DatabaseObjectTree({
 
   const loadData = useCallback(async (node: DataNode) => {
     const key = String(node.key ?? "");
-    if (!isFieldsNode(key)) return;
-    if (fieldCache[key]) return;
+    const isFields = isFieldsNode(key);
+    const isForeignKeys = isForeignKeysNode(key);
+    const isIndexes = isIndexesNode(key);
+    if (!isFields && !isForeignKeys && !isIndexes) return;
+    if (isFields && fieldCache[key]) return;
+    if (isForeignKeys && foreignKeyCache[key]) return;
+    if (isIndexes && indexCache[key]) return;
     const ref = parseTableRef(key);
     if (!ref) return;
     try {
-      const columns = await window.dbStudio.database.columns(ref.connectionId, ref.table, ref.schema);
-      setFieldCache((current) => ({
-        ...current,
-        [key]: columns.map((column) => ({
-          name: column.name,
-          dataType: column.dataType,
-          primaryKey: column.primaryKey,
-          nullable: column.nullable,
-        })),
-      }));
+      if (isFields) {
+        const columns = await window.dbStudio.database.columns(ref.connectionId, ref.table, ref.schema);
+        setFieldCache((current) => ({
+          ...current,
+          [key]: columns.map((column) => ({
+            name: column.name,
+            dataType: column.dataType,
+            primaryKey: column.primaryKey,
+            nullable: column.nullable,
+          })),
+        }));
+      } else if (isForeignKeys) {
+        const foreignKeys = await window.dbStudio.database.foreignKeys(ref.connectionId, ref.table, ref.schema);
+        setForeignKeyCache((current) => ({ ...current, [key]: foreignKeys }));
+      } else {
+        const indexes = await window.dbStudio.database.indexes(ref.connectionId, ref.table, ref.schema);
+        setIndexCache((current) => ({ ...current, [key]: indexes }));
+      }
     } catch {
-      setFieldCache((current) => ({ ...current, [key]: [] }));
+      if (isFields) {
+        setFieldCache((current) => ({ ...current, [key]: [] }));
+      } else if (isForeignKeys) {
+        setForeignKeyErrors((current) => ({ ...current, [key]: "读取失败" }));
+        setForeignKeyCache((current) => ({ ...current, [key]: [] }));
+      } else {
+        setIndexErrors((current) => ({ ...current, [key]: "读取失败" }));
+        setIndexCache((current) => ({ ...current, [key]: [] }));
+      }
     }
-  }, [fieldCache]);
+  }, [fieldCache, foreignKeyCache, indexCache]);
 
-  const withFields = (nodes: DataNode[]): DataNode[] => nodes.map((node) => {
+  const withLazyChildren = (nodes: DataNode[]): DataNode[] => nodes.map((node) => {
     const key = String(node.key ?? "");
     if (isFieldsNode(key) && fieldCache[key]) {
       return {
@@ -195,7 +185,47 @@ export default function DatabaseObjectTree({
         })),
       };
     }
-    return node.children ? { ...node, children: withFields(node.children) } : node;
+    if (isForeignKeysNode(key) && foreignKeyCache[key]) {
+      const error = foreignKeyErrors[key];
+      const children = error ? [{
+        key: `${key}:error`,
+        title: error,
+        isLeaf: true,
+        selectable: false,
+      }] : foreignKeyCache[key].map((foreignKey, index) => ({
+        key: `${key}:${index}`,
+        title: `${foreignKey.name} · ${foreignKey.columns.join(", ")} → ${foreignKey.referencedSchema ? `${foreignKey.referencedSchema}.` : ""}${foreignKey.referencedTable} (${foreignKey.referencedColumns.join(", ")})`,
+        isLeaf: true,
+        selectable: false,
+      }));
+      return {
+        ...node,
+        isLeaf: children.length === 0,
+        selectable: false,
+        children,
+      };
+    }
+    if (isIndexesNode(key) && indexCache[key]) {
+      const error = indexErrors[key];
+      const children = error ? [{
+        key: `${key}:error`,
+        title: error,
+        isLeaf: true,
+        selectable: false,
+      }] : indexCache[key].map((index, position) => ({
+        key: `${key}:${position}`,
+        title: `${index.name}${index.columns.length ? ` (${index.columns.join(", ")})` : ""}${index.primaryKey ? " · PK" : index.unique ? " · UNIQUE" : ""}${index.method ? ` · ${index.method}` : ""}`,
+        isLeaf: true,
+        selectable: false,
+      }));
+      return {
+        ...node,
+        isLeaf: children.length === 0,
+        selectable: false,
+        children,
+      };
+    }
+    return node.children ? { ...node, children: withLazyChildren(node.children) } : node;
   });
 
   // Look up field metadata for a leaf from its key (`...:fields:<index>`).
@@ -208,6 +238,7 @@ export default function DatabaseObjectTree({
   };
 
   return (
+    <>
     <WbTreeSidebar
       className="object-tree"
       headClassName="tree-label"
@@ -218,6 +249,9 @@ export default function DatabaseObjectTree({
       title={<span>对象浏览器</span>}
       actions={
         <Space size={0}>
+          <Tooltip title="折叠全部对象">
+            <WbToolButton ariaLabel="折叠全部对象" icon={<ChevronUp size={13} />} onClick={() => setExpandedKeys([])} />
+          </Tooltip>
           <Tooltip title="搜索数据库对象（Ctrl/⌘+P）">
             <WbToolButton ariaLabel="搜索数据库对象" icon={<Search size={13} />} onClick={() => searchRef.current?.focus()} />
           </Tooltip>
@@ -228,23 +262,29 @@ export default function DatabaseObjectTree({
       }
       searchValue={filter}
       onSearchChange={setFilter}
-      searchPlaceholder="过滤表 / Schema…"
+      searchPlaceholder="过滤对象 / Schema…"
       searchSuffix={<kbd className="tree-filter-kbd">⌘P</kbd>}
       searchInputRef={searchRef}
       loading={loading}
-      treeData={withFields(treeData)}
+      treeData={withLazyChildren(treeData)}
       expandedKeys={expandedKeys}
-      onExpand={(keys) => setExpandedKeys(keys)}
+      onExpand={expandNode}
       selectedKeys={[]}
       onSelect={(keys) => onSelect(keys)}
       loadData={loadData}
       titleRender={(node) => {
         const key = String(node.key ?? "");
+        const items = getContextMenuItems?.(node);
+        const openContextMenu = (event: React.MouseEvent) => {
+          if (!items?.length) return;
+          event.preventDefault();
+          setContextMenu({ x: event.clientX, y: event.clientY, items });
+        };
         if (isFieldLeaf(key)) {
           const field = fieldFor(key);
           if (field) {
             return (
-              <span className="tree-field">
+              <span className="tree-field" onContextMenu={openContextMenu}>
                 <span className="tree-field-name">{field.name}</span>
                 <span className="tree-field-type">{field.dataType}</span>
                 {field.primaryKey && <span className="tree-field-pk">PK</span>}
@@ -252,16 +292,26 @@ export default function DatabaseObjectTree({
             );
           }
         }
-        const items = getContextMenuItems?.(node);
         const title = typeof node.title === "function" ? node.title(node) : node.title;
         return items?.length ? (
-          <Dropdown menu={{ items }} trigger={["contextMenu"]} destroyPopupOnHide>
-            <span className="tree-node-title" onContextMenu={(event) => event.preventDefault()}><span className="tree-node-title-text">{title}</span></span>
-          </Dropdown>
+          <span className="tree-node-title" onContextMenu={openContextMenu}><span className="tree-node-title-text">{title}</span></span>
         ) : (
           <span className="tree-node-title"><span className="tree-node-title-text">{title}</span></span>
         );
       }}
     />
+    <Dropdown
+      open={Boolean(contextMenu)}
+      onOpenChange={(open) => { if (!open) setContextMenu(undefined); }}
+      trigger={["click"]}
+      destroyPopupOnHide
+      menu={{ items: contextMenu?.items, onClick: () => setContextMenu(undefined) }}
+    >
+      <span aria-hidden="true" style={{
+        position: "fixed", left: contextMenu?.x, top: contextMenu?.y,
+        width: 1, height: 1, pointerEvents: "none",
+      }} />
+    </Dropdown>
+    </>
   );
 }

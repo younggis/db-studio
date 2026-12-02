@@ -20,6 +20,7 @@ import "./sql-workbench.css";
 import "./navicat-workbench.css";
 import "./bi-panel.css";
 import "./spatial-result.css";
+import "./product-skin.css";
 import "./vendor/index-CLh2VPBN.js";
 
 // Phase3Launcher is loaded lazily after the App chunk has initialised so both

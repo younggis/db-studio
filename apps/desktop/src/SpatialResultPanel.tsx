@@ -1,27 +1,46 @@
 // Spatial result viewer: renders geometry columns from a QueryResult on a
-// lightweight offline canvas. Mirrors SSMS's "Spatial Results" tab, including
-// the 5,000-row rendering cap.
+// lightweight offline canvas. Mirrors SSMS's "Spatial Results" tab, with
+// geometry-aware row sampling and a hard vertex budget for responsive rendering.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Drawer, Select, Tag } from "antd";
-import { Maximize2, ZoomIn, ZoomOut } from "lucide-react";
+import { Button, Drawer, Input, Modal, Select, Tag } from "antd";
+import { Crosshair, Maximize2, Ruler, ZoomIn, ZoomOut } from "lucide-react";
 import type { GeoJSONGeometry, QueryResult } from "@db-studio/shared";
 import { WbToolButton } from "./workbench/Workbench";
 import { parseWkbBrowser } from "./wkb-browser";
-
-const MAX_ROWS = 5000;
+import {
+  classifySpatialGeometryType,
+  sampleSpatialPreviewRowIndices,
+  spatialPreviewFeatureLimit,
+  spatialPreviewVerticesPerFeature,
+  type SpatialPreviewGeometryClass,
+} from "./spatial-preview-sampling";
 
 type Feature = {
   geometry: GeoJSONGeometry;
   properties: Record<string, unknown>;
   srid?: number | null;
   rowIndex: number;
+  geometryTruncated: boolean;
 };
 
 type Bounds = { minX: number; minY: number; maxX: number; maxY: number };
+type RendererMode = "single" | "categorized" | "graduated" | "heatmap";
+type MeasureMode = "select" | "distance" | "area";
+type FeatureStyle = { stroke: string; fill: string; width?: number };
 
-function parseGeometry(value: unknown): { geometry: GeoJSONGeometry; srid?: number | null } | undefined {
-  const parsed = parseWkbBrowser(value);
-  return parsed ? { geometry: parsed.geometry, srid: parsed.srid } : undefined;
+const CATEGORY_COLORS = ["#1677ff", "#13a8a8", "#52c41a", "#fa8c16", "#eb2f96", "#722ed1", "#13c2c2", "#fa541c", "#2f54eb"];
+const GRADUATED_COLORS = ["#dbeafe", "#93c5fd", "#3b82f6", "#1d4ed8", "#1e3a8a"];
+const PREVIEW_CLASS_LABEL: Record<SpatialPreviewGeometryClass, string> = {
+  point: "点",
+  multipoint: "多点",
+  line: "线",
+  polygon: "面",
+  mixed: "混合几何",
+};
+
+function parseGeometry(value: unknown, maxVertices = 8): { geometry: GeoJSONGeometry; srid?: number | null; truncated: boolean } | undefined {
+  const parsed = parseWkbBrowser(value, { maxVertices });
+  return parsed ? { geometry: parsed.geometry as GeoJSONGeometry, srid: parsed.srid, truncated: parsed.truncated } : undefined;
 }
 
 /** Columns that actually contain renderable geometry (metadata or sampled values). */
@@ -31,7 +50,7 @@ export function findGeometryColumns(result?: QueryResult): string[] {
     .filter((column) => column.geometryType)
     .map((column) => column.name);
   const sampled = result.columns.filter((name) =>
-    result.rows.slice(0, 20).some((row) => !!parseGeometry(row[name])));
+    sampleSpatialPreviewRowIndices(result.rows.length, 20).some((index) => !!parseGeometry(result.rows[index]?.[name], 4)));
   return Array.from(new Set([...declared, ...sampled]));
 }
 
@@ -44,10 +63,20 @@ function visitPositions(value: unknown, visit: (x: number, y: number) => void): 
   for (const child of value) visitPositions(child, visit);
 }
 
+function visitGeometryPositions(geometry: GeoJSONGeometry, visit: (x: number, y: number) => void): void {
+  if (geometry.type === "GeometryCollection") {
+    const extra = geometry as unknown as { geometries?: GeoJSONGeometry[] };
+    const children = extra.geometries ?? (geometry.coordinates as unknown as GeoJSONGeometry[]) ?? [];
+    for (const child of children) if (child?.type) visitGeometryPositions(child, visit);
+    return;
+  }
+  visitPositions(geometry.coordinates, visit);
+}
+
 function boundsOf(features: Feature[]): Bounds | undefined {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const feature of features) {
-    visitPositions(feature.geometry.coordinates, (x, y) => {
+    visitGeometryPositions(feature.geometry, (x, y) => {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
       minX = Math.min(minX, x); minY = Math.min(minY, y);
       maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
@@ -57,6 +86,62 @@ function boundsOf(features: Feature[]): Bounds | undefined {
   const padX = (maxX - minX) * 0.06 || 0.5;
   const padY = (maxY - minY) * 0.06 || 0.5;
   return { minX: minX - padX, minY: minY - padY, maxX: maxX + padX, maxY: maxY + padY };
+}
+
+function valueKey(value: unknown): string {
+  if (value === null || value === undefined) return "null:";
+  if (typeof value === "object") {
+    try { return `object:${JSON.stringify(value)}`; } catch { return "object:[value]"; }
+  }
+  return `${typeof value}:${String(value)}`;
+}
+
+function displayValue(value: unknown): string {
+  if (value === null || value === undefined) return "NULL";
+  if (value instanceof Uint8Array) return `<二进制 ${value.length} 字节>`;
+  if (typeof value === "bigint") return value.toString();
+  if (typeof value === "object") {
+    try { return JSON.stringify(value); } catch { return "[对象]"; }
+  }
+  return String(value);
+}
+
+function numericValue(value: unknown): number | undefined {
+  if (typeof value !== "number" && typeof value !== "string") return undefined;
+  if (typeof value === "string" && value.trim() === "") return undefined;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : undefined;
+}
+
+function collectPointCoordinates(geometry: GeoJSONGeometry, points: Array<{ x: number; y: number }>): void {
+  if (geometry.type === "GeometryCollection") {
+    const extra = geometry as unknown as { geometries?: GeoJSONGeometry[] };
+    const children = extra.geometries ?? (geometry.coordinates as unknown as GeoJSONGeometry[]) ?? [];
+    for (const child of children) if (child?.type) collectPointCoordinates(child, points);
+    return;
+  }
+  const type = geometry.type.toLowerCase();
+  if (type !== "point" && type !== "multipoint") return;
+  visitPositions(geometry.coordinates, (x, y) => points.push({ x, y }));
+}
+
+function lineLength(points: Array<{ x: number; y: number }>): number {
+  let length = 0;
+  for (let index = 1; index < points.length; index += 1) {
+    length += Math.hypot(points[index].x - points[index - 1].x, points[index].y - points[index - 1].y);
+  }
+  return length;
+}
+
+function polygonArea(points: Array<{ x: number; y: number }>): number {
+  if (points.length < 3) return 0;
+  let twiceArea = 0;
+  for (let index = 0; index < points.length; index += 1) {
+    const current = points[index];
+    const next = points[(index + 1) % points.length];
+    twiceArea += current.x * next.y - next.x * current.y;
+  }
+  return Math.abs(twiceArea) / 2;
 }
 
 function token(name: string, fallback: string): string {
@@ -145,21 +230,20 @@ function drawGeometry(
   ctx: CanvasRenderingContext2D,
   geometry: GeoJSONGeometry,
   project: (x: number, y: number) => { x: number; y: number },
-  stroke: string,
-  fill: string,
+  style: FeatureStyle,
 ): void {
   if (geometry.type === "GeometryCollection") {
     const extra = geometry as unknown as { geometries?: GeoJSONGeometry[] };
     const children = extra.geometries ?? (geometry.coordinates as unknown as GeoJSONGeometry[]) ?? [];
     for (const child of children) {
-      if (child && child.type) drawGeometry(ctx, child, project, stroke, fill);
+      if (child && child.type) drawGeometry(ctx, child, project, style);
     }
     return;
   }
   const type = geometry.type.toLowerCase();
-  ctx.strokeStyle = stroke;
-  ctx.fillStyle = fill;
-  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = style.stroke;
+  ctx.fillStyle = style.fill;
+  ctx.lineWidth = style.width ?? 1.6;
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
 
@@ -178,13 +262,13 @@ function drawGeometry(
       const point = project(x, y);
       ctx.beginPath();
       ctx.arc(point.x, point.y, 3.2, 0, Math.PI * 2);
-      ctx.fillStyle = stroke;
+      ctx.fillStyle = style.stroke;
       ctx.fill();
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1;
       ctx.stroke();
-      ctx.strokeStyle = stroke;
-      ctx.lineWidth = 1.6;
+      ctx.strokeStyle = style.stroke;
+      ctx.lineWidth = style.width ?? 1.6;
     });
     return;
   }
@@ -214,11 +298,13 @@ function drawGeometry(
 }
 
 export default function SpatialResultPanel({
-  open, result, onClose,
+  open, result, onClose, canSaveLayer = false, onSaveLayer,
 }: {
   open: boolean;
   result?: QueryResult;
   onClose: () => void;
+  canSaveLayer?: boolean;
+  onSaveLayer?: (name: string) => void;
 }) {
   const geometryColumns = useMemo(() => findGeometryColumns(result), [result]);
   const [column, setColumn] = useState("");
@@ -227,26 +313,93 @@ export default function SpatialResultPanel({
   }, [geometryColumns, column]);
 
   const sourceRows = result?.rows.length ?? 0;
+  const geometryClass = useMemo<SpatialPreviewGeometryClass>(() => {
+    if (!result || !column) return "mixed";
+    const declared = result.columnMetadata?.find((item) => item.name === column)?.geometryType;
+    if (declared && declared !== "Unknown") return classifySpatialGeometryType(declared);
+    const sampleIndexes = sampleSpatialPreviewRowIndices(result.rows.length, 32);
+    const detected = new Set<SpatialPreviewGeometryClass>();
+    for (const index of sampleIndexes) {
+      const parsed = parseGeometry(result.rows[index]?.[column], 4);
+      if (parsed) detected.add(classifySpatialGeometryType(parsed.geometry.type));
+      if (detected.size > 1) return "mixed";
+    }
+    return detected.values().next().value ?? "mixed";
+  }, [result, column]);
+  const previewLimit = spatialPreviewFeatureLimit(geometryClass);
+  const previewRowIndexes = useMemo(
+    () => sampleSpatialPreviewRowIndices(sourceRows, previewLimit),
+    [sourceRows, previewLimit],
+  );
+  const perFeatureVertexBudget = spatialPreviewVerticesPerFeature(previewRowIndexes.length);
   const features = useMemo<Feature[]>(() => {
     if (!result || !column) return [];
-    const rows = result.rows.slice(0, MAX_ROWS);
     const values: Feature[] = [];
-    for (let index = 0; index < rows.length; index += 1) {
-      const row = rows[index];
-      const parsed = parseGeometry(row[column]);
+    for (const index of previewRowIndexes) {
+      const row = result.rows[index];
+      if (!row) continue;
+      const parsed = parseGeometry(row[column], perFeatureVertexBudget);
       if (!parsed) continue;
       const properties: Record<string, unknown> = {};
       for (const name of result.columns) {
         if (name !== column) properties[name] = row[name];
       }
-      values.push({ geometry: parsed.geometry, srid: parsed.srid, properties, rowIndex: index + 1 });
+      values.push({ geometry: parsed.geometry, srid: parsed.srid, properties, rowIndex: index + 1, geometryTruncated: parsed.truncated });
     }
     return values;
-  }, [result, column]);
+  }, [result, column, previewRowIndexes, perFeatureVertexBudget]);
+  const geometryTruncated = useMemo(() => features.some((feature) => feature.geometryTruncated), [features]);
 
   const bounds = useMemo(() => boundsOf(features), [features]);
   const [selected, setSelected] = useState<Feature | null>(null);
-  useEffect(() => setSelected(null), [result, column]);
+  const styleFields = useMemo(() => result?.columns.filter((name) => name !== column) ?? [], [result, column]);
+  const [renderer, setRenderer] = useState<RendererMode>("single");
+  const [styleField, setStyleField] = useState("");
+  const [toolMode, setToolMode] = useState<MeasureMode>("select");
+  const [measurePoints, setMeasurePoints] = useState<Array<{ x: number; y: number }>>([]);
+  const [measurementFinished, setMeasurementFinished] = useState(false);
+  useEffect(() => {
+    if (!styleFields.includes(styleField)) setStyleField(styleFields[0] ?? "");
+  }, [styleFields, styleField]);
+  useEffect(() => {
+    setSelected(null);
+    setMeasurePoints([]);
+    setMeasurementFinished(false);
+    setToolMode("select");
+  }, [result, column]);
+
+  const categories = useMemo(() => {
+    if (renderer !== "categorized" || !styleField) return [];
+    const values = new Map<string, { key: string; label: string }>();
+    let hasOther = false;
+    for (const feature of features) {
+      const value = feature.properties[styleField];
+      const key = valueKey(value);
+      if (values.has(key)) continue;
+      if (values.size < CATEGORY_COLORS.length) values.set(key, { key, label: displayValue(value) });
+      else hasOther = true;
+    }
+    const list = Array.from(values.values());
+    if (hasOther) list.push({ key: "__other__", label: "其他" });
+    return list;
+  }, [features, renderer, styleField]);
+  const categoryColors = useMemo(() => new Map(categories.map((category, index) => [category.key, CATEGORY_COLORS[index % CATEGORY_COLORS.length]])), [categories]);
+
+  const graduated = useMemo(() => {
+    if (renderer !== "graduated" || !styleField) return { breaks: [] as number[], values: [] as number[] };
+    const values = features.map((feature) => numericValue(feature.properties[styleField])).filter((value): value is number => value !== undefined).sort((a, b) => a - b);
+    const breaks = values.length > 1
+      ? [0.2, 0.4, 0.6, 0.8].map((quantile) => values[Math.min(values.length - 1, Math.floor((values.length - 1) * quantile))])
+      : [];
+    return { breaks, values };
+  }, [features, renderer, styleField]);
+
+  const heatPoints = useMemo(() => {
+    if (renderer !== "heatmap") return [];
+    const points: Array<{ x: number; y: number }> = [];
+    for (const feature of features) collectPointCoordinates(feature.geometry, points);
+    return points;
+  }, [features, renderer]);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const wrapObserver = useRef<ResizeObserver | null>(null);
@@ -277,6 +430,19 @@ export default function SpatialResultPanel({
     });
   }, [bounds, size, view]);
 
+  const unproject = useMemo(() => {
+    if (!bounds || size.width === 0 || size.height === 0) return undefined;
+    const dx = bounds.maxX - bounds.minX || 1;
+    const dy = bounds.maxY - bounds.minY || 1;
+    const scale = Math.min((size.width - 48) / dx, (size.height - 48) / dy);
+    const centerX = (bounds.minX + bounds.maxX) / 2;
+    const centerY = (bounds.minY + bounds.maxY) / 2;
+    return (point: ScreenPoint) => ({
+      x: centerX + (point.x - size.width / 2 - view.panX) / (scale * view.zoom),
+      y: centerY - (point.y - size.height / 2 - view.panY) / (scale * view.zoom),
+    });
+  }, [bounds, size, view]);
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas || !open || size.width === 0 || size.height === 0) return;
@@ -296,10 +462,73 @@ export default function SpatialResultPanel({
       ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size.width, y); ctx.stroke();
     }
     if (!project) return;
-    const stroke = token("--wb-brand", "#1677ff");
-    const fill = "rgba(22,119,255,0.16)";
-    for (const feature of features) drawGeometry(ctx, feature.geometry, project, stroke, fill);
-  }, [features, open, project, size]);
+    const brand = token("--wb-brand", "#1677ff");
+    if (renderer === "heatmap") {
+      const cellSize = 16;
+      const columns = Math.ceil(size.width / cellSize) + 5;
+      const bins = new Map<number, { x: number; y: number; count: number }>();
+      for (const point of heatPoints) {
+        const screen = project(point.x, point.y);
+        if (screen.x < -32 || screen.y < -32 || screen.x > size.width + 32 || screen.y > size.height + 32) continue;
+        const cellX = Math.floor(screen.x / cellSize) + 2;
+        const cellY = Math.floor(screen.y / cellSize) + 2;
+        const key = cellY * columns + cellX;
+        const bin = bins.get(key);
+        if (bin) { bin.x += screen.x; bin.y += screen.y; bin.count += 1; }
+        else bins.set(key, { x: screen.x, y: screen.y, count: 1 });
+      }
+      let maximumDensity = 1;
+      for (const bin of bins.values()) maximumDensity = Math.max(maximumDensity, bin.count);
+      for (const bin of bins.values()) {
+        const x = bin.x / bin.count;
+        const y = bin.y / bin.count;
+        const intensity = Math.sqrt(bin.count / maximumDensity);
+        const radius = 30;
+        const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
+        gradient.addColorStop(0, `rgba(220,38,38,${0.36 + intensity * 0.48})`);
+        gradient.addColorStop(0.42, `rgba(245,158,11,${0.18 + intensity * 0.3})`);
+        gradient.addColorStop(1, "rgba(22,119,255,0)");
+        ctx.fillStyle = gradient;
+        ctx.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+      }
+    } else {
+      for (const feature of features) {
+        let color = brand;
+        if (renderer === "categorized" && styleField) {
+          const key = valueKey(feature.properties[styleField]);
+          color = categoryColors.get(key) ?? categoryColors.get("__other__") ?? brand;
+        } else if (renderer === "graduated" && styleField) {
+          const value = numericValue(feature.properties[styleField]);
+          if (value !== undefined) {
+            const band = graduated.breaks.findIndex((limit) => value <= limit);
+            color = GRADUATED_COLORS[band < 0 ? GRADUATED_COLORS.length - 1 : band];
+          }
+        }
+        drawGeometry(ctx, feature.geometry, project, { stroke: color, fill: `${color}2e` });
+      }
+    }
+    if (selected) drawGeometry(ctx, selected.geometry, project, { stroke: "#f59e0b", fill: "rgba(245,158,11,0.24)", width: 2.8 });
+
+    if (measurePoints.length > 0) {
+      const screenPoints = measurePoints.map((point) => project(point.x, point.y));
+      ctx.beginPath();
+      screenPoints.forEach((point, index) => index === 0 ? ctx.moveTo(point.x, point.y) : ctx.lineTo(point.x, point.y));
+      if (toolMode === "area" && measurementFinished && screenPoints.length > 2) ctx.closePath();
+      ctx.strokeStyle = "#d97706";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([6, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+      if (toolMode === "area" && measurementFinished && screenPoints.length > 2) {
+        ctx.fillStyle = "rgba(245,158,11,0.18)";
+        ctx.fill();
+      }
+      for (const point of screenPoints) {
+        ctx.beginPath(); ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
+        ctx.fillStyle = "#f59e0b"; ctx.fill();
+      }
+    }
+  }, [features, open, project, size, renderer, styleField, categoryColors, graduated, heatPoints, selected, measurePoints, toolMode, measurementFinished]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -328,16 +557,55 @@ export default function SpatialResultPanel({
     return null;
   }
 
-  function propertyText(value: unknown): string {
-    if (value === null || value === undefined) return "NULL";
-    if (value instanceof Uint8Array || (typeof Buffer !== "undefined" && Buffer.isBuffer(value))) {
-      return `<二进制 ${value.length} 字节>`;
-    }
-    if (typeof value === "bigint") return value.toString();
-    if (typeof value === "object") {
-      try { return JSON.stringify(value); } catch { return "[对象]"; }
-    }
-    return String(value);
+  const mapUnit = features.some((feature) => feature.srid === 4326 || feature.srid === 4269) ? "°" : "地图单位";
+  const measured = toolMode === "area" ? polygonArea(measurePoints) : lineLength(measurePoints);
+  const measuredText = toolMode === "area"
+    ? `${measured.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${mapUnit}²`
+    : `${measured.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${mapUnit}`;
+
+  function zoomToSelected() {
+    if (!selected || !bounds || !project || size.width === 0 || size.height === 0) return;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    visitGeometryPositions(selected.geometry, (x, y) => {
+      const point = project(x, y);
+      minX = Math.min(minX, point.x); minY = Math.min(minY, point.y);
+      maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y);
+    });
+    if (!Number.isFinite(minX)) return;
+    const featureWidth = Math.max((maxX - minX) / view.zoom, 12);
+    const featureHeight = Math.max((maxY - minY) / view.zoom, 12);
+    const zoom = Math.max(0.05, Math.min(40, Math.min((size.width - 72) / featureWidth, (size.height - 72) / featureHeight)));
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+    const baseCenterX = (midX - size.width / 2 - view.panX) / view.zoom + size.width / 2;
+    const baseCenterY = (midY - size.height / 2 - view.panY) / view.zoom + size.height / 2;
+    setView({ zoom, panX: -(baseCenterX - size.width / 2) * zoom, panY: -(baseCenterY - size.height / 2) * zoom });
+  }
+
+  function setMeasureMode(mode: MeasureMode) {
+    setToolMode(mode);
+    setMeasurePoints([]);
+    setMeasurementFinished(false);
+  }
+
+  function saveAsLayer() {
+    if (!onSaveLayer || !canSaveLayer) return;
+    let name = "spatial_query_layer";
+    Modal.confirm({
+      title: "保存为命名图层",
+      className: "wb-surface",
+      content: <div>
+        <p>根据当前 SQL 生成 PostGIS 视图草稿。草稿会在 SQL 编辑器中打开，检查后再执行。</p>
+        <Input aria-label="命名图层名称" value={name} onChange={(event) => { name = event.target.value; }} />
+      </div>,
+      okText: "生成视图草稿",
+      cancelText: "取消",
+      onOk: () => {
+        if (!name.trim() || name.includes("\0")) throw new Error("请输入有效的图层名称。");
+        onSaveLayer(name.trim());
+        onClose();
+      },
+    });
   }
 
   return (
@@ -360,26 +628,83 @@ export default function SpatialResultPanel({
             placeholder="无可渲染字段"
             options={geometryColumns.map((name) => ({ value: name, label: name }))}
           />
+          <Select
+            aria-label="渲染方式"
+            value={renderer}
+            onChange={(value: RendererMode) => setRenderer(value)}
+            style={{ width: 142 }}
+            options={[
+              { value: "single", label: "单一符号" },
+              { value: "categorized", label: "分类渲染" },
+              { value: "graduated", label: "分级渲染" },
+              { value: "heatmap", label: "热力图" },
+            ]}
+          />
+          {renderer !== "single" && renderer !== "heatmap" && (
+            <Select
+              aria-label="专题字段"
+              value={styleField || undefined}
+              onChange={setStyleField}
+              style={{ width: 150 }}
+              placeholder="选择专题字段"
+              options={styleFields.map((name) => ({ value: name, label: name }))}
+            />
+          )}
+          <Select
+            aria-label="测量工具"
+            value={toolMode}
+            onChange={(value: MeasureMode) => setMeasureMode(value)}
+            style={{ width: 122 }}
+            options={[
+              { value: "select", label: "选择要素" },
+              { value: "distance", label: "测量距离" },
+              { value: "area", label: "测量面积" },
+            ]}
+          />
           <Tag>{features.length} / {sourceRows} 行</Tag>
-          {sourceRows > MAX_ROWS && <Tag color="warning">最多渲染前 {MAX_ROWS.toLocaleString()} 行</Tag>}
+          {canSaveLayer && <Button size="small" disabled={!result || !onSaveLayer} onClick={saveAsLayer}>保存为命名图层…</Button>}
+          {sourceRows > previewLimit && <Tag color="warning">已跨全结果均匀抽样至 {previewLimit.toLocaleString()} 行</Tag>}
+          {geometryTruncated && <Tag color="warning">复杂几何已简化 · 总顶点预算 20 万</Tag>}
+          {renderer === "heatmap" && heatPoints.length === 0 && <Tag color="warning">热力图需要点几何</Tag>}
           <span className="spatial-spacer" />
-          <WbToolButton icon={<ZoomIn size={14} />} tooltip="放大" onClick={() => setView((v) => ({ ...v, zoom: Math.min(40, v.zoom * 1.25) }))} />
-          <WbToolButton icon={<ZoomOut size={14} />} tooltip="缩小" onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.05, v.zoom / 1.25) }))} />
-          <WbToolButton icon={<Maximize2 size={14} />} tooltip="适应窗口" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })} />
+          {toolMode !== "select" && <Tag color="gold">{measurePoints.length < 2 ? "点击地图添加测量点" : measuredText}</Tag>}
+          {toolMode !== "select" && <Button size="small" disabled={toolMode === "area" ? measurePoints.length < 3 : measurePoints.length < 2} onClick={() => setMeasurementFinished(true)}>完成测量</Button>}
+          {toolMode !== "select" && <Button size="small" onClick={() => { setMeasurePoints([]); setMeasurementFinished(false); }}>清除</Button>}
+          <WbToolButton icon={<Ruler size={14} />} ariaLabel="切换距离测量" tooltip="切换距离测量" active={toolMode === "distance"} onClick={() => setMeasureMode(toolMode === "distance" ? "select" : "distance")} />
+          <WbToolButton icon={<Crosshair size={14} />} ariaLabel="缩放到选中要素" tooltip="缩放到选中要素" disabled={!selected} onClick={zoomToSelected} />
+          <WbToolButton icon={<ZoomIn size={14} />} ariaLabel="放大" tooltip="放大" onClick={() => setView((v) => ({ ...v, zoom: Math.min(40, v.zoom * 1.25) }))} />
+          <WbToolButton icon={<ZoomOut size={14} />} ariaLabel="缩小" tooltip="缩小" onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.05, v.zoom / 1.25) }))} />
+          <WbToolButton icon={<Maximize2 size={14} />} ariaLabel="适应窗口" tooltip="适应窗口" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })} />
         </div>
+        {(renderer === "categorized" || renderer === "graduated") && (
+          <div className="spatial-legend" aria-label="地图图例">
+            {renderer === "categorized" ? categories.map((category, index) => (
+              <span className="spatial-legend-item" key={category.key} title={category.label}>
+                <i style={{ backgroundColor: CATEGORY_COLORS[index % CATEGORY_COLORS.length] }} />{category.label}
+              </span>
+            )) : GRADUATED_COLORS.map((color, index) => {
+              const lower = index === 0 ? graduated.values[0] : graduated.breaks[index - 1];
+              const upper = index === GRADUATED_COLORS.length - 1 ? graduated.values.at(-1) : graduated.breaks[index];
+              return <span className="spatial-legend-item" key={color} title={`${lower ?? "–"} ~ ${upper ?? "–"}`}><i style={{ backgroundColor: color }} />{lower ?? "–"} – {upper ?? "–"}</span>;
+            })}
+            {renderer === "categorized" && categories.length === 0 && <span>暂无可分类的字段值</span>}
+          </div>
+        )}
         <div className="spatial-body">
           <div className="spatial-canvas-wrap" ref={setWrapRef}>
             <canvas
               ref={canvasRef}
               className="spatial-canvas"
               aria-label="空间结果地图"
+              data-tool-mode={toolMode}
               onPointerDown={(event) => {
-                if (event.button !== 0) return;
+                if (event.button !== 0 || toolMode !== "select") return;
                 event.currentTarget.setPointerCapture(event.pointerId);
                 const point = localPoint(event);
                 dragRef.current = { pointerId: event.pointerId, ...point, panX: view.panX, panY: view.panY };
               }}
               onPointerMove={(event) => {
+                if (toolMode !== "select") return;
                 const active = dragRef.current;
                 if (!active || active.pointerId !== event.pointerId) return;
                 const point = localPoint(event);
@@ -390,6 +715,13 @@ export default function SpatialResultPanel({
                 }));
               }}
               onPointerUp={(event) => {
+                if (toolMode !== "select") {
+                  if (event.button !== 0 || !unproject) return;
+                  const world = unproject(localPoint(event));
+                  setMeasurementFinished(false);
+                  setMeasurePoints((points) => measurementFinished ? [world] : [...points, world]);
+                  return;
+                }
                 const active = dragRef.current;
                 dragRef.current = null;
                 if (!active) return;
@@ -415,7 +747,7 @@ export default function SpatialResultPanel({
                 )}
                 {Object.entries(selected.properties).map(([name, value]) => (
                   <div className="spatial-inspector-row" key={name}>
-                    <span>{name}</span><b title={propertyText(value)}>{propertyText(value)}</b>
+                    <span>{name}</span><b title={displayValue(value)}>{displayValue(value)}</b>
                   </div>
                 ))}
               </>
@@ -425,7 +757,8 @@ export default function SpatialResultPanel({
           </aside>
         </div>
         <div className="spatial-footer">
-          滚轮缩放 · 拖动平移 · 最多渲染 {MAX_ROWS.toLocaleString()} 行
+          {toolMode === "select" ? "滚轮缩放 · 拖动平移 · 单击选择要素" : toolMode === "distance" ? "单击地图添加折线节点，测量平面距离。" : "单击地图添加多边形顶点，完成后显示平面面积。"}
+          {` · ${PREVIEW_CLASS_LABEL[geometryClass]}最多预览 ${previewLimit.toLocaleString()} 行 · 总几何顶点预算 20 万`}
           {column && ` · 字段 ${column}`}
         </div>
       </div>

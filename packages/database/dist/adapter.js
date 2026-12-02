@@ -22,6 +22,32 @@ export async function* batchBufferedQueryResult(result, options = {}) {
         yield { columns: result.columns, rows, rowCount: rows.length, command: result.command };
     }
 }
+function metadataFlag(value) {
+    if (typeof value === "boolean")
+        return value;
+    if (typeof value === "number")
+        return value !== 0;
+    return ["1", "true", "yes", "unique"].includes(String(value ?? "").toLowerCase());
+}
+export function groupTableIndexRows(rows) {
+    const grouped = new Map();
+    for (const row of rows) {
+        const name = String(row.name ?? "");
+        if (!name)
+            continue;
+        const item = grouped.get(name) ?? {
+            name,
+            columns: [],
+            unique: metadataFlag(row.is_unique),
+            primaryKey: metadataFlag(row.is_primary_key),
+            ...(row.method == null || row.method === "" ? {} : { method: String(row.method) }),
+        };
+        if (row.column_name != null && String(row.column_name))
+            item.columns.push(String(row.column_name));
+        grouped.set(name, item);
+    }
+    return [...grouped.values()];
+}
 export function groupForeignKeyRows(rows) {
     const grouped = new Map();
     for (const row of rows) {
@@ -38,6 +64,10 @@ export function groupForeignKeyRows(rows) {
         grouped.set(name, item);
     }
     return [...grouped.values()];
+}
+export function throwIfQueryAborted(signal) {
+    if (signal?.aborted)
+        throw new Error("SQL query was cancelled.");
 }
 export function buildCreateTableStatement(engine, table, columns, schema) {
     if (engine === "mongodb")

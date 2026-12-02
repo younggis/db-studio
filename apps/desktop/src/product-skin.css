@@ -1,0 +1,324 @@
+/* One product skin for the compiled shell and source-ized workbenches.
+   Keep the compact dimensions required by the desktop layout; use color,
+   contrast, typography and surface hierarchy to make the UI feel deliberate. */
+:root {
+  --ds-bg: var(--wb-bg-app);
+  --ds-surface: var(--wb-bg-surface);
+  --ds-surface-2: var(--wb-bg-subtle);
+  --ds-sidebar: var(--wb-bg-surface);
+  --ds-line: var(--wb-border);
+  --ds-line-strong: var(--wb-border-strong);
+  --ds-ink: var(--wb-text);
+  --ds-ink-2: var(--wb-text-secondary);
+  --ds-ink-3: var(--wb-text-muted);
+  --ds-brand: var(--wb-brand);
+  --ds-brand-hover: var(--wb-brand-hover);
+  --ds-brand-soft: var(--wb-brand-soft);
+  --ds-hover: var(--wb-bg-hover);
+  --ds-selected: var(--wb-bg-selected);
+  --ds-shadow: 0 8px 24px rgb(26 39 55 / 12%);
+  --ds-radius: var(--wb-radius);
+  --ds-font: var(--wb-font-sans);
+}
+
+[data-theme="dark"] {
+  --ds-bg: var(--wb-bg-app);
+  --ds-surface: var(--wb-bg-surface);
+  --ds-surface-2: var(--wb-bg-subtle);
+  --ds-sidebar: var(--wb-bg-surface);
+  --ds-line: var(--wb-border);
+  --ds-line-strong: var(--wb-border-strong);
+  --ds-ink: var(--wb-text);
+  --ds-ink-2: var(--wb-text-secondary);
+  --ds-ink-3: var(--wb-text-muted);
+  --ds-brand-soft: var(--wb-brand-soft);
+  --ds-hover: var(--wb-bg-hover);
+  --ds-selected: var(--wb-bg-selected);
+  --ds-shadow: 0 8px 24px rgb(0 0 0 / 34%);
+}
+
+html, body, #root { background: var(--wb-bg-app); }
+body, .shell, .wb-app, .wb-surface {
+  color: var(--wb-text);
+  font-family: var(--wb-font-sans);
+  font-size: var(--wb-font-size);
+  font-synthesis: none;
+  text-rendering: optimizeLegibility;
+}
+.shell { background: var(--wb-bg-app); }
+.main-frame, .workspace { background: var(--wb-bg-app) !important; }
+
+/* App identity: a quiet ink header anchors all work areas without taking
+   visual weight from the database content. */
+.topbar {
+  color: var(--wb-header-text) !important;
+  background: var(--wb-bg-header) !important;
+  border-bottom: 1px solid var(--wb-header-border) !important;
+  box-shadow: 0 1px 2px rgb(12 23 34 / 12%) !important;
+}
+.topbar .brand-mark {
+  display: grid;
+  place-items: center;
+  color: #fff !important;
+  background: var(--wb-brand) !important;
+  border: 0 !important;
+  border-radius: 5px !important;
+  box-shadow: none !important;
+}
+.topbar .brand-lockup strong { color: var(--wb-header-text) !important; font-size: 13px; font-weight: 650; letter-spacing: .025em; }
+.topbar .brand-lockup span { color: var(--wb-header-muted) !important; font-size: 10px; letter-spacing: .08em; }
+.topbar-divider { background: var(--wb-header-border) !important; }
+.topbar .breadcrumb { color: var(--wb-header-muted) !important; }
+.topbar .breadcrumb b { color: var(--wb-header-text) !important; font-weight: 550; }
+.topbar .topbar-actions { color: var(--wb-header-muted); }
+.topbar .env-label { color: var(--wb-header-muted) !important; letter-spacing: .02em !important; }
+.topbar .environment-dot { background: #50b887 !important; box-shadow: 0 0 0 3px rgb(80 184 135 / 16%) !important; }
+.topbar .ant-btn-text, .topbar .help-icon { color: var(--wb-header-muted) !important; }
+.topbar .ant-btn-text:hover { color: var(--wb-header-text) !important; background: rgb(255 255 255 / 9%) !important; }
+.topbar .phase3-launcher {
+  border-inline-start-color: var(--wb-header-border) !important;
+  background: transparent !important;
+  box-shadow: none !important;
+}
+.topbar .phase3-launcher .wb-tool-btn { color: var(--wb-header-text); }
+.topbar .phase3-launcher .wb-tool-btn:hover:not(:disabled) { background: rgb(255 255 255 / 9%); }
+.topbar .phase3-launcher .wb-tool-btn.is-active { color: #fff; background: rgb(22 119 255 / 22%); border-color: rgb(122 174 255 / 45%); }
+
+/* Work area and navigation: white work surfaces, soft app canvas, restrained
+   selection and persistent section boundaries. */
+.workspace-head {
+  background: var(--wb-bg-surface) !important;
+  border-bottom: 1px solid var(--wb-border) !important;
+}
+.workspace-head .page-title h4 { color: var(--wb-text) !important; font-size: 14px !important; font-weight: 620 !important; }
+.workspace-head .page-title .ant-typography:not(h4) { color: var(--wb-text-muted) !important; font-size: 11px !important; }
+.workspace-head .title-icon { color: var(--wb-brand) !important; background: var(--wb-brand-soft) !important; border-radius: 4px !important; }
+.sidebar {
+  color: var(--wb-text);
+  background: var(--wb-bg-surface) !important;
+  border-right: 1px solid var(--wb-border) !important;
+}
+.sidebar-heading, .shell .sidebar-heading {
+  min-height: 32px;
+  color: var(--wb-text-secondary) !important;
+  background: var(--wb-bg-toolbar) !important;
+  border-bottom: 1px solid var(--wb-border);
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+.shell .sidebar .connection-list { background: var(--wb-bg-surface); }
+.shell .sidebar .connection-card {
+  position: relative;
+  background: transparent !important;
+  border: 1px solid transparent !important;
+  border-radius: 3px !important;
+  transition: background-color .12s ease, border-color .12s ease;
+}
+.shell .sidebar .connection-card:hover { background: var(--wb-bg-hover) !important; }
+.shell .sidebar .connection-card.selected {
+  background: var(--wb-bg-selected) !important;
+  border-color: color-mix(in srgb, var(--wb-brand) 22%, var(--wb-border)) !important;
+  box-shadow: inset 2px 0 0 var(--wb-brand) !important;
+}
+.shell .sidebar .connection-select { min-height: 34px; }
+.shell .sidebar .connection-name b { color: var(--wb-text) !important; font-size: 12px !important; font-weight: 570 !important; }
+.shell .sidebar .connection-name small { color: var(--wb-text-muted) !important; font-size: 11px !important; }
+.shell .sidebar .db-icon { color: var(--wb-text-secondary) !important; background: var(--wb-bg-subtle) !important; }
+.shell .sidebar .db-icon.active { color: var(--wb-brand) !important; background: var(--wb-brand-soft) !important; }
+.connection-card[data-engine="postgres"] { --db-engine-color: #527bc4; }
+.connection-card[data-engine="mysql"] { --db-engine-color: #b97818; }
+.connection-card[data-engine="mariadb"] { --db-engine-color: #287b92; }
+.connection-card[data-engine="sqlserver"] { --db-engine-color: #a44d45; }
+.connection-card[data-engine="oracle"] { --db-engine-color: #c44a45; }
+.connection-card[data-engine="sqlite"] { --db-engine-color: #4a83a3; }
+.connection-card[data-engine="mongodb"] { --db-engine-color: #358362; }
+.shell .sidebar .connection-card[data-engine] .db-icon {
+  color: var(--db-engine-color) !important;
+  background: color-mix(in srgb, var(--db-engine-color) 11%, var(--wb-bg-surface)) !important;
+}
+.shell .sidebar .connection-card[data-engine].selected .db-icon {
+  background: color-mix(in srgb, var(--db-engine-color) 16%, var(--wb-bg-surface)) !important;
+}
+.shell .sidebar .connection-tools { background: var(--wb-bg-surface); border-radius: 3px; }
+.shell .sidebar .connection-card:focus-within .connection-tools,
+.shell .sidebar .connection-card:hover .connection-tools { opacity: 1; }
+.shell .sidebar .tree-label {
+  color: var(--wb-text-secondary) !important;
+  background: var(--wb-bg-toolbar) !important;
+  border-bottom: 1px solid var(--wb-border);
+  font-size: 11px !important;
+  font-weight: 600 !important;
+  letter-spacing: 0 !important;
+  text-transform: none !important;
+}
+.shell .sidebar-bottom { background: var(--wb-bg-surface); border-top: 1px solid var(--wb-border) !important; }
+.runtime-chip { color: var(--wb-text-secondary) !important; background: var(--wb-bg-subtle) !important; border-color: var(--wb-border) !important; }
+.runtime-dot { background: #50a982 !important; }
+.sidebar-footer { color: var(--wb-text-muted) !important; }
+
+/* Toolbars, panes and data grids share the same elevation and control rhythm. */
+.panel-toolbar, .results-toolbar, .results-toolbar-right, .wb-toolbar,
+.wb-sidebar-head, .wb-inspector-head, .wb-pane-head, .wb-results-head {
+  color: var(--wb-text-secondary) !important;
+  background: var(--wb-bg-toolbar) !important;
+  border-color: var(--wb-border) !important;
+}
+.editor-panel, .results-panel, .wb-app .ant-card, .shell .ant-card,
+.wb-app .ant-collapse, .shell .ant-collapse {
+  color: var(--wb-text);
+  background: var(--wb-bg-surface) !important;
+  border-color: var(--wb-border) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+.shell .ant-btn, .wb-app .ant-btn, .wb-surface .ant-btn { font-weight: 500; transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+.shell .ant-btn-primary, .wb-app .ant-btn-primary, .wb-surface .ant-btn-primary,
+.mongo-primary.ant-btn-primary, .gx-primary {
+  font-weight: 600;
+  box-shadow: none !important;
+}
+.shell .ant-btn-default:hover, .wb-app .ant-btn-default:hover, .wb-surface .ant-btn-default:hover {
+  color: var(--wb-text) !important;
+  background: var(--wb-bg-hover) !important;
+  border-color: var(--wb-border-strong) !important;
+}
+.shell .ant-input, .shell .ant-select-selector,
+.wb-app .ant-input, .wb-app .ant-select-selector,
+.wb-surface .ant-input, .wb-surface .ant-select-selector {
+  color: var(--wb-text);
+  background: var(--wb-bg-surface);
+  border-color: var(--wb-border-strong) !important;
+}
+.shell .ant-input:hover, .wb-app .ant-input:hover, .wb-surface .ant-input:hover,
+.shell .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+.wb-app .ant-select:not(.ant-select-disabled):hover .ant-select-selector,
+.wb-surface .ant-select:not(.ant-select-disabled):hover .ant-select-selector { border-color: #8fa3b8 !important; }
+.pane-splitter { background: var(--wb-border) !important; }
+.pane-splitter:hover, .pane-splitter.is-dragging { background: var(--wb-brand) !important; }
+.pane-splitter span { background: color-mix(in srgb, var(--wb-text-muted) 55%, transparent); }
+
+.query-table .ant-table-thead > tr > th,
+.wb-table .ant-table-thead > tr > th,
+.mongo-table .ant-table-thead > tr > th {
+  color: var(--wb-text-secondary) !important;
+  background: var(--wb-bg-toolbar) !important;
+  border-color: var(--wb-border) !important;
+  font-size: 11px !important;
+  font-weight: 600 !important;
+}
+.query-table .ant-table-tbody > tr > td,
+.wb-table .ant-table-tbody > tr > td,
+.mongo-table .ant-table-tbody > tr > td { border-color: var(--wb-border) !important; }
+.query-table .ant-table-tbody > tr:nth-child(even) > td,
+.wb-table .ant-table-tbody > tr:nth-child(even) > td,
+.mongo-table .ant-table-tbody > tr:nth-child(even) > td { background: var(--wb-bg-subtle) !important; }
+.query-table .ant-table-tbody > tr:hover > td,
+.wb-table .ant-table-tbody > tr:hover > td,
+.mongo-table .ant-table-tbody > tr:hover > td { background: var(--wb-bg-hover) !important; }
+.wb-query-tabs .ant-tabs-tab, .shell .ant-tabs-tab { color: var(--wb-text-secondary); }
+.wb-query-tabs .ant-tabs-tab-active, .shell .ant-tabs-tab-active { background: var(--wb-bg-surface) !important; }
+.wb-query-tabs .ant-tabs-tab-active .ant-tabs-tab-btn, .shell .ant-tabs-tab-active .ant-tabs-tab-btn { color: var(--wb-brand) !important; }
+.wb-statusbar, .statusbar { color: var(--wb-text-secondary) !important; background: var(--wb-bg-toolbar) !important; border-color: var(--wb-border) !important; }
+
+/* GIS, MongoDB and utility tools use workbench panels instead of floating
+   prototype cards. Keep section headers legible and metadata above 10px. */
+.wb-app.gis-exchange .wb-workspace { background: var(--wb-bg-app) !important; }
+.wb-app.gis-exchange .gx-card, .gis-exchange .gx-card,
+.gis-exchange .gx-advanced, .gis-exchange .gx-dropzone,
+.gis-exchange .gis-map-preview, .gis-exchange .gx-inspect-sidebar,
+.mongo-topbar, .mongo-query-panel, .mongo-results-panel,
+.json-mini, .mongo-doc-tree, .bi-chart, .bi-widget, .dbtools-automation-form {
+  border-color: var(--wb-border) !important;
+  border-radius: 4px !important;
+  box-shadow: none !important;
+}
+.gis-exchange .gx-card, .mongo-topbar, .mongo-query-panel, .mongo-results-panel,
+.gis-exchange .gis-map-preview, .gis-exchange .gx-inspect-sidebar, .bi-widget {
+  background: var(--wb-bg-surface) !important;
+}
+.gis-exchange .gx-step-title, .gis-exchange .gis-map-preview-heading b,
+.mongo-results-title, .dbtools-section-title { color: var(--wb-text) !important; font-weight: 600; }
+.gis-exchange .gx-step-num { color: var(--wb-brand) !important; background: var(--wb-brand-soft) !important; border-radius: 4px !important; }
+.gis-exchange .gx-field > label, .gis-exchange .gx-layer-name,
+.gis-exchange .gx-feature-attributes dd { color: var(--wb-text-secondary) !important; font-size: 11px !important; }
+.gis-exchange .gx-map-filter-badge { border-radius: 3px !important; font-size: 10px !important; }
+.gis-exchange .gis-map-preview-note, .gis-exchange .gx-inspector-heading,
+.gis-exchange .gx-layer-metadata dt, .gis-exchange .gx-layer-metadata dd,
+.gis-exchange .gx-feature-attributes dt, .gis-exchange .gx-feature-attributes dd,
+.gis-exchange .gx-inspector-footnote, .gis-exchange .gx-preview-table-heading span {
+  color: var(--wb-text-muted);
+  font-size: 10px !important;
+}
+.gis-exchange .gx-layer-panel, .gis-exchange .gis-map-preview-toolbar,
+.mongo-results-toolbar, .json-mini-head { background: var(--wb-bg-toolbar) !important; border-color: var(--wb-border) !important; }
+.gis-exchange .gx-format-pill, .mongo-template { border-radius: 4px !important; }
+.mongo-page { color: var(--wb-text); background: var(--wb-bg-app); }
+.wb-app.mongo-page .wb-workspace { background: var(--wb-bg-app) !important; }
+.mongo-doc-tree { background: var(--wb-bg-subtle) !important; }
+.mongo-empty svg { opacity: .9; }
+.mongo-results-body { background: var(--wb-bg-surface); }
+
+/* Dialogs and overlays have a consistent surface, title band and readable
+   shadow; this does not style the persistent full-screen drawer root. */
+.ant-modal-content, .ant-drawer-content, .ant-popover-inner,
+.ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-tooltip-inner {
+  color: var(--wb-text);
+  border-color: var(--wb-border) !important;
+  border-radius: 5px !important;
+  box-shadow: var(--ds-shadow) !important;
+}
+.ant-modal-header, .ant-drawer-header { background: var(--wb-bg-toolbar) !important; border-color: var(--wb-border) !important; }
+.ant-modal-title, .ant-drawer-title { color: var(--wb-text) !important; font-weight: 600; }
+.conn-ctx-menu, .ant-dropdown-menu { border-color: var(--wb-border) !important; box-shadow: var(--ds-shadow) !important; }
+
+/* Consistent icon weight, keyboard focus and scrollbar treatment. */
+.shell svg.lucide, .wb-app svg.lucide, .wb-surface svg.lucide { stroke-width: 1.8; }
+.shell :is(button, input, select, textarea, [tabindex]):focus-visible,
+.wb-app :is(button, input, select, textarea, [tabindex]):focus-visible,
+.wb-surface :is(button, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--wb-brand) 70%, white) !important;
+  outline-offset: 1px !important;
+}
+* { scrollbar-color: var(--wb-border-strong) transparent; scrollbar-width: thin; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 8px; background: var(--wb-border-strong); background-clip: padding-box; }
+*::-webkit-scrollbar-thumb:hover { background: var(--wb-text-muted); background-clip: padding-box; }
+::selection { color: var(--wb-text); background: var(--wb-brand-soft); }
+
+[data-theme="dark"] .topbar { background: var(--wb-bg-header) !important; }
+[data-theme="dark"] .shell, [data-theme="dark"] .main-frame,
+[data-theme="dark"] .workspace, [data-theme="dark"] .wb-app { background-color: var(--wb-bg-app); }
+[data-theme="dark"] .workspace-head, [data-theme="dark"] .sidebar,
+[data-theme="dark"] .shell .sidebar .connection-list,
+[data-theme="dark"] .shell .sidebar-bottom { background: var(--wb-bg-surface) !important; }
+[data-theme="dark"] .shell .sidebar-heading,
+[data-theme="dark"] .shell .sidebar .tree-label,
+[data-theme="dark"] .panel-toolbar, [data-theme="dark"] .results-toolbar,
+[data-theme="dark"] .wb-toolbar, [data-theme="dark"] .wb-sidebar-head,
+[data-theme="dark"] .wb-inspector-head, [data-theme="dark"] .wb-pane-head,
+[data-theme="dark"] .mongo-results-toolbar, [data-theme="dark"] .json-mini-head {
+  color: var(--wb-text-secondary) !important;
+  background: var(--wb-bg-toolbar) !important;
+  border-color: var(--wb-border) !important;
+}
+[data-theme="dark"] .shell .sidebar .connection-card.selected { background: var(--wb-bg-selected) !important; }
+[data-theme="dark"] .shell .sidebar .connection-name b { color: var(--wb-text) !important; }
+[data-theme="dark"] .shell .sidebar .connection-card[data-engine] .db-icon { background: color-mix(in srgb, var(--db-engine-color) 19%, var(--wb-bg-surface)) !important; }
+[data-theme="dark"] .ant-modal-content, [data-theme="dark"] .ant-drawer-content,
+[data-theme="dark"] .ant-popover-inner, [data-theme="dark"] .ant-dropdown,
+[data-theme="dark"] .ant-select-dropdown { color: var(--wb-text); background: var(--wb-bg-surface) !important; }
+[data-theme="dark"] .wb-app.gis-exchange .gx-card,
+[data-theme="dark"] .gis-exchange .gis-map-preview,
+[data-theme="dark"] .gis-exchange .gx-inspect-sidebar,
+[data-theme="dark"] .mongo-topbar, [data-theme="dark"] .mongo-query-panel,
+[data-theme="dark"] .mongo-results-panel { background: var(--wb-bg-surface) !important; }
+
+@media (max-width: 1120px) {
+  .topbar .brand-lockup span { display: none; }
+  .topbar .phase3-launcher .wb-tool-btn { padding-inline: 5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
+}

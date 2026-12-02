@@ -16,9 +16,11 @@ import {
   type EncodingDetectionResult,
   type PreparedGisInput,
 } from "./encoding.js";
+import { gisPreviewSimplifyTolerance } from "./preview.js";
 import { resolveGdalRuntimeEnvironment } from "./runtime.js";
 
 export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
+export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
 
 const WKT_DIMENSION_GEOMETRY_TYPES = "(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION|CIRCULARSTRING|COMPOUNDCURVE|CURVEPOLYGON|MULTICURVE|MULTISURFACE|TRIANGLE|TIN|POLYHEDRALSURFACE)";
 const WKT_DIMENSION_MARKER = new RegExp(`^\\s*${WKT_DIMENSION_GEOMETRY_TYPES}\\s+(ZM|Z|M)\\b`, "i");
@@ -86,6 +88,8 @@ export interface GisAttributePreview {
   encoding: EncodingDetectionResult;
   requiresUserChoice: boolean;
   warnings: string[];
+  /** True when line/polygon geometry was simplified for the preview map only. */
+  geometrySimplified?: boolean;
 }
 
 export interface GisGeometryIssue {
@@ -346,12 +350,13 @@ export class GdalService {
   ): Promise<GisAttributePreview> {
     this.assertInputFile(filePath);
     const limit = options.limit ?? 20;
-    if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("GIS attribute preview limit must be between 1 and 100.");
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100_000) throw new Error("GIS attribute preview limit must be between 1 and 100000.");
     const dataset = await this.inspect(filePath, {
       sourceEncoding: options.sourceEncoding,
       zipFilenameEncoding: options.zipFilenameEncoding,
     });
     const layer = selectSourceLayer(dataset, options.sourceLayer);
+    const simplifyTolerance = gisPreviewSimplifyTolerance(layer);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(dataset.encoding);
     const warnings = [...(dataset.warnings ?? [])];
     const hasTextFields = layer.fields.some((field) => /string/i.test(field.type));
@@ -365,14 +370,19 @@ export class GdalService {
         encoding: dataset.encoding,
         requiresUserChoice: true,
         warnings,
+        geometrySimplified: false,
       };
     }
 
     const prepared = await prepareGisInput(filePath, selectedEncoding, this.env, options.zipFilenameEncoding);
     try {
       const executable = this.requireExecutable("ogr2ogr");
-      const args = ["-f", "GeoJSON", "/vsistdout/", "-limit", String(limit), ...openOptionArguments(prepared), prepared.path, layer.name];
-      const { stdout } = await executeFile(executable, args, prepared.env);
+      const args = [
+        "-f", "GeoJSON", "/vsistdout/", "-limit", String(limit),
+        ...(simplifyTolerance === undefined ? [] : ["-simplify", String(simplifyTolerance)]),
+        ...openOptionArguments(prepared), prepared.path, layer.name,
+      ];
+      const { stdout } = await executeFile(executable, args, prepared.env, undefined, 64 * 1024 * 1024);
       let raw: Record<string, unknown>;
       try {
         raw = JSON.parse(stdout) as Record<string, unknown>;
@@ -389,6 +399,7 @@ export class GdalService {
         encoding: dataset.encoding,
         requiresUserChoice: false,
         warnings,
+        geometrySimplified: simplifyTolerance !== undefined,
       };
     } finally {
       await prepared.cleanup();
@@ -413,11 +424,41 @@ export class GdalService {
     const prepared = await prepareGisInput(filePath, selectedEncoding, this.env, options.zipFilenameEncoding);
     const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-geometry-check-"));
     const issuesPath = path.join(temporaryDirectory, "geometry-issues.gpkg");
+    const geometryFields = layer.geometryFields?.length
+      ? layer.geometryFields
+      : layer.geometryType ? [{ name: null, type: layer.geometryType }] : [];
     try {
-      await executeFile(this.requireExecutable("gdal"), [
-        "vector", "check-geometry", "--quiet", "--input-layer", layer.name,
-        ...preparedGdalOpenOptionArguments(prepared), "-f", "GPKG", prepared.path, issuesPath, "--overwrite",
-      ], prepared.env);
+      const gdalExecutable = this.resolveExecutable("gdal");
+      const usesOgrSqliteFallback = !gdalExecutable;
+      if (gdalExecutable) {
+        await executeFile(gdalExecutable, [
+          "vector", "check-geometry", "--quiet", "--input-layer", layer.name,
+          ...preparedGdalOpenOptionArguments(prepared), "-f", "GPKG", prepared.path, issuesPath, "--overwrite",
+        ], prepared.env);
+      } else if (geometryFields.length > 0) {
+        const invalidGeometryQueries = geometryFields.map(({ name }) => {
+          const geometryColumn = quoteIdentifier(name || "geometry");
+          return `SELECT ST_PointOnSurface(${geometryColumn}) AS geometry, ST_IsValidReason(${geometryColumn}) AS error FROM ${quoteIdentifier(layer.name)} WHERE ST_IsValid(${geometryColumn}) = 0`;
+        });
+        await executeFile(this.requireExecutable("ogr2ogr"), [
+          "-f", "GPKG", issuesPath, prepared.path,
+          "-dialect", "SQLite", "-sql", invalidGeometryQueries.join(" UNION ALL "),
+          "-nln", "error_location", "-overwrite", ...openOptionArguments(prepared),
+        ], prepared.env);
+      } else {
+        return {
+          layer: layer.name,
+          featureCount: layer.featureCount,
+          geometryCounts: [],
+          issueCount: 0,
+          issues: [],
+          issuesTruncated: false,
+          warnings: [
+            ...(dataset.warnings ?? []),
+            "The selected layer has no geometry fields to validate.",
+          ],
+        };
+      }
       const { stdout: infoJson } = await executeFile(this.requireExecutable("ogrinfo"), ["-json", "-ro", "-so", "-al", issuesPath], prepared.env);
       const issueDataset = parseOgrJson(infoJson, "inspect geometry validation output");
       const issueLayers = Array.isArray(issueDataset.layers) ? issueDataset.layers.map(recordOf) : [];
@@ -426,9 +467,6 @@ export class GdalService {
       const issueCount = typeof issueLayer.featureCount === "number" && Number.isFinite(issueLayer.featureCount)
         ? issueLayer.featureCount
         : 0;
-      const geometryFields = layer.geometryFields?.length
-        ? layer.geometryFields
-        : layer.geometryType ? [{ name: null, type: layer.geometryType }] : [];
       const geometryCounts = geometryFields.length > 0
         ? await countGeometryValues(this.requireExecutable("ogr2ogr"), prepared.path, layer.name, geometryFields, prepared.env)
         : [];
@@ -441,18 +479,20 @@ export class GdalService {
         const properties = recordOf(feature.properties);
         const geometry = recordOf(feature.geometry);
         const coordinates = Array.isArray(geometry.coordinates) ? geometry.coordinates : [];
+        const reason = asString(properties.error) || "Geometry is invalid or non-simple.";
         const coordinatePairs = geometry.type === "Point"
           ? [coordinates]
           : geometry.type === "MultiPoint" ? coordinates : [];
+        const pointLocations = coordinatePairs.flatMap((coordinate) => {
+          if (!Array.isArray(coordinate)) return [];
+          const [x, y] = coordinate;
+          return typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)
+            ? [{ x, y }]
+            : [];
+        });
         return {
-          reason: asString(properties.error) || "Geometry is invalid or non-simple.",
-          locations: coordinatePairs.flatMap((coordinate) => {
-            if (!Array.isArray(coordinate)) return [];
-            const [x, y] = coordinate;
-            return typeof x === "number" && Number.isFinite(x) && typeof y === "number" && Number.isFinite(y)
-              ? [{ x, y }]
-              : [];
-          }),
+          reason,
+          locations: usesOgrSqliteFallback ? geometryIssueLocationsFromReason(reason) ?? pointLocations : pointLocations,
         };
       });
       return {
@@ -1364,12 +1404,13 @@ function executeFile(
   args: string[],
   env: NodeJS.ProcessEnv = process.env,
   signal?: AbortSignal,
+  maxBuffer = 16 * 1024 * 1024,
 ): Promise<{ stdout: string; stderr: string }> {
   return new Promise((resolve, reject) => {
     execFile(
       executable,
       args,
-      { encoding: "utf8", windowsHide: true, maxBuffer: 16 * 1024 * 1024, env, signal },
+      { encoding: "utf8", windowsHide: true, maxBuffer, env, signal },
       (error, stdout, stderr) => {
         if (error || hasGdalErrorDiagnostic(stderr)) {
           const message = stderr.trim() || "ogrinfo could not inspect the GIS file.";
@@ -2267,6 +2308,15 @@ function parseTableReference(value: string): { schema: string; name: string } {
 
 function quoteIdentifier(value: string): string {
   return '"' + value.replaceAll('"', '""') + '"';
+}
+
+function geometryIssueLocationsFromReason(reason: string): Array<{ x: number; y: number }> | undefined {
+  const number = "(-?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:e[+-]?\\d+)?)";
+  const match = reason.match(new RegExp(`\\[\\s*${number}\\s*[, ]\\s*${number}(?:\\s*[, ]\\s*${number})*\\s*\\]`, "i"));
+  if (!match) return undefined;
+  const x = Number(match[1]);
+  const y = Number(match[2]);
+  return Number.isFinite(x) && Number.isFinite(y) ? [{ x, y }] : undefined;
 }
 
 async function countGeometryValues(

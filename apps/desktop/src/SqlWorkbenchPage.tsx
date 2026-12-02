@@ -1,13 +1,13 @@
 // Source-ized SQL workspace built entirely from the shared Workbench primitives.
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
-import { useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Dropdown, Select, Tabs, message } from "antd";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { Checkbox, Dropdown, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
 import {
-  Braces, Database, Download, History, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Table2,
+  Braces, Database, Download, History, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2,
 } from "lucide-react";
-import type { ColumnInfo, DatabaseEngine, QueryResult, TableInfo } from "@db-studio/shared";
+import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableInfo } from "@db-studio/shared";
 import {
   formatSelectionAsPlainText,
   formatSelectionAsCsv,
@@ -24,15 +24,33 @@ import {
 import AiAssistantPanel from "./AiAssistantPanel";
 import QueryHistoryDrawer from "./QueryHistoryDrawer";
 import DatabaseObjectTree from "./DatabaseObjectTree";
+import TableDataEditorModal from "./TableDataEditorModal";
 import GeometryCell from "./GeometryCell";
 import QueryMetricsBar from "./QueryMetricsBar";
 import CopyContextMenu from "./CopyContextMenu";
 import SpatialResultPanel from "./SpatialResultPanel";
+import QueryBuilderModal from "./QueryBuilderModal";
+import PostgisProcessingModal from "./PostgisProcessingModal";
 import PanelErrorBoundary from "./PanelErrorBoundary";
+import { buildPostgisAddGeometryColumnSql, buildPostgisConstraintSql, buildPostgisSpatialIndexSql, buildPostgisSpatialTableSql, POSTGIS_GEOMETRY_TYPES, type PostgisGeometryType } from "./spatial-ddl";
 import { useTableSelection } from "./hooks/useTableSelection";
+import { buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buildTableGrantSql, buildTableMaintenanceDrafts, buildTablePreviewSql, buildViewDefinitionQuery, quoteIdentifier, quoteQualifiedTable } from "./table-data-edit";
 import type { DataNode } from "antd/es/tree";
 
-type Connection = { id: string; name: string; engine: DatabaseEngine };
+const TableTransferModal = lazy(() => import("./TableTransferModal"));
+const TableDesignerPanel = lazy(() => import("./TableDesignerPanel"));
+const BackupPanel = lazy(() => import("./BackupPanel"));
+const DatabaseObjectSearchModal = lazy(() => import("./DatabaseObjectSearchModal"));
+const EMPTY_NAMES: string[] = [];
+const EMPTY_TABLES: TableInfo[] = [];
+const EMPTY_FUNCTIONS: DatabaseFunctionInfo[] = [];
+const QUERY_CANCELLABLE_ENGINES = new Set<DatabaseEngine>(["postgres", "mysql", "mariadb", "sqlserver", "oracle"]);
+
+function functionNodeKey(connectionId: string, fn: DatabaseFunctionInfo): string {
+  return `fn:${[connectionId, fn.schema, fn.packageName ?? "", fn.name, fn.signature].map(encodeURIComponent).join(":")}`;
+}
+
+type Connection = { id: string; name: string; engine: DatabaseEngine; database?: string; path?: string };
 
 // A query window owns its SQL text, database context and execution state, so
 // switching windows never overwrites another window's work and the single
@@ -42,18 +60,28 @@ type QueryTab = {
   title: string;
   sql: string;
   connectionId: string;
+  databaseScope?: { id: string; name: string };
   schema: string;
   result?: QueryResult;
   error?: string;
   busy: boolean;
+  operationId?: string;
+  canCancel?: boolean;
   inspected?: TableInfo;
   columns: ColumnInfo[];
 };
 
 export default function SqlWorkbenchPage() {
   const [connections, setConnections] = useState<Connection[]>([]);
-  const [schemas, setSchemas] = useState<string[]>([]);
-  const [tables, setTables] = useState<TableInfo[]>([]);
+  const [schemaMetadata, setSchemaMetadata] = useState<{ id: string; items: string[]; failed?: boolean }>();
+  const [catalog, setCatalog] = useState<{ profileId: string; names: string[] }>();
+  const [tableMetadata, setTableMetadata] = useState<{ id: string; schema: string; items: TableInfo[] }>();
+  const [functionMetadata, setFunctionMetadata] = useState<{ id: string; schema: string; items: DatabaseFunctionInfo[]; failed?: boolean }>();
+  const [metadataRevision, setMetadataRevision] = useState(0);
+  const [editingTable, setEditingTable] = useState<{ connectionId: string; engine: DatabaseEngine; table: TableInfo }>();
+  const [transferSource, setTransferSource] = useState<{ connectionId: string; name: string; table: TableInfo }>();
+  const [designer, setDesigner] = useState<{ connectionId: string; schema: string; table?: string; scopedConnection?: Connection }>();
+  const [backup, setBackup] = useState<{ connectionId: string; name: string; schema?: string; tab: "backup" | "restore" }>();
   // Multiple query windows: only the active window's state is surfaced below.
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>([
     {
@@ -63,10 +91,16 @@ export default function SqlWorkbenchPage() {
   ]);
   const [activeQueryId, setActiveQueryId] = useState("q1");
   const nextQueryId = useRef(2);
+  const cancellationRequests = useRef(new Set<string>());
   const activeQuery = queryTabs.find((tab) => tab.id === activeQueryId) ?? queryTabs[0];
   const sql = activeQuery?.sql ?? "";
-  const connectionId = activeQuery?.connectionId ?? "";
+  const profileId = activeQuery?.connectionId ?? "";
+  const databaseScope = activeQuery?.databaseScope;
+  const connectionId = databaseScope?.id ?? profileId;
   const schema = activeQuery?.schema ?? "";
+  const schemas = schemaMetadata?.id === connectionId ? schemaMetadata.items : EMPTY_NAMES;
+  const tables = tableMetadata?.id === connectionId && tableMetadata.schema === schema ? tableMetadata.items : EMPTY_TABLES;
+  const functions = functionMetadata?.id === connectionId && functionMetadata.schema === schema ? functionMetadata.items : EMPTY_FUNCTIONS;
   const inspected = activeQuery?.inspected;
   const columns = activeQuery?.columns ?? [];
   const result = activeQuery?.result;
@@ -84,6 +118,10 @@ export default function SqlWorkbenchPage() {
   const [aiOpen, setAiOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [spatialOpen, setSpatialOpen] = useState(false);
+  const [queryBuilderOpen, setQueryBuilderOpen] = useState(false);
+  const [spatialProcessingSource, setSpatialProcessingSource] = useState<{ connectionId: string; schema: string; table: string }>();
+  const [objectSearchOpen, setObjectSearchOpen] = useState(false);
+  const [objectSearchSchema, setObjectSearchSchema] = useState<string>();
   const [contextMenuCell, setContextMenuCell] = useState<{ row: number; col: number } | null>(null);
   const sqlRef = useRef<HTMLTextAreaElement>(null);
 
@@ -140,6 +178,10 @@ export default function SqlWorkbenchPage() {
   }
 
   function newQuery() {
+    openQuery();
+  }
+
+  function openQuery(draft: Partial<Pick<QueryTab, "title" | "sql" | "connectionId" | "schema" | "databaseScope">> = {}) {
     const id = `q${nextQueryId.current++}`;
     const current = queryTabs.find((tab) => tab.id === activeQueryId);
     setQueryTabs((tabs) => [...tabs, {
@@ -147,23 +189,28 @@ export default function SqlWorkbenchPage() {
       title: `查询 ${tabs.length + 1}`,
       sql: "",
       connectionId: current?.connectionId ?? "",
+      databaseScope: draft.connectionId && draft.connectionId !== current?.connectionId ? undefined : current?.databaseScope,
       schema: current?.schema ?? "",
       busy: false,
       columns: [],
+      ...draft,
     }]);
     setActiveQueryId(id);
     resetSelectionState();
+    return id;
   }
 
   function closeQuery(id: string) {
     const index = queryTabs.findIndex((tab) => tab.id === id);
     if (index < 0) return;
+    const closingTab = queryTabs[index];
+    if (closingTab?.operationId && closingTab.canCancel) cancelQuery(id);
     let next = queryTabs.filter((tab) => tab.id !== id);
     if (next.length === 0) {
       const current = queryTabs.find((tab) => tab.id === activeQueryId);
       next = [{
         id: `q${nextQueryId.current++}`, title: "查询 1", sql: "",
-        connectionId: current?.connectionId ?? "", schema: current?.schema ?? "",
+        connectionId: current?.connectionId ?? "", schema: current?.schema ?? "", databaseScope: current?.databaseScope,
         busy: false, columns: [],
       }];
     }
@@ -181,79 +228,197 @@ export default function SqlWorkbenchPage() {
   // Keyboard shortcut: Ctrl+C to copy (registered after handleCopy is declared)
   // This placeholder is overwritten by the real useEffect below the copy handlers
   useEffect(() => {
-    window.dbStudio.connections.list().then((items) => {
-      const list = items.map((item) => ({ id: item.id, name: item.name, engine: item.engine as DatabaseEngine }));
-      setConnections(list);
-      const first = list[0]?.id ?? "";
-      setQueryTabs((tabs) => tabs.map((tab) =>
-        tab.connectionId ? tab : { ...tab, connectionId: first }));
-    }).catch(() => undefined);
+    let request = 0;
+    const refresh = () => {
+      const latest = ++request;
+      void window.dbStudio.connections.list().then((items) => {
+        if (latest !== request) return;
+        const list = items.map(({ id, name, engine, database, path }) => ({ id, name, engine, database, path }));
+        setConnections(list);
+        const first = list.find((item) => item.engine !== "mongodb")?.id ?? "";
+        setQueryTabs((tabs) => tabs.map((tab) =>
+          tab.connectionId ? tab : { ...tab, connectionId: first }));
+      }).catch(() => undefined);
+    };
+    refresh();
+    window.addEventListener("db-studio:profiles-changed", refresh);
+    return () => { request++; window.removeEventListener("db-studio:profiles-changed", refresh); };
   }, []);
 
   useEffect(() => {
-    if (!connectionId) return;
+    if (!connectionId || !connections.some((item) => item.id === connectionId && item.engine !== "mongodb")) return;
     const queryId = activeQueryId;
+    let cancelled = false;
     window.dbStudio.database.schemas(connectionId).then((items) => {
-      setSchemas(items);
+      if (cancelled) return;
+      setSchemaMetadata({ id: connectionId, items, failed: false });
       setQueryTabs((tabs) => tabs.map((tab) => {
-        if (tab.id !== queryId || (tab.schema && items.includes(tab.schema))) return tab;
+        if (tab.id !== queryId || (tab.databaseScope?.id ?? tab.connectionId) !== connectionId || (tab.schema && items.includes(tab.schema))) return tab;
         const fallback = items.includes("public") ? "public" : (items[0] ?? "");
         return fallback === tab.schema ? tab : { ...tab, schema: fallback, inspected: undefined, columns: [] };
       }));
-    }).catch(() => setSchemas([]));
-  }, [connectionId]);
+    }).catch(() => { if (!cancelled) setSchemaMetadata({ id: connectionId, items: [], failed: true }); });
+    return () => { cancelled = true; };
+  }, [connectionId, activeQueryId, metadataRevision, connections]);
 
   useEffect(() => {
-    if (!connectionId || !schema) return;
-    window.dbStudio.database.tables(connectionId, schema).then(setTables).catch(() => setTables([]));
-  }, [connectionId, schema]);
+    if (!connectionId || !schema || !connections.some((item) => item.id === connectionId && item.engine !== "mongodb")) return;
+    let cancelled = false;
+    void window.dbStudio.database.tables(connectionId, schema).then((items) => {
+      if (!cancelled) setTableMetadata({ id: connectionId, schema, items });
+    }).catch(() => { if (!cancelled) setTableMetadata({ id: connectionId, schema, items: [] }); });
+    return () => { cancelled = true; };
+  }, [connectionId, schema, metadataRevision, connections]);
+
+  useEffect(() => {
+    if (!connectionId || !schema || !connections.some((item) => item.id === connectionId && item.engine !== "mongodb")) return;
+    let cancelled = false;
+    void window.dbStudio.database.functions(connectionId, schema).then((items) => {
+      if (!cancelled) setFunctionMetadata({ id: connectionId, schema, items });
+    }).catch(() => {
+      if (!cancelled) setFunctionMetadata({ id: connectionId, schema, items: [], failed: true });
+    });
+    return () => { cancelled = true; };
+  }, [connectionId, schema, metadataRevision, connections]);
 
   // The left connection list is shared compiled chrome. Selecting a card there
   // updates the active query window's database context, so the object browser
   // (which follows the active window) changes with it.
   const lastSelectedCard = useRef<string | undefined>(undefined);
+  const hasSeenSelectedCard = useRef(false);
+  const userSelectedCard = useRef<string | undefined>(undefined);
   useEffect(() => {
+    const markUserSelection = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const card = target.closest<HTMLElement>(".connection-card");
+      const id = card?.dataset.connectionId;
+      if (id && connections.some((item) => item.id === id && item.engine !== "mongodb")) userSelectedCard.current = id;
+    };
     const sync = () => {
-      const name = document.querySelector(".connection-card.selected .connection-name b")?.textContent?.trim();
-      if (!name || name === lastSelectedCard.current) return;
-      lastSelectedCard.current = name;
-      const match = connections.find((item) => name.includes(item.name));
-      if (!match) return;
+      const id = document.querySelector<HTMLElement>(".connection-card.selected")?.dataset.connectionId;
+      if (!id || !connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
+      if (id === lastSelectedCard.current) return;
+      lastSelectedCard.current = id;
+      const initialSelection = !hasSeenSelectedCard.current;
+      hasSeenSelectedCard.current = true;
+      const selectedByUser = userSelectedCard.current === id;
+      userSelectedCard.current = undefined;
+      // The compiled shell may change its highlighted card when the active
+      // query tab changes. Only a real initial selection or a user click may
+      // flow back into the active tab; programmatic highlights must not
+      // overwrite that tab's independent connection context.
+      if (!initialSelection && !selectedByUser) return;
       setQueryTabs((tabs) => tabs.map((tab) =>
-        tab.id === activeQueryId && tab.connectionId !== match.id
-          ? { ...tab, connectionId: match.id, schema: "", inspected: undefined, columns: [] }
+        tab.id === activeQueryId && (!tab.connectionId || selectedByUser) && tab.connectionId !== id
+          ? { ...tab, connectionId: id, databaseScope: undefined, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined }
           : tab));
     };
+    document.addEventListener("click", markUserSelection, true);
     const observer = new MutationObserver(sync);
     observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
     sync();
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener("click", markUserSelection, true);
+    };
   }, [connections, activeQueryId]);
 
   // Navicat-style object tree: only the selected connection's schema/tables.
   // (Connection selection lives in the leftmost compiled connection panel.)
-  const activeConnection = connections.find((c) => c.id === connectionId);
+  const activeConnection = connections.find((c) => c.id === profileId);
+  const schemasLoading = !!connectionId && schemaMetadata?.id !== connectionId;
+  const schemasError = schemaMetadata?.id === connectionId && !!schemaMetadata.failed;
+  const defaultDatabase = activeConnection?.database || activeConnection?.path?.split(/[\\/]/).pop() || "默认数据库";
+  const databaseLabel = databaseScope?.name ?? defaultDatabase;
+  const databaseKey = `db:${profileId}:${databaseLabel}`;
+  const catalogRequest = useRef(0);
+  function refreshCatalog(id: string) {
+    const request = ++catalogRequest.current;
+    void window.dbStudio.database.databases(id).then((names) => {
+      if (request === catalogRequest.current) setCatalog({ profileId: id, names });
+    }).catch(() => {
+      if (request === catalogRequest.current) setCatalog({ profileId: id, names: [] });
+    });
+  }
+  const canSwitchDatabase = ["postgres", "mysql", "mariadb", "sqlserver"].includes(activeConnection?.engine ?? "");
+  useEffect(() => {
+    if (profileId && canSwitchDatabase) refreshCatalog(profileId);
+    return () => { catalogRequest.current++; };
+  }, [profileId, canSwitchDatabase]);
+
+  const databaseNames = useMemo(() => [...new Set([databaseLabel,
+    ...(catalog?.profileId === profileId && canSwitchDatabase ? catalog.names : []),
+  ])], [catalog, profileId, canSwitchDatabase, databaseLabel]);
+
+  const openDatabaseRequest = useRef(0);
+  async function resolveDatabase(name: string) {
+    const id = name === defaultDatabase ? profileId : await window.dbStudio.database.openScope(profileId, name);
+    return { id, scope: id === profileId ? undefined : { id, name } };
+  }
+  async function openDatabase(name: string, newTab: boolean) {
+    if (!profileId) return;
+    const request = newTab ? undefined : ++openDatabaseRequest.current;
+    const queryId = activeQueryId;
+    const sourceProfileId = profileId;
+    try {
+      const { scope } = await resolveDatabase(name);
+      if (request !== undefined && request !== openDatabaseRequest.current) return;
+      if (newTab) openQuery({ connectionId: sourceProfileId, databaseScope: scope, schema: "" });
+      else setQueryTabs((tabs) => tabs.map((tab) => tab.id === queryId && tab.connectionId === sourceProfileId && !tab.busy
+        ? { ...tab, databaseScope: scope, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined }
+        : tab));
+    } catch (cause) { message.error(String(cause)); }
+  }
+  const schemaPrefix = `obj:${connectionId}:`;
+  function openObjectSearch(initialSchema?: string) {
+    setObjectSearchSchema(initialSchema);
+    setObjectSearchOpen(true);
+  }
   const treeData = useMemo<DataNode[]>(() => {
     if (!connectionId) return [];
-    const rootKey = `obj:${connectionId}`;
-    const schemaKey = `obj:${connectionId}:${schema || "public"}`;
+    const rootKey = `obj:${profileId}`;
     return [{
       key: rootKey,
       title: activeConnection?.name ?? "当前连接",
       icon: <Database size={13} />,
-      children: [{
-        key: schemaKey,
-        title: schema || "public",
+      children: databaseNames.map((name) => ({
+        key: `db:${profileId}:${name}`,
+        title: name,
         icon: <Database size={13} />,
-        // navicatTransform wraps these table nodes in a "Tables" group.
-        children: tables.map((t) => ({
-          key: `${connectionId}:${t.schema || schema}.${t.name}`,
-          title: t.name,
-          icon: <Table2 size={13} />,
-        })),
-      }],
+        isLeaf: name !== databaseLabel,
+        children: name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
+          const tablesLoaded = tableMetadata?.id === connectionId && tableMetadata.schema === name;
+          const functionsLoaded = functionMetadata?.id === connectionId && functionMetadata.schema === name;
+          const objects = name === schema && tablesLoaded && functionsLoaded ? [
+            ...tables.map((table) => ({
+              key: `${connectionId}:${table.schema || schema}.${table.name}`,
+              title: table.name,
+              icon: <Table2 size={13} />,
+              objectType: table.type,
+              parentName: table.parentName,
+            })),
+            ...functions.map((fn) => ({
+              key: functionNodeKey(connectionId, fn),
+              title: `${fn.packageName ? `${fn.packageName}.` : ""}${fn.name}(${fn.signature})`,
+              icon: <Braces size={13} />,
+              objectType: "function",
+              returnType: fn.returnType,
+              isLeaf: true,
+            })),
+          ] : [];
+          return {
+            key: `${schemaPrefix}${name}`,
+            title: name,
+            icon: <Database size={13} />,
+            // Expanding a schema loads tables, views and functions together.
+            isLeaf: name === schema && tablesLoaded && functionsLoaded && objects.length === 0,
+            children: name === schema && tablesLoaded && functionsLoaded ? objects : undefined,
+          };
+        }) : undefined,
+      })),
     }];
-  }, [connectionId, schema, tables, activeConnection?.name]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix]);
 
   async function inspect(table: TableInfo) {
     if (!connectionId) return;
@@ -261,72 +426,897 @@ export default function SqlWorkbenchPage() {
     patchQuery(queryId, { inspected: table, columns: [] });
     try {
       const cols = await window.dbStudio.database.columns(connectionId, table.name, table.schema);
-      patchQuery(queryId, { columns: cols });
-    } catch { patchQuery(queryId, { columns: [] }); }
+      setQueryTabs((tabs) => tabs.map((tab) => tab.id === queryId && tab.inspected === table
+        && (tab.databaseScope?.id ?? tab.connectionId) === connectionId ? { ...tab, columns: cols } : tab));
+    } catch (cause) { message.error(String(cause)); }
   }
 
-  async function runQuery(sqlText = sql) {
+  async function runQuery(sqlText = sql, queryId = activeQueryId) {
     if (!connectionId || !sqlText.trim()) return;
+    if (queryTabs.some((tab) => tab.id === queryId && tab.busy)) return;
     // The query belongs to the window where it was started, even if the user
     // switches windows while it is running.
-    const queryId = activeQueryId;
-    patchQuery(queryId, { sql: sqlText, busy: true, error: undefined });
+    const operationId = crypto.randomUUID();
+    const canCancel = QUERY_CANCELLABLE_ENGINES.has(activeConnection?.engine as DatabaseEngine);
+    // Execution may use only a selected fragment; preserve the full editor
+    // draft so running that fragment never replaces the user's SQL document.
+    patchQuery(queryId, { busy: true, error: undefined, operationId, canCancel });
     clearSelection();
+    const finish = (patch: Partial<QueryTab>) => setQueryTabs((tabs) => tabs.map((tab) => {
+      if (tab.id !== queryId) return tab;
+      return (tab.databaseScope?.id ?? tab.connectionId) === connectionId
+        ? { ...tab, ...patch, busy: false, operationId: undefined, canCancel: false }
+        : { ...tab, busy: false, operationId: undefined, canCancel: false };
+    }));
     try {
-      const data = await window.dbStudio.database.query(connectionId, sqlText);
-      patchQuery(queryId, { result: data, busy: false });
+      const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId);
+      finish({ result: data });
     } catch (cause) {
-      patchQuery(queryId, {
-        error: cause instanceof Error ? cause.message : String(cause),
-        busy: false,
+      finish({
+        error: cancellationRequests.current.has(operationId)
+          ? "查询已取消。"
+          : cause instanceof Error ? cause.message : String(cause),
       });
+    } finally {
+      cancellationRequests.current.delete(operationId);
     }
+  }
+
+  function runEditorQuery() {
+    const editor = sqlRef.current;
+    if (editor && editor.selectionStart !== editor.selectionEnd) {
+      void runQuery(editor.value.slice(editor.selectionStart, editor.selectionEnd));
+      return;
+    }
+    void runQuery();
+  }
+
+  function cancelQuery(queryId = activeQueryId) {
+    const operationId = queryTabs.find((tab) => tab.id === queryId)?.operationId;
+    if (!operationId || cancellationRequests.current.has(operationId)) return;
+    cancellationRequests.current.add(operationId);
+    void window.dbStudio.database.cancelQuery(operationId).then((accepted) => {
+      if (!accepted) cancellationRequests.current.delete(operationId);
+    }).catch(() => cancellationRequests.current.delete(operationId));
+  }
+
+  function saveSpatialQueryLayer(name: string) {
+    if (activeConnection?.engine !== "postgres") return;
+    const query = sql.trim().replace(/;+\s*$/, "");
+    if (!/^\s*(select|with)\b/i.test(query)) {
+      message.warning("命名空间图层需要由单条 SELECT 查询生成。");
+      return;
+    }
+    const viewName = quoteQualifiedTable("postgres", schema || "public", name);
+    openQuery({
+      title: `空间查询图层 · ${name}`,
+      schema: schema || "public",
+      sql: `CREATE VIEW ${viewName} AS\n${query};`,
+    });
   }
 
   function refreshMetadata() {
     if (!connectionId) return;
-    void window.dbStudio.database.schemas(connectionId).then(setSchemas);
-    void window.dbStudio.database.tables(connectionId, schema).then(setTables).catch(() => setTables([]));
+    setMetadataRevision((previous) => previous + 1);
   }
+
+  function openNewDatabaseDraft(targetConnectionId: string) {
+    const target = connections.find((item) => item.id === targetConnectionId);
+    if (!target || !["postgres", "mysql", "mariadb", "sqlserver"].includes(target.engine)) return;
+    let name = "";
+    Modal.confirm({
+      title: `新建数据库 · ${target.name}`,
+      content: <Input aria-label="数据库名称" onChange={(event) => { name = event.target.value; }} />,
+      okText: "生成 SQL 草稿",
+      cancelText: "取消",
+      onOk: () => {
+        const databaseName = name.trim();
+        if (!databaseName || databaseName.includes("\0")) {
+          message.warning("请输入有效的数据库名称");
+          throw new Error("数据库名称无效");
+        }
+        openQuery({
+          connectionId: target.id,
+          databaseScope: undefined,
+          schema: "",
+          title: `新建数据库 · ${databaseName}`,
+          sql: `CREATE DATABASE ${quoteIdentifier(target.engine, databaseName)};`,
+        });
+      },
+    });
+  }
+
+  const connectionQueryAction = useRef<(name: string) => void>(() => undefined);
+  connectionQueryAction.current = (id) => {
+    const selected = connections.find((item) => item.id === id);
+    if (selected) openQuery({ connectionId: selected.id, databaseScope: undefined, schema: "" });
+  };
+  const connectionSqlFileAction = useRef<(id: string) => void>(() => undefined);
+  connectionSqlFileAction.current = (id) => {
+    const selected = connections.find((item) => item.id === id);
+    if (!selected) return;
+    void (async () => {
+      const file = await window.dbStudio.files.openSql();
+      if (!file) return;
+      openQuery({
+        connectionId: selected.id,
+        databaseScope: undefined,
+        schema: "",
+        title: file.path.split(/[\\/]/).pop() ?? "SQL 文件",
+        sql: file.content,
+      });
+    })().catch((cause) => message.error(String(cause)));
+  };
+  const connectionNewDatabaseAction = useRef<(id: string) => void>(() => undefined);
+  connectionNewDatabaseAction.current = openNewDatabaseDraft;
+  const connectionRefreshAction = useRef<(id: string) => void>(() => undefined);
+  connectionRefreshAction.current = (id) => {
+    refreshCatalog(id);
+    if (id === profileId) refreshMetadata();
+  };
+  const flushConnectionDraftAction = useRef<(id: string) => void>(() => undefined);
+  flushConnectionDraftAction.current = (id) => {
+    const target = connections.find((item) => item.id === id);
+    if (!target || (target.engine !== "mysql" && target.engine !== "mariadb")) return;
+    const options = [
+      { value: "TABLES", label: "刷新表缓存" },
+      { value: "PRIVILEGES", label: "重新加载权限表" },
+      { value: "LOGS", label: "重新打开日志文件" },
+      { value: "HOSTS", label: "清理主机缓存" },
+      { value: "STATUS", label: "重置服务状态统计" },
+      { value: "USER_RESOURCES", label: "重置用户资源计数" },
+    ];
+    let statement = "TABLES";
+    Modal.confirm({
+      title: `刷新服务状态 · ${target.name}`,
+      content: <>
+        <p>选择要生成的 FLUSH 语句。将打开 SQL 草稿，不会自动执行；可用语法和权限取决于服务器版本及账号权限。</p>
+        <Select
+          aria-label="FLUSH 操作"
+          defaultValue={statement}
+          options={options}
+          style={{ width: "100%" }}
+          onChange={(value: string) => { statement = value; }}
+        />
+      </>,
+      okText: "生成 SQL 草稿",
+      cancelText: "取消",
+      onOk: () => openQuery({
+        connectionId: target.id,
+        databaseScope: undefined,
+        schema: "",
+        title: `FLUSH ${statement} · ${target.name}`,
+        sql: `FLUSH ${statement};`,
+      }),
+    });
+  };
+  useEffect(() => {
+    window.dispatchEvent(new CustomEvent("db-studio:connection-engine-map", {
+      detail: Object.fromEntries(connections.map(({ id, engine }) => [id, engine])),
+    }));
+  }, [connections]);
+  useEffect(() => {
+    const listener = (event: Event) => connectionQueryAction.current((event as CustomEvent<string>).detail);
+    window.addEventListener("db-studio:connection-new-query", listener);
+    return () => window.removeEventListener("db-studio:connection-new-query", listener);
+  }, []);
+  useEffect(() => {
+    const listeners: Array<[string, (id: string) => void]> = [
+      ["db-studio:connection-open-sql-file", (id) => connectionSqlFileAction.current(id)],
+      ["db-studio:connection-new-database", (id) => connectionNewDatabaseAction.current(id)],
+      ["db-studio:connection-refresh", (id) => connectionRefreshAction.current(id)],
+      ["db-studio:connection-flush", (id) => flushConnectionDraftAction.current(id)],
+    ];
+    const handlers = listeners.map(([name, action]) => {
+      const handler = (event: Event) => action((event as CustomEvent<string>).detail);
+      window.addEventListener(name, handler);
+      return [name, handler] as const;
+    });
+    return () => handlers.forEach(([name, handler]) => window.removeEventListener(name, handler));
+  }, []);
 
   // Navicat-style object-browser context menu. Keys come from treeData:
   // obj:<connection>, obj:<connection>:<schema>, <connection>:<schema>.<table>.
   function getTreeNodeMenuItems(node: DataNode): MenuProps["items"] {
     const key = String(node.key ?? "");
     const refresh = { key: "refresh", label: "刷新", onClick: refreshMetadata };
-    const connection = connections.find((item) => item.id === connectionId);
-    if (key === `obj:${connectionId}`) return [
+    const connection = activeConnection;
+    const openFileIn = (targetSchema: string) => ({
+      key: "open-sql", label: "打开 SQL 文件…",
+      onClick: () => {
+        void window.dbStudio.files.openSql().then((file) => {
+          if (file) openQuery({ schema: targetSchema, title: file.path.split(/[\\/]/).pop(), sql: file.content });
+        }).catch((cause) => message.error(String(cause)));
+      },
+    });
+    const openFile = openFileIn(schema);
+    const copy = (label: string, value: string, itemKey = "copy-name") => ({
+      key: itemKey, label,
+      onClick: () => { void navigator.clipboard.writeText(value).catch((cause) => message.error(String(cause))); },
+    });
+    const sqlDraft = (key: string, label: string, statement: string, danger = false) => ({
+      key, label, danger,
+      onClick: () => openQuery({ title: label, sql: statement }),
+    });
+    const namedDraft = (
+      key: string, label: string, makeSql: (name: string) => string,
+      description?: string, draftDatabase?: string, inputLabel = "对象名称",
+    ) => ({
+      key, label,
+      onClick: () => {
+        let name = "";
+        Modal.confirm({
+          title: label,
+          content: <>
+            {description && <p>{description}</p>}
+            <Input aria-label={inputLabel} onChange={(event) => { name = event.target.value; }} />
+          </>,
+          okText: "生成 SQL 草稿",
+          cancelText: "取消",
+          onOk: async () => {
+            if (!name.trim() || name.includes("\0")) {
+              message.warning("请输入有效的对象名称");
+              throw new Error("对象名称无效");
+            }
+            const sql = makeSql(name.trim());
+            if (draftDatabase === undefined) {
+              openQuery({ title: label, sql });
+              return;
+            }
+            try {
+              const { scope } = await resolveDatabase(draftDatabase);
+              openQuery({ connectionId: profileId, databaseScope: scope, schema: "", title: label, sql });
+            } catch (cause) {
+              message.error(String(cause));
+              throw cause;
+            }
+          },
+        });
+      },
+    });
+    const newDatabase = connection && ["postgres", "mysql", "mariadb", "sqlserver"].includes(connection.engine)
+      ? [{ key: "new-db", label: "新建数据库…", onClick: () => openNewDatabaseDraft(profileId) }]
+      : [];
+    const backupMenu = (targetSchema?: string): NonNullable<MenuProps["items"]> => {
+      if (!connection || connection.engine === "mongodb") return [];
+      return [
+        { key: "backup", label: "导出 SQL 备份…", onClick: () => setBackup({
+          connectionId, name: `${activeConnection?.name ?? connection.name} · ${databaseLabel}`, schema: targetSchema, tab: "backup",
+        }) },
+        ...(!targetSchema ? [{ key: "restore", label: "从 SQL 备份恢复…", onClick: () => setBackup({
+          connectionId, name: `${activeConnection?.name ?? connection.name} · ${databaseLabel}`, tab: "restore",
+        }) }] : []),
+      ];
+    };
+    const postgresExtensionsMenu = (database: string): NonNullable<MenuProps["items"]> =>
+      connection?.engine === "postgres" ? [{
+        key: "manage-extensions",
+        label: "管理扩展",
+        children: [
+          {
+            key: "list-extensions",
+            label: "查看已安装扩展",
+            onClick: () => {
+              void resolveDatabase(database).then(({ scope }) => openQuery({
+                connectionId: profileId,
+                databaseScope: scope,
+                schema: "",
+                title: `PostgreSQL 扩展 · ${database}`,
+                sql: "SELECT e.extname AS extension, e.extversion AS version, n.nspname AS schema FROM pg_catalog.pg_extension AS e JOIN pg_catalog.pg_namespace AS n ON n.oid = e.extnamespace ORDER BY e.extname;",
+              })).catch((cause) => message.error(String(cause)));
+            },
+          },
+          namedDraft("create-extension", "生成 CREATE EXTENSION 草稿", (name) =>
+            `CREATE EXTENSION IF NOT EXISTS ${quoteIdentifier("postgres", name)};`,
+          "扩展须已安装在服务器上，且当前账号具备创建权限。", database),
+          namedDraft("drop-extension", "生成 DROP EXTENSION 草稿", (name) =>
+            `DROP EXTENSION ${quoteIdentifier("postgres", name)} RESTRICT;`,
+          "RESTRICT 会保留依赖该扩展的对象；草稿不会自动执行。", database),
+        ],
+      }] : [];
+    const databaseMaintenanceMenu = (database: string): NonNullable<MenuProps["items"]> => {
+      const engine = connection?.engine;
+      const drafts = engine === "postgres" ? [
+        { key: "vacuum-analyze", label: "VACUUM (ANALYZE)", sql: "VACUUM (ANALYZE);" },
+        { key: "reindex-database", label: "REINDEX DATABASE", sql: `REINDEX DATABASE ${quoteIdentifier(engine, database)};` },
+      ] : engine === "sqlserver" ? [
+        { key: "check-database", label: "DBCC CHECKDB", sql: `DBCC CHECKDB (N'${database.replaceAll("'", "''")}') WITH NO_INFOMSGS;` },
+      ] : engine === "sqlite" ? [
+        { key: "vacuum-database", label: "VACUUM", sql: "VACUUM;" },
+        { key: "optimize-database", label: "PRAGMA optimize", sql: "PRAGMA optimize;" },
+      ] : [];
+      if (!drafts.length) return [];
+      return [{
+        key: "maintain-database",
+        label: "维护",
+        children: drafts.map((draft) => ({
+          key: draft.key,
+          label: `生成 ${draft.label} 草稿`,
+          onClick: () => {
+            void resolveDatabase(database).then(({ scope }) => openQuery({
+              connectionId: profileId,
+              databaseScope: scope,
+              schema: "",
+              title: `${draft.label} · ${database}`,
+              sql: draft.sql,
+            })).catch((cause) => message.error(String(cause)));
+          },
+        })),
+      }];
+    };
+    const openDesigner = (targetSchema: string, table?: string) => setDesigner({
+        connectionId, schema: targetSchema, table,
+        scopedConnection: databaseScope && connection
+          ? { ...connection, id: connectionId, name: `${connection.name} · ${databaseLabel}` }
+          : undefined,
+    });
+    const createTable = (targetSchema: string) => connection?.engine === "postgres" ? ({
+      key: "new-table", label: "新建表",
+      children: [
+        { key: "new-normal-table", label: "普通表…", onClick: () => openDesigner(targetSchema) },
+        namedDraft("new-foreign-table", "Foreign 表 SQL 草稿…", (name) =>
+          `CREATE FOREIGN TABLE ${quoteQualifiedTable("postgres", targetSchema, name)} (\n  id bigint\n) SERVER ${quoteIdentifier("postgres", "foreign_server")};`,
+        "请将示例字段和 foreign_server 替换为远程表结构和已配置的外部服务器。草稿不会自动执行。"),
+        namedDraft("new-partitioned-table", "分区表 SQL 草稿…", (name) =>
+          `CREATE TABLE ${quoteQualifiedTable("postgres", targetSchema, name)} (\n  id bigint NOT NULL\n) PARTITION BY RANGE (id);`,
+        "请按业务需要调整分区键并添加分区定义。草稿不会自动执行。"),
+      ],
+    }) : ({
+      key: "new-table", label: "新建表…",
+      onClick: () => openDesigner(targetSchema),
+    });
+    const spatialCreateTableDraft = (targetSchema: string, targetDatabase?: string) => ({
+      key: "new-spatial-table",
+      label: "新建空间表…",
+      onClick: () => {
+        let tableName = "new_spatial_table";
+        let geometryColumn = "geom";
+        let geometryType: PostgisGeometryType = "POINT";
+        let srid = "4326";
+        let dimension = 2;
+        let createIndex = true;
+        Modal.confirm({
+          title: `新建 PostGIS 空间表 · ${targetSchema}`,
+          width: 520,
+          className: "wb-surface",
+          content: <div style={{ display: "grid", gridTemplateColumns: "104px minmax(0, 1fr)", gap: "10px 12px", alignItems: "center" }}>
+            <span>表名</span><Input aria-label="空间表名称" value={tableName} onChange={(event) => { tableName = event.target.value; }} />
+            <span>几何列</span><Input aria-label="几何列名称" value={geometryColumn} onChange={(event) => { geometryColumn = event.target.value; }} />
+            <span>几何类型</span><Select aria-label="几何类型" value={geometryType} onChange={(value: PostgisGeometryType) => { geometryType = value; }} options={POSTGIS_GEOMETRY_TYPES.map((value) => ({ value, label: value }))} />
+            <span>SRID</span><Input aria-label="空间 SRID" value={srid} inputMode="numeric" onChange={(event) => { srid = event.target.value; }} />
+            <span>坐标维度</span><Select aria-label="坐标维度" value={dimension} onChange={(value: number) => { dimension = value; }} options={[2, 3, 4].map((value) => ({ value, label: `${value}D` }))} />
+            <span>空间索引</span><Checkbox aria-label="创建空间索引" checked={createIndex} onChange={(event) => { createIndex = event.target.checked; }}>创建 GiST 索引</Checkbox>
+          </div>,
+          okText: "生成 SQL 草稿",
+          cancelText: "取消",
+          onOk: async () => {
+            let sql: string;
+            try {
+              sql = buildPostgisSpatialTableSql({
+                schema: targetSchema, table: tableName, geometryColumn, geometryType,
+                srid: Number(srid), dimension, spatialIndex: createIndex,
+              }).join("\n\n");
+            } catch (cause) {
+              message.warning(cause instanceof Error ? cause.message : String(cause));
+              throw cause;
+            }
+            if (targetDatabase) {
+              const { scope } = await resolveDatabase(targetDatabase);
+              openQuery({ connectionId: profileId, databaseScope: scope, schema: targetSchema, title: `新建空间表 · ${tableName.trim()}`, sql });
+            } else {
+              openQuery({ schema: targetSchema, title: `新建空间表 · ${tableName.trim()}`, sql });
+            }
+          },
+        });
+      },
+    });
+    const spatialTableActions = (targetSchema: string, tableName: string): NonNullable<MenuProps["items"]> => {
+      if (connection?.engine !== "postgres") return [];
+      const openAddGeometryColumnDraft = () => {
+        let geometryColumn = "geom";
+        let geometryType: PostgisGeometryType = "POINT";
+        let srid = "4326";
+        let dimension = 2;
+        let createIndex = true;
+        Modal.confirm({
+          title: `添加几何列 · ${tableName}`,
+          width: 520,
+          className: "wb-surface",
+          content: <div style={{ display: "grid", gridTemplateColumns: "104px minmax(0, 1fr)", gap: "10px 12px", alignItems: "center" }}>
+            <span>几何列</span><Input aria-label="新几何列名称" value={geometryColumn} onChange={(event) => { geometryColumn = event.target.value; }} />
+            <span>几何类型</span><Select aria-label="新几何类型" value={geometryType} onChange={(value: PostgisGeometryType) => { geometryType = value; }} options={POSTGIS_GEOMETRY_TYPES.map((value) => ({ value, label: value }))} />
+            <span>SRID</span><Input aria-label="新几何 SRID" value={srid} inputMode="numeric" onChange={(event) => { srid = event.target.value; }} />
+            <span>坐标维度</span><Select aria-label="新几何坐标维度" value={dimension} onChange={(value: number) => { dimension = value; }} options={[2, 3, 4].map((value) => ({ value, label: `${value}D` }))} />
+            <span>空间索引</span><Checkbox aria-label="同时创建空间索引" checked={createIndex} onChange={(event) => { createIndex = event.target.checked; }}>创建 GiST 索引</Checkbox>
+          </div>,
+          okText: "生成 SQL 草稿",
+          cancelText: "取消",
+          onOk: () => {
+            try {
+              const sql = buildPostgisAddGeometryColumnSql({
+                schema: targetSchema, table: tableName, geometryColumn, geometryType,
+                srid: Number(srid), dimension, spatialIndex: createIndex,
+              }).join("\n\n");
+              openQuery({ schema: targetSchema, title: `添加几何列 · ${tableName}`, sql });
+            } catch (cause) {
+              message.warning(cause instanceof Error ? cause.message : String(cause));
+              throw cause;
+            }
+          },
+        });
+      };
+      const openSpatialIndexDraft = async () => {
+        try {
+          const columns = await window.dbStudio.database.columns(connectionId, tableName, targetSchema);
+          const geometryColumns = columns.filter((column) => /^(geometry|geography)$/i.test(column.dataType.trim()));
+          if (!geometryColumns.length) {
+            message.warning("此表没有可识别的 geometry/geography 列。");
+            return;
+          }
+          let geometryColumn = geometryColumns[0].name;
+          Modal.confirm({
+            title: `创建空间索引 · ${tableName}`,
+            className: "wb-surface",
+            content: <Select aria-label="空间索引几何列" style={{ width: "100%" }} value={geometryColumn} onChange={(value) => { geometryColumn = value; }} options={geometryColumns.map((column) => ({ value: column.name, label: `${column.name} · ${column.dataType}` }))} />,
+            okText: "生成 SQL 草稿",
+            cancelText: "取消",
+            onOk: () => openQuery({
+              schema: targetSchema,
+              title: `创建空间索引 · ${tableName}`,
+              sql: buildPostgisSpatialIndexSql(targetSchema, tableName, geometryColumn),
+            }),
+          });
+        } catch (cause) { message.error(String(cause)); }
+      };
+      return [{
+        key: "spatial-structure",
+        label: "空间结构",
+        children: [
+          { key: "spatial-processing", label: "空间处理器…", onClick: () => setSpatialProcessingSource({ connectionId, schema: targetSchema, table: tableName }) },
+          { key: "add-geometry-column", label: "添加几何列…", onClick: openAddGeometryColumnDraft },
+          { key: "create-spatial-index", label: "创建空间索引…", onClick: () => { void openSpatialIndexDraft(); } },
+          {
+            key: "add-table-constraint",
+            label: "添加约束",
+            children: [
+              namedDraft("add-primary-key", "添加主键…", (column) => buildPostgisConstraintSql(targetSchema, tableName, column, "primary-key"), "生成 ALTER TABLE 草稿。", undefined, "字段名称"),
+              namedDraft("add-unique-constraint", "添加唯一约束…", (column) => buildPostgisConstraintSql(targetSchema, tableName, column, "unique"), "生成 ALTER TABLE 草稿。", undefined, "字段名称"),
+            ],
+          },
+        ],
+      }];
+    };
+    const importNewTable = (targetSchema: string) => ({
+      key: "import-new-table", label: "从文件导入为新表…",
+      onClick: () => {
+        let name = "imported_data";
+        Modal.confirm({
+          title: `导入到 ${targetSchema}`,
+          content: <Input aria-label="新表名称" defaultValue={name} onChange={(event) => { name = event.target.value; }} />,
+          okText: "选择文件并导入",
+          cancelText: "取消",
+          onOk: async () => {
+            if (!name.trim()) throw new Error("请输入新表名称");
+            try {
+              const imported = await window.dbStudio.database.importTableToNewTable(connectionId, name.trim(), targetSchema);
+              if (imported) {
+                message.success(`已导入 ${imported.insertedRows} 行到 ${imported.table}`);
+                refreshMetadata();
+              }
+            } catch (cause) { message.error(String(cause)); }
+          },
+        });
+      },
+    });
+    if (key === `obj:${profileId}`) return [
       { key: "new-query", label: "新建 SQL 查询", onClick: newQuery },
+      ...newDatabase,
       {
         key: "test", label: "测试连接",
         onClick: () => {
-          void window.dbStudio.connections.test(connectionId)
+          void window.dbStudio.connections.test(profileId)
             .then((result) => message.success(`连接成功 · ${result.database}`))
             .catch(() => message.error("连接失败"));
         },
       },
+      ...(connection && (connection.engine === "mysql" || connection.engine === "mariadb") ? [{
+        key: "flush-connection",
+        label: "刷新服务状态…",
+        onClick: () => flushConnectionDraftAction.current(connection.id),
+      }] : []),
       { type: "divider" },
+      openFile,
+      ...(canSwitchDatabase ? [{ key: "refresh-db-list", label: "刷新数据库列表", onClick: () => refreshCatalog(profileId) }] : []),
       refresh,
     ];
-    if (key === `obj:${connectionId}:${schema || "public"}`) return [
+    const targetDatabase = databaseNames.find((name) => key === `db:${profileId}:${name}`);
+    const schemaDraft = (database: string): NonNullable<MenuProps["items"]> => {
+      const engine = connection?.engine;
+      if (engine !== "postgres" && engine !== "sqlserver") return [];
+      return [namedDraft("new-schema", "新建 Schema…", (name) => `CREATE SCHEMA ${quoteIdentifier(engine, name)};`,
+        `目标数据库：${database}`, database)];
+    };
+    const editSchemaOwnerDraft = (targetSchema: string): NonNullable<MenuProps["items"]> => {
+      const engine = connection?.engine;
+      if (engine === "postgres") return [namedDraft(
+        "edit-schema-owner", "修改 Schema 所有者…",
+        (owner) => `ALTER SCHEMA ${quoteIdentifier(engine, targetSchema)} OWNER TO ${quoteIdentifier(engine, owner)};`,
+        "输入数据库角色名称；此操作会生成 SQL 草稿，不会自动执行。", undefined, "Schema 所有者",
+      )];
+      if (engine === "sqlserver") return [namedDraft(
+        "edit-schema-owner", "修改 Schema 所有者…",
+        (owner) => `ALTER AUTHORIZATION ON SCHEMA::${quoteIdentifier(engine, targetSchema)} TO ${quoteIdentifier(engine, owner)};`,
+        "输入数据库主体名称；此操作会生成 SQL 草稿，不会自动执行。", undefined, "Schema 所有者",
+      )];
+      return [];
+    };
+    const catalogRefresh = canSwitchDatabase
+      ? [{ key: "refresh-db-list", label: "刷新数据库列表", onClick: () => refreshCatalog(profileId) }]
+      : [];
+    const renameDatabaseDraft = (database: string): NonNullable<MenuProps["items"]> => {
+      const engine = connection?.engine;
+      if (engine !== "postgres" && engine !== "sqlserver") return [];
+      if (engine === "sqlserver" && ["master", "model", "msdb", "tempdb"].includes(database.toLowerCase())) return [];
+      if (engine === "postgres" && ["template0", "template1"].includes(database)) return [];
+      const maintenanceDatabase = engine === "sqlserver"
+        ? databaseNames.find((name) => name.toLowerCase() === "master")
+        : [defaultDatabase, "postgres", ...databaseNames].find((name) =>
+          name !== database && databaseNames.includes(name) && !["template0", "template1"].includes(name));
+      if (!maintenanceDatabase) return [];
+      const operator = engine === "postgres" ? "RENAME TO" : "MODIFY NAME =";
+      const note = database === defaultDatabase ? "执行成功后，请更新连接配置中的默认数据库名。" : "";
+      return [namedDraft("rename-database", "重命名数据库…", (name) =>
+        `ALTER DATABASE ${quoteIdentifier(engine, database)} ${operator} ${quoteIdentifier(engine, name)};`,
+        `目标数据库：${database}。草稿将在 ${maintenanceDatabase} 中打开。${note}`, maintenanceDatabase)];
+    };
+    const editDatabaseOwnerDraft = (database: string): NonNullable<MenuProps["items"]> => {
+      const engine = connection?.engine;
+      if (engine !== "postgres" && engine !== "sqlserver") return [];
+      const maintenanceDatabase = engine === "sqlserver"
+        ? databaseNames.find((name) => name.toLowerCase() === "master" && name !== database)
+        : [defaultDatabase, "postgres", ...databaseNames].find((name) =>
+          name !== database && databaseNames.includes(name) && !["template0", "template1"].includes(name))
+          ?? (databaseNames.includes(database) && !["template0", "template1"].includes(database) ? database : undefined);
+      if (!maintenanceDatabase) return [];
+      const sql = engine === "postgres"
+        ? (owner: string) => `ALTER DATABASE ${quoteIdentifier(engine, database)} OWNER TO ${quoteIdentifier(engine, owner)};`
+        : (owner: string) => `ALTER AUTHORIZATION ON DATABASE::${quoteIdentifier(engine, database)} TO ${quoteIdentifier(engine, owner)};`;
+      return [namedDraft("edit-database-owner", "修改数据库所有者…", sql,
+        `目标数据库：${database}。草稿将在 ${maintenanceDatabase} 中打开。`, maintenanceDatabase, "数据库所有者")];
+    };
+    const dropDatabaseDraft = (database: string): NonNullable<MenuProps["items"]> => {
+      const engine = connection?.engine;
+      if (!engine || !["postgres", "mysql", "mariadb", "sqlserver"].includes(engine)) return [];
+      const protectedNames = engine === "postgres"
+        ? ["template0", "template1"]
+        : engine === "sqlserver"
+          ? ["master", "model", "msdb", "tempdb"]
+          : ["information_schema", "mysql", "performance_schema", "sys"];
+      if (protectedNames.includes(database.toLowerCase())) return [];
+      const maintenanceDatabase = engine === "sqlserver"
+        ? databaseNames.find((name) => name.toLowerCase() === "master" && name !== database)
+        : [defaultDatabase, "postgres", ...databaseNames].find((name) =>
+          name !== database && databaseNames.includes(name) && !protectedNames.includes(name.toLowerCase()));
+      if (!maintenanceDatabase) return [];
+      return [{
+        key: "drop-database-draft",
+        label: "生成删除数据库草稿",
+        danger: true,
+        onClick: () => Modal.confirm({
+          title: `生成删除数据库草稿？`,
+          content: `将在「${maintenanceDatabase}」上下文中打开 DROP DATABASE SQL 草稿，不会自动执行。`,
+          okText: "生成 SQL 草稿",
+          cancelText: "取消",
+          onOk: async () => {
+            try {
+              const { scope } = await resolveDatabase(maintenanceDatabase);
+              openQuery({
+                connectionId: profileId,
+                databaseScope: scope,
+                schema: "",
+                title: `删除数据库 · ${database}`,
+                sql: `DROP DATABASE ${quoteIdentifier(engine, database)};`,
+              });
+            } catch (cause) {
+              message.error(String(cause));
+              throw cause;
+            }
+          },
+        }),
+      }];
+    };
+    if (targetDatabase && key !== databaseKey) return [
+      { key: "open-db", label: "打开数据库", disabled: busy, onClick: () => { void openDatabase(targetDatabase, false); } },
+      { key: "new-query", label: "在此数据库新建查询", onClick: () => { void openDatabase(targetDatabase, true); } },
+      ...(connection?.engine === "postgres" ? [spatialCreateTableDraft("public", targetDatabase)] : []),
+      ...postgresExtensionsMenu(targetDatabase),
+      ...databaseMaintenanceMenu(targetDatabase),
+      ...schemaDraft(targetDatabase),
+      ...editDatabaseOwnerDraft(targetDatabase),
+      ...renameDatabaseDraft(targetDatabase),
+      ...dropDatabaseDraft(targetDatabase),
+      {
+        key: "open-sql", label: "在此数据库打开 SQL 文件…",
+        onClick: () => {
+          void (async () => {
+            const file = await window.dbStudio.files.openSql();
+            if (!file) return;
+            const { scope } = await resolveDatabase(targetDatabase);
+            openQuery({ connectionId: profileId, databaseScope: scope, schema: "", title: file.path.split(/[\\/]/).pop(), sql: file.content });
+          })().catch((cause) => message.error(String(cause)));
+        },
+      },
+      ...(["backup", "restore"] as const).map((tab) => ({
+        key: tab, label: tab === "backup" ? "导出 SQL 备份…" : "从 SQL 备份恢复…",
+        onClick: () => {
+          void resolveDatabase(targetDatabase).then(({ id }) => setBackup({
+            connectionId: id, name: `${connection?.name ?? ""} · ${targetDatabase}`, tab,
+          })).catch((cause) => message.error(String(cause)));
+        },
+      })),
+      copy("复制数据库名称", targetDatabase),
+      ...catalogRefresh,
+    ];
+    if (key === databaseKey) return [
       { key: "new-query", label: "新建 SQL 查询", onClick: newQuery },
+      ...newDatabase,
+      ...(connection?.engine === "postgres" ? [spatialCreateTableDraft(schema || "public")] : []),
+      ...postgresExtensionsMenu(databaseLabel),
+      ...databaseMaintenanceMenu(databaseLabel),
+      ...schemaDraft(databaseLabel),
+      ...editDatabaseOwnerDraft(databaseLabel),
+      ...renameDatabaseDraft(databaseLabel),
+      ...dropDatabaseDraft(databaseLabel),
+      ...(databaseScope ? [{
+        key: "return-default-db", label: "返回默认数据库", disabled: busy,
+        onClick: () => { void openDatabase(defaultDatabase, false); },
+      }] : []),
+      openFile,
+      ...backupMenu(),
+      copy("复制数据库名称", databaseLabel),
+      { type: "divider" },
+      ...catalogRefresh,
       refresh,
     ];
-    const table = tables.find((item) => key === `${connectionId}:${item.schema || schema}.${item.name}`);
-    if (table) {
-      const qualified = `${table.schema || schema}.${table.name}`;
+    const functionObject = functions.find((fn) => functionNodeKey(connectionId, fn) === key);
+    if (functionObject && connection) {
+      const qualifiedName = [
+        quoteIdentifier(connection.engine, functionObject.schema),
+        ...(functionObject.packageName ? [quoteIdentifier(connection.engine, functionObject.packageName)] : []),
+        quoteIdentifier(connection.engine, functionObject.name),
+      ].join(".");
+      return [
+        copy("复制函数名", qualifiedName, "copy-function-name"),
+        { key: "insert-function-name", label: "插入函数名到 SQL", onClick: () => insertSql(qualifiedName) },
+        refresh,
+      ];
+    }
+    const targetSchema = key.startsWith(schemaPrefix) ? key.slice(schemaPrefix.length) : "";
+    const groupSchema = key.endsWith(":tables") ? targetSchema.slice(0, -":tables".length) : "";
+    if (groupSchema && schemas.includes(groupSchema) && !schemas.includes(targetSchema)) {
+      return [createTable(groupSchema), ...(connection?.engine === "postgres" ? [spatialCreateTableDraft(groupSchema)] : []), importNewTable(groupSchema), { type: "divider" }, refresh];
+    }
+    if (targetSchema && (schemas.includes(targetSchema) || targetSchema === schema)) return [
+      { key: "open-schema", label: "浏览 Schema", onClick: () => patchActive({ schema: targetSchema, inspected: undefined, columns: [] }) },
+      { key: "new-query", label: "新建 SQL 查询", onClick: () => openQuery({ schema: targetSchema }) },
+      openFileIn(targetSchema),
+      { key: "find-in-schema", label: "在此 Schema 搜索对象…", onClick: () => openObjectSearch(targetSchema) },
+      ...schemaDraft(databaseLabel),
+      ...editSchemaOwnerDraft(targetSchema),
+      createTable(targetSchema),
+      ...(connection?.engine === "postgres" ? [spatialCreateTableDraft(targetSchema)] : []),
+      importNewTable(targetSchema),
+      ...backupMenu(targetSchema),
+      ...(connection?.engine === "postgres" && targetSchema !== "information_schema" && !targetSchema.startsWith("pg_") ? [
+        namedDraft("rename-schema", "重命名 Schema…", (name) =>
+          `ALTER SCHEMA ${quoteIdentifier("postgres", targetSchema)} RENAME TO ${quoteIdentifier("postgres", name)};`),
+        sqlDraft("drop-schema", "生成删除空 Schema 草稿", `DROP SCHEMA ${quoteIdentifier("postgres", targetSchema)} RESTRICT;`, true),
+      ] : []),
+      ...(connection?.engine === "sqlserver" && !["dbo", "guest", "sys", "information_schema"].includes(targetSchema.toLowerCase()) ? [
+        sqlDraft("drop-schema", "生成删除空 Schema 草稿", `DROP SCHEMA ${quoteIdentifier("sqlserver", targetSchema)};`, true),
+      ] : []),
+      copy("复制 Schema 名称", targetSchema),
+      refresh,
+    ];
+    const fieldMarker = key.lastIndexOf(":fields:");
+    const tableKey = fieldMarker >= 0 ? key.slice(0, fieldMarker) : key;
+    const table = tables.find((item) => tableKey === `${connectionId}:${item.schema || schema}.${item.name}`);
+    if (table && connection && fieldMarker >= 0) {
+      const tableSchema = table.schema || schema;
+      const fieldName = typeof node.title === "string" ? node.title : "";
+      if (!fieldName) return [refresh];
+      if (table.type === "table" && connection.engine !== "mongodb") {
+        const engine = connection.engine;
+        return [
+          {
+            key: "design-field-table",
+            label: "在表设计器中打开",
+            onClick: () => openDesigner(tableSchema, table.name),
+          },
+          copy("复制字段名", fieldName, "copy-field-name"),
+          namedDraft(
+          "rename-column",
+          "重命名字段…",
+          (newName) => buildRenameColumnSql(engine, tableSchema, table.name, fieldName, newName),
+          "生成 ALTER TABLE 草稿；确认新字段名后可在 SQL 编辑器中检查并执行。",
+          undefined,
+          "新字段名",
+          ),
+          { type: "divider" },
+          refresh,
+        ];
+      }
+      return [copy("复制字段名", fieldName, "copy-field-name"), { type: "divider" }, refresh];
+    }
+    if (table && connection) {
+      const engine = connection.engine;
+      const tableSchema = table.schema || schema;
+      const qualified = quoteQualifiedTable(connection.engine, tableSchema, table.name);
+      const dumpTableStructure = async () => {
+        try {
+          const [columns, indexes, foreignKeys] = await Promise.all([
+            window.dbStudio.database.columns(connectionId, table.name, tableSchema),
+            window.dbStudio.database.indexes(connectionId, table.name, tableSchema),
+            window.dbStudio.database.foreignKeys(connectionId, table.name, tableSchema),
+          ]);
+          const statements = await window.dbStudio.designer.preview(connectionId, tableSchema, "create", {
+            name: table.name,
+            columns: columns.map(({ name, dataType, nullable, defaultValue, primaryKey }) => ({
+              name, dataType, nullable, defaultValue, primaryKey,
+            })),
+            indexes: indexes.filter((index) => !index.primaryKey && index.columns.length > 0)
+              .map(({ name, columns: indexColumns, unique }) => ({
+                name, columns: indexColumns, unique,
+              })),
+            foreignKeys: foreignKeys.map(({ name, columns: foreignKeyColumns, referencedSchema, referencedTable, referencedColumns }) => ({
+              name, columns: foreignKeyColumns, referencedSchema, referencedTable, referencedColumns,
+            })),
+          });
+          const path = await window.dbStudio.files.saveSql(`${table.name}.sql`, statements.join("\n\n"));
+          if (path) message.success(`表结构 SQL 已保存：${path}`);
+        } catch (cause) {
+          message.error(String(cause));
+        }
+      };
       return [
         {
           key: "preview", label: "查询前 100 条",
           onClick: () => {
-            const sqlText = connection?.engine === "sqlserver"
-              ? `SELECT TOP 100 * FROM ${qualified}`
-              : `SELECT * FROM ${qualified} LIMIT 100`;
-            void runQuery(sqlText);
+            const sqlText = buildTablePreviewSql(connection.engine, tableSchema, table.name);
+            const queryId = openQuery({ title: table.name, sql: sqlText, schema: tableSchema });
+            void runQuery(sqlText, queryId);
           },
         },
         { key: "fields", label: "查看字段", onClick: () => { void inspect(table); } },
-        { key: "copy-name", label: "复制表名", onClick: () => { void navigator.clipboard.writeText(qualified); } },
+        ...(table.type === "table" && engine !== "mongodb" ? [{
+          key: "dump-table-structure",
+          label: "转储 SQL 文件",
+          children: [{
+            key: "dump-table-ddl",
+            label: "表结构 SQL…",
+            title: "包含字段、默认值、主键、可识别索引和外键。",
+            onClick: () => { void dumpTableStructure(); },
+          }],
+        }] : []),
+        ...(table.type === "table" ? [{
+          key: "open-table", label: "打开表",
+          onClick: () => setEditingTable({ connectionId, engine: connection.engine, table }),
+        }, {
+          key: "design-table", label: "设计表…",
+          onClick: () => openDesigner(tableSchema, table.name),
+        }] : []),
+        ...(table.type === "table" ? spatialTableActions(tableSchema, table.name) : []),
+        { key: "select-sql", label: "在新窗口生成 SELECT", onClick: () => openQuery({
+          title: table.name, sql: buildTablePreviewSql(connection.engine, tableSchema, table.name),
+        }) },
+        ...(table.type === "table" ? [
+          {
+            key: "import", label: "导入数据…",
+            onClick: () => {
+              Modal.confirm({
+                title: `向 ${tableSchema}.${table.name} 追加数据？`,
+                content: "文件列名须与目标表匹配。导入会追加记录。",
+                okText: "选择文件并导入",
+                cancelText: "取消",
+                onOk: async () => {
+                  try {
+                    const imported = await window.dbStudio.database.importTable(connectionId, table.name, tableSchema);
+                    if (imported) message.success(`已追加 ${imported.insertedRows} 行`);
+                  } catch (cause) { message.error(String(cause)); }
+                },
+              });
+            },
+          },
+          {
+            key: "transfer", label: "传输数据到其他表…",
+            onClick: () => setTransferSource({ connectionId, name: connection.name, table: { ...table, schema: tableSchema } }),
+          },
+          ...(engine !== "mongodb" && engine !== "sqlite" ? [namedDraft(
+            "table-privileges", "设置表权限…",
+            (role) => buildTableGrantSql(engine, tableSchema, table.name, role),
+            "按常用数据读写权限生成 GRANT 草稿，可在 SQL 编辑器中继续修改；不会自动执行。", undefined, "数据库角色或用户",
+          )] : []),
+        ] : []),
+        {
+          key: "export", label: "导出表…",
+          onClick: () => {
+            void window.dbStudio.database.exportTable(connectionId, table.name, tableSchema)
+              .then((result) => { if (result) message.success(`已导出 ${result.rowCount} 行`); })
+              .catch((cause) => message.error(String(cause)));
+          },
+        },
+        {
+          key: "copy", label: "复制",
+          children: [
+            copy(table.type === "view" ? "复制限定视图名" : "复制限定表名", qualified, "copy-qualified-name"),
+            copy(table.type === "view" ? "复制视图名" : "复制表名", table.name, "copy-object-name"),
+          ],
+        },
+        ...(table.type === "view" && engine !== "mongodb" ? [
+          {
+            key: "view-definition", label: "查看视图定义…",
+            onClick: () => {
+              const { sql, parameters } = buildViewDefinitionQuery(engine, tableSchema, table.name);
+              void window.dbStudio.database.query(connectionId, sql, parameters).then((output) => {
+                const definition = output.rows[0]?.definition;
+                if (typeof definition !== "string" || !definition.trim()) {
+                  message.warning("无法读取视图定义，请检查视图是否存在及当前账号的权限。");
+                  return;
+                }
+                Modal.info({
+                  title: `视图定义 · ${qualified}`,
+                  width: 760,
+                  className: "wb-surface",
+                  content: <Input.TextArea aria-label="视图 SQL 定义" value={definition} readOnly rows={14} />,
+                  okText: "关闭",
+                });
+              }).catch((cause) => message.error(String(cause)));
+            },
+          },
+          sqlDraft("drop-view", "生成 DROP VIEW 草稿", `DROP VIEW ${qualified};`, true),
+        ] : []),
+        ...(table.type === "table" && engine !== "mongodb" ? [
+          namedDraft("rename-table", "重命名表…", (name) =>
+            buildRenameTableSql(engine, tableSchema, table.name, name)),
+        ] : []),
+        ...(table.type === "table" && engine !== "mongodb" ? [{
+          key: "duplicate-table", label: "复制表",
+          children: [
+            namedDraft("duplicate-with-data", "结构与数据…", (name) =>
+              buildDuplicateTableSql(engine, tableSchema, table.name, name),
+            "生成可编辑 SQL 草稿。数据库方言决定索引、约束、触发器等结构是否一并复制。"),
+            namedDraft("duplicate-structure-only", "仅结构…", (name) => {
+              const target = quoteQualifiedTable(engine, tableSchema, name);
+              if (engine === "postgres") return `CREATE TABLE ${target} (LIKE ${qualified} INCLUDING ALL);`;
+              if (engine === "mysql" || engine === "mariadb") return `CREATE TABLE ${target} LIKE ${qualified};`;
+              if (engine === "sqlserver") return `SELECT * INTO ${target} FROM ${qualified} WHERE 1 = 0;`;
+              return `CREATE TABLE ${target} AS SELECT * FROM ${qualified} WHERE 1 = 0;`;
+            }, "生成空表结构草稿。SQL Server、SQLite 和 Oracle 的复制语法不包含索引、约束和触发器。"),
+          ],
+        }] : []),
+        ...(table.type === "table" && engine !== "mongodb" ? [
+          {
+            key: "maintain", label: "维护",
+            children: [
+              ...buildTableMaintenanceDrafts(engine, tableSchema, table.name).map((draft) => ({
+                key: `maintain-${draft.key}`,
+                label: `生成 ${draft.label} 草稿`,
+                onClick: () => openQuery({ title: `${draft.label} · ${table.name}`, sql: draft.sql, schema: tableSchema }),
+              })),
+            ],
+          },
+        ] : []),
+        ...(table.type === "table" && connection.engine !== "mongodb" ? [{
+          key: "table-ddl", label: "删除与清空草稿",
+          children: [
+            sqlDraft("drop-table", "生成 DROP TABLE 草稿", `DROP TABLE ${qualified};`, true),
+            ...(connection.engine === "sqlite" ? [
+              sqlDraft("delete-all", "生成 DELETE 全表草稿", `DELETE FROM ${qualified};`, true),
+            ] : [
+              sqlDraft("truncate-table", "生成 TRUNCATE TABLE 草稿", `TRUNCATE TABLE ${qualified};`, true),
+            ]),
+          ],
+        }] : []),
         { type: "divider" },
         refresh,
       ];
@@ -339,6 +1329,30 @@ export default function SqlWorkbenchPage() {
     setQueryTabs((tabs) => tabs.map((tab) =>
       tab.id === queryId ? { ...tab, sql: `${tab.sql.trimEnd()}\n${text}\n` } : tab));
     sqlRef.current?.focus();
+  }
+
+  function restoreQuerySource(source: { sql: string; connectionId?: string }) {
+    const savedConnection = source.connectionId
+      ? connections.find((item) => item.id === source.connectionId)
+      : undefined;
+    setQueryTabs((tabs) => tabs.map((tab) => tab.id === activeQueryId
+      ? {
+        ...tab,
+        sql: source.sql,
+        ...(savedConnection ? {
+          connectionId: savedConnection.id,
+          databaseScope: undefined,
+          schema: "",
+          inspected: undefined,
+          columns: [],
+          result: undefined,
+          error: undefined,
+        } : {}),
+      }
+      : tab));
+    if (source.connectionId && !savedConnection) {
+      message.info("原连接已不存在；SQL 已载入，请选择其他数据库连接后再执行。");
+    }
   }
 
   // Copy selected cells to clipboard
@@ -523,10 +1537,14 @@ export default function SqlWorkbenchPage() {
       toolbar={
         <WbToolbar className="panel-toolbar">
           <WbToolbarGroup>
-            <Select value={connectionId || undefined} aria-label="当前查询连接"
-              onChange={(id) => patchActive({ connectionId: id, schema: "", inspected: undefined, columns: [] })}
+            <Select value={profileId || undefined} aria-label="当前查询连接" disabled={busy}
+              onChange={(id) => patchActive({ connectionId: id, databaseScope: undefined, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined })}
               style={{ width: 220 }}
-              options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))} />
+              options={connections.filter((c) => c.engine !== "mongodb").map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))} />
+            {canSwitchDatabase && <Select value={databaseLabel} aria-label="当前查询数据库" disabled={busy}
+              style={{ width: 136 }}
+              options={databaseNames.map((name) => ({ value: name, label: name }))}
+              onChange={(name) => { void openDatabase(name, false); }} />}
             <Select value={schema || undefined} aria-label="当前查询 Schema"
               onChange={(value) => patchActive({ schema: value, inspected: undefined, columns: [] })}
               style={{ width: 160 }}
@@ -534,12 +1552,15 @@ export default function SqlWorkbenchPage() {
           </WbToolbarGroup>
           <span className="toolbar-actions"><WbToolbarGroup>
             <WbToolButton icon={<Plus size={14} />} label="新建查询" tooltip="再开一个 SQL 编辑窗口" onClick={newQuery} />
-            <WbToolButton icon={<Play size={14} />} label="执行查询" onClick={() => void runQuery()} loading={busy} />
+            {busy && activeQuery?.canCancel
+              ? <WbToolButton icon={<Square size={14} />} label="取消查询" tooltip="向数据库请求中止当前查询" onClick={() => cancelQuery(activeQueryId)} />
+              : <WbToolButton icon={<Play size={14} />} label="执行查询" onMouseDown={(event) => event.preventDefault()} onClick={runEditorQuery} loading={busy} />}
             <WbToolButton icon={<Save size={14} />} tooltip="保存 SQL" onClick={() => void window.dbStudio.files.saveSql(null, sql)} />
+            <WbToolButton icon={<Braces size={14} />} label="查询构建器" tooltip="按表、字段和过滤条件生成 SELECT 草稿" disabled={!activeConnection || !tables.length || busy} onClick={() => setQueryBuilderOpen(true)} />
             <WbToolButton icon={<Download size={14} />} tooltip="导出结果" onClick={() => result && void window.dbStudio.files.saveResult("csv", result.rows.map((r) => Object.values(r).join(",")).join("\n"))} />
-            <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（最多 5000 行）" disabled={!result} onClick={() => setSpatialOpen(true)} />
+            <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（按几何类型抽样，最多 20 万顶点）" disabled={!result} onClick={() => setSpatialOpen(true)} />
             <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => setAiOpen(true)} />
-            <WbToolButton icon={<History size={14} />} label="历史" onClick={() => setHistoryOpen(true)} />
+            <WbToolButton icon={<History size={14} />} label="历史" tooltip="最近查询与已收藏 SQL 预设" onClick={() => setHistoryOpen(true)} />
             <WbToolButton icon={<RotateCw size={14} />} tooltip="刷新元数据" onClick={refreshMetadata} />
           </WbToolbarGroup></span>
         </WbToolbar>
@@ -548,11 +1569,21 @@ export default function SqlWorkbenchPage() {
         <DatabaseObjectTree
           data={treeData}
           loading={false}
-          onSearch={() => undefined}
+          onSearch={() => openObjectSearch()}
           onRefresh={refreshMetadata}
           getContextMenuItems={getTreeNodeMenuItems}
           onSelect={(keys) => {
             const key = String(keys[0] ?? "");
+            const targetDatabase = databaseNames.find((name) => key === `db:${profileId}:${name}`);
+            if (targetDatabase && targetDatabase !== databaseLabel && !busy) {
+              void openDatabase(targetDatabase, false);
+              return;
+            }
+            const targetSchema = key.startsWith(schemaPrefix) ? key.slice(schemaPrefix.length) : "";
+            if (targetSchema && schemas.includes(targetSchema) && targetSchema !== schema) {
+              patchActive({ schema: targetSchema, inspected: undefined, columns: [] });
+              return;
+            }
             const table = tables.find((item) => key === `${connectionId}:${item.schema || schema}.${item.name}`);
             if (table) void inspect(table);
           }}
@@ -568,7 +1599,7 @@ export default function SqlWorkbenchPage() {
             ]} />
         </WbInspector>
       }
-      statusbar={<WbStatusBar left={error ?? "就绪"} right={`${schema ? `${schema} · ` : ""}${selectedCells.size > 0 ? `选中 ${selectedCells.size} 个 · ` : ""}${result?.rows.length ?? 0} 行 · ${connectionId}`} />}
+      statusbar={<WbStatusBar left={error ?? "就绪"} right={`${profileId ? databaseLabel : "未选择连接"}${schema ? ` · ${schema}` : ""} · ${selectedCells.size > 0 ? `选中 ${selectedCells.size} 个 · ` : ""}${result?.rows.length ?? 0} 行`} />}
     >
       <div className="wb-sql-split">
         <section className="wb-sql-pane wb-sql-pane-editor" style={{ flex: `${editorShare} 1 0%` }}>
@@ -671,20 +1702,87 @@ export default function SqlWorkbenchPage() {
         </section>
       </div>
       <AiAssistantPanel
-        open={aiOpen} connectionId={connectionId} engine={connections.find((c) => c.id === connectionId)?.engine}
+        open={aiOpen} connectionId={connectionId} engine={activeConnection?.engine}
         connections={connections} schema={schema} schemas={schemas} sql={sql} selectedSql={sql}
         settingsRevision={0} onClose={() => setAiOpen(false)} onOpenSettings={() => message.info("请在工具栏模型设置中配置")}
         onInsertSql={insertSql}
       />
       <QueryHistoryDrawer
         open={historyOpen} sql={sql}
-        connection={connections.find((c) => c.id === connectionId)}
+        connection={activeConnection}
         connections={connections}
-        onClose={() => setHistoryOpen(false)} onRestore={(source) => insertSql(source.sql)}
+        onClose={() => setHistoryOpen(false)} onRestore={restoreQuerySource}
       />
+      {editingTable && <TableDataEditorModal {...editingTable} onClose={() => setEditingTable(undefined)} />}
+      <Suspense fallback={null}>
+        {activeConnection && activeConnection.engine !== "mongodb" && <DatabaseObjectSearchModal
+          open={objectSearchOpen}
+          connectionId={connectionId}
+          connectionName={`${activeConnection.name} · ${databaseLabel}`}
+          schemas={schemas}
+          currentSchema={schema}
+          initialSchema={objectSearchSchema}
+          schemasLoading={schemasLoading}
+          schemasError={schemasError}
+          onClose={() => setObjectSearchOpen(false)}
+          onOpenTable={(table) => {
+            setObjectSearchOpen(false);
+            const sqlText = buildTablePreviewSql(activeConnection.engine, table.schema, table.name);
+            const queryId = openQuery({ title: table.name, sql: sqlText, schema: table.schema });
+            void runQuery(sqlText, queryId);
+          }}
+        />}
+        {backup && <BackupPanel open connectionId={backup.connectionId} connectionName={backup.name}
+          initialSchema={backup.schema} initialTab={backup.tab} onClose={() => setBackup(undefined)} />}
+        {designer && <TableDesignerPanel open activeId={designer.connectionId} initialSchema={designer.schema} initialTable={designer.table}
+          scopedConnection={designer.scopedConnection} onClose={() => setDesigner(undefined)} onApplied={refreshMetadata} />}
+        {transferSource && <TableTransferModal open
+          sourceConnectionId={transferSource.connectionId}
+          sourceConnectionName={transferSource.name}
+          sourceTable={transferSource.table}
+          connections={connections}
+          onClose={() => setTransferSource(undefined)}
+          onTransfer={(target) => window.dbStudio.database.transferTable(transferSource.connectionId, {
+            targetConnectionId: target.connectionId,
+            sourceTable: transferSource.table.name,
+            sourceSchema: transferSource.table.schema,
+            targetTable: target.table,
+            targetSchema: target.schema,
+            columnMappings: target.columnMappings,
+          })}
+        />}
+      </Suspense>
       <PanelErrorBoundary onReset={() => setSpatialOpen(false)}>
-        <SpatialResultPanel open={spatialOpen} result={result} onClose={() => setSpatialOpen(false)} />
+        <SpatialResultPanel
+          open={spatialOpen}
+          result={result}
+          onClose={() => setSpatialOpen(false)}
+          canSaveLayer={activeConnection?.engine === "postgres"}
+          onSaveLayer={saveSpatialQueryLayer}
+        />
       </PanelErrorBoundary>
+      {activeConnection && <QueryBuilderModal
+        open={queryBuilderOpen}
+        connectionId={connectionId}
+        engine={activeConnection.engine}
+        schema={schema}
+        tables={tables}
+        onCancel={() => setQueryBuilderOpen(false)}
+        onApply={(sqlText) => patchActive({ sql: sqlText, result: undefined, error: undefined })}
+      />}
+      {spatialProcessingSource && <PostgisProcessingModal
+        open
+        connectionId={spatialProcessingSource.connectionId}
+        schema={spatialProcessingSource.schema}
+        table={spatialProcessingSource.table}
+        tables={tables}
+        onCancel={() => setSpatialProcessingSource(undefined)}
+        onGenerate={(sqlText) => openQuery({
+          schema: spatialProcessingSource.schema,
+          title: `空间分析 · ${spatialProcessingSource.table}`,
+          sql: sqlText,
+        })}
+      />}
     </WbWorkbench>
   );
 }

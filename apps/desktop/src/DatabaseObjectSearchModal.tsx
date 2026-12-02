@@ -13,6 +13,7 @@ interface DatabaseObjectSearchModalProps {
   connectionName: string;
   schemas: string[];
   currentSchema?: string;
+  initialSchema?: string;
   schemasLoading?: boolean;
   schemasError?: boolean;
   onClose: () => void;
@@ -92,6 +93,7 @@ export default function DatabaseObjectSearchModal({
   connectionName,
   schemas,
   currentSchema,
+  initialSchema,
   schemasLoading = false,
   schemasError = false,
   onClose,
@@ -107,7 +109,12 @@ export default function DatabaseObjectSearchModal({
   const [loadError, setLoadError] = useState<unknown>();
   const requestRef = useRef<AbortController | undefined>(undefined);
 
-  useEffect(() => { setScope(ALL_SCHEMAS); setSearch(""); }, [connectionId]);
+  useEffect(() => {
+    if (!open) return;
+    const available = new Set([...schemas, ...(currentSchema ? [currentSchema] : [])]);
+    setScope(initialSchema && available.has(initialSchema) ? initialSchema : ALL_SCHEMAS);
+    setSearch("");
+  }, [open, connectionId, initialSchema, schemas, currentSchema]);
 
   useEffect(() => {
     requestRef.current?.abort();

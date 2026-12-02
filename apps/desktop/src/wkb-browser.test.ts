@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { parseWkbBrowser } from "./wkb-browser";
+
+function lineStringWkb(count: number): Uint8Array {
+  const bytes = new Uint8Array(9 + count * 16);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, 1);
+  view.setUint32(1, 2, true);
+  view.setUint32(5, count, true);
+  for (let index = 0; index < count; index += 1) {
+    view.setFloat64(9 + index * 16, index, true);
+    view.setFloat64(17 + index * 16, index % 7, true);
+  }
+  return bytes;
+}
+
+function polygonWkb(count: number): Uint8Array {
+  const bytes = new Uint8Array(13 + count * 16);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, 1);
+  view.setUint32(1, 3, true);
+  view.setUint32(5, 1, true);
+  view.setUint32(9, count, true);
+  for (let index = 0; index < count; index += 1) {
+    const closedIndex = index === count - 1 ? 0 : index;
+    view.setFloat64(13 + index * 16, closedIndex, true);
+    view.setFloat64(21 + index * 16, closedIndex % 5, true);
+  }
+  return bytes;
+}
+
+function polygonWithHolesWkb(): Uint8Array {
+  const rings = [1_000, 5, 5];
+  const byteLength = 9 + rings.reduce((total, count) => total + 4 + count * 16, 0);
+  const bytes = new Uint8Array(byteLength);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, 1);
+  view.setUint32(1, 3, true);
+  view.setUint32(5, rings.length, true);
+  let offset = 9;
+  for (const count of rings) {
+    view.setUint32(offset, count, true);
+    offset += 4;
+    for (let index = 0; index < count; index += 1) {
+      const closedIndex = index === count - 1 ? 0 : index;
+      view.setFloat64(offset, closedIndex, true);
+      view.setFloat64(offset + 8, closedIndex % 7, true);
+      offset += 16;
+    }
+  }
+  return bytes;
+}
+
+function multiPolygonWkb(count: number): Uint8Array {
+  const pointsPerRing = 5;
+  const polygonBytes = 13 + pointsPerRing * 16;
+  const bytes = new Uint8Array(9 + count * polygonBytes);
+  const view = new DataView(bytes.buffer);
+  view.setUint8(0, 1);
+  view.setUint32(1, 6, true);
+  view.setUint32(5, count, true);
+  let offset = 9;
+  for (let polygon = 0; polygon < count; polygon += 1) {
+    view.setUint8(offset, 1);
+    view.setUint32(offset + 1, 3, true);
+    view.setUint32(offset + 5, 1, true);
+    view.setUint32(offset + 9, pointsPerRing, true);
+    offset += 13;
+    for (let point = 0; point < pointsPerRing; point += 1) {
+      const x = point === pointsPerRing - 1 ? 0 : point;
+      view.setFloat64(offset, polygon * 100 + x, true);
+      view.setFloat64(offset + 8, point === pointsPerRing - 1 ? 0 : point % 3, true);
+      offset += 16;
+    }
+  }
+  return bytes;
+}
+
+describe("browser WKB preview vertex budget", () => {
+  it("samples a long line while preserving its endpoints", () => {
+    const parsed = parseWkbBrowser(lineStringWkb(100), { maxVertices: 10 });
+    const coordinates = parsed?.geometry.coordinates as number[][];
+    expect(coordinates).toHaveLength(10);
+    expect(coordinates[0]).toEqual([0, 0]);
+    expect(coordinates.at(-1)).toEqual([99, 1]);
+    expect(parsed?.truncated).toBe(true);
+  });
+
+  it("preserves the closing coordinate while simplifying a large polygon ring", () => {
+    const parsed = parseWkbBrowser(polygonWkb(1_000), { maxVertices: 12 });
+    const rings = parsed?.geometry.coordinates as number[][][];
+    expect(rings[0]).toHaveLength(12);
+    expect(rings[0]?.[0]).toEqual(rings[0]?.at(-1));
+    expect(parsed?.truncated).toBe(true);
+  });
+
+  it("reserves enough vertices for polygon holes when simplifying the exterior ring", () => {
+    const parsed = parseWkbBrowser(polygonWithHolesWkb(), { maxVertices: 12 });
+    const rings = parsed?.geometry.coordinates as number[][][];
+    expect(rings).toHaveLength(3);
+    expect(rings.map((ring) => ring.length)).toEqual([4, 4, 4]);
+  });
+
+  it("samples multipart polygon components across the geometry instead of keeping only the first parts", () => {
+    const parsed = parseWkbBrowser(multiPolygonWkb(10), { maxVertices: 12 });
+    const polygons = parsed?.geometry.coordinates as number[][][][];
+    expect(polygons).toHaveLength(3);
+    expect(polygons.map((polygon) => polygon[0]?.[0]?.[0])).toEqual([0, 500, 900]);
+    expect(parsed?.truncated).toBe(true);
+  });
+});

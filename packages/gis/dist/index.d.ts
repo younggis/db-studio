@@ -1,5 +1,6 @@
 import { type EncodingDetectionResult } from "./encoding.js";
 export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
+export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
 export interface GisFieldInfo {
     name: string;
     type: string;
@@ -66,6 +67,8 @@ export interface GisAttributePreview {
     encoding: EncodingDetectionResult;
     requiresUserChoice: boolean;
     warnings: string[];
+    /** True when line/polygon geometry was simplified for the preview map only. */
+    geometrySimplified?: boolean;
 }
 export interface GisGeometryIssue {
     reason: string;

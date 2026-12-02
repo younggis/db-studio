@@ -86,6 +86,15 @@ export interface TableInfo {
     /** Parent table name when this table is a partition child. */
     parentName?: string | null;
 }
+export interface DatabaseFunctionInfo {
+    schema: string;
+    name: string;
+    /** Argument types/names used to distinguish overloaded functions. */
+    signature: string;
+    returnType?: string;
+    /** Oracle packaged functions are displayed as Package.Function. */
+    packageName?: string;
+}
 export interface ColumnInfo {
     name: string;
     dataType: string;
@@ -103,6 +112,13 @@ export interface TableForeignKeyInfo {
     referencedSchema?: string;
     referencedTable: string;
     referencedColumns: string[];
+}
+export interface TableIndexInfo {
+    name: string;
+    columns: string[];
+    unique: boolean;
+    primaryKey: boolean;
+    method?: string;
 }
 export { parseTabularData, queryResultToCsv } from "./format.js";
 export type { TabularData } from "./format.js";

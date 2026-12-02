@@ -1,58 +1,12 @@
 /* Navicat-inspired desktop workbench skin.
    Keep the database-workbench layout dense and predictable across SQL, Mongo,
-   GIS and utility pages. This file is imported last so legacy page skins all
-   resolve through the same tokens and control treatment. */
+   GIS and utility pages. Colors and dimensions come from workbench-theme.css;
+   this last-loaded file only maps legacy design-system aliases and applies the
+   shared control treatment. */
 :root {
-  --wb-bg-toolbar: #f3f4f6;
-  --wb-bg-surface: #ffffff;
-  --wb-bg-hover: #e8edf4;
-  --wb-bg-selected: #e2effc;
-  --wb-bg-subtle: #f6f7f9;
-  --wb-border: #d7dde6;
-  --wb-border-strong: #b8c2cf;
-  --wb-brand: #1677ff;
-  --wb-brand-hover: #096cad;
-  --wb-brand-soft: #e2effc;
-  --wb-success: #369b58;
-  --wb-warning: #d98a18;
-  --wb-danger: #d94848;
-  --wb-info: #1681c9;
-  --wb-text: #263445;
-  --wb-text-secondary: #5e6c7b;
-  --wb-text-muted: #8491a0;
-  --wb-font-sans: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
-  --wb-font-mono: "Cascadia Mono", "Consolas", "Courier New", monospace;
-  --wb-font-size: 12px;
-  --wb-font-size-sm: 11px;
-  --wb-control-h: 26px;
-  --wb-row-h: 26px;
-  --wb-toolbar-h: 32px;
-  --wb-statusbar-h: 24px;
-  --wb-radius: 3px;
-  --wb-radius-sm: 2px;
   --ds-shadow: none;
   --ds-radius: var(--wb-radius);
   --ds-font: var(--wb-font-sans);
-}
-
-[data-theme="dark"] {
-  --wb-bg-toolbar: #252c35;
-  --wb-bg-surface: #1d232b;
-  --wb-bg-hover: #303a46;
-  --wb-bg-selected: #193a55;
-  --wb-bg-subtle: #222932;
-  --wb-border: #394451;
-  --wb-border-strong: #536172;
-  --wb-brand: #48a3e2;
-  --wb-brand-hover: #70b8eb;
-  --wb-brand-soft: #193a55;
-  --wb-success: #55b979;
-  --wb-warning: #e4a347;
-  --wb-danger: #ef6b6b;
-  --wb-info: #48a3e2;
-  --wb-text: #e3e9f0;
-  --wb-text-secondary: #b3bfcc;
-  --wb-text-muted: #8997a7;
 }
 
 html, body, #root { min-width: 0; min-height: 0; }
@@ -102,7 +56,23 @@ body {
 .shell .sidebar .connection-list { padding: 2px 0 !important; gap: 0 !important; min-height: 0; }
 .shell .sidebar .connection-card { flex: 0 0 auto; }
 .shell .sidebar .connection-card { border-color: transparent !important; border-radius: 0 !important; }
-.shell .sidebar .connection-select { padding: 1px 8px !important; line-height: 1.2; }
+.shell .sidebar .connection-select {
+  display: flex;
+  min-height: 32px;
+  align-items: center;
+  gap: 7px;
+  padding: 1px 8px !important;
+  line-height: 1.2;
+}
+.shell .sidebar .connection-select .db-icon {
+  width: 20px !important;
+  min-width: 20px;
+  height: 20px !important;
+  margin: 0;
+  border-radius: 3px;
+}
+.shell .sidebar .connection-select .db-icon svg { width: 13px; height: 13px; }
+.shell .sidebar .connection-name { min-width: 0; gap: 1px; }
 .shell .sidebar .connection-name b { line-height: 1.2; }
 .shell .sidebar .sidebar-bottom { flex: 0 0 auto; padding: 4px 8px; }
 .shell .sidebar .connection-select .db-icon { background: var(--wb-brand-soft); color: var(--wb-brand) !important; }
@@ -129,6 +99,38 @@ body {
 .connection-card.selected { box-shadow: inset 2px 0 0 var(--wb-brand) !important; }
 .object-tree .ant-tree-node-content-wrapper:hover,
 .wb-app .ant-tree-node-content-wrapper:hover { background: var(--wb-bg-hover) !important; }
+
+/* Context menus share the same compact workbench language across the
+   compiled connection cards and source-ized object tree. */
+.conn-ctx-menu,
+.ant-dropdown-menu {
+  color: var(--wb-text) !important;
+  background: var(--wb-bg-surface) !important;
+  border: 1px solid var(--wb-border) !important;
+  border-radius: var(--wb-radius) !important;
+  box-shadow: 0 5px 18px rgb(29 45 64 / 14%) !important;
+}
+.conn-ctx-menu { padding: 4px !important; }
+.conn-ctx-item[hidden] { display: none !important; }
+.conn-ctx-item,
+.ant-dropdown-menu-item,
+.ant-dropdown-menu-submenu-title {
+  min-height: 27px;
+  border-radius: var(--wb-radius-sm) !important;
+  color: var(--wb-text-secondary);
+  font-family: var(--wb-font-sans);
+  font-size: var(--wb-font-size);
+}
+.conn-ctx-item { display: flex; align-items: center; padding: 4px 10px !important; }
+.conn-ctx-item:hover,
+.ant-dropdown-menu-item:hover,
+.ant-dropdown-menu-submenu-title:hover {
+  color: var(--wb-text) !important;
+  background: var(--wb-bg-hover) !important;
+}
+.conn-ctx-sep,
+.ant-dropdown-menu-item-divider { border-color: var(--wb-border) !important; }
+.ant-dropdown-menu-item-danger { color: var(--wb-danger) !important; }
 
 /* One control language across compiled and source pages. */
 .shell .ant-btn, .wb-app .ant-btn, .wb-surface .ant-btn,

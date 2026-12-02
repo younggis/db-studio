@@ -1,4 +1,4 @@
-export type OperationType = "gis-import" | "gis-export" | "ai-chat" | "ai-schema-index" | "ai-mongo" | "table-transfer";
+export type OperationType = "gis-import" | "gis-export" | "ai-chat" | "ai-schema-index" | "ai-mongo" | "table-transfer" | "database-query";
 export interface OperationHandle {
     readonly id: string;
     readonly type: OperationType;

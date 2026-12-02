@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appendCrsOptions, appendGeometryValidityOptions, buildFieldProjectionSql, buildGeoJsonStringSubtypeSchemaOverride, buildKmlIdAttributeMapping, buildPostgresColumnTypeOverrides, buildPostgresNumericColumnTypeOverrides, companionFileWarnings, formatConversionWarnings, geoJsonJsonSubtypeImportWarning, GdalService, parseGisDriverCreationOptions, parseGisSpatialExtent, normalizeBaseGeometryType } from "./index.js";
+import { appendCrsOptions, appendGeometryValidityOptions, buildFieldProjectionSql, buildGeoJsonStringSubtypeSchemaOverride, buildKmlIdAttributeMapping, buildPostgresColumnTypeOverrides, buildPostgresNumericColumnTypeOverrides, companionFileWarnings, formatConversionWarnings, geoJsonJsonSubtypeImportWarning, GdalService, gisPreviewFeatureLimit, gisPreviewSimplifyTolerance, parseGisDriverCreationOptions, parseGisSpatialExtent, normalizeBaseGeometryType } from "./index.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -75,6 +75,53 @@ describe("GIS spatial filter parsing", () => {
   });
 });
 
+describe("GIS preview budgets", () => {
+  it("gives point layers a larger preview sample than lines and polygons", () => {
+    expect(gisPreviewFeatureLimit({ geometryType: "3D Point", baseGeometryType: null, geometryFields: [] })).toBe(100_000);
+    expect(gisPreviewFeatureLimit({ geometryType: "Line String", baseGeometryType: null, geometryFields: [] })).toBe(40_000);
+    expect(gisPreviewFeatureLimit({ geometryType: "Multi Polygon", baseGeometryType: null, geometryFields: [] })).toBe(10_000);
+    expect(gisPreviewFeatureLimit({ geometryType: "GeometryCollection", baseGeometryType: null, geometryFields: [] })).toBe(10_000);
+    expect(gisPreviewFeatureLimit(undefined)).toBe(10_000);
+  });
+
+  it("chooses a subpixel line/polygon simplification tolerance and leaves points exact", () => {
+    const extent = { minX: 0, minY: -20, maxX: 400, maxY: 20 };
+    expect(gisPreviewSimplifyTolerance({ geometryType: "Polygon", baseGeometryType: null, extent })).toBe(400 / 2_048);
+    expect(gisPreviewSimplifyTolerance({ geometryType: "Point", baseGeometryType: null, extent })).toBeUndefined();
+    expect(gisPreviewSimplifyTolerance({ geometryType: "Polygon", baseGeometryType: null, extent: null })).toBeUndefined();
+  });
+
+  it("allows the 100,000-point preview while keeping its captured output bounded", async () => {
+    const { input, service } = await createMapInfoReadFailureFixture();
+    const inspection = JSON.stringify({
+      driverShortName: "MapInfo File",
+      layers: [{
+        name: "sample",
+        featureCount: 100_000,
+        geometryFields: [{ name: "geometry", type: "Point" }],
+        fields: [],
+      }],
+    });
+    const calls: Array<{ executable: string; args: string[]; options: { maxBuffer?: number } }> = [];
+    vi.mocked(childProcess.execFile).mockImplementation(((...args: unknown[]) => {
+      const executable = String(args[0]);
+      const commandArgs = args[1] as string[];
+      const options = args[2] as { maxBuffer?: number };
+      const callback = args[3] as (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void;
+      calls.push({ executable, args: commandArgs, options });
+      callback(null, executable.endsWith("ogrinfo.exe") ? inspection : JSON.stringify({ features: [] }), "");
+      return {} as never;
+    }) as never);
+
+    const result = await service.previewAttributes(input, { sourceLayer: "sample", sourceEncoding: "UTF-8", limit: 100_000 });
+    const ogr2ogr = calls.find((call) => call.executable.endsWith("ogr2ogr.exe"));
+    const limitIndex = ogr2ogr?.args.indexOf("-limit") ?? -1;
+    expect(ogr2ogr?.args[limitIndex + 1]).toBe("100000");
+    expect(ogr2ogr?.options.maxBuffer).toBe(64 * 1024 * 1024);
+    expect(result.geometrySimplified).toBe(false);
+  });
+});
+
 describe("GDAL virtual ZIP inputs", () => {
   it("preserves /vsizip paths and scopes CPL_ZIP_ENCODING to the inspection process", async () => {
     const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-vsizip-test-"));
@@ -116,12 +163,12 @@ interface GeometryCommandMockOptions {
   gdalError?: string;
 }
 
-async function createGeometryCheckService(extension = ".geojson") {
+async function createGeometryCheckService(extension = ".geojson", includeGdalCli = true) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-geometry-check-test-"));
   temporaryDirectories.push(directory);
   const bin = path.join(directory, "bin");
   await mkdir(bin);
-  for (const name of ["gdal.exe", "ogrinfo.exe", "ogr2ogr.exe"]) {
+  for (const name of ["ogrinfo.exe", "ogr2ogr.exe", ...(includeGdalCli ? ["gdal.exe"] : [])]) {
     await writeFile(path.join(bin, name), "test executable");
   }
   const input = path.join(directory, `input${extension}`);
@@ -661,6 +708,33 @@ describe("GIS geometry validation", () => {
     ]);
   });
 
+  it("uses the OGR SQLite geometry-check fallback when the unified GDAL CLI is not bundled", async () => {
+    const { input, service } = await createGeometryCheckService(".geojson", false);
+    const calls = mockGeometryCommands({
+      issueCount: 1,
+      sampleFeatures: [{
+        type: "Feature",
+        properties: { error: "Self-intersection[1 1]" },
+        geometry: { type: "Point", coordinates: [0, 0] },
+      }],
+    });
+
+    const report = await service.checkGeometry(input);
+
+    const validationCall = calls.find((call) => call.executable.endsWith("ogr2ogr.exe") && call.args[1] === "GPKG");
+    expect(validationCall?.args).toEqual([
+      "-f", "GPKG", expect.stringContaining("geometry-issues.gpkg"), input,
+      "-dialect", "SQLite", "-sql",
+      'SELECT ST_PointOnSurface("geometry") AS geometry, ST_IsValidReason("geometry") AS error FROM "input" WHERE ST_IsValid("geometry") = 0',
+      "-nln", "error_location", "-overwrite",
+    ]);
+    expect(calls.some((call) => call.executable.endsWith("gdal.exe"))).toBe(false);
+    expect(report).toMatchObject({
+      issueCount: 1,
+      issues: [{ reason: "Self-intersection[1 1]", locations: [{ x: 1, y: 1 }] }],
+    });
+  });
+
   it("marks a result truncated when the sample limit hides issue records", async () => {
     const { input, service } = await createGeometryCheckService();
     const calls = mockGeometryCommands({
@@ -686,6 +760,18 @@ describe("GIS geometry validation", () => {
     expect(args).toContain("--oo");
     expect(args).toContain("ENCODING=UTF-8");
     expect(args).not.toContain("-oo");
+  });
+
+  it("uses ogr2ogr open-option syntax for Shapefile encoding in the fallback", async () => {
+    const { input, service } = await createGeometryCheckService(".shp", false);
+    const calls = mockGeometryCommands({ issueCount: 0, sampleFeatures: [] });
+
+    await service.checkGeometry(input, { sourceEncoding: "UTF-8" });
+
+    const args = calls.find((call) => call.executable.endsWith("ogr2ogr.exe") && call.args[1] === "GPKG")?.args ?? [];
+    expect(args).toContain("-oo");
+    expect(args).toContain("ENCODING=UTF-8");
+    expect(args).not.toContain("--oo");
   });
 
   it("rejects invalid sample limits before starting a GDAL process", async () => {

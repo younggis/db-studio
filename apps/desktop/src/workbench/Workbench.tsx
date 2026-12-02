@@ -1,7 +1,7 @@
 // Reusable workbench primitives for all page refactors.
 // Every page must use these components + the wb-* tokens from workbench-theme.css
 // so sizing, borders, typography and states stay identical across the product.
-import type { Key, ReactNode, Ref } from "react";
+import type { Key, MouseEventHandler, ReactNode, Ref } from "react";
 import { ConfigProvider, Table, Tabs, Tooltip, Tree } from "antd";
 import { ChevronRight } from "lucide-react";
 import type { TableProps } from "antd/es/table";
@@ -17,12 +17,13 @@ export function WbToolbarGroup({ children }: { children: ReactNode }) {
 }
 
 export function WbToolButton({
-  icon, label, tooltip, onClick, disabled, active, danger, className = "", loading, ariaLabel,
+  icon, label, tooltip, onClick, onMouseDown, disabled, active, danger, className = "", loading, ariaLabel,
 }: {
   icon?: ReactNode;
   label?: string;
   tooltip?: string;
   onClick?: () => void;
+  onMouseDown?: MouseEventHandler<HTMLButtonElement>;
   disabled?: boolean;
   active?: boolean;
   danger?: boolean;
@@ -36,6 +37,7 @@ export function WbToolButton({
       aria-label={ariaLabel}
       className={`wb-tool-btn${active ? " is-active" : ""}${danger ? " is-danger" : ""} ${className}`.trim()}
       onClick={onClick}
+      onMouseDown={onMouseDown}
       disabled={disabled || loading}
     >
       {loading ? <span className="wb-tool-loading">…</span> : icon}
@@ -108,11 +110,12 @@ export function WbTreeSidebar({
       </div>
       <div ref={hostRef} className={`wb-tree-host ${hostClassName ?? ""}`.trim()}>
         {loading ? <div className="wb-tree-loading">加载中…</div> : (
-          <ConfigProvider theme={{ components: { Tree: { titleHeight: 18 } } }}>
+          <ConfigProvider theme={{ components: { Tree: { titleHeight: 28 } } }}>
             <Tree
               blockNode
               showIcon
               virtual
+              motion={{ motionEnter: false, motionLeave: false }}
               height={height}
               switcherIcon={({ isLeaf }) => isLeaf ? null : <ChevronRight className="wb-tree-chevron" aria-hidden="true" />}
               treeData={treeData}

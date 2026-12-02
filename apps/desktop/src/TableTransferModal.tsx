@@ -36,31 +36,32 @@ interface TableTransferModalProps {
 }
 
 interface ResourceState<T> {
+  key?: string;
   data?: T;
   loading: boolean;
   error?: unknown;
 }
 
-function useResource<T>(load: () => Promise<T>, enabled: boolean, deps: unknown[]) {
+function useResource<T>(key: string | undefined, load: () => Promise<T>) {
   const [state, setState] = useState<ResourceState<T>>({ loading: false });
   useEffect(() => {
-    if (!enabled) { setState({ loading: false }); return; }
+    if (key === undefined) return;
     let cancelled = false;
-    setState({ loading: true });
+    setState({ key, loading: true });
     load().then((data) => {
-      if (!cancelled) setState({ data, loading: false });
+      if (!cancelled) setState({ key, data, loading: false });
     }).catch((error: unknown) => {
-      if (!cancelled) setState({ error, loading: false });
+      if (!cancelled) setState({ key, error, loading: false });
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, deps);
+  }, [key]);
+  const current = key !== undefined && state.key === key;
   return {
-    data: state.data,
-    error: state.error,
-    isLoading: state.loading,
-    isError: state.error !== undefined,
-    isSuccess: state.data !== undefined && state.error === undefined,
+    data: current ? state.data : undefined,
+    isLoading: key !== undefined && (!current || state.loading),
+    isError: current && state.error !== undefined,
+    isSuccess: current && state.data !== undefined,
   };
 }
 
@@ -83,7 +84,7 @@ export default function TableTransferModal({
   onClose,
   onTransfer,
 }: TableTransferModalProps) {
-  const targets = useMemo(() => connections.filter((item) => item.id !== sourceConnectionId && item.engine !== "mongodb"), [connections, sourceConnectionId]);
+  const targets = useMemo(() => connections.filter((item) => item.engine !== "mongodb"), [connections]);
   const targetKey = targets.map((item) => item.id).join("\0");
   const [targetId, setTargetId] = useState<string>();
   const [schema, setSchema] = useState<string>();
@@ -94,33 +95,31 @@ export default function TableTransferModal({
   const target = targets.find((item) => item.id === targetId);
 
   const schemasQuery = useResource(
+    open ? targetId : undefined,
     () => window.dbStudio.database.schemas(targetId!),
-    !!(open && targetId),
-    [open, targetId],
   );
   const schemas = schemasQuery.data ?? [];
   const effectiveSchema = schema && schemas.includes(schema) ? schema : defaultSchema(target, schemas);
 
   const tablesQuery = useResource(
+    open && targetId && effectiveSchema ? JSON.stringify([targetId, effectiveSchema]) : undefined,
     () => window.dbStudio.database.tables(targetId!, effectiveSchema!),
-    !!(open && targetId && effectiveSchema),
-    [open, targetId, effectiveSchema],
   );
   const tableOptions = (tablesQuery.data ?? [])
-    .filter((item) => item.type === "table")
+    .filter((item) => item.type === "table" && (targetId !== sourceConnectionId
+      || item.schema !== sourceTable.schema || item.name !== sourceTable.name))
     .map((item) => ({ value: `${item.schema}\0${item.name}`, label: item.name }));
 
   const [targetSchemaName, targetTableName] = tableValue.split("\0");
+  const mappingKey = JSON.stringify([sourceConnectionId, sourceTable.schema, sourceTable.name, targetId, tableValue]);
 
   const sourceColumnsQuery = useResource(
+    open ? JSON.stringify([sourceConnectionId, sourceTable.schema, sourceTable.name]) : undefined,
     () => window.dbStudio.database.columns(sourceConnectionId, sourceTable.name, sourceTable.schema),
-    !!open,
-    [open, sourceConnectionId, sourceTable.schema, sourceTable.name],
   );
   const targetColumnsQuery = useResource(
+    open && targetId && targetSchemaName && targetTableName ? mappingKey : undefined,
     () => window.dbStudio.database.columns(targetId!, targetTableName, targetSchemaName),
-    !!(open && targetId && targetSchemaName && targetTableName),
-    [open, targetId, targetSchemaName, targetTableName],
   );
   const sourceColumns: ColumnInfo[] = sourceColumnsQuery.data ?? [];
   const targetColumns: ColumnInfo[] = targetColumnsQuery.data ?? [];
@@ -134,13 +133,12 @@ export default function TableTransferModal({
   }, [open, sourceConnectionId, targetKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => { setTableValue(""); }, [targetId, effectiveSchema]);
-  useEffect(() => { setMappings({}); autoMapKey.current = ""; }, [targetId, effectiveSchema, tableValue]);
+  useEffect(() => { setMappings({}); autoMapKey.current = ""; }, [mappingKey]);
 
   useEffect(() => {
     if (!tableValue || !sourceColumnsQuery.isSuccess || !targetColumnsQuery.isSuccess) return;
-    const key = `${targetId}\0${tableValue}`;
-    if (autoMapKey.current === key) return;
-    autoMapKey.current = key;
+    if (autoMapKey.current === mappingKey) return;
+    autoMapKey.current = mappingKey;
     const byLowercase = new Map<string, ColumnInfo[]>();
     for (const column of targetColumns) {
       const lowered = column.name.toLocaleLowerCase("en-US");
@@ -154,10 +152,10 @@ export default function TableTransferModal({
       else if (candidates.length === 1) next[column.name] = candidates[0].name;
     }
     setMappings(next);
-  }, [targetId, tableValue, sourceColumns, sourceColumnsQuery.isSuccess, targetColumns, targetColumnsQuery.isSuccess]);
+  }, [mappingKey, tableValue, sourceColumns, sourceColumnsQuery.isSuccess, targetColumns, targetColumnsQuery.isSuccess]);
 
   async function handleTransfer() {
-    if (!targetId || !effectiveSchema || !tableValue) return;
+    if (!canSubmit || !targetId) return;
     const [schemaName, tableName] = tableValue.split("\0");
     if (!schemaName || !tableName) return;
     setBusy(true);
@@ -176,6 +174,8 @@ export default function TableTransferModal({
   }
 
   const canSubmit = !!targetId && !!effectiveSchema && !!tableValue && !busy
+    && tableOptions.some((option) => option.value === tableValue)
+    && autoMapKey.current === mappingKey
     && sourceColumnsQuery.isSuccess && targetColumnsQuery.isSuccess
     && Object.values(mappings).some(Boolean);
 
@@ -187,18 +187,23 @@ export default function TableTransferModal({
       cancelText="取消"
       confirmLoading={busy}
       okButtonProps={{ disabled: !canSubmit }}
-      onCancel={onClose}
+      onCancel={() => { if (!busy) onClose(); }}
+      closable={!busy}
+      maskClosable={!busy}
+      keyboard={!busy}
       onOk={() => { void handleTransfer(); }}
       destroyOnHidden
     >
       <Space direction="vertical" size={16} className="table-transfer-form" style={{ width: "100%" }}>
         <Text type="secondary">{`来源：${sourceConnectionName} · ${sourceTable.schema}.${sourceTable.name}`}</Text>
         {targets.length === 0
-          ? <Alert showIcon type="info" message="没有可用的目标连接" description="请先保存另一个关系型数据库连接。" />
+          ? <Alert showIcon type="info" message="没有可用的目标连接" description="请先保存一个关系型数据库连接。" />
           : <Fragment>
               <label className="field-label" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 目标连接
                 <Select
+                  aria-label="目标连接"
+                  disabled={busy}
                   style={{ width: "100%" }}
                   value={targetId}
                   placeholder="选择目标连接"
@@ -209,11 +214,12 @@ export default function TableTransferModal({
               <label className="field-label" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 目标 Schema
                 <Select
+                  aria-label="目标 Schema"
                   style={{ width: "100%" }}
                   value={effectiveSchema}
                   placeholder="选择目标 Schema"
                   loading={schemasQuery.isLoading}
-                  disabled={!targetId || schemasQuery.isError || schemas.length === 0}
+                  disabled={busy || !targetId || schemasQuery.isError || schemas.length === 0}
                   options={schemas.map((item) => ({ value: item, label: item }))}
                   onChange={(value) => { setSchema(value); setTableValue(""); }}
                   notFoundContent={schemasQuery.isError ? "读取 Schema 失败" : "没有可用 Schema"}
@@ -222,11 +228,12 @@ export default function TableTransferModal({
               <label className="field-label" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 已有目标表
                 <Select
+                  aria-label="已有目标表"
                   style={{ width: "100%" }}
                   value={tableValue || undefined}
                   placeholder="选择要追加数据的表"
                   loading={tablesQuery.isLoading}
-                  disabled={!effectiveSchema || tablesQuery.isError}
+                  disabled={busy || !effectiveSchema || tablesQuery.isLoading || tablesQuery.isError}
                   options={tableOptions}
                   showSearch
                   optionFilterProp="label"
@@ -249,6 +256,7 @@ export default function TableTransferModal({
                           >
                             <Text ellipsis title={`${column.name} · ${column.dataType}`}>{`${column.name} · ${column.dataType}`}</Text>
                             <Select
+                              disabled={busy}
                               allowClear
                               showSearch
                               optionFilterProp="label"

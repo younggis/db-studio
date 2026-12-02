@@ -2,7 +2,7 @@
 // operations. One registry owns IDs, sender scoping, connection ownership and
 // abort state; the main process only wires IPC handlers to these methods.
 
-export type OperationType = "gis-import" | "gis-export" | "ai-chat" | "ai-schema-index" | "ai-mongo" | "table-transfer";
+export type OperationType = "gis-import" | "gis-export" | "ai-chat" | "ai-schema-index" | "ai-mongo" | "table-transfer" | "database-query";
 
 export interface OperationHandle {
   readonly id: string;

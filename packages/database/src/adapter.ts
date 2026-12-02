@@ -1,4 +1,4 @@
-import type { ColumnInfo, DatabaseEngine, ParameterizedSqlStatement, QueryResult, QueryResultBatch, QueryStreamOptions, QueryStreamCell, TableForeignKeyInfo, TableInfo, TableRowChange } from "@db-studio/shared";
+import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, ParameterizedSqlStatement, QueryResult, QueryResultBatch, QueryStreamOptions, QueryStreamCell, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange } from "@db-studio/shared";
 
 export function queryStreamBatchSize(options: QueryStreamOptions = {}): number {
   const batchSize = options.batchSize ?? 500;
@@ -37,6 +37,38 @@ export interface ForeignKeyMetadataRow {
   referenced_column: unknown;
 }
 
+export interface TableIndexMetadataRow {
+  name: unknown;
+  column_name?: unknown;
+  is_unique?: unknown;
+  is_primary_key?: unknown;
+  method?: unknown;
+}
+
+function metadataFlag(value: unknown): boolean {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "number") return value !== 0;
+  return ["1", "true", "yes", "unique"].includes(String(value ?? "").toLowerCase());
+}
+
+export function groupTableIndexRows(rows: TableIndexMetadataRow[]): TableIndexInfo[] {
+  const grouped = new Map<string, TableIndexInfo>();
+  for (const row of rows) {
+    const name = String(row.name ?? "");
+    if (!name) continue;
+    const item = grouped.get(name) ?? {
+      name,
+      columns: [],
+      unique: metadataFlag(row.is_unique),
+      primaryKey: metadataFlag(row.is_primary_key),
+      ...(row.method == null || row.method === "" ? {} : { method: String(row.method) }),
+    };
+    if (row.column_name != null && String(row.column_name)) item.columns.push(String(row.column_name));
+    grouped.set(name, item);
+  }
+  return [...grouped.values()];
+}
+
 export type ImportColumnType = "text" | "integer" | "real" | "boolean" | "date" | "time" | "datetime" | "json" | "binary";
 
 export interface ImportTableColumn {
@@ -72,14 +104,16 @@ export function groupForeignKeyRows(rows: ForeignKeyMetadataRow[]): TableForeign
 
 export interface DatabaseAdapter {
   testConnection(): Promise<{ database: string; serverVersion: string }>;
-  query(sql: string, parameters?: unknown[]): Promise<QueryResult>;
+  query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
   queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncIterable<QueryResultBatch>;
   updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
   listDatabases(): Promise<string[]>;
   listSchemas(): Promise<string[]>;
   listTables(schema?: string, options?: { limit?: number }): Promise<TableInfo[]>;
+  listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
   getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
   getTableForeignKeys(table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
+  getTableIndexes(table: string, schema?: string): Promise<TableIndexInfo[]>;
   readTable(table: string, schema?: string): Promise<QueryResult>;
   readTablePage(
     table: string,
@@ -99,6 +133,14 @@ export interface DatabaseAdapter {
     schema?: string,
   ): Promise<number>;
   close(): Promise<void>;
+}
+
+export interface QueryExecutionOptions {
+  signal?: AbortSignal;
+}
+
+export function throwIfQueryAborted(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new Error("SQL query was cancelled.");
 }
 
 export function buildCreateTableStatement(

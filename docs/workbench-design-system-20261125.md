@@ -9,18 +9,22 @@ CSS 变量与基础组件，禁止在页面内重复硬编码颜色、间距、�
 
 | 类别 | 变量 | 值 |
 |---|---|---|
+| 背景 | `--wb-bg-app` | `#EDF1F5` |
+| | `--wb-bg-header` | `#172534` |
+| | `--wb-header-text / --wb-header-muted` | `#F4F7FB / #A9B7C6` |
 | 背景 | `--wb-bg-toolbar` | `#F3F4F6` |
 | | `--wb-bg-surface` | `#FFFFFF` |
-| | `--wb-bg-hover` | `#EAECEF` |
-| | `--wb-bg-selected` | `#E6F0FA` |
-| | `--wb-bg-subtle` | `#F7F8FA` |
-| 边框 | `--wb-border` | `#E2E4E8` |
-| | `--wb-border-strong` | `#C9CDD4` |
+| | `--wb-bg-hover` | `#F0F4F8` |
+| | `--wb-bg-selected` | `#E9F1FF` |
+| | `--wb-bg-subtle` | `#F7F9FB` |
+| 边框 | `--wb-border` | `#D8DEE6` |
+| | `--wb-border-strong` | `#BEC8D3` |
 | 主色 | `--wb-brand` | `#1677FF` |
 | | `--wb-brand-hover` | `#0958D9` |
 | 状态 | `--wb-success / warning / danger / info` | `#00B42A / #FF7D00 / #F53F3F / #1677FF` |
-| 文字 | `--wb-text` | `#1F2329` |
-| | `--wb-text-secondary / muted / inverse` | `#646A73 / #8F959E / #FFFFFF` |
+| | `--wb-brand-soft` | `#E8F0FF` |
+| 文字 | `--wb-text` | `#202B38` |
+| | `--wb-text-secondary / muted / inverse` | `#526173 / #788696 / #FFFFFF` |
 | 字体 | `--wb-font-sans` | 系统无衬线（含中文） |
 | | `--wb-font-mono` | JetBrains Mono / Cascadia / Consolas |
 | | `--wb-font-size / -sm` | `12px / 11px` |
@@ -84,7 +88,7 @@ CSS 变量与基础组件，禁止在页面内重复硬编码颜色、间距、�
    React 组件替代编译版状态栏（旧节点隐藏但保留，E2E 选择器不变）。
 
 CDP 实测：12px 字号、`#F3F4F6` 工具栏/侧栏、选中态 `#1677FF` 边框、24px 状态栏、
-26px 按钮；编译节点已带共享 class。E2E 关键几何（对象树 28px/16px/6px、字形中心）保持不变。
+26px 按钮；编译节点已带共享 class。E2E 关键几何（对象树 24px/16px/6px、字形中心）保持不变。
 
 ## 5. 编译版 SQL 工作区整体迁移准备
 

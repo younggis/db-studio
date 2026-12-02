@@ -35,7 +35,7 @@
 .object-tree.object-tree .tree-label svg { width: 13px; height: 13px; }
 
 /* ---- search box: [input][kbd badge] ---- */
-.object-tree .tree-filter-wrap { padding: 2px 8px 8px; }
+.object-tree .tree-filter-wrap { padding: 2px 8px 4px; }
 .object-tree .tree-filter-shell {
   display: flex;
   align-items: center;
@@ -141,6 +141,14 @@
   transform: none;
 }
 .object-tree.object-tree .ant-tree-switcher_open svg.wb-tree-chevron { transform: rotate(90deg); }
+.object-tree.object-tree .ant-tree-switcher:not(.ant-tree-switcher-noop) {
+  border-radius: 3px;
+  cursor: pointer;
+  transition: background-color .12s ease, color .12s ease;
+}
+.object-tree.object-tree .ant-tree-switcher:not(.ant-tree-switcher-noop):hover {
+  background: var(--wb-bg-hover);
+}
 
 /* ---- node content: icon slot 16px + fixed 6px gap to text ---- */
 .object-tree.object-tree .ant-tree-node-content-wrapper {
@@ -174,7 +182,9 @@
   width: 14px;
   height: 14px;
 }
-.object-tree.object-tree .tree-chevron-only > .ant-tree-node-content-wrapper .ant-tree-iconEle,
+.object-tree.object-tree .tree-chevron-only .ant-tree-iconEle,
+.object-tree.object-tree .ant-tree-treenode.tree-chevron-only .ant-tree-iconEle,
+.object-tree.object-tree .ant-tree-treenode:has(.tree-chevron-only) .ant-tree-iconEle,
 .object-tree.object-tree .ant-tree-iconEle:empty { display: none !important; }
 
 /* ---- text: centre the glyph box, not just the outer box ----

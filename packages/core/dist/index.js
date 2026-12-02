@@ -280,8 +280,8 @@ export class CoreService {
     async testPostgresConnection() {
         return this.testConnection();
     }
-    async query(sql, parameters = []) {
-        return this.withDatabase((adapter) => adapter.query(sql, parameters));
+    async query(sql, parameters = [], options = {}) {
+        return this.withDatabase((adapter) => adapter.query(sql, parameters, options));
     }
     async *queryStream(sql, parameters = [], options = {}) {
         const adapter = this.createDatabaseAdapter();
@@ -324,11 +324,17 @@ export class CoreService {
     async listTables(schema, options) {
         return this.withDatabase((adapter) => adapter.listTables(schema, options));
     }
+    async listFunctions(schema) {
+        return this.withDatabase((adapter) => adapter.listFunctions(schema));
+    }
     async getTableColumns(table, schema) {
         return this.withDatabase((adapter) => adapter.getTableColumns(table, schema));
     }
     async getTableForeignKeys(table, schema) {
         return this.withDatabase((adapter) => adapter.getTableForeignKeys(table, schema));
+    }
+    async getTableIndexes(table, schema) {
+        return this.withDatabase((adapter) => adapter.getTableIndexes(table, schema));
     }
     /** Precise column types for backup/DDL; catalog helpers often drop length/precision. */
     async preciseColumns(adapter, schema, table) {

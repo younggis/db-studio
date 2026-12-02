@@ -49,8 +49,9 @@ describe("logical backup SQL", () => {
       SELECT 1`;
     const statements = splitSqlStatements(sql);
     expect(statements).toHaveLength(3);
-    expect(statements[0]).toContain("'a;b'");
+    expect(statements[0]).toBe("SELECT 'a;b' AS x");
     expect(statements[1]).toContain("'c'';d'");
     expect(statements[2]).toBe("SELECT 1");
+    expect(splitSqlStatements("SELECT/* separator */1; -- trailing comment")).toEqual(["SELECT 1"]);
   });
 });

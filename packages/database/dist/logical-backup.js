@@ -136,12 +136,12 @@ export function splitSqlStatements(sql) {
         }
         if (char === "-" && next === "-") {
             lineComment = true;
-            current += char;
             index++;
             continue;
         }
         if (char === "/" && next === "*") {
             blockComment = true;
+            current += " ";
             index++;
             continue;
         }

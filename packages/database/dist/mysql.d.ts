@@ -1,5 +1,5 @@
-import { type ColumnInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { type DatabaseAdapter, type ImportTableColumn, type TableTransferReadOptions } from "./adapter.js";
+import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
 export interface MySqlConnectionConfig {
     host: string;
     port: number;
@@ -19,14 +19,16 @@ export declare class MySqlAdapter implements DatabaseAdapter {
         database: string;
         serverVersion: string;
     }>;
-    query(sql: string, parameters?: unknown[]): Promise<QueryResult>;
+    query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
     queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
     listTables(schema?: string | undefined): Promise<TableInfo[]>;
+    listFunctions(schema?: string | undefined): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string | undefined): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string | undefined): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;
+    getTableIndexes(table: string, schema?: string | undefined): Promise<import("@db-studio/shared").TableIndexInfo[]>;
     readTable(table: string, schema?: string | undefined): Promise<QueryResult>;
     readTablePage(table: string, columns: string[], primaryKeys: string[], cursor: unknown[] | undefined, limit: number, schema?: string | undefined, options?: TableTransferReadOptions): Promise<QueryResult>;
     createTable(table: string, columns: ImportTableColumn[], schema?: string | undefined): Promise<void>;

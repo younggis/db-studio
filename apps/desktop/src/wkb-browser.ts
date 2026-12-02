@@ -9,6 +9,7 @@ export type BrowserWkbResult = {
   srid?: number | null;
   hasZ: boolean;
   hasM: boolean;
+  truncated: boolean;
 };
 
 function toBytes(value: unknown): Uint8Array | undefined {
@@ -29,21 +30,72 @@ function toBytes(value: unknown): Uint8Array | undefined {
   return undefined;
 }
 
-/** Parse OGC WKB or PostGIS EWKB without Node Buffer. */
-export function parseWkbBrowser(value: unknown): BrowserWkbResult | undefined {
+/** Parse OGC WKB or PostGIS EWKB without Node Buffer, optionally sampling coordinates to a hard budget. */
+export function parseWkbBrowser(value: unknown, options: { maxVertices?: number } = {}): BrowserWkbResult | undefined {
   const bytes = toBytes(value);
   if (!bytes || bytes.byteLength < 8) return undefined;
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let offset = 0;
   let topSrid: number | null | undefined;
+  const vertexBudget = {
+    remaining: options.maxVertices === undefined ? Number.MAX_SAFE_INTEGER : Math.max(0, Math.floor(options.maxVertices)),
+    truncated: false,
+  };
 
-  function readPoint(little: boolean, dimension: number): number[] {
+  function evenlySampledIndexes(total: number, selected: number): Set<number> {
+    if (selected >= total) return new Set(Array.from({ length: total }, (_, index) => index));
+    if (selected <= 0) return new Set();
+    if (selected === 1) return new Set([Math.floor((total - 1) / 2)]);
+    return new Set(Array.from({ length: selected }, (_, index) => Math.round(index * (total - 1) / (selected - 1))));
+  }
+
+  function readPoint(little: boolean, dimension: number): number[] | undefined {
+    const byteLength = dimension * 8;
+    if (offset + byteLength > view.byteLength) throw new Error("WKB coordinate is truncated");
+    if (vertexBudget.remaining <= 0) {
+      offset += byteLength;
+      vertexBudget.truncated = true;
+      return undefined;
+    }
     const point: number[] = [];
     for (let index = 0; index < dimension; index += 1) {
       point.push(view.getFloat64(offset, little));
       offset += 8;
     }
+    vertexBudget.remaining -= 1;
     return point.slice(0, 2);
+  }
+
+  function readCoordinateSequence(
+    count: number,
+    little: boolean,
+    dimension: number,
+    minimumPoints: number,
+    maximumPoints = Number.MAX_SAFE_INTEGER,
+  ): number[][] {
+    const start = offset;
+    const coordinateBytes = dimension * 8;
+    const totalBytes = count * coordinateBytes;
+    if (!Number.isSafeInteger(totalBytes) || offset + totalBytes > view.byteLength) throw new Error("WKB coordinate sequence is truncated");
+    const selectedCount = Math.min(count, vertexBudget.remaining, maximumPoints);
+    if (selectedCount < count) vertexBudget.truncated = true;
+    offset = start + totalBytes;
+    if (selectedCount === 0 || selectedCount < minimumPoints) return [];
+
+    const points: number[][] = [];
+    for (let index = 0; index < selectedCount; index += 1) {
+      const sampleIndex = selectedCount === count ? index : selectedCount === 1
+        ? Math.floor((count - 1) / 2)
+        : Math.round(index * (count - 1) / (selectedCount - 1));
+      const pointOffset = start + sampleIndex * coordinateBytes;
+      const point: number[] = [];
+      for (let ordinate = 0; ordinate < dimension; ordinate += 1) {
+        point.push(view.getFloat64(pointOffset + ordinate * 8, little));
+      }
+      points.push(point.slice(0, 2));
+    }
+    vertexBudget.remaining -= points.length;
+    return points;
   }
 
   function readCount(little: boolean): number {
@@ -52,7 +104,7 @@ export function parseWkbBrowser(value: unknown): BrowserWkbResult | undefined {
     return count;
   }
 
-  function readGeometry(depth: number): BrowserGeometry {
+  function readGeometryBody(depth: number): BrowserGeometry | undefined {
     if (depth > 24 || offset + 5 > view.byteLength) throw new Error("WKB too deep or truncated");
     const little = view.getUint8(offset++) === 1;
     const rawType = view.getUint32(offset, little);
@@ -75,53 +127,112 @@ export function parseWkbBrowser(value: unknown): BrowserWkbResult | undefined {
 
     switch (type) {
       case 1: // Point
-        return { type: "Point", coordinates: readPoint(little, dimension) };
+        return { type: "Point", coordinates: readPoint(little, dimension) ?? [] };
       case 2: { // LineString
         const count = readCount(little);
-        const coordinates: number[][] = [];
-        for (let index = 0; index < count; index += 1) coordinates.push(readPoint(little, dimension));
+        const coordinates = readCoordinateSequence(count, little, dimension, Math.min(2, count));
+        if (coordinates.length === 0) return undefined;
         return { type: "LineString", coordinates };
       }
       case 3: { // Polygon
         const rings = readCount(little);
-        const coordinates: number[][][] = [];
+        const ringCounts: number[] = [];
+        const ringOffsets: number[] = [];
         for (let ring = 0; ring < rings; ring += 1) {
           const count = readCount(little);
-          const points: number[][] = [];
-          for (let index = 0; index < count; index += 1) points.push(readPoint(little, dimension));
-          coordinates.push(points);
+          const byteLength = count * dimension * 8;
+          if (!Number.isSafeInteger(byteLength) || offset + byteLength > view.byteLength) throw new Error("WKB polygon ring is truncated");
+          ringCounts.push(count);
+          ringOffsets.push(offset);
+          offset += byteLength;
         }
+        const polygonEnd = offset;
+        const coordinates: number[][][] = [];
+        const ringMinimumSuffix = new Array<number>(ringCounts.length + 1).fill(0);
+        for (let ring = ringCounts.length - 1; ring >= 0; ring -= 1) {
+          ringMinimumSuffix[ring] = ringMinimumSuffix[ring + 1]! + Math.min(4, ringCounts[ring]!);
+        }
+        for (let ring = 0; ring < ringCounts.length; ring += 1) {
+          const count = ringCounts[ring]!;
+          const minimumPoints = Math.min(4, count);
+          const canKeepAllRings = vertexBudget.remaining >= ringMinimumSuffix[ring]!;
+          const futureMinimum = canKeepAllRings ? ringMinimumSuffix[ring + 1]! : 0;
+          const maximumPoints = Math.max(0, vertexBudget.remaining - futureMinimum);
+          offset = ringOffsets[ring]!;
+          const points = readCoordinateSequence(count, little, dimension, minimumPoints, maximumPoints);
+          if (points.length > 0) coordinates.push(points);
+        }
+        offset = polygonEnd;
+        if (coordinates.length === 0) return undefined;
         return { type: "Polygon", coordinates };
       }
       case 4: { // MultiPoint
         const count = readCount(little);
         const coordinates: number[][] = [];
+        const selectedIndexes = evenlySampledIndexes(count, Math.min(count, vertexBudget.remaining));
+        let selectedRemaining = selectedIndexes.size;
         for (let index = 0; index < count; index += 1) {
-          const child = readGeometry(depth + 1);
-          coordinates.push(child.coordinates as number[]);
+          const selected = selectedIndexes.has(index);
+          const childLimit = selected ? Math.max(1, Math.floor(vertexBudget.remaining / selectedRemaining)) : 0;
+          const child = readGeometry(depth + 1, childLimit);
+          if (child?.type === "Point" && Array.isArray(child.coordinates) && child.coordinates.length >= 2) {
+            coordinates.push(child.coordinates as number[]);
+          }
+          if (selected) selectedRemaining -= 1;
         }
+        if (count > coordinates.length) vertexBudget.truncated = true;
+        if (coordinates.length === 0) return undefined;
         return { type: "MultiPoint", coordinates };
       }
       case 5: { // MultiLineString
         const count = readCount(little);
         const coordinates: number[][][] = [];
+        const selectedCount = Math.min(count, Math.floor(vertexBudget.remaining / 2));
+        const selectedIndexes = evenlySampledIndexes(count, selectedCount);
+        let selectedRemaining = selectedIndexes.size;
         for (let index = 0; index < count; index += 1) {
-          coordinates.push(readGeometry(depth + 1).coordinates as number[][]);
+          const selected = selectedIndexes.has(index);
+          const childLimit = selected ? Math.max(2, Math.floor(vertexBudget.remaining / selectedRemaining)) : 0;
+          const child = readGeometry(depth + 1, childLimit);
+          if (child?.type === "LineString") coordinates.push(child.coordinates as number[][]);
+          if (selected) selectedRemaining -= 1;
         }
+        if (count > coordinates.length) vertexBudget.truncated = true;
+        if (coordinates.length === 0) return undefined;
         return { type: "MultiLineString", coordinates };
       }
       case 6: { // MultiPolygon
         const count = readCount(little);
         const coordinates: number[][][][] = [];
+        const selectedCount = Math.min(count, Math.floor(vertexBudget.remaining / 4));
+        const selectedIndexes = evenlySampledIndexes(count, selectedCount);
+        let selectedRemaining = selectedIndexes.size;
         for (let index = 0; index < count; index += 1) {
-          coordinates.push(readGeometry(depth + 1).coordinates as number[][][]);
+          const selected = selectedIndexes.has(index);
+          const childLimit = selected ? Math.max(4, Math.floor(vertexBudget.remaining / selectedRemaining)) : 0;
+          const child = readGeometry(depth + 1, childLimit);
+          if (child?.type === "Polygon") coordinates.push(child.coordinates as number[][][]);
+          if (selected) selectedRemaining -= 1;
         }
+        if (count > coordinates.length) vertexBudget.truncated = true;
+        if (coordinates.length === 0) return undefined;
         return { type: "MultiPolygon", coordinates };
       }
       case 7: { // GeometryCollection
         const count = readCount(little);
         const geometries: BrowserGeometry[] = [];
-        for (let index = 0; index < count; index += 1) geometries.push(readGeometry(depth + 1));
+        const selectedCount = Math.min(count, Math.floor(vertexBudget.remaining / 4));
+        const selectedIndexes = evenlySampledIndexes(count, selectedCount);
+        let selectedRemaining = selectedIndexes.size;
+        for (let index = 0; index < count; index += 1) {
+          const selected = selectedIndexes.has(index);
+          const childLimit = selected ? Math.max(4, Math.floor(vertexBudget.remaining / selectedRemaining)) : 0;
+          const child = readGeometry(depth + 1, childLimit);
+          if (child) geometries.push(child);
+          if (selected) selectedRemaining -= 1;
+        }
+        if (count > geometries.length) vertexBudget.truncated = true;
+        if (geometries.length === 0) return undefined;
         return { type: "GeometryCollection", coordinates: geometries as unknown };
       }
       default:
@@ -129,9 +240,22 @@ export function parseWkbBrowser(value: unknown): BrowserWkbResult | undefined {
     }
   }
 
+  function readGeometry(depth: number, maxVertices = vertexBudget.remaining): BrowserGeometry | undefined {
+    const available = vertexBudget.remaining;
+    const allocated = Math.min(available, Math.max(0, Math.floor(maxVertices)));
+    vertexBudget.remaining = allocated;
+    try {
+      return readGeometryBody(depth);
+    } finally {
+      const consumed = allocated - vertexBudget.remaining;
+      vertexBudget.remaining = available - consumed;
+    }
+  }
+
   try {
     const geometry = readGeometry(0);
-    return { geometry, srid: topSrid, hasZ: false, hasM: false };
+    if (!geometry) return undefined;
+    return { geometry, srid: topSrid, hasZ: false, hasM: false, truncated: vertexBudget.truncated };
   } catch {
     return undefined;
   }

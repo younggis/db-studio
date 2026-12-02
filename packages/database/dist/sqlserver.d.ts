@@ -1,5 +1,5 @@
-import { type ColumnInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { type DatabaseAdapter, type ImportTableColumn, type TableTransferReadOptions } from "./adapter.js";
+import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
 export interface SqlServerConnectionConfig {
     server?: string;
     port?: number;
@@ -21,14 +21,16 @@ export declare class SqlServerAdapter implements DatabaseAdapter {
         database: string;
         serverVersion: string;
     }>;
-    query(statement: string, parameters?: unknown[]): Promise<QueryResult>;
+    query(statement: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
     queryStream(statement: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
     listTables(schema?: string): Promise<TableInfo[]>;
+    listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;
+    getTableIndexes(table: string, schema?: string): Promise<import("@db-studio/shared").TableIndexInfo[]>;
     readTable(table: string, schema?: string): Promise<QueryResult>;
     readTablePage(table: string, columns: string[], primaryKeys: string[], cursor: unknown[] | undefined, limit: number, schema?: string, options?: TableTransferReadOptions): Promise<QueryResult>;
     private readTablePageWithStreamedLobs;

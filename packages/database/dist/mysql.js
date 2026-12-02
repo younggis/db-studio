@@ -1,7 +1,7 @@
 import { createConnection } from "mysql2/promise";
 import { createConnection as createRawConnection } from "mysql2";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function mysqlConfigFromEnvironment(env = process.env) {
     const connectionUrl = env.DBSTUDIO_MYSQL_URL || env.DBSTUDIO_DATABASE_URL || env.DATABASE_URL;
     if (connectionUrl) {
@@ -72,12 +72,21 @@ export class MySqlAdapter {
             serverVersion: String(row.serverVersion ?? ""),
         };
     }
-    async query(sql, parameters = []) {
+    async query(sql, parameters = [], options = {}) {
         const startTime = new Date();
         let status = 'success';
         let errorMessage;
+        const signal = options.signal;
+        let abortHandler;
         try {
+            throwIfQueryAborted(signal);
             const connection = await this.getConnection();
+            abortHandler = () => {
+                this.connectionPromise = undefined;
+                connection.destroy();
+            };
+            signal?.addEventListener("abort", abortHandler, { once: true });
+            throwIfQueryAborted(signal);
             const [result, fields] = await connection.execute(sql, normalizeParameters(parameters));
             const endTime = new Date();
             const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
@@ -130,6 +139,10 @@ export class MySqlAdapter {
                 errorMessage,
             };
             throw enhancedError;
+        }
+        finally {
+            if (abortHandler)
+                signal?.removeEventListener("abort", abortHandler);
         }
     }
     async *queryStream(sql, parameters = [], options = {}) {
@@ -240,6 +253,28 @@ export class MySqlAdapter {
             type: String(row.type).toUpperCase() === "VIEW" ? "view" : "table",
         }));
     }
+    async listFunctions(schema = this.config.database) {
+        if (!schema)
+            return [];
+        const result = await this.query(`SELECT r.ROUTINE_SCHEMA AS schema, r.ROUTINE_NAME AS name,
+              COALESCE(GROUP_CONCAT(
+                CASE WHEN p.ORDINAL_POSITION > 0 THEN CONCAT(p.PARAMETER_NAME, ' ', p.DTD_IDENTIFIER) END
+                ORDER BY p.ORDINAL_POSITION SEPARATOR ', '
+              ), '') AS signature,
+              MAX(CASE WHEN p.ORDINAL_POSITION = 0 THEN p.DTD_IDENTIFIER END) AS return_type
+       FROM information_schema.ROUTINES AS r
+       LEFT JOIN information_schema.PARAMETERS AS p
+         ON p.SPECIFIC_SCHEMA = r.ROUTINE_SCHEMA AND p.SPECIFIC_NAME = r.SPECIFIC_NAME
+       WHERE r.ROUTINE_SCHEMA = ? AND r.ROUTINE_TYPE = 'FUNCTION'
+       GROUP BY r.ROUTINE_SCHEMA, r.ROUTINE_NAME, r.SPECIFIC_NAME
+       ORDER BY r.ROUTINE_NAME, r.SPECIFIC_NAME`, [schema]);
+        return result.rows.map((row) => ({
+            schema: String(row.schema ?? schema),
+            name: String(row.name),
+            signature: String(row.signature ?? ""),
+            ...(row.return_type ? { returnType: String(row.return_type) } : {}),
+        }));
+    }
     async getTableColumns(table, schema = this.config.database) {
         if (!schema)
             throw new Error("Choose a MySQL database before listing its table columns.");
@@ -270,6 +305,17 @@ export class MySqlAdapter {
             "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND REFERENCED_TABLE_NAME IS NOT NULL " +
             "ORDER BY CONSTRAINT_NAME, ORDINAL_POSITION", [schema, table]);
         return groupForeignKeyRows(result.rows);
+    }
+    async getTableIndexes(table, schema = this.config.database) {
+        if (!schema)
+            throw new Error("Choose a MySQL database before listing its indexes.");
+        const result = await this.query("SELECT INDEX_NAME AS name, COLUMN_NAME AS column_name, " +
+            "(NON_UNIQUE = 0) AS is_unique, (INDEX_NAME = 'PRIMARY') AS is_primary_key, " +
+            "INDEX_TYPE AS method " +
+            "FROM information_schema.STATISTICS " +
+            "WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? " +
+            "ORDER BY INDEX_NAME, SEQ_IN_INDEX", [schema, table]);
+        return groupTableIndexRows(result.rows);
     }
     async readTable(table, schema = this.config.database) {
         if (!schema)

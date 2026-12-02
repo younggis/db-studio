@@ -1,5 +1,5 @@
 import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
-import type { ColumnInfo, DatabaseEngine, QueryResult, TableInfo, TableRowChange } from "@db-studio/shared";
+import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange } from "@db-studio/shared";
 import type { QueryExecutionRecord, QueryFavorite, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
 
@@ -92,15 +92,21 @@ export interface DbStudioApi {
     list(): Promise<Array<Omit<ConnectionProfile, "password" | "uri" | "ssh"> & { hasPassword: boolean; hasUri: boolean; endpoint?: string; ssh?: SshConnectionMetadata }>>;
     backupAndResetUnreadable(): Promise<{ backupPath: string }>;
     save(connection: ConnectionProfile): Promise<void>;
+    duplicate(id: string): Promise<{ id: string; name: string; engine: DatabaseEngine }>;
     remove(id: string): Promise<void>;
     test(id: string): Promise<{ database: string; serverVersion: string }>;
   };
   database: {
     databases(id: string): Promise<string[]>;
+    openScope(id: string, database: string): Promise<string>;
     schemas(id: string): Promise<string[]>;
     tables(id: string, schema?: string, options?: { limit?: number }): Promise<TableInfo[]>;
+    functions(id: string, schema?: string): Promise<DatabaseFunctionInfo[]>;
     columns(id: string, table: string, schema?: string): Promise<ColumnInfo[]>;
-    query(id: string, sql: string, parameters?: unknown[]): Promise<QueryResult>;
+    foreignKeys(id: string, table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
+    indexes(id: string, table: string, schema?: string): Promise<TableIndexInfo[]>;
+    query(id: string, sql: string, parameters?: unknown[], operationId?: string): Promise<QueryResult>;
+    cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;
     exportTable(id: string, table: string, schema?: string): Promise<{ path: string; format: "csv" | "json" | "xlsx"; rowCount: number; columnCount: number } | null>;
     importTable(id: string, table: string, schema?: string): Promise<{ path: string; insertedRows: number; columns: string[] } | null>;
@@ -195,12 +201,13 @@ export interface DbStudioApi {
     preview(file: string, options?: GisInputOptions & { sourceLayer?: string; limit?: number }): Promise<GisAttributePreview>;
     validate(file: string, options?: GisInputOptions & { sourceLayer?: string; sampleLimit?: number }): Promise<GisGeometryValidationReport>;
     inspectTable(id: string, table: string): Promise<GisLayerInfo>;
-    import(id: string, file: string, table: string, options: GisInputOptions & { mode?: "create" | "append" | "overwrite"; sourceLayer?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; replaceIncompleteUtf8Tails?: boolean; createSpatialIndex?: boolean; initializeSpatialite?: boolean; spatialColumnType?: "geometry" | "geography" }, operationId: string): Promise<{ ok: true; report: GisOperationReport } | { ok: false; error: string; report: GisOperationReport }>;
-    export(id: string, table: string, output: string, options: { targetLayerName?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report: GisOperationReport }>;
+    import(id: string, file: string, table: string, options: GisInputOptions & { mode?: "create" | "append" | "overwrite"; sourceLayer?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; replaceIncompleteUtf8Tails?: boolean; geometryColumn?: string; createSpatialIndex?: boolean; initializeSpatialite?: boolean; spatialColumnType?: "geometry" | "geography" }, operationId: string): Promise<{ ok: true; report: GisOperationReport } | { ok: false; error: string; report: GisOperationReport }>;
+    export(id: string, table: string, output: string, options: { targetLayerName?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report: GisOperationReport }>;
     cancel(operationId: string): void;
     onProgress(listener: (event: { operationId: string; percent: number }) => void): () => void;
   };
   files: {
+    pathForFile(file: File): string;
     openSql(): Promise<{ path: string; content: string } | null>;
     saveSql(initial: string | null, content: string): Promise<string | null>;
     saveResult(format: "csv" | "json", content: string): Promise<string | null>;

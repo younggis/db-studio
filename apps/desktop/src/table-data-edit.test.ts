@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 import type { ColumnInfo, DatabaseEngine } from "@db-studio/shared";
 import {
+  buildDuplicateTableSql,
+  buildRenameColumnSql,
+  buildTableGrantSql,
+  buildTableMaintenanceDrafts,
+  buildRenameTableSql,
   buildTablePreviewSql,
   buildTableRowChange,
   changedEditableColumns,
@@ -36,6 +41,86 @@ describe("identifier quoting", () => {
   });
 });
 
+describe("buildRenameTableSql", () => {
+  it("keeps the new table in the selected schema and escapes both names", () => {
+    for (const engine of ["postgres", "sqlite", "oracle"] as const) {
+      expect(buildRenameTableSql(engine, "app", "roads", 'new"roads')).toBe(
+        'ALTER TABLE "app"."roads" RENAME TO "new""roads";',
+      );
+    }
+    for (const engine of ["mysql", "mariadb"] as const) {
+      expect(buildRenameTableSql(engine, "app", "roads", "new`roads")).toBe(
+        "RENAME TABLE `app`.`roads` TO `app`.`new``roads`;",
+      );
+    }
+    expect(buildRenameTableSql("sqlserver", "app", "old]'roads", "新'表")).toBe(
+      "EXEC sys.sp_rename @objname = N'[app].[old]]''roads]', @newname = N'新''表', @objtype = 'OBJECT';",
+    );
+  });
+});
+
+describe("buildRenameColumnSql", () => {
+  it("generates quoted column renames for relational engines", () => {
+    for (const engine of ["postgres", "mysql", "mariadb", "sqlite", "oracle"] as const) {
+      expect(buildRenameColumnSql(engine, "app", "roads", 'old"name', 'new"name')).toBe(
+        'ALTER TABLE ' + quoteQualifiedTable(engine, "app", "roads")
+          + ' RENAME COLUMN ' + quoteIdentifier(engine, 'old"name')
+          + ' TO ' + quoteIdentifier(engine, 'new"name') + ';',
+      );
+    }
+    expect(buildRenameColumnSql("sqlserver", "app", "roads", "old]name", "新'名")).toBe(
+      "EXEC sys.sp_rename @objname = N'[app].[roads].[old]]name]', @newname = N'新''名', @objtype = 'COLUMN';",
+    );
+  });
+
+  it("rejects an empty old or new column name", () => {
+    expect(() => buildRenameColumnSql("postgres", "app", "roads", "", "new_name")).toThrow("字段名称");
+    expect(() => buildRenameColumnSql("postgres", "app", "roads", "old_name", " ")).toThrow("字段名称");
+  });
+});
+
+describe("buildDuplicateTableSql", () => {
+  it("generates editable structure-and-data drafts for every relational engine", () => {
+    expect(buildDuplicateTableSql("postgres", "public", "roads", "roads_copy")).toBe(
+      'CREATE TABLE "public"."roads_copy" (LIKE "public"."roads" INCLUDING ALL);\nINSERT INTO "public"."roads_copy" SELECT * FROM "public"."roads";',
+    );
+    expect(buildDuplicateTableSql("mysql", "app", "roads", "roads_copy")).toBe(
+      "CREATE TABLE `app`.`roads_copy` LIKE `app`.`roads`;\nINSERT INTO `app`.`roads_copy` SELECT * FROM `app`.`roads`;",
+    );
+    expect(buildDuplicateTableSql("mariadb", "app", "roads", "roads_copy"))
+      .toContain("CREATE TABLE `app`.`roads_copy` LIKE `app`.`roads`;");
+    expect(buildDuplicateTableSql("sqlserver", "dbo", "roads", "roads_copy")).toBe(
+      "SELECT * INTO [dbo].[roads_copy] FROM [dbo].[roads];",
+    );
+    expect(buildDuplicateTableSql("sqlite", "main", "roads", "roads_copy")).toBe(
+      'CREATE TABLE "main"."roads_copy" AS SELECT * FROM "main"."roads";',
+    );
+    expect(buildDuplicateTableSql("oracle", "GIS", "ROADS", "ROADS_COPY")).toBe(
+      'CREATE TABLE "GIS"."ROADS_COPY" AS SELECT * FROM "GIS"."ROADS";',
+    );
+  });
+
+  it("quotes source and destination identifiers independently", () => {
+    expect(buildDuplicateTableSql("postgres", "app\"x", "source\"roads", "copy\"roads"))
+      .toContain('"app""x"."copy""roads"');
+  });
+});
+
+describe("buildTableGrantSql", () => {
+  it("uses each database dialect and safely quotes the target role", () => {
+    expect(buildTableGrantSql("postgres", "public", "roads", "reporter"))
+      .toBe('GRANT SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ON TABLE "public"."roads" TO "reporter";');
+    expect(buildTableGrantSql("mysql", "app", "roads", "reporter's"))
+      .toBe("GRANT SELECT, INSERT, UPDATE, DELETE ON `app`.`roads` TO 'reporter''s'@'%';");
+    expect(buildTableGrantSql("mariadb", "app", "roads", "reader"))
+      .toBe("GRANT SELECT, INSERT, UPDATE, DELETE ON `app`.`roads` TO 'reader'@'%';");
+    expect(buildTableGrantSql("sqlserver", "dbo", "roads", "reporter"))
+      .toBe("GRANT SELECT, INSERT, UPDATE, DELETE, REFERENCES ON OBJECT::[dbo].[roads] TO [reporter];");
+    expect(buildTableGrantSql("oracle", "APP", "ROADS", "REPORTER"))
+      .toBe('GRANT SELECT, INSERT, UPDATE, DELETE, REFERENCES ON "APP"."ROADS" TO "REPORTER";');
+  });
+});
+
 describe("buildTablePreviewSql", () => {
   const engines: DatabaseEngine[] = ["postgres", "sqlite", "mysql", "mariadb", "sqlserver", "oracle"];
 
@@ -55,6 +140,33 @@ describe("buildTablePreviewSql", () => {
     expect(buildTablePreviewSql("postgres", "public", "roads", 0)).toContain("LIMIT 1");
     expect(buildTablePreviewSql("postgres", "public", "roads", 5000)).toContain("LIMIT 1000");
     expect(buildTablePreviewSql("postgres", "public", "roads", 12.9)).toContain("LIMIT 12");
+  });
+});
+
+describe("buildTableMaintenanceDrafts", () => {
+  it("provides safe, dialect-specific maintenance drafts for every SQL engine", () => {
+    expect(buildTableMaintenanceDrafts("postgres", "public", "roads")).toEqual([
+      { key: "analyze", label: "ANALYZE", sql: 'ANALYZE "public"."roads";' },
+      { key: "vacuum", label: "VACUUM", sql: 'VACUUM "public"."roads";' },
+      { key: "reindex", label: "REINDEX TABLE", sql: 'REINDEX TABLE "public"."roads";' },
+    ]);
+    expect(buildTableMaintenanceDrafts("mysql", "app", "roads").map((draft) => draft.sql)).toEqual([
+      "ANALYZE TABLE `app`.`roads`;",
+      "OPTIMIZE TABLE `app`.`roads`;",
+      "CHECK TABLE `app`.`roads`;",
+      "REPAIR TABLE `app`.`roads`;",
+    ]);
+    expect(buildTableMaintenanceDrafts("mariadb", "app", "roads")[0]?.sql).toBe("ANALYZE TABLE `app`.`roads`;");
+    expect(buildTableMaintenanceDrafts("sqlserver", "dbo", "roads").map((draft) => draft.sql)).toEqual([
+      "UPDATE STATISTICS [dbo].[roads];",
+      "DBCC CHECKTABLE (N'dbo.roads') WITH NO_INFOMSGS;",
+    ]);
+    expect(buildTableMaintenanceDrafts("oracle", "O'REILLY", "ROADS")[0]?.sql)
+      .toContain("ownname => 'O''REILLY'");
+    expect(buildTableMaintenanceDrafts("sqlite", "main", "roads").map((draft) => draft.sql)).toEqual([
+      'ANALYZE "main"."roads";',
+      'REINDEX "main"."roads";',
+    ]);
   });
 });
 

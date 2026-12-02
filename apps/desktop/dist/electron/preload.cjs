@@ -38,7 +38,7 @@ var require_gis_export_bridge = __commonJS({
     "use strict";
     function createGisExportBridge2(ipcRenderer2) {
       return {
-        export: (id, table, output2, options, operationId) => ipcRenderer2.invoke("gis:export", id, table, output2, options, operationId)
+        export: (id, table, output2, options, operationId2) => ipcRenderer2.invoke("gis:export", id, table, output2, options, operationId2)
       };
     }
     module2.exports = { createGisExportBridge: createGisExportBridge2 };
@@ -20493,7 +20493,7 @@ function assertIpcArgs(channel, args) {
     throw new Error(`Invalid IPC arguments for ${error62.channel}: ${detail}`);
   }
 }
-var identifier, optionalIdentifier, boundedText, parameters, connectionProfileSchema, tableRowChangeSchema, columnMappingSchema, ipcArgSchemas;
+var identifier, optionalIdentifier, boundedText, parameters, operationId, connectionProfileSchema, tableRowChangeSchema, columnMappingSchema, ipcArgSchemas;
 var init_ipc_contracts = __esm({
   "../../packages/shared/dist/ipc-contracts.js"() {
     "use strict";
@@ -20502,6 +20502,7 @@ var init_ipc_contracts = __esm({
     optionalIdentifier = external_exports.string().max(256).optional();
     boundedText = external_exports.string().max(2e5);
     parameters = external_exports.array(external_exports.unknown()).max(2e3).optional();
+    operationId = external_exports.string().min(1).max(128).optional();
     connectionProfileSchema = external_exports.object({
       id: external_exports.string().optional(),
       name: identifier,
@@ -20541,9 +20542,13 @@ var init_ipc_contracts = __esm({
       "connections:remove": external_exports.tuple([identifier]),
       "connections:test": external_exports.tuple([identifier]),
       "connections:list": external_exports.tuple([]),
-      "database:query": external_exports.tuple([identifier, boundedText, parameters]),
+      "database:query": external_exports.tuple([identifier, boundedText, parameters, operationId]),
+      "database:query:cancel": external_exports.tuple([external_exports.string().min(1).max(128)]),
       "database:tables": external_exports.tuple([identifier, optionalIdentifier, external_exports.object({ limit: external_exports.number().int().min(0).max(5e3) }).optional()]),
+      "database:functions": external_exports.tuple([identifier, optionalIdentifier]),
       "database:columns": external_exports.tuple([identifier, identifier, optionalIdentifier]),
+      "database:foreign-keys": external_exports.tuple([identifier, identifier, optionalIdentifier]),
+      "database:table-indexes": external_exports.tuple([identifier, identifier, optionalIdentifier]),
       "database:update-rows": external_exports.tuple([identifier, external_exports.object({
         schema: identifier,
         table: identifier,
@@ -20621,7 +20626,7 @@ var init_ipc_contracts = __esm({
 });
 
 // electron/preload.cjs
-var { contextBridge, ipcRenderer } = require("electron");
+var { contextBridge, ipcRenderer, webUtils } = require("electron");
 var { createGisExportBridge } = require_gis_export_bridge();
 var { createAiCancellationBridge } = require_ai_cancellation_bridge();
 var gisExportBridge = createGisExportBridge(ipcRenderer);
@@ -20662,15 +20667,21 @@ contextBridge.exposeInMainWorld("dbStudio", {
     list: () => ipcRenderer.invoke("connections:list"),
     backupAndResetUnreadable: () => ipcRenderer.invoke("connections:backup-and-reset-unreadable"),
     save: (connection) => invoke("connections:save", connection),
+    duplicate: (id) => ipcRenderer.invoke("connections:duplicate", id),
     remove: (id) => invoke("connections:remove", id),
     test: (id) => invoke("connections:test", id)
   },
   database: {
     databases: (id) => ipcRenderer.invoke("database:databases", id),
+    openScope: (id, database) => ipcRenderer.invoke("database:open-scope", id, database),
     schemas: (id) => ipcRenderer.invoke("database:schemas", id),
     tables: (id, schema, options) => invoke("database:tables", id, schema, options),
+    functions: (id, schema) => invoke("database:functions", id, schema),
     columns: (id, table, schema) => invoke("database:columns", id, table, schema),
-    query: (id, sql, parameters2) => invoke("database:query", id, sql, parameters2),
+    foreignKeys: (id, table, schema) => invoke("database:foreign-keys", id, table, schema),
+    indexes: (id, table, schema) => invoke("database:table-indexes", id, table, schema),
+    query: (id, sql, parameters2, operationId2) => invoke("database:query", id, sql, parameters2, operationId2),
+    cancelQuery: (operationId2) => invoke("database:query:cancel", operationId2),
     updateRows: (id, input2) => invoke("database:update-rows", id, input2),
     exportTable: (id, table, schema) => ipcRenderer.invoke("database:export-table", id, table, schema),
     importTable: (id, table, schema) => ipcRenderer.invoke("database:import-table", id, table, schema),
@@ -20721,9 +20732,9 @@ contextBridge.exposeInMainWorld("dbStudio", {
     preview: (file2, options) => ipcRenderer.invoke("gis:preview", file2, options),
     validate: (file2, options) => ipcRenderer.invoke("gis:validate", file2, options),
     inspectTable: (id, table) => ipcRenderer.invoke("gis:inspect-table", id, table),
-    import: (id, file2, table, options, operationId) => invoke("gis:import", id, file2, table, options, operationId),
+    import: (id, file2, table, options, operationId2) => invoke("gis:import", id, file2, table, options, operationId2),
     export: gisExportBridge.export,
-    cancel: (operationId) => ipcRenderer.send("gis:cancel", operationId),
+    cancel: (operationId2) => ipcRenderer.send("gis:cancel", operationId2),
     onProgress: (listener) => {
       const handler = (_event, progress) => listener(progress);
       ipcRenderer.on("gis:progress", handler);
@@ -20731,6 +20742,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     }
   },
   files: {
+    pathForFile: (file2) => webUtils.getPathForFile(file2),
     openSql: () => ipcRenderer.invoke("files:open-sql"),
     saveSql: (initial, text) => ipcRenderer.invoke("files:save-sql", initial, text),
     saveResult: (format, content) => ipcRenderer.invoke("files:save-result", format, content),

@@ -31,6 +31,7 @@ if (userDataOverride) {
 const desktopEngines = new Set(["postgres", "mysql", "sqlite", "mariadb", "mongodb", "sqlserver", "oracle"]);
 const sshTunnelManager = new SshTunnelManager();
 const activeGisOperations = new OperationRegistry();
+const activeDatabaseQueries = new OperationRegistry();
 const activeAiOperations = new OperationRegistry();
 const aiSchemaMetadataCache = new Map();
 const aiSettingsHeader = Buffer.from("DBSTUDIO\0AI-MODELS\0V1\0", "utf8");
@@ -668,8 +669,13 @@ function mongoDatabaseFromUri(uri) {
         return undefined;
     }
 }
+const databaseScopes = new Map();
 async function connectionFor(id) {
-    const connection = (await readConnections()).find((candidate) => candidate.id === id);
+    const scope = databaseScopes.get(id);
+    const saved = (await readConnections()).find((candidate) => candidate.id === (scope?.profileId ?? id));
+    if (scope && saved?.engine !== scope.engine)
+        throw new Error("原连接已更改，请重新打开数据库。");
+    const connection = saved && scope ? { ...saved, database: scope.database } : saved;
     if (!connection)
         throw new Error("连接不存在或已被删除。");
     if (!connection.ssh)
@@ -786,6 +792,11 @@ function registerHandlers() {
         if (typeof operationId !== "string")
             return;
         activeGisOperations.cancel(operationId, event.sender.id);
+    });
+    ipcMain.handle("database:query:cancel", async (event, operationId) => {
+        if (typeof operationId !== "string")
+            return false;
+        return activeDatabaseQueries.cancel(operationId, event.sender.id);
     });
     ipcMain.handle("ai:settings:get", async () => publicAiSettings(await readAiModelSettings()));
     ipcMain.handle("ai:settings:save", async (_event, input) => {
@@ -1313,6 +1324,22 @@ function registerHandlers() {
         }
     });
     ipcMain.handle("connections:list", async () => (await readConnections()).map(publicConnection));
+    ipcMain.handle("connections:duplicate", async (_event, id) => runConnectionStoreOperation(async () => {
+        if (typeof id !== "string" || !id.trim() || id.length > 120)
+            throw new Error("连接标识无效。");
+        const { connections } = await readConnectionsFromStore();
+        const source = connections.find((candidate) => candidate.id === id);
+        if (!source)
+            throw new Error("连接不存在或已被删除。");
+        const names = new Set(connections.map((connection) => connection.name));
+        const base = `${source.name} 副本`;
+        let name = base;
+        for (let index = 2; names.has(name); index++)
+            name = `${base} ${index}`;
+        const duplicate = { ...source, id: randomUUID(), name };
+        await writeConnections([...connections, duplicate]);
+        return publicConnection(duplicate);
+    }));
     ipcMain.handle("connections:backup-and-reset-unreadable", async () => runConnectionStoreOperation(async () => {
         const backupPath = await backupAndResetUnreadableConnectionStore(connectionsPath(), async () => (await readConnectionsFromStore()).connections, async () => writeConnections([]));
         return { backupPath };
@@ -1421,8 +1448,38 @@ function registerHandlers() {
         const connection = await connectionFor(id);
         return connection.engine === "mongodb" ? mongoFor(connection).listDatabases() : coreFor(connection).listDatabases();
     });
-    ipcMain.handle("database:schemas", async (_event, id) => coreFor(await connectionFor(id)).listSchemas());
+    ipcMain.handle("database:open-scope", async (_event, id, database) => {
+        if (typeof id !== "string" || databaseScopes.has(id) || typeof database !== "string"
+            || !database.trim() || database.length > 256 || database.includes("\0")) {
+            throw new Error("数据库目标无效。");
+        }
+        const connection = await connectionFor(id);
+        if (!["postgres", "mysql", "mariadb", "sqlserver"].includes(connection.engine))
+            throw new Error("此连接类型需要通过连接配置切换数据库。");
+        if (database === connection.database)
+            return id;
+        const available = await coreFor(connection).listDatabases();
+        if (!available.includes(database))
+            throw new Error("数据库不可用或不可见。");
+        await coreFor({ ...connection, database }).testConnection();
+        for (const [key, scope] of databaseScopes) {
+            if (scope.profileId === id && scope.engine === connection.engine && scope.database === database)
+                return key;
+        }
+        if (databaseScopes.size >= 1024)
+            throw new Error("已达到本次会话的数据库上下文上限。");
+        const key = `db-scope-${randomUUID()}`;
+        databaseScopes.set(key, { profileId: id, engine: connection.engine, database });
+        return key;
+    });
+    ipcMain.handle("database:schemas", async (_event, id) => {
+        const connection = await connectionFor(id);
+        if (databaseScopes.has(id) && ["mysql", "mariadb"].includes(connection.engine))
+            return [connection.database];
+        return coreFor(connection).listSchemas();
+    });
     ipcMain.handle("database:tables", async (_event, id, schema, options) => coreFor(await connectionFor(id)).listTables(schema, options));
+    ipcMain.handle("database:functions", async (_event, id, schema) => coreFor(await connectionFor(id)).listFunctions(schema));
     ipcMain.handle("database:transfer-table", async (_event, sourceId, payload) => {
         const isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value)
             && Object.getPrototypeOf(value) === Object.prototype);
@@ -1435,8 +1492,6 @@ function registerHandlers() {
         const targetConnectionId = typeof payload.targetConnectionId === "string" ? payload.targetConnectionId.trim() : "";
         if (!targetConnectionId || targetConnectionId.length > 120)
             throw new Error("Choose a valid destination connection.");
-        if (sourceId === targetConnectionId)
-            throw new Error("Choose a different destination connection.");
         if (!isName(payload.sourceTable) || !isName(payload.targetTable))
             throw new Error("Table names are invalid.");
         const optionalSchema = (value, label) => {
@@ -1448,6 +1503,10 @@ function registerHandlers() {
         };
         const sourceSchema = optionalSchema(payload.sourceSchema, "Source schema");
         const targetSchema = optionalSchema(payload.targetSchema, "Destination schema");
+        if (sourceId === targetConnectionId && payload.sourceTable === payload.targetTable
+            && (!sourceSchema || !targetSchema || sourceSchema === targetSchema)) {
+            throw new Error("请选择与源表不同的目标表。");
+        }
         let columnMappings;
         if (payload.columnMappings !== undefined) {
             if (!Array.isArray(payload.columnMappings) || payload.columnMappings.length > 4_096) {
@@ -1482,10 +1541,40 @@ function registerHandlers() {
             throw new Error("表名不能为空。");
         return coreFor(await connectionFor(id)).getTableColumns(table, schema);
     });
-    ipcMain.handle("database:query", async (_event, id, sql, parameters = []) => {
+    ipcMain.handle("database:foreign-keys", async (_event, id, table, schema) => {
+        if (typeof table !== "string" || !table.trim())
+            throw new Error("表名不能为空。");
+        return coreFor(await connectionFor(id)).getTableForeignKeys(table, schema);
+    });
+    ipcMain.handle("database:table-indexes", async (_event, id, table, schema) => {
+        if (typeof table !== "string" || !table.trim())
+            throw new Error("表名不能为空。");
+        return coreFor(await connectionFor(id)).getTableIndexes(table, schema);
+    });
+    ipcMain.handle("database:query", async (event, id, sql, parameters = [], operationId) => {
         if (typeof sql !== "string" || !sql.trim())
             throw new Error("SQL 不能为空。");
-        return coreFor(await connectionFor(id)).query(sql, parameters);
+        if (operationId !== undefined && (typeof operationId !== "string" || !operationId.trim() || operationId.length > 128 || activeDatabaseQueries.has(operationId)))
+            throw new Error("SQL 查询标识无效或已在运行。");
+        const handle = typeof operationId === "string"
+            ? activeDatabaseQueries.start({ id: operationId, type: "database-query", senderId: event.sender.id, connectionId: id })
+            : undefined;
+        const onSenderDestroyed = () => {
+            if (handle && typeof operationId === "string")
+                activeDatabaseQueries.cancel(operationId, event.sender.id);
+        };
+        if (handle)
+            event.sender.once("destroyed", onSenderDestroyed);
+        try {
+            const core = coreFor(await connectionFor(id));
+            return await core.query(sql, parameters, handle ? { signal: handle.controller.signal } : {});
+        }
+        finally {
+            if (handle && typeof operationId === "string") {
+                event.sender.removeListener("destroyed", onSenderDestroyed);
+                activeDatabaseQueries.finish(operationId, handle);
+            }
+        }
     });
     ipcMain.handle("database:update-rows", async (_event, id, input) => {
         const isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value)

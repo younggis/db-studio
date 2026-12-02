@@ -1,6 +1,6 @@
-import { Pool, type PoolConfig } from "pg";
-import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type TableTransferReadOptions } from "./adapter.js";
+import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface PostgresConnectionConfig extends Omit<PoolConfig, "password"> {
   password?: string;
@@ -41,7 +41,9 @@ export class PostgresAdapter implements DatabaseAdapter {
   private streamCursorSequence = 0;
 
   constructor(config: PostgresConnectionConfig) {
-    this.pool = new Pool({ max: 4, idleTimeoutMillis: 10_000, ...config });
+    // Keep one extra session available for pg_cancel_backend while a query is
+    // occupying its checked-out client.
+    this.pool = new Pool({ ...config, max: Math.max(config.max ?? 4, 2), idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000 });
   }
 
   async testConnection(): Promise<{ database: string; serverVersion: string }> {
@@ -54,13 +56,28 @@ export class PostgresAdapter implements DatabaseAdapter {
     return { database: row.database, serverVersion: row.server_version };
   }
 
-  async query(sql: string, parameters: unknown[] = []): Promise<QueryResult> {
+  async query(sql: string, parameters: unknown[] = [], options: QueryExecutionOptions = {}): Promise<QueryResult> {
     const startTime = new Date();
     let status: 'success' | 'error' = 'success';
     let errorMessage: string | undefined;
+    let client: PoolClient | undefined;
+    let abortHandler: (() => void) | undefined;
 
     try {
-      const result = await this.pool.query(sql, parameters);
+      const signal = options.signal;
+      throwIfQueryAborted(signal);
+      client = await this.pool.connect();
+      const processIdResult = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+      const processId = Number(processIdResult.rows[0]?.pid);
+      if (!Number.isSafeInteger(processId) || processId <= 0) {
+        throw new Error("PostgreSQL did not return the active query process id.");
+      }
+      abortHandler = () => {
+        void this.pool.query("SELECT pg_cancel_backend($1)", [processId]).catch(() => undefined);
+      };
+      signal?.addEventListener("abort", abortHandler, { once: true });
+      throwIfQueryAborted(signal);
+      const result = await client.query(sql, parameters);
       const endTime = new Date();
       const rowCount = result.rowCount ?? result.rows.length;
 
@@ -131,6 +148,9 @@ export class PostgresAdapter implements DatabaseAdapter {
         errorMessage,
       };
       throw enhancedError;
+    } finally {
+      if (abortHandler) options.signal?.removeEventListener("abort", abortHandler);
+      client?.release();
     }
   }
 
@@ -256,6 +276,29 @@ export class PostgresAdapter implements DatabaseAdapter {
     }));
   }
 
+  async listFunctions(schema = "public"): Promise<DatabaseFunctionInfo[]> {
+    const result = await this.pool.query<{
+      name: string;
+      signature: string;
+      return_type: string | null;
+    }>(
+      `SELECT p.proname AS name,
+              pg_get_function_identity_arguments(p.oid) AS signature,
+              pg_get_function_result(p.oid) AS return_type
+       FROM pg_catalog.pg_proc AS p
+       JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
+       WHERE n.nspname = $1 AND p.prokind IN ('f', 'w', 'a')
+       ORDER BY p.proname, signature`,
+      [schema],
+    );
+    return result.rows.map((row) => ({
+      schema,
+      name: row.name,
+      signature: row.signature,
+      ...(row.return_type ? { returnType: row.return_type } : {}),
+    }));
+  }
+
   async getTableColumns(table: string, schema = "public"): Promise<ColumnInfo[]> {
     const result = await this.pool.query<{
       name: string;
@@ -334,6 +377,25 @@ export class PostgresAdapter implements DatabaseAdapter {
       [schema, table],
     );
     return groupForeignKeyRows(result.rows);
+  }
+
+  async getTableIndexes(table: string, schema = "public") {
+    const result = await this.pool.query<TableIndexMetadataRow>(
+      "SELECT index_class.relname AS name, " +
+      "pg_catalog.pg_get_indexdef(index_data.indexrelid, index_key.ordinality::integer, true) AS column_name, " +
+      "index_data.indisunique AS is_unique, index_data.indisprimary AS is_primary_key, " +
+      "access_method.amname AS method " +
+      "FROM pg_catalog.pg_class AS table_class " +
+      "JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace " +
+      "JOIN pg_catalog.pg_index AS index_data ON index_data.indrelid = table_class.oid " +
+      "JOIN pg_catalog.pg_class AS index_class ON index_class.oid = index_data.indexrelid " +
+      "JOIN pg_catalog.pg_am AS access_method ON access_method.oid = index_class.relam " +
+      "JOIN LATERAL generate_series(1, index_data.indnatts) WITH ORDINALITY AS index_key(position, ordinality) ON true " +
+      "WHERE namespace.nspname = $1 AND table_class.relname = $2 " +
+      "ORDER BY index_class.relname, index_key.ordinality",
+      [schema, table],
+    );
+    return groupTableIndexRows(result.rows);
   }
 
   async readTable(table: string, schema = "public"): Promise<QueryResult> {

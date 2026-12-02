@@ -3,17 +3,18 @@
 // through window.dbStudio.gis / .database / .files — no business logic changed.
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, AutoComplete, Button, Collapse, Input, InputNumber, Segmented, Select,
-  Space, Spin, Table, Tag, Typography, message,
+  Alert, AutoComplete, Button, Checkbox, Collapse, Input, Segmented, Select,
+  Space, Table, Tag, Typography, message,
 } from "antd";
 import {
   ArrowDownToLine, ArrowUpFromLine, ChevronDown, Database, FileUp, FolderOpen,
-  Layers3, MapPin, Play, RefreshCw, Upload,
+  Eye, EyeOff, Layers3, Play, RefreshCw,
 } from "lucide-react";
 import type {
-  GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisLayerInfo, GisOperationReport,
+  GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisLayerInfo, GisOperationReport,
   GisSpatialExtent,
 } from "@db-studio/gis";
+import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
 import type { DatabaseEngine, TableInfo } from "@db-studio/shared";
 import GisPreviewMap from "./GisPreviewMap";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
@@ -34,7 +35,25 @@ const EXPORT_FORMATS = [
 ];
 type Mode = "import" | "export";
 
-interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine; }
+interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine; database?: string; user?: string; }
+
+function outputPathWithExtension(value: string, extension: string): string {
+  const separator = Math.max(value.lastIndexOf("/"), value.lastIndexOf("\\"));
+  const dot = value.lastIndexOf(".");
+  return dot > separator + 1 ? `${value.slice(0, dot)}${extension}` : `${value}${extension}`;
+}
+
+function creationOptionsFromText(value: string): string[] {
+  return value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+function formatPreviewValue(value: unknown): string {
+  if (value === null || value === undefined) return "NULL";
+  if (typeof value === "object") {
+    try { return JSON.stringify(value); } catch { return String(value); }
+  }
+  return String(value);
+}
 
 export default function GisExchangePage() {
   const [mode, setMode] = useState<Mode>("import");
@@ -46,16 +65,33 @@ export default function GisExchangePage() {
   const [info, setInfo] = useState<GisDatasetInfo>();
   const [layerName, setLayerName] = useState("");
   const [preview, setPreview] = useState<GisAttributePreview>();
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [selectedPreviewFeature, setSelectedPreviewFeature] = useState<number | null>(null);
+  const [previewLayerVisible, setPreviewLayerVisible] = useState(true);
+  const [sourceRevision, setSourceRevision] = useState(0);
+  const [sourceEncoding, setSourceEncoding] = useState("");
+  const [zipFilenameEncoding, setZipFilenameEncoding] = useState("");
+  const [appliedSourceEncoding, setAppliedSourceEncoding] = useState("");
+  const [appliedZipFilenameEncoding, setAppliedZipFilenameEncoding] = useState("");
   const [importConn, setImportConn] = useState<string>();
   const [targetTable, setTargetTable] = useState("");
   const [importMode, setImportMode] = useState<"create" | "append" | "overwrite">("create");
   const [sourceCrs, setSourceCrs] = useState("");
   const [targetCrs, setTargetCrs] = useState("");
+  const [coordinateOperation, setCoordinateOperation] = useState("");
+  const [spatialFilter, setSpatialFilter] = useState<GisSpatialExtent | null>(null);
   const [fieldMappings, setFieldMappings] = useState<GisFieldMapping[]>([]);
   const [makeValid, setMakeValid] = useState(false);
   const [createSpatialIndex, setCreateSpatialIndex] = useState(false);
+  const [initializeSpatialite, setInitializeSpatialite] = useState(false);
+  const [geometryColumn, setGeometryColumn] = useState("geom");
+  const [sqlServerSpatialColumnType, setSqlServerSpatialColumnType] = useState<"geometry" | "geography">("geometry");
+  const [geometryReport, setGeometryReport] = useState<GisGeometryValidationReport>();
+  const [geometryCheckBusy, setGeometryCheckBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<GisOperationReport>();
+  const [exportReport, setExportReport] = useState<GisOperationReport>();
+  const [progress, setProgress] = useState(0);
 
   // export state
   const [exportConn, setExportConn] = useState<string>();
@@ -63,15 +99,28 @@ export default function GisExchangePage() {
   const [sourceTable, setSourceTable] = useState("");
   const [exportFormat, setExportFormat] = useState(".gpkg");
   const [outputPath, setOutputPath] = useState("");
+  const [exportTargetLayerName, setExportTargetLayerName] = useState("");
+  const [exportTargetCrs, setExportTargetCrs] = useState("");
+  const [exportTargetEncoding, setExportTargetEncoding] = useState("");
+  const [exportCoordinateOperation, setExportCoordinateOperation] = useState("");
+  const [exportDatasetCreationOptions, setExportDatasetCreationOptions] = useState("");
+  const [exportLayerCreationOptions, setExportLayerCreationOptions] = useState("");
   const [advanced, setAdvanced] = useState<string[]>([]);
 
   const opRef = useRef<string | null>(null);
+  const fileRequest = useRef(0);
+  const geometryRequest = useRef(0);
+  const targetTableTouched = useRef(false);
+
+  useEffect(() => window.dbStudio.gis.onProgress((event) => {
+    if (event.operationId === opRef.current) setProgress(Math.floor(event.percent));
+  }), []);
 
   useEffect(() => {
     window.dbStudio.connections.list().then((items) => {
       const choices = items
         .filter((item) => ["postgres", "sqlite", "mysql", "mariadb", "sqlserver", "oracle"].includes(item.engine))
-        .map((item) => ({ id: item.id, name: item.name, engine: item.engine as DatabaseEngine }));
+        .map((item) => ({ id: item.id, name: item.name, engine: item.engine as DatabaseEngine, database: item.database, user: item.user }));
       setConnections(choices);
       setImportConn((c) => c ?? choices[0]?.id);
       setExportConn((c) => c ?? choices[0]?.id);
@@ -80,34 +129,97 @@ export default function GisExchangePage() {
 
   const importConnInfo = connections.find((c) => c.id === importConn);
   const exportConnInfo = connections.find((c) => c.id === exportConn);
+  const sourceOptionsPending = sourceEncoding.trim() !== appliedSourceEncoding.trim()
+    || zipFilenameEncoding.trim() !== appliedZipFilenameEncoding.trim();
+
+  function suggestTable(name?: string, connection = importConnInfo) {
+    const base = (name ?? "imported_data").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "imported_data";
+    const safe = /^[a-z_]/.test(base) ? base : `layer_${base}`;
+    const table = safe.slice(0, connection?.engine === "oracle" ? 30 : 56);
+    if (connection?.engine === "postgres") return `public.${table}`;
+    if (connection?.engine === "sqlserver") return `dbo.${table}`;
+    if (connection?.engine === "oracle") return `${connection.user?.trim() || "SCHEMA"}.${table}`;
+    return table;
+  }
+
+  useEffect(() => {
+    if (!targetTableTouched.current && layerName && importConnInfo) setTargetTable(suggestTable(layerName, importConnInfo));
+  }, [importConnInfo, layerName]);
+
+  function invalidateGeometryReport() {
+    geometryRequest.current += 1;
+    setGeometryReport(undefined);
+    setGeometryCheckBusy(false);
+  }
 
   async function pickFile() {
+    if (opRef.current) return;
     const path = await window.dbStudio.files.openVector();
     if (path) await loadFile(path);
   }
   async function loadFile(path: string) {
+    if (opRef.current) return;
+    const isSameFile = path === filePath;
+    const nextSourceEncoding = isSameFile ? sourceEncoding.trim() : "";
+    const nextZipEncoding = isSameFile ? zipFilenameEncoding.trim() : "";
+    const request = ++fileRequest.current;
+    invalidateGeometryReport();
     setFilePath(path);
+    setInfo(undefined);
+    setLayerName("");
+    setPreview(undefined);
+    setSelectedPreviewFeature(null);
+    setPreviewLayerVisible(true);
+    setSpatialFilter(null);
+    setFieldMappings([]);
+    setSourceCrs("");
+    if (!isSameFile) {
+      targetTableTouched.current = false;
+      setSourceEncoding("");
+      setZipFilenameEncoding("");
+    }
+    setAppliedSourceEncoding(nextSourceEncoding);
+    setAppliedZipFilenameEncoding(nextZipEncoding);
+    setTargetCrs("");
+    setCoordinateOperation("");
+    setReport(undefined);
     setBusy(true);
     try {
-      const dataset = await window.dbStudio.gis.inspect(path);
+      const dataset = await window.dbStudio.gis.inspect(path, {
+        sourceEncoding: nextSourceEncoding || undefined,
+        zipFilenameEncoding: nextZipEncoding || undefined,
+      });
+      if (request !== fileRequest.current) return;
       setInfo(dataset);
-      const first = dataset.layers[0];
+      const first = (isSameFile ? dataset.layers.find((item) => item.name === layerName) : undefined) ?? dataset.layers[0];
       setLayerName(first?.name ?? "");
       setSourceCrs(first?.crs ?? "");
-      setTargetTable(suggestTable(first?.name));
-      if (first) {
-        const p = await window.dbStudio.gis.preview(path, { sourceLayer: first.name, limit: 8 });
-        setPreview(p);
-        setFieldMappings((p.fields ?? []).map((f) => ({ source: f.name, target: f.name })));
-      }
-    } catch (e) { message.error(e instanceof Error ? e.message : "读取文件失败。"); }
-    finally { setBusy(false); }
+      if (!isSameFile || !targetTableTouched.current) setTargetTable(suggestTable(first?.name));
+      setSourceRevision((revision) => revision + 1);
+    } catch (e) {
+      if (request === fileRequest.current) message.error(e instanceof Error ? e.message : "读取文件失败。");
+    } finally {
+      if (request === fileRequest.current) setBusy(false);
+    }
   }
-  function suggestTable(name?: string) {
-    const base = (name ?? "imported_data").toLowerCase().replace(/[^a-z0-9_]+/g, "_").replace(/^_+|_+$/g, "") || "imported_data";
-    const safe = /^[a-z_]/.test(base) ? base : `layer_${base}`;
-    return `public.${safe.slice(0, 56)}`;
-  }
+  useEffect(() => {
+    if (!filePath || !layerName) { setPreviewLoading(false); return; }
+    let cancelled = false;
+    setPreviewLoading(true);
+    window.dbStudio.gis.preview(filePath, {
+      sourceLayer: layerName,
+      sourceEncoding: appliedSourceEncoding || undefined,
+      zipFilenameEncoding: appliedZipFilenameEncoding || undefined,
+      limit: gisPreviewFeatureLimit(info?.layers.find((item) => item.name === layerName)),
+    }).then((result) => {
+      if (cancelled) return;
+      setPreview(result);
+      setFieldMappings((result.fields ?? []).map((field) => ({ source: field.name, target: field.name })));
+    }).catch((error) => {
+      if (!cancelled) message.error(error instanceof Error ? error.message : "读取图层预览失败。");
+    }).finally(() => { if (!cancelled) setPreviewLoading(false); });
+    return () => { cancelled = true; };
+  }, [filePath, info, layerName, sourceRevision, appliedSourceEncoding, appliedZipFilenameEncoding]);
 
   async function loadExportTables() {
     if (!exportConn) return;
@@ -117,40 +229,85 @@ export default function GisExchangePage() {
   useEffect(() => { if (mode === "export" && exportConn) void loadExportTables(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, exportConn]);
 
   async function doImport() {
-    if (!importConn || !filePath || !targetTable.trim()) { message.warning("请选择文件、连接并填写目标表。"); return; }
+    if (busy || previewLoading || geometryCheckBusy || !info || !layerName || !importConn || !targetTable.trim()) return;
+    if (sourceOptionsPending) {
+      message.warning("源文件编码已修改，请先应用编码并重新读取图层。");
+      return;
+    }
     const op = crypto.randomUUID();
     opRef.current = op;
-    setBusy(true); setReport(undefined);
+    setBusy(true); setProgress(0); setReport(undefined);
     try {
       const result = await window.dbStudio.gis.import(importConn, filePath, targetTable.trim(), {
         mode: importMode,
         sourceLayer: layerName || undefined,
         sourceCrs: sourceCrs || undefined,
         targetCrs: targetCrs || undefined,
+        coordinateOperation: coordinateOperation.trim() || undefined,
         fieldMappings,
+        sourceEncoding: appliedSourceEncoding || undefined,
+        zipFilenameEncoding: appliedZipFilenameEncoding || undefined,
+        spatialFilter: spatialFilter ?? undefined,
         makeValid,
-        createSpatialIndex,
+        geometryColumn: geometryColumn.trim() || undefined,
+        createSpatialIndex: Boolean(createSpatialIndex && ["sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(importConnInfo?.engine ?? "")),
+        initializeSpatialite: importConnInfo?.engine === "sqlite" && importMode === "create" && initializeSpatialite,
+        spatialColumnType: importConnInfo?.engine === "sqlserver" ? sqlServerSpatialColumnType : undefined,
       }, op);
       setReport(result.report);
+      if (result.ok) setProgress(100);
       if (result.ok) message.success(`导入完成 · ${result.report.successfulFeatures ?? "未知"} 个要素`);
       else message.error(result.error);
     } catch (e) { message.error(e instanceof Error ? e.message : "导入失败。"); }
     finally { setBusy(false); opRef.current = null; }
   }
 
+  async function checkGeometry() {
+    if (!info || !filePath || !layerName || busy || previewLoading) return;
+    if (sourceOptionsPending) {
+      message.warning("源文件编码已修改，请先应用编码并重新读取图层。");
+      return;
+    }
+    const request = ++geometryRequest.current;
+    setGeometryCheckBusy(true);
+    setGeometryReport(undefined);
+    try {
+      const result = await window.dbStudio.gis.validate(filePath, {
+        sourceLayer: layerName,
+        sourceEncoding: appliedSourceEncoding || undefined,
+        zipFilenameEncoding: appliedZipFilenameEncoding || undefined,
+      });
+      if (request === geometryRequest.current) setGeometryReport(result);
+    } catch (error) {
+      if (request === geometryRequest.current) message.error(error instanceof Error ? error.message : "几何检查失败。");
+    } finally {
+      if (request === geometryRequest.current) setGeometryCheckBusy(false);
+    }
+  }
+
   async function doExport() {
     if (!exportConn || !sourceTable || !outputPath.trim()) { message.warning("请选择源表并填写输出路径。"); return; }
     const op = crypto.randomUUID();
     opRef.current = op;
-    setBusy(true);
+    setBusy(true); setProgress(0); setExportReport(undefined);
+    const normalizedOutputPath = outputPathWithExtension(outputPath.trim(), exportFormat);
+    setOutputPath(normalizedOutputPath);
     try {
-      const schema = sourceTable.includes(".") ? sourceTable.split(".")[0] : "public";
-      const table = sourceTable.includes(".") ? sourceTable.split(".").slice(1).join(".") : sourceTable;
-      const result = await window.dbStudio.gis.export(exportConn, `${schema}.${table}`, outputPath.trim(), {
-        datasetCreationOptions: [], layerCreationOptions: [],
+      const result = await window.dbStudio.gis.export(exportConn, sourceTable, normalizedOutputPath, {
+        targetLayerName: exportTargetLayerName.trim() || undefined,
+        targetCrs: exportTargetCrs.trim() || undefined,
+        targetEncoding: exportTargetEncoding.trim() || undefined,
+        coordinateOperation: exportCoordinateOperation.trim() || undefined,
+        datasetCreationOptions: creationOptionsFromText(exportDatasetCreationOptions),
+        layerCreationOptions: creationOptionsFromText(exportLayerCreationOptions),
       }, op);
-      if (result.ok) message.success(`导出完成 · ${result.dataset.layers[0]?.featureCount ?? "未知"} 个要素`);
-      else message.error(result.error);
+      if (result.ok) {
+        setProgress(100);
+        message.success(`导出完成 · ${result.dataset.layers[0]?.featureCount ?? "未知"} 个要素`);
+      } else {
+        setExportReport(result.report);
+        message.error(result.error);
+      }
     } catch (e) { message.error(e instanceof Error ? e.message : "导出失败。"); }
     finally { setBusy(false); opRef.current = null; }
   }
@@ -161,6 +318,11 @@ export default function GisExchangePage() {
     title: f.name, dataIndex: f.name, key: f.name, ellipsis: true, width: 140,
     render: (v: unknown) => String(v ?? ""),
   })), [preview]);
+  const previewRowIndexes = useMemo(
+    () => new Map((preview?.rows ?? []).map((row, index) => [row, index] as const)),
+    [preview],
+  );
+  const selectedAttributes = selectedPreviewFeature === null ? undefined : preview?.rows[selectedPreviewFeature];
 
   return (
     <WbWorkbench
@@ -187,7 +349,7 @@ export default function GisExchangePage() {
           </div>
         </WbToolbar>
       }
-      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : "导出"}`} right={busy ? "处理中…" : "就绪"} />}
+      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : "导出"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
     >
       {mode === "import" ? (
         <>
@@ -195,10 +357,27 @@ export default function GisExchangePage() {
             <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源文件</span></div>
             <div
               className={`gx-dropzone ${dragging ? "dragover" : ""}`}
+              role="button"
+              tabIndex={0}
+              aria-label="选择矢量文件"
               onClick={() => void pickFile()}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  void pickFile();
+                }
+              }}
               onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
               onDragLeave={() => setDragging(false)}
-              onDrop={(e) => { e.preventDefault(); setDragging(false); const f = e.dataTransfer.files[0]; if (f) void loadFile((f as File & { path?: string }).path ?? f.name); }}
+              onDrop={(event) => {
+                event.preventDefault();
+                setDragging(false);
+                const file = event.dataTransfer.files[0];
+                if (!file || opRef.current) return;
+                const path = window.dbStudio.files.pathForFile(file);
+                if (path) void loadFile(path);
+                else message.warning("请拖入本地矢量文件，或点击选择文件。");
+              }}
             >
               <FileUp size={28} color="var(--ds-brand)" />
               {filePath ? <><b>{filePath.split(/[\\/]/).pop()}</b><span>{filePath}</span></> : <><b>点击选择或拖拽矢量文件到此处</b><span>支持 SHP · GeoJSON · KML · TAB · GPKG</span></>}
@@ -206,7 +385,18 @@ export default function GisExchangePage() {
             {info && (
               <div className="gx-field" style={{ marginTop: 12 }}>
                 <label>源图层</label>
-                <Select value={layerName} onChange={setLayerName} options={info.layers.map((l) => ({ value: l.name, label: `${l.name} · ${l.featureCount ?? "?"} 要素` }))} />
+                <Select aria-label="源图层" value={layerName} disabled={busy} onChange={(name) => {
+                  invalidateGeometryReport();
+                  setPreview(undefined);
+                  setSelectedPreviewFeature(null);
+                  setPreviewLayerVisible(true);
+                  setSpatialFilter(null);
+                  setFieldMappings([]);
+                  setPreviewLoading(true);
+                  setLayerName(name);
+                  setSourceCrs(info.layers.find((layer) => layer.name === name)?.crs ?? "");
+                  if (!targetTableTouched.current) setTargetTable(suggestTable(name));
+                }} options={info.layers.map((l) => ({ value: l.name, label: `${l.name} · ${l.featureCount ?? "?"} 要素` }))} />
               </div>
             )}
           </section>
@@ -214,8 +404,14 @@ export default function GisExchangePage() {
           <section className="gx-card">
             <div className="gx-step-head"><span className="gx-step-num">2</span><span className="gx-step-title">目标数据库</span></div>
             <div className="gx-row">
-              <div className="gx-field"><label>连接</label><Select value={importConn} onChange={setImportConn} options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))} /></div>
-              <div className="gx-field"><label>目标表（schema.table）</label><Input value={targetTable} onChange={(e) => setTargetTable(e.target.value)} placeholder="public.roads" /></div>
+              <div className="gx-field"><label>连接</label><Select value={importConn} onChange={(id) => {
+                setImportConn(id);
+                if (!targetTableTouched.current && layerName) setTargetTable(suggestTable(layerName, connections.find((connection) => connection.id === id)));
+              }} options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))} /></div>
+              <div className="gx-field">
+                <label>{["postgres", "sqlserver", "oracle"].includes(importConnInfo?.engine ?? "") ? "目标表（schema.table）" : "目标表"}</label>
+                <Input value={targetTable} onChange={(e) => { targetTableTouched.current = true; setTargetTable(e.target.value); }} placeholder={importConnInfo?.engine === "postgres" ? "public.roads" : importConnInfo?.engine === "sqlserver" ? "dbo.roads" : importConnInfo?.engine === "oracle" ? "SCHEMA.ROADS" : "roads"} />
+              </div>
             </div>
             <div className="gx-field"><label>导入模式</label>
               <Segmented value={importMode} onChange={(v) => setImportMode(v as typeof importMode)} options={[
@@ -231,16 +427,26 @@ export default function GisExchangePage() {
               <div className="gx-field"><label>目标 CRS</label><AutoComplete value={targetCrs} onChange={setTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
             </div>
             <Space wrap>
-              <Button type={makeValid ? "primary" : "default"} size="small" onClick={() => setMakeValid(!makeValid)}>检查几何并报告错误</Button>
+              <Button size="small" loading={geometryCheckBusy} disabled={!info || !layerName || busy || previewLoading || sourceOptionsPending} onClick={() => void checkGeometry()}>检查几何</Button>
               <label><input type="checkbox" checked={makeValid} onChange={(e) => setMakeValid(e.target.checked)} /> 导入前修复无效几何</label>
-              <label><input type="checkbox" checked={createSpatialIndex} onChange={(e) => setCreateSpatialIndex(e.target.checked)} /> 导入后创建空间索引</label>
+              {["sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(importConnInfo?.engine ?? "") && <label><input type="checkbox" checked={createSpatialIndex} onChange={(e) => setCreateSpatialIndex(e.target.checked)} /> 导入后创建空间索引</label>}
+              {importConnInfo?.engine === "sqlite" && importMode === "create" && <label><input type="checkbox" checked={initializeSpatialite} onChange={(e) => setInitializeSpatialite(e.target.checked)} /> 初始化 SpatiaLite 元数据</label>}
             </Space>
+            {importConnInfo?.engine === "sqlserver" && (
+              <div className="gx-row gx-engine-options">
+                <div className="gx-field"><label>SQL Server 空间列类型</label><Select value={sqlServerSpatialColumnType} onChange={setSqlServerSpatialColumnType} options={[{ value: "geometry", label: "geometry" }, { value: "geography", label: "geography" }]} /></div>
+                <div className="gx-field"><label>几何列名</label><Input value={geometryColumn} onChange={(event) => setGeometryColumn(event.target.value)} placeholder="geom" /></div>
+              </div>
+            )}
+            {["mysql", "mariadb", "oracle"].includes(importConnInfo?.engine ?? "") && (
+              <div className="gx-field gx-engine-options"><label>几何列名</label><Input value={geometryColumn} onChange={(event) => setGeometryColumn(event.target.value)} placeholder="geom" /></div>
+            )}
             <Collapse ghost className="gx-advanced" style={{ marginTop: 12 }} activeKey={advanced} onChange={(k) => setAdvanced(k as string[])} items={[{
               key: "advanced",
               label: <span><ChevronDown size={13} /> 高级选项（GDAL / PROJ 参数）</span>,
               children: <div className="gx-row">
                 <div className="gx-field"><label>字段映射（源 → 目标）</label>
-                  {fieldMappings.slice(0, 20).map((m, i) => (
+                  {fieldMappings.map((m, i) => (
                     <Space key={i} size={4} style={{ width: "100%", marginBottom: 4 }}>
                       <Input size="small" value={m.source} readOnly style={{ width: 120 }} />
                       <span>→</span>
@@ -248,24 +454,118 @@ export default function GisExchangePage() {
                     </Space>
                   ))}
                 </div>
-                <div><div className="gx-field"><label>ZIP 成员名编码</label><Input placeholder="默认；必要时填写 UTF-8 / CP936" /></div>
-                  <div className="gx-field"><label>数据集创建选项（NAME=VALUE，每行一个）</label><Input.TextArea rows={2} placeholder="VERSION=1.2" /></div>
-                  <div className="gx-field"><label>图层创建选项</label><Input.TextArea rows={2} placeholder="SPATIAL_INDEX=NO" /></div>
+                <div>
+                  <div className="gx-row">
+                    <div className="gx-field"><label>属性编码</label><Input value={sourceEncoding} onChange={(event) => { setSourceEncoding(event.target.value); invalidateGeometryReport(); }} placeholder="自动识别；例如 UTF-8、CP936" /></div>
+                    <div className="gx-field"><label>ZIP 成员名编码</label><Input value={zipFilenameEncoding} onChange={(event) => { setZipFilenameEncoding(event.target.value); invalidateGeometryReport(); }} placeholder="默认；必要时填写 UTF-8 / CP936" /></div>
+                  </div>
+                  <div className="gx-encoding-actions">
+                    {sourceOptionsPending && <Text type="secondary">编码已更改，重读图层后再预览或导入。</Text>}
+                    <Button size="small" icon={<RefreshCw size={13} />} disabled={!filePath || busy || geometryCheckBusy} onClick={() => void loadFile(filePath)}>应用编码并重新读取</Button>
+                  </div>
+                  <div className="gx-field" style={{ marginTop: 12 }}><label>坐标操作（PROJ pipeline，可选）</label><Input.TextArea value={coordinateOperation} onChange={(event) => setCoordinateOperation(event.target.value)} rows={3} placeholder="需同时指定目标 CRS" /></div>
                 </div>
               </div>,
             }]} />
             <div style={{ marginTop: 16, textAlign: "right" }}>
-              <Button type="primary" className="gx-primary" icon={<Play size={15} />} loading={busy} disabled={!filePath || !targetTable.trim() || !importConn} onClick={() => void doImport()}>导入数据</Button>
+              <Button type="primary" className="gx-primary" icon={<Play size={15} />} loading={busy} disabled={previewLoading || geometryCheckBusy || sourceOptionsPending || !info || !layerName || !targetTable.trim() || !importConn} onClick={() => void doImport()}>导入数据</Button>
             </div>
           </section>
 
           {layer && preview && (
             <section className="gx-card">
               <div className="gx-step-head"><span className="gx-step-num">✓</span><span className="gx-step-title">数据与字段预览</span></div>
-              <div className="gx-preview-wrap">
-                <Table size="small" pagination={false} dataSource={preview.rows.map((r, i) => ({ ...r, key: i }))} columns={previewColumns} scroll={{ x: "max-content" }} />
+              <div className="gx-map-workspace">
+                <GisPreviewMap
+                  features={preview.features}
+                  totalFeatureCount={preview.featureCount}
+                    geometrySimplified={preview.geometrySimplified}
+                  selectedExtent={spatialFilter}
+                  coordinateReference={sourceCrs || (layer.crs ?? undefined)}
+                  selectedFeatureIndex={selectedPreviewFeature}
+                  visible={previewLayerVisible}
+                  disabled={busy || geometryCheckBusy || sourceOptionsPending}
+                  onExtentChange={setSpatialFilter}
+                  onFeatureSelect={setSelectedPreviewFeature}
+                />
+                <aside className="gx-inspect-sidebar" aria-label="图层与要素检查">
+                  <section className="gx-layer-panel">
+                    <div className="gx-inspector-heading"><Layers3 size={14} /><b>图层</b><span>1</span></div>
+                    <Checkbox
+                      className="gx-layer-toggle"
+                      checked={previewLayerVisible}
+                      onChange={(event) => setPreviewLayerVisible(event.target.checked)}
+                      disabled={busy || geometryCheckBusy}
+                    >
+                      <span className="gx-layer-swatch" />
+                      <span className="gx-layer-name" title={layerName}>{layerName}</span>
+                    </Checkbox>
+                    <dl className="gx-layer-metadata">
+                      <div><dt>几何</dt><dd>{layer.geometryType || "未知"}</dd></div>
+                      <div><dt>坐标系</dt><dd>{sourceCrs || layer.crs || "未定义"}</dd></div>
+                      <div><dt>要素总数</dt><dd>{layer.featureCount ?? "未知"}</dd></div>
+                    </dl>
+                  </section>
+                  <section className="gx-identify-panel" aria-live="polite">
+                    <div className="gx-inspector-heading">
+                      {previewLayerVisible ? <Eye size={14} /> : <EyeOff size={14} />}
+                      <b>识别结果</b>
+                      {selectedPreviewFeature !== null && <Tag color="blue">#{selectedPreviewFeature + 1}</Tag>}
+                    </div>
+                    {selectedAttributes ? (
+                      <dl className="gx-feature-attributes">
+                        {preview.fields.map((field) => (
+                          <div key={field.name}>
+                            <dt title={field.name}>{field.name}</dt>
+                            <dd title={formatPreviewValue(selectedAttributes[field.name])}>{formatPreviewValue(selectedAttributes[field.name])}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    ) : (
+                      <div className="gx-identify-empty">切换到“识别要素”后点击地图，或选择下方属性表中的一行。</div>
+                    )}
+                    <div className="gx-inspector-footnote">只检查当前预览样本，不会查询整层数据。</div>
+                  </section>
+                </aside>
               </div>
-              <div style={{ marginTop: 12 }}><GisPreviewMap features={preview.features} coordinateReference={sourceCrs || (layer.crs ?? undefined)} disabled={busy} onExtentChange={(_e: GisSpatialExtent | null) => undefined} /></div>
+              <div className="gx-preview-table-heading">
+                <b>属性表</b>
+                <span>显示 {preview.rows.length} 条样本 / {preview.featureCount ?? "未知"} 个要素 · 点击行定位地图</span>
+              </div>
+              <div className="gx-preview-wrap">
+                  <Table
+                  size="small"
+                    pagination={{ defaultPageSize: 100, pageSizeOptions: ["50", "100", "250"], showSizeChanger: true, size: "small" }}
+                    dataSource={preview.rows}
+                    rowKey={(record) => previewRowIndexes.get(record) ?? 0}
+                  columns={previewColumns}
+                    rowClassName={(record) => previewRowIndexes.get(record) === selectedPreviewFeature ? "gx-feature-row-selected" : ""}
+                    onRow={(record) => ({ onClick: () => setSelectedPreviewFeature(previewRowIndexes.get(record) ?? null) })}
+                  scroll={{ x: "max-content", y: 210 }}
+                />
+              </div>
+            </section>
+          )}
+          {geometryReport && (
+            <section className="gx-card gx-geometry-report" aria-live="polite">
+              <div className="gx-step-head"><span className="gx-step-num">✓</span><span className="gx-step-title">几何检查报告 · {geometryReport.layer}</span></div>
+              <Alert
+                showIcon
+                type={geometryReport.issueCount > 0 ? "warning" : "success"}
+                message={geometryReport.issueCount > 0 ? `发现 ${geometryReport.issueCount} 个几何问题` : "未发现可检查的几何问题"}
+                description={`要素 ${geometryReport.featureCount ?? "未知"} · 展示 ${geometryReport.issues.length} 个样例${geometryReport.issuesTruncated ? "（样例已截断）" : ""}`}
+              />
+              {geometryReport.geometryCounts.length > 0 && (
+                <div className="gx-geometry-counts">
+                  {geometryReport.geometryCounts.map((count) => <Tag key={count.field ?? "geometry"}>{count.field || "几何"} · 空值 {count.nullGeometryCount} · 空几何 {count.emptyGeometryCount}</Tag>)}
+                </div>
+              )}
+              {geometryReport.issues.length > 0 && (
+                <ol className="gx-geometry-issues">
+                  {geometryReport.issues.map((issue, index) => <li key={`${index}-${issue.reason}`}><b>{issue.reason}</b>{issue.locations.length > 0 && <Text type="secondary"> · {issue.locations.map((point) => `${point.x}, ${point.y}`).join("；")}</Text>}</li>)}
+                </ol>
+              )}
+              {geometryReport.warnings.map((warning) => <div key={warning} className="gx-geometry-warning">{warning}</div>)}
             </section>
           )}
           {report && <Alert showIcon type={report.status === "completed" ? "success" : report.status === "cancelled" ? "warning" : "error"} message={`导入${report.status === "completed" ? "完成" : report.status === "cancelled" ? "已取消" : "失败"}`} description={`成功 ${report.successfulFeatures ?? "未知"} / 失败 ${report.failedFeatures ?? "未知"}`} />}
@@ -275,7 +575,7 @@ export default function GisExchangePage() {
           <section className="gx-card">
             <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源数据库与表</span></div>
             <div className="gx-row">
-              <div className="gx-field"><label>连接</label><Select value={exportConn} onChange={(v) => { setExportConn(v); setSourceTable(""); }} options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))} /></div>
+              <div className="gx-field"><label>连接</label><Select value={exportConn} onChange={(v) => { setExportConn(v); setSourceTable(""); setExportReport(undefined); }} options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))} /></div>
               <div className="gx-field"><label>源表</label><Select value={sourceTable || undefined} onChange={setSourceTable} options={exportTables.map((t) => ({ value: `${t.schema}.${t.name}`, label: `${t.schema}.${t.name}` }))} showSearch /></div>
             </div>
             <Button size="small" icon={<RefreshCw size={13} />} onClick={() => void loadExportTables()}>刷新表清单</Button>
@@ -285,28 +585,30 @@ export default function GisExchangePage() {
             <div className="gx-step-head"><span className="gx-step-num">2</span><span className="gx-step-title">导出格式与参数</span></div>
             <div className="gx-field"><label>输出格式</label>
               <div className="gx-format-pills">
-                {EXPORT_FORMATS.map((f) => <span key={f.value} className={`gx-format-pill ${exportFormat === f.value ? "active" : ""}`} onClick={() => { setExportFormat(f.value); setOutputPath((p) => p ? p.replace(/\.[^.]+$/, f.value) : p); }}>{f.label}</span>)}
+                {EXPORT_FORMATS.map((f) => <span key={f.value} className={`gx-format-pill ${exportFormat === f.value ? "active" : ""}`} onClick={() => { setExportFormat(f.value); setOutputPath((p) => p ? outputPathWithExtension(p, f.value) : p); }}>{f.label}</span>)}
               </div>
             </div>
             <div className="gx-field"><label>输出路径</label>
               <Space.Compact style={{ width: "100%" }}>
                 <Input value={outputPath} onChange={(e) => setOutputPath(e.target.value)} placeholder={`选择路径并保存为 ${exportFormat}`} />
-                <Button icon={<FolderOpen size={13} />} onClick={async () => { const p = await window.dbStudio.files.saveVector(); if (p) setOutputPath(p); }}>选择路径</Button>
+                <Button icon={<FolderOpen size={13} />} onClick={async () => { const p = await window.dbStudio.files.saveVector(); if (p) setOutputPath(outputPathWithExtension(p, exportFormat)); }}>选择路径</Button>
               </Space.Compact>
             </div>
             <div className="gx-row">
-              <div className="gx-field"><label>输出图层名（可选）</label><Input placeholder="留空使用文件名" /></div>
-              <div className="gx-field"><label>目标 CRS</label><AutoComplete options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
+              <div className="gx-field"><label>输出图层名（可选）</label><Input value={exportTargetLayerName} onChange={(event) => setExportTargetLayerName(event.target.value)} placeholder="留空使用文件名" /></div>
+              <div className="gx-field"><label>目标 CRS</label><AutoComplete value={exportTargetCrs} onChange={setExportTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
             </div>
+            <div className="gx-field"><label>目标文本编码</label><Input value={exportTargetEncoding} onChange={(event) => setExportTargetEncoding(event.target.value)} placeholder="默认；SHP / TAB 可指定 UTF-8、CP936" /></div>
             <Collapse ghost className="gx-advanced" activeKey={advanced} onChange={(k) => setAdvanced(k as string[])} items={[{
               key: "advanced",
               label: <span><ChevronDown size={13} /> 高级选项（GDAL / PROJ 参数）</span>,
-              children: <div className="gx-row"><div><div className="gx-field"><label>数据集创建选项</label><Input.TextArea rows={2} /></div><div className="gx-field"><label>图层创建选项</label><Input.TextArea rows={2} /></div></div><div className="gx-field"><label>坐标操作（PROJ pipeline）</label><Input.TextArea rows={3} placeholder="需同时指定目标 CRS" /></div></div>,
+              children: <div className="gx-row"><div><div className="gx-field"><label>数据集创建选项（NAME=VALUE，每行一个）</label><Input.TextArea value={exportDatasetCreationOptions} onChange={(event) => setExportDatasetCreationOptions(event.target.value)} rows={2} placeholder="VERSION=1.2" /></div><div className="gx-field"><label>图层创建选项</label><Input.TextArea value={exportLayerCreationOptions} onChange={(event) => setExportLayerCreationOptions(event.target.value)} rows={2} placeholder="SPATIAL_INDEX=NO" /></div></div><div className="gx-field"><label>坐标操作（PROJ pipeline）</label><Input.TextArea value={exportCoordinateOperation} onChange={(event) => setExportCoordinateOperation(event.target.value)} rows={3} placeholder="需同时指定目标 CRS" /></div></div>,
             }]} />
             <div style={{ marginTop: 16, textAlign: "right" }}>
               <Button type="primary" className="gx-primary" icon={<ArrowUpFromLine size={15} />} loading={busy} disabled={!sourceTable || !outputPath.trim() || !exportConn} onClick={() => void doExport()}>选择路径并导出</Button>
             </div>
           </section>
+          {exportReport && <Alert showIcon type={exportReport.status === "cancelled" ? "warning" : "error"} message="导出失败" description={`成功 ${exportReport.successfulFeatures ?? "未知"} / 失败 ${exportReport.failedFeatures ?? "未知"}`} />}
         </>
       )}
     

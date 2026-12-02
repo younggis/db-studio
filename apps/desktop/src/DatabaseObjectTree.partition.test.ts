@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { groupTablesByParent } from "./tree-partition";
+import { navicatTransform } from "./tree-navicat";
 
 describe("object tree partition folding", () => {
   const tables = [
@@ -28,5 +29,37 @@ describe("object tree partition folding", () => {
     const grouped = groupTablesByParent(plain);
     expect(grouped.map((group) => group.title)).toEqual(["users", "logs"]);
     expect(grouped.every((group) => group.partitions.length === 0)).toBe(true);
+  });
+
+  it("shows schema functions under a collapsible Functions group", () => {
+    const transformed = navicatTransform([{
+      key: "db:connection:demo",
+      title: "demo",
+      children: [{
+        key: "obj:connection:public",
+        title: "public",
+        children: [{
+          key: "connection:public.calculate_area(integer)",
+          title: "calculate_area(integer)",
+          objectType: "function",
+          isLeaf: true,
+        }],
+      }],
+    } as never]) as Array<{
+      children?: Array<{
+        children?: Array<{
+          title?: unknown;
+          children?: Array<{ key?: string; title?: unknown; isLeaf?: boolean }>;
+        }>;
+      }>;
+    }>;
+
+    const schema = transformed[0]?.children?.[0]?.children?.[0];
+    expect(schema?.title).toBe("Functions");
+    expect(schema?.children?.[0]).toMatchObject({
+      key: "connection:public.calculate_area(integer)",
+      title: "calculate_area(integer)",
+      isLeaf: true,
+    });
   });
 });

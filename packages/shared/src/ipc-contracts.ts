@@ -7,6 +7,7 @@ const identifier = z.string().min(1).max(256);
 const optionalIdentifier = z.string().max(256).optional();
 const boundedText = z.string().max(200_000);
 const parameters = z.array(z.unknown()).max(2_000).optional();
+const operationId = z.string().min(1).max(128).optional();
 
 export const connectionProfileSchema = z.object({
   id: z.string().optional(),
@@ -50,9 +51,13 @@ export const ipcArgSchemas = {
   "connections:remove": z.tuple([identifier]),
   "connections:test": z.tuple([identifier]),
   "connections:list": z.tuple([]),
-  "database:query": z.tuple([identifier, boundedText, parameters]),
+  "database:query": z.tuple([identifier, boundedText, parameters, operationId]),
+  "database:query:cancel": z.tuple([z.string().min(1).max(128)]),
   "database:tables": z.tuple([identifier, optionalIdentifier, z.object({ limit: z.number().int().min(0).max(5_000) }).optional()]),
+  "database:functions": z.tuple([identifier, optionalIdentifier]),
   "database:columns": z.tuple([identifier, identifier, optionalIdentifier]),
+  "database:foreign-keys": z.tuple([identifier, identifier, optionalIdentifier]),
+  "database:table-indexes": z.tuple([identifier, identifier, optionalIdentifier]),
   "database:update-rows": z.tuple([identifier, z.object({
     schema: identifier,
     table: identifier,

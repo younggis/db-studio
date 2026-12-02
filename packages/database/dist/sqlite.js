@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function sqliteConfigFromEnvironment(env = process.env) {
     const path = env.DBSTUDIO_SQLITE_PATH?.trim();
     if (!path) {
@@ -24,11 +24,12 @@ export class SqliteAdapter {
             serverVersion: row.version,
         };
     }
-    async query(sql, parameters = []) {
+    async query(sql, parameters = [], options = {}) {
         const startTime = new Date();
         let status = 'success';
         let errorMessage;
         try {
+            throwIfQueryAborted(options.signal);
             const statement = this.database.prepare(sql);
             const bindings = normalizeParameters(parameters);
             const columns = statement.columns().map((column) => column.name);
@@ -165,6 +166,11 @@ export class SqliteAdapter {
             type: row.type === "view" ? "view" : "table",
         }));
     }
+    async listFunctions(_schema = "main") {
+        // SQLite functions are registered by the current connection and are not
+        // persistent schema objects, so there is nothing to show in the browser.
+        return [];
+    }
     async getTableColumns(table, schema = "main") {
         const databaseNames = await this.listDatabases();
         if (schema !== "temp" && !databaseNames.includes(schema)) {
@@ -204,6 +210,40 @@ export class SqliteAdapter {
             referenced_table: row.table,
             referenced_column: row.to,
         })));
+    }
+    async getTableIndexes(table, schema = "main") {
+        const databaseNames = await this.listDatabases();
+        if (schema !== "temp" && !databaseNames.includes(schema)) {
+            throw new Error(`SQLite schema '${schema}' is not attached to this connection.`);
+        }
+        const quotedSchema = `"${schema.replaceAll('"', '""')}"`;
+        const quotedTable = `"${table.replaceAll('"', '""')}"`;
+        const indexes = this.database
+            .prepare(`PRAGMA ${quotedSchema}.index_list(${quotedTable})`)
+            .all();
+        const rows = [];
+        for (const index of indexes) {
+            const quotedIndex = `"${index.name.replaceAll('"', '""')}"`;
+            const columns = this.database
+                .prepare(`PRAGMA ${quotedSchema}.index_info(${quotedIndex})`)
+                .all();
+            for (const column of columns) {
+                rows.push({
+                    name: index.name,
+                    column_name: column.name ?? `[expression ${column.seqno + 1}]`,
+                    is_unique: index.unique,
+                    is_primary_key: index.origin === "pk",
+                });
+            }
+            if (columns.length === 0) {
+                rows.push({
+                    name: index.name,
+                    is_unique: index.unique,
+                    is_primary_key: index.origin === "pk",
+                });
+            }
+        }
+        return groupTableIndexRows(rows);
     }
     async readTable(table, schema = "main") {
         const quotedSchema = quoteIdentifier(schema);

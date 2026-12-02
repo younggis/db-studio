@@ -1,7 +1,7 @@
 import sql from "mssql";
 import type { config as MssqlConfig, ConnectionPool, IResult } from "mssql";
-import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, queryStreamBatchSize, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type TableTransferReadOptions } from "./adapter.js";
+import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface SqlServerConnectionConfig {
   server?: string;
@@ -74,15 +74,21 @@ export class SqlServerAdapter implements DatabaseAdapter {
     return { database: row.database, serverVersion: row.server_version };
   }
 
-  async query(statement: string, parameters: unknown[] = []): Promise<QueryResult> {
+  async query(statement: string, parameters: unknown[] = [], options: QueryExecutionOptions = {}): Promise<QueryResult> {
     const startTime = new Date();
     let status: 'success' | 'error' = 'success';
     let errorMessage: string | undefined;
+    const signal = options.signal;
+    let abortHandler: (() => void) | undefined;
 
     try {
+      throwIfQueryAborted(signal);
       const pool = await this.connect();
       const request = pool.request();
       bindParameters(request, parameters);
+      abortHandler = () => { request.cancel(); };
+      signal?.addEventListener("abort", abortHandler, { once: true });
+      throwIfQueryAborted(signal);
       const result = await request.query(statement);
       const endTime = new Date();
 
@@ -102,6 +108,8 @@ export class SqlServerAdapter implements DatabaseAdapter {
         errorMessage,
       };
       throw enhancedError;
+    } finally {
+      if (abortHandler) signal?.removeEventListener("abort", abortHandler);
     }
   }
 
@@ -197,6 +205,38 @@ export class SqlServerAdapter implements DatabaseAdapter {
     }));
   }
 
+  async listFunctions(schema = "dbo"): Promise<DatabaseFunctionInfo[]> {
+    const request = (await this.connect()).request();
+    request.input("schema", schema);
+    const result = await request.query<{
+      name: string;
+      parameter_id: number | null;
+      parameter_name: string | null;
+      type_name: string | null;
+    }>(
+      `SELECT o.name AS name, p.parameter_id, p.name AS parameter_name,
+              TYPE_NAME(p.user_type_id) AS type_name
+       FROM sys.objects AS o
+       JOIN sys.schemas AS s ON s.schema_id = o.schema_id
+       LEFT JOIN sys.parameters AS p ON p.object_id = o.object_id
+       WHERE s.name = @schema AND o.type IN ('FN', 'IF', 'TF', 'FS', 'FT', 'AF')
+       ORDER BY o.name, p.parameter_id`,
+    );
+    const functions = new Map<string, DatabaseFunctionInfo & { parameters: string[] }>();
+    for (const row of result.recordset) {
+      let fn = functions.get(row.name);
+      if (!fn) {
+        fn = { schema, name: row.name, signature: "", parameters: [] };
+        functions.set(row.name, fn);
+      }
+      if (row.parameter_id === 0 && row.type_name) fn.returnType = row.type_name;
+      else if (row.parameter_id && row.parameter_id > 0 && row.type_name) {
+        fn.parameters.push(`${row.parameter_name || `@arg${row.parameter_id}`} ${row.type_name}`);
+      }
+    }
+    return [...functions.values()].map(({ parameters, ...fn }) => ({ ...fn, signature: parameters.join(", ") }));
+  }
+
   async getTableColumns(table: string, schema = "dbo"): Promise<ColumnInfo[]> {
     const request = (await this.connect()).request();
     request.input("schema", schema);
@@ -265,6 +305,25 @@ export class SqlServerAdapter implements DatabaseAdapter {
       "ORDER BY fk.CONSTRAINT_NAME, fk.ORDINAL_POSITION",
     );
     return groupForeignKeyRows(result.recordset);
+  }
+
+  async getTableIndexes(table: string, schema = "dbo") {
+    const request = (await this.connect()).request();
+    request.input("schema", schema);
+    request.input("table", table);
+    const result = await request.query<TableIndexMetadataRow>(
+      "SELECT i.name AS name, c.name AS column_name, " +
+      "CONVERT(bit, i.is_unique) AS is_unique, CONVERT(bit, i.is_primary_key) AS is_primary_key, " +
+      "i.type_desc AS method " +
+      "FROM sys.indexes AS i " +
+      "JOIN sys.tables AS t ON t.object_id = i.object_id " +
+      "JOIN sys.schemas AS s ON s.schema_id = t.schema_id " +
+      "LEFT JOIN sys.index_columns AS ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id AND ic.key_ordinal > 0 " +
+      "LEFT JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id " +
+      "WHERE s.name = @schema AND t.name = @table AND i.name IS NOT NULL AND i.is_hypothetical = 0 " +
+      "ORDER BY i.name, ic.key_ordinal",
+    );
+    return groupTableIndexRows(result.recordset);
   }
 
   async readTable(table: string, schema = "dbo"): Promise<QueryResult> {
