@@ -213,6 +213,7 @@ export interface DbStudioApi {
     saveSql(initial: string | null, content: string): Promise<string | null>;
     saveResult(format: "csv" | "json", content: string): Promise<string | null>;
     openVector(): Promise<string | null>;
+    openVectorDirectory(): Promise<string | null>;
     saveVector(): Promise<string | null>;
   };
 }

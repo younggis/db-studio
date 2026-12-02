@@ -57,6 +57,8 @@ body.gis-page-active .workspace-head { justify-content: flex-end !important; }
 }
 .gis-exchange .gx-dropzone b { display: block; font-size: 13px; margin: 8px 0 2px; }
 .gis-exchange .gx-dropzone span { font-size: 11px; color: var(--ds-ink-3); }
+.gis-exchange .gx-file-actions { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 8px; font-size: 11px; }
+.gis-exchange .gx-encoding-summary { margin-top: 8px; padding: 4px 8px; border-radius: var(--ds-radius); background: var(--ds-surface-2); font-size: 11px; color: var(--ds-ink-2); }
 .gis-exchange .gx-format-pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .gis-exchange .gx-format-pill {
   padding: 7px 14px; border: 1px solid var(--ds-line); border-radius: 999px;

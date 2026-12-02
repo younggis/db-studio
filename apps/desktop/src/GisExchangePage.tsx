@@ -174,6 +174,11 @@ export default function GisExchangePage() {
     const path = await window.dbStudio.files.openVector();
     if (path) await loadFile(path);
   }
+  async function pickDirectory() {
+    if (opRef.current) return;
+    const directory = await window.dbStudio.files.openVectorDirectory();
+    if (directory) await loadFile(directory);
+  }
   async function loadFile(path: string) {
     if (opRef.current) return;
     const isSameFile = path === filePath;
@@ -400,8 +405,18 @@ export default function GisExchangePage() {
               }}
             >
               <FileUp size={28} color="var(--ds-brand)" />
-              {filePath ? <><b>{filePath.split(/[\\/]/).pop()}</b><span>{filePath}</span></> : <><b>点击选择或拖拽矢量文件 / 文件夹到此处</b><span>支持 SHP · GeoJSON · KML · TAB/MIF · GPKG · GDB · GML · GPX · DXF · Parquet 等</span></>}
+              {filePath ? <><b>{filePath.split(/[\\/]/).pop()}</b><span>{filePath}</span></> : <><b>点击选择或拖拽矢量文件到此处</b><span>选择 .tab 会自动加载同目录的 .dat / .map / .id；也支持 SHP · GeoJSON · KML · GPKG · GML · DXF 等</span></>}
             </div>
+            <div className="gx-file-actions">
+              <Button size="small" icon={<FolderOpen size={13} />} onClick={() => void pickDirectory()}>选择文件夹（.gdb 等目录型数据）</Button>
+              <Text type="secondary">普通矢量文件请直接点上方区域选择文件</Text>
+            </div>
+            {info && (
+              <div className="gx-encoding-summary">
+                编码：{info.encoding?.detectedEncoding ?? info.encoding?.declaredEncoding ?? "未识别"}
+                （{info.encoding?.source ?? "unknown"}）· 可在“导入参数”中手动切换
+              </div>
+            )}
             {info && (
               <div className="gx-field" style={{ marginTop: 12 }}>
                 <label>源图层</label>

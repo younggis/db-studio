@@ -2174,6 +2174,16 @@ function registerHandlers() {
         await writeFile(result.filePath, content, "utf8");
         return result.filePath;
     });
+    ipcMain.handle("files:open-vector-directory", async () => {
+        const result = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
+            properties: ["openDirectory"],
+            title: "选择矢量数据文件夹（如 FileGDB 的 .gdb）",
+        });
+        const directory = result.canceled ? null : result.filePaths[0] ?? null;
+        if (directory) await rememberDialogSelection(directory);
+        return directory;
+    });
     ipcMain.handle("files:remember-path", async (_event, filePath) => {
         if (typeof filePath !== "string" || !filePath.trim() || filePath.length > 4096)
             throw new Error("文件路径无效。");
@@ -2182,7 +2192,7 @@ function registerHandlers() {
     ipcMain.handle("files:open-vector", async () => {
         const result = await dialog.showOpenDialog({
             defaultPath: dialogDefaultPath(),
-            properties: ["openFile", "openDirectory"],
+            properties: ["openFile"],
             filters: [
                 { name: "所有支持的矢量数据", extensions: ["shp", "geojson", "json", "geojsonl", "topojson", "kml", "kmz", "gml", "gpx", "tab", "mif", "mid", "gpkg", "sqlite", "db", "fgb", "parquet", "arrow", "feather", "dxf", "dwg", "csv", "tsv", "osm", "pbf", "mvt", "zip"] },
                 { name: "ESRI Shapefile", extensions: ["shp"] },

@@ -923,6 +923,7 @@ test("GIS exchange page has import/export segmented flow", async () => {
   await gisButton.click();
   await expect(page.locator(".gis-exchange")).toBeVisible({ timeout: 10_000 });
   await expect(page.locator(".gx-dropzone")).toBeVisible();
+  await expect(page.getByRole("button", { name: /选择文件夹/ })).toBeVisible();
   fs.mkdirSync(path.dirname(gisInvalidFixture), { recursive: true });
   fs.writeFileSync(gisInvalidFixture, JSON.stringify({
     type: "FeatureCollection",

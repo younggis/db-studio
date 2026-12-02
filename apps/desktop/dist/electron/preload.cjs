@@ -20748,6 +20748,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     saveSql: (initial, text) => ipcRenderer.invoke("files:save-sql", initial, text),
     saveResult: (format, content) => ipcRenderer.invoke("files:save-result", format, content),
     openVector: () => ipcRenderer.invoke("files:open-vector"),
+    openVectorDirectory: () => ipcRenderer.invoke("files:open-vector-directory"),
     saveVector: () => ipcRenderer.invoke("files:save-vector")
   }
 });
