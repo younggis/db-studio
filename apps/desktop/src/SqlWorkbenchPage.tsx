@@ -151,6 +151,18 @@ export default function SqlWorkbenchPage() {
   useEffect(() => {
     try { localStorage.setItem("db-studio:sql-editor-share", String(editorShare)); } catch { /* ignore */ }
   }, [editorShare]);
+
+  // A drag that ends outside the window (or is cancelled) must not leave the
+  // body cursor or the dragging state behind — Chromium/Electron otherwise
+  // keeps showing no pointer over the editor until the window is recreated.
+  const clearSplitCursor = useCallback(() => {
+    if (document.body.style.cursor === "row-resize") document.body.style.cursor = "";
+  }, []);
+  const stopSplitDrag = useCallback(() => {
+    setDraggingSplit(false);
+    clearSplitCursor();
+  }, [clearSplitCursor]);
+  useEffect(() => () => clearSplitCursor(), [clearSplitCursor]);
   useEffect(() => {
     if (!draggingSplit) return;
     const move = (event: PointerEvent) => {
@@ -159,14 +171,17 @@ export default function SqlWorkbenchPage() {
       const rect = host.getBoundingClientRect();
       setEditorShare(Math.min(0.8, Math.max(0.2, (event.clientY - rect.top) / rect.height)));
     };
-    const stop = () => setDraggingSplit(false);
     window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointerup", stopSplitDrag);
+    window.addEventListener("pointercancel", stopSplitDrag);
+    window.addEventListener("blur", stopSplitDrag);
     return () => {
       window.removeEventListener("pointermove", move);
-      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointerup", stopSplitDrag);
+      window.removeEventListener("pointercancel", stopSplitDrag);
+      window.removeEventListener("blur", stopSplitDrag);
     };
-  }, [draggingSplit]);
+  }, [draggingSplit, stopSplitDrag]);
 
   // Table selection state
   const {
@@ -1692,7 +1707,13 @@ export default function SqlWorkbenchPage() {
           aria-orientation="horizontal"
           tabIndex={0}
           title="拖动调整编辑器与结果区高度；方向键微调，Shift + 方向键大幅调整"
-          onPointerDown={(event) => { event.preventDefault(); setDraggingSplit(true); }}
+          onPointerDown={(event) => {
+            event.preventDefault();
+            event.currentTarget.setPointerCapture?.(event.pointerId);
+            document.body.style.cursor = "row-resize";
+            setDraggingSplit(true);
+          }}
+          onLostPointerCapture={stopSplitDrag}
           onKeyDown={(event) => {
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
             event.preventDefault();

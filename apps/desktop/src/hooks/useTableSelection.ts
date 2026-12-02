@@ -150,6 +150,20 @@ export function useTableSelection({
     dragStartRef.current = null;
   }, []);
 
+  // A mouse-up outside the window must still end the drag; otherwise the next
+  // hover is treated as a continued selection instead of a normal pointer move.
+  useEffect(() => {
+    if (!isDragging) return;
+    window.addEventListener("pointerup", handleMouseUp);
+    window.addEventListener("pointercancel", handleMouseUp);
+    window.addEventListener("blur", handleMouseUp);
+    return () => {
+      window.removeEventListener("pointerup", handleMouseUp);
+      window.removeEventListener("pointercancel", handleMouseUp);
+      window.removeEventListener("blur", handleMouseUp);
+    };
+  }, [isDragging, handleMouseUp]);
+
   // Clear all selection
   const clearSelection = useCallback(() => {
     setSelectedCells(new Set());
