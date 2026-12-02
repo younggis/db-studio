@@ -1449,6 +1449,97 @@ function registerHandlers() {
             ? mongoFor(connection).testConnection()
             : coreFor(connection).testConnection();
     });
+    // Test the in-progress form without persisting anything. Reuses stored
+    // secrets for the connection being edited; opens and closes a temporary
+    // SSH tunnel. Returns the same { database, serverVersion } shape.
+    ipcMain.handle("connections:test-draft", async (_event, input) => {
+        if (!input || typeof input !== "object")
+            throw new Error("连接配置无效。");
+        if (!desktopEngines.has(input.engine)) {
+            throw new Error("当前桌面版本支持 PostgreSQL、MySQL、MariaDB、SQLite、SQL Server、Oracle 或 MongoDB。");
+        }
+        const connections = (await readConnectionsFromStore()).connections;
+        const old = connections.find((candidate) => candidate.id === input.id);
+        const password = input.password || (old?.engine === input.engine ? old.password : "") || "";
+        let baseConnection;
+        if (input.engine === "mongodb") {
+            const uri = input.uri?.trim() || (old?.engine === "mongodb" ? old.uri : "") || "";
+            let parsed;
+            try {
+                parsed = new URL(uri);
+            }
+            catch {
+                throw new Error("请输入有效的 MongoDB URI（mongodb:// 或 mongodb+srv://）。");
+            }
+            if (!["mongodb:", "mongodb+srv:"].includes(parsed.protocol) || !parsed.hostname) {
+                throw new Error("MongoDB URI 必须以 mongodb:// 或 mongodb+srv:// 开头，并包含主机名。");
+            }
+            baseConnection = {
+                id: input.id,
+                engine: "mongodb",
+                name: "",
+                uri,
+                database: input.database?.trim() || undefined,
+                password: "",
+            };
+        }
+        else if (input.engine === "sqlite") {
+            if (!input.path?.trim())
+                throw new Error("SQLite 数据库文件路径不能为空。");
+            baseConnection = { id: input.id, engine: "sqlite", name: "", path: input.path.trim(), password: "", ssl: false };
+        }
+        else {
+            if (!input.host?.trim() || !input.user?.trim()) {
+                throw new Error("主机和用户名不能为空。");
+            }
+            if (input.engine === "postgres" && !input.database?.trim()) {
+                throw new Error("PostgreSQL 默认数据库不能为空。");
+            }
+            if (input.engine === "oracle" && !input.database?.trim()) {
+                throw new Error("Oracle 必须指定服务名，例如 FREEPDB1。");
+            }
+            if (!Number.isInteger(input.port) || input.port < 1 || input.port > 65535) {
+                throw new Error("端口必须是 1 到 65535 之间的整数。");
+            }
+            baseConnection = input.engine === "sqlserver"
+                ? {
+                    ...input,
+                    name: "",
+                    password,
+                    encrypt: input.encrypt ?? old?.encrypt ?? true,
+                    trustServerCertificate: input.trustServerCertificate ?? old?.trustServerCertificate ?? true,
+                }
+                : { ...input, name: "", password };
+        }
+        if (input.engine === "sqlserver" && !password)
+            throw new Error("SQL Server SQL 身份验证需要密码。");
+        if (input.engine === "oracle" && !password)
+            throw new Error("Oracle 连接必须提供密码。");
+        const ssh = storedSshConfig(input.ssh, old, input.engine);
+        const connection = { ...baseConnection, ssh };
+        // Drafts have no persisted id; key any temporary tunnel by a stable key.
+        const tunnelKey = input.id ?? `draft-test-${randomUUID()}`;
+        let target = connection;
+        try {
+            if (ssh) {
+                if (connection.engine === "sqlite" || connection.engine === "mongodb") {
+                    throw new Error("当前版本的 SSH 隧道仅支持单主机关系型数据库连接。");
+                }
+                const endpoint = await sshTunnelManager.endpointFor(tunnelKey, ssh, {
+                    host: connection.host ?? "127.0.0.1",
+                    port: connection.port ?? defaultPortForEngine(connection.engine),
+                });
+                target = { ...connection, host: endpoint.host, port: endpoint.port };
+            }
+            return connection.engine === "mongodb"
+                ? await mongoFor(connection).testConnection()
+                : await coreFor(target).testConnection();
+        }
+        finally {
+            if (ssh)
+                await sshTunnelManager.close(tunnelKey);
+        }
+    });
     ipcMain.handle("database:databases", async (_event, id) => {
         const connection = await connectionFor(id);
         return connection.engine === "mongodb" ? mongoFor(connection).listDatabases() : coreFor(connection).listDatabases();

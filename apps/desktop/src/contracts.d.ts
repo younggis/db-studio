@@ -96,6 +96,7 @@ export interface DbStudioApi {
     duplicate(id: string): Promise<{ id: string; name: string; engine: DatabaseEngine }>;
     remove(id: string): Promise<void>;
     test(id: string): Promise<{ database: string; serverVersion: string }>;
+    testDraft(draft: Partial<ConnectionProfile> & { engine: DatabaseEngine }): Promise<{ database: string; serverVersion: string }>;
   };
   database: {
     databases(id: string): Promise<string[]>;

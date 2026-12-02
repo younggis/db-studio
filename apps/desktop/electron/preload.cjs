@@ -47,6 +47,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     duplicate: (id) => ipcRenderer.invoke("connections:duplicate", id),
     remove: (id) => invoke("connections:remove", id),
     test: (id) => invoke("connections:test", id),
+    testDraft: (draft) => invoke("connections:test-draft", draft),
   },
   database: {
     databases: (id) => ipcRenderer.invoke("database:databases", id),

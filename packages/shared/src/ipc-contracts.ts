@@ -50,6 +50,7 @@ export const ipcArgSchemas = {
   "connections:save": z.tuple([connectionProfileSchema]),
   "connections:remove": z.tuple([identifier]),
   "connections:test": z.tuple([identifier]),
+  "connections:test-draft": z.tuple([connectionProfileSchema.partial().extend({ name: z.string().optional() })]),
   "connections:list": z.tuple([]),
   "database:query": z.tuple([identifier, boundedText, parameters, operationId]),
   "database:query:cancel": z.tuple([z.string().min(1).max(128)]),

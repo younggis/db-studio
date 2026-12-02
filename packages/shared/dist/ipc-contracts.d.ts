@@ -84,6 +84,43 @@ export declare const ipcArgSchemas: {
     }, z.core.$strict>], null>;
     readonly "connections:remove": z.ZodTuple<[z.ZodString], null>;
     readonly "connections:test": z.ZodTuple<[z.ZodString], null>;
+    readonly "connections:test-draft": z.ZodTuple<[z.ZodObject<{
+        id: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        engine: z.ZodOptional<z.ZodEnum<{
+            mariadb: "mariadb";
+            mongodb: "mongodb";
+            mysql: "mysql";
+            oracle: "oracle";
+            postgres: "postgres";
+            sqlite: "sqlite";
+            sqlserver: "sqlserver";
+        }>>;
+        host: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        port: z.ZodOptional<z.ZodOptional<z.ZodNumber>>;
+        database: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        user: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        password: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        uri: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        path: z.ZodOptional<z.ZodOptional<z.ZodString>>;
+        ssl: z.ZodOptional<z.ZodOptional<z.ZodBoolean>>;
+        encrypt: z.ZodOptional<z.ZodOptional<z.ZodBoolean>>;
+        trustServerCertificate: z.ZodOptional<z.ZodOptional<z.ZodBoolean>>;
+        ssh: z.ZodOptional<z.ZodOptional<z.ZodObject<{
+            enabled: z.ZodBoolean;
+            host: z.ZodOptional<z.ZodString>;
+            port: z.ZodOptional<z.ZodNumber>;
+            username: z.ZodOptional<z.ZodString>;
+            authentication: z.ZodOptional<z.ZodEnum<{
+                password: "password";
+                privateKey: "privateKey";
+            }>>;
+            hostFingerprint: z.ZodOptional<z.ZodString>;
+            password: z.ZodOptional<z.ZodString>;
+            privateKey: z.ZodOptional<z.ZodString>;
+            passphrase: z.ZodOptional<z.ZodString>;
+        }, z.core.$strip>>>;
+        name: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>], null>;
     readonly "connections:list": z.ZodTuple<[], null>;
     readonly "database:query": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodOptional<z.ZodString>], null>;
     readonly "database:query:cancel": z.ZodTuple<[z.ZodString], null>;

@@ -1,5 +1,5 @@
 // Reconstructed from vendor chunk ConnectionFormModal-CvGV5FvW.js.
-import { Fragment, useLayoutEffect, useMemo } from "react";
+import { Fragment, useLayoutEffect, useMemo, useState } from "react";
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Typography } from "antd";
 import { Database } from "lucide-react";
 import type { DatabaseEngine } from "@db-studio/shared";
@@ -83,6 +83,41 @@ export default function ConnectionFormModal({
 }: ConnectionFormModalProps) {
   const [form] = Form.useForm<ConnectionValues>();
   const initialValues = useMemo(() => initialConnectionValues(editingConnection), [editingConnection]);
+  const [testing, setTesting] = useState(false);
+  const [testState, setTestState] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
+
+  async function handleTestConnection() {
+    setTesting(true);
+    setTestState(null);
+    try {
+      const values = form.getFieldsValue(true) as ConnectionValues;
+      const details = await window.dbStudio.connections.testDraft({
+        ...values,
+        id: editingConnection?.id,
+      });
+      const engineLabel = engineLabels[values.engine] ?? values.engine;
+      const version = details.serverVersion ? ` · ${details.serverVersion}` : "";
+      setTestState({ kind: "ok", text: `连接成功 · ${engineLabel}${version} · ${details.database}` });
+    } catch (error) {
+      const text = error instanceof Error ? error.message : String(error);
+      setTestState({ kind: "err", text: text || "连接失败" });
+    } finally {
+      setTesting(false);
+    }
+  }
+
+  // Clear a stale result when any field changes.
+  function handleValuesChange(changed: Partial<ConnectionValues>) {
+    setTestState(null);
+    if (changed.engine && changed.engine !== "sqlite") {
+      const port = defaultPorts[changed.engine];
+      if (port !== undefined) form.setFieldValue("port", port);
+      if (changed.engine === "oracle") form.setFieldValue("database", "FREEPDB1");
+    }
+    if (changed.engine === "sqlite" || changed.engine === "mongodb") {
+      form.setFieldValue(["ssh", "enabled"], false);
+    }
+  }
 
   useLayoutEffect(() => {
     if (!open) return;
@@ -122,16 +157,7 @@ export default function ConnectionFormModal({
         layout="vertical"
         className="connection-form"
         initialValues={initialValues}
-        onValuesChange={(changed) => {
-          if (changed.engine && changed.engine !== "sqlite") {
-            const port = defaultPorts[changed.engine];
-            if (port !== undefined) form.setFieldValue("port", port);
-            if (changed.engine === "oracle") form.setFieldValue("database", "FREEPDB1");
-          }
-          if (changed.engine === "sqlite" || changed.engine === "mongodb") {
-            form.setFieldValue(["ssh", "enabled"], false);
-          }
-        }}
+        onValuesChange={(changed) => handleValuesChange(changed)}
         onFinish={(values) => onSave({ ...values, id: editingConnection?.id })}
       >
         <Form.Item name="id" hidden><Input /></Form.Item>
@@ -337,8 +363,19 @@ export default function ConnectionFormModal({
           }}
         </Form.Item>
 
+        {testState && (
+          <Alert
+            showIcon
+            type={testState.kind === "ok" ? "success" : "error"}
+            className="connection-test-result"
+            message={testState.kind === "ok" ? "连接测试通过" : "连接测试失败"}
+            description={testState.text}
+            style={{ marginBottom: 12 }}
+          />
+        )}
         <div className="modal-actions">
           <Button onClick={onCancel}>取消</Button>
+          <Button onClick={() => void handleTestConnection()} loading={testing} disabled={testing}>测试连接</Button>
           <Button type="primary" htmlType="submit">保存连接</Button>
         </div>
       </Form>

@@ -20541,6 +20541,7 @@ var init_ipc_contracts = __esm({
       "connections:save": external_exports.tuple([connectionProfileSchema]),
       "connections:remove": external_exports.tuple([identifier]),
       "connections:test": external_exports.tuple([identifier]),
+      "connections:test-draft": external_exports.tuple([connectionProfileSchema.partial().extend({ name: external_exports.string().optional() })]),
       "connections:list": external_exports.tuple([]),
       "database:query": external_exports.tuple([identifier, boundedText, parameters, operationId]),
       "database:query:cancel": external_exports.tuple([external_exports.string().min(1).max(128)]),
@@ -20670,7 +20671,8 @@ contextBridge.exposeInMainWorld("dbStudio", {
     save: (connection) => invoke("connections:save", connection),
     duplicate: (id) => ipcRenderer.invoke("connections:duplicate", id),
     remove: (id) => invoke("connections:remove", id),
-    test: (id) => invoke("connections:test", id)
+    test: (id) => invoke("connections:test", id),
+    testDraft: (draft) => invoke("connections:test-draft", draft)
   },
   database: {
     databases: (id) => ipcRenderer.invoke("database:databases", id),
