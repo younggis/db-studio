@@ -33,6 +33,23 @@ const EXPORT_FORMATS = [
   { value: ".kml", label: "KML" },
   { value: ".tab", label: "MapInfo TAB" },
 ];
+const ENCODING_OPTIONS = [
+  { value: "", label: "自动检测（由文件元数据或属性样本推断）" },
+  { value: "UTF-8", label: "UTF-8 · Unicode" },
+  { value: "CP936", label: "GBK / GB2312 · 简体中文 (CP936)" },
+  { value: "GB18030", label: "GB18030 · 简体中文" },
+  { value: "CP950", label: "Big5 · 繁体中文 (CP950)" },
+  { value: "CP1252", label: "Windows-1252 · 西欧 / Latin-1" },
+  { value: "CP932", label: "Shift-JIS · 日文 (CP932)" },
+  { value: "CP949", label: "EUC-KR · 韩文 (CP949)" },
+  { value: "UTF-16LE", label: "UTF-16LE" },
+];
+const ENCODING_OVERRIDE_EXTENSIONS = new Set([".shp", ".tab", ".mif", ".csv", ".tsv", ".json", ".geojson"]);
+
+function supportsEncodingOverride(filePath: string): boolean {
+  return ENCODING_OVERRIDE_EXTENSIONS.has(filePath.slice(filePath.lastIndexOf(".")).toLowerCase());
+}
+
 type Mode = "import" | "export";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine; database?: string; user?: string; }
@@ -375,12 +392,15 @@ export default function GisExchangePage() {
                 const file = event.dataTransfer.files[0];
                 if (!file || opRef.current) return;
                 const path = window.dbStudio.files.pathForFile(file);
-                if (path) void loadFile(path);
+                if (path) {
+                  void window.dbStudio.files.rememberPath(path).catch(() => undefined);
+                  void loadFile(path);
+                }
                 else message.warning("请拖入本地矢量文件，或点击选择文件。");
               }}
             >
               <FileUp size={28} color="var(--ds-brand)" />
-              {filePath ? <><b>{filePath.split(/[\\/]/).pop()}</b><span>{filePath}</span></> : <><b>点击选择或拖拽矢量文件到此处</b><span>支持 SHP · GeoJSON · KML · TAB · GPKG</span></>}
+              {filePath ? <><b>{filePath.split(/[\\/]/).pop()}</b><span>{filePath}</span></> : <><b>点击选择或拖拽矢量文件 / 文件夹到此处</b><span>支持 SHP · GeoJSON · KML · TAB/MIF · GPKG · GDB · GML · GPX · DXF · Parquet 等</span></>}
             </div>
             {info && (
               <div className="gx-field" style={{ marginTop: 12 }}>
@@ -423,6 +443,25 @@ export default function GisExchangePage() {
           <section className="gx-card">
             <div className="gx-step-head"><span className="gx-step-num">3</span><span className="gx-step-title">导入参数</span></div>
             <div className="gx-row">
+              <div className="gx-field"><label>文件编码</label>
+                <AutoComplete
+                  aria-label="文件编码"
+                  value={sourceEncoding}
+                  onChange={(value) => { setSourceEncoding(value ?? ""); invalidateGeometryReport(); }}
+                  options={ENCODING_OPTIONS}
+                  disabled={!filePath || !supportsEncodingOverride(filePath)}
+                  placeholder="自动识别；例如 UTF-8、CP936"
+                />
+              </div>
+              <div className="gx-field"><label>自动识别结果</label>
+                <div className="gx-encoding-detected">
+                  {!info ? "—" : (info.encoding?.detectedEncoding ?? info.encoding?.declaredEncoding)
+                    ? `${info.encoding.detectedEncoding ?? info.encoding.declaredEncoding}${info.encoding.source === "heuristic" ? ` · 置信度 ${Math.round((info.encoding.confidence ?? 0) * 100)}%` : ` · ${info.encoding.source}`}`
+                    : "未能识别，请手动选择"}
+                </div>
+              </div>
+            </div>
+            <div className="gx-row">
               <div className="gx-field"><label>源 CRS</label><AutoComplete value={sourceCrs} onChange={setSourceCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
               <div className="gx-field"><label>目标 CRS</label><AutoComplete value={targetCrs} onChange={setTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
             </div>
@@ -456,7 +495,6 @@ export default function GisExchangePage() {
                 </div>
                 <div>
                   <div className="gx-row">
-                    <div className="gx-field"><label>属性编码</label><Input value={sourceEncoding} onChange={(event) => { setSourceEncoding(event.target.value); invalidateGeometryReport(); }} placeholder="自动识别；例如 UTF-8、CP936" /></div>
                     <div className="gx-field"><label>ZIP 成员名编码</label><Input value={zipFilenameEncoding} onChange={(event) => { setZipFilenameEncoding(event.target.value); invalidateGeometryReport(); }} placeholder="默认；必要时填写 UTF-8 / CP936" /></div>
                   </div>
                   <div className="gx-encoding-actions">

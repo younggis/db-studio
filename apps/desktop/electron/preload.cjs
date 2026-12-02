@@ -119,6 +119,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
   },
   files: {
     pathForFile: (file) => webUtils.getPathForFile(file),
+    rememberPath: (filePath) => ipcRenderer.invoke("files:remember-path", filePath),
     openSql: () => ipcRenderer.invoke("files:open-sql"),
     saveSql: (initial, text) => ipcRenderer.invoke("files:save-sql", initial, text),
     saveResult: (format, content) => ipcRenderer.invoke("files:save-result", format, content),

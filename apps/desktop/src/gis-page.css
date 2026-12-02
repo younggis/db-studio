@@ -75,6 +75,7 @@ body.gis-page-active .workspace-head { justify-content: flex-end !important; }
 .gis-exchange .gx-preview-wrap { max-height: 240px; overflow: auto; }
 .gis-exchange .gx-engine-options { max-width: 720px; margin-top: 12px; }
 .gis-exchange .gx-encoding-actions { display: flex; align-items: center; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+.gis-exchange .gx-encoding-detected { min-height: 26px; display: flex; align-items: center; padding: 0 8px; border: 1px solid var(--ds-line); border-radius: var(--ds-radius); background: var(--ds-surface-2); font-size: 11px; color: var(--ds-ink-2); }
 .gis-exchange .gx-geometry-report .ant-alert { margin-bottom: 12px; }
 .gis-exchange .gx-geometry-counts { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
 .gis-exchange .gx-geometry-issues { margin: 0; padding: 10px 12px 10px 34px; max-height: 220px; overflow: auto; border: 1px solid var(--ds-line); border-radius: 7px; background: var(--ds-surface-2); }

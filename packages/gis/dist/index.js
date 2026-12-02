@@ -1125,7 +1125,13 @@ export class GdalService {
     assertInputFile(filePath) {
         if (isVirtualZipPath(filePath))
             return;
-        if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+        if (!existsSync(filePath)) {
+            throw new Error("GIS input file does not exist: " + filePath);
+        }
+        // Folder-based datasets such as ESRI File Geodatabase (*.gdb) are valid
+        // OGR datasources even though they are not regular files.
+        const stats = statSync(filePath);
+        if (!stats.isFile() && !stats.isDirectory()) {
             throw new Error("GIS input file does not exist: " + filePath);
         }
     }

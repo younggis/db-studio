@@ -32,6 +32,12 @@ GDAL 对 Shapefile 的说明是驱动行为依据，不应把它推广到 TAB、
 
 用户输入编码名会先经统一正规化和白名单/图标映射验证，无法识别的名称拒绝调用。显示“自动检测”时不能把启发式结果伪装为元数据事实。
 
+## 与 QGIS 使用方式对齐的界面入口
+
+GIS 交换导入面板现在直接显示“文件编码”选择器（自动检测、UTF-8、GBK/GB2312、GB18030、Big5、Windows-1252、Shift-JIS、EUC-KR、UTF-16LE），并在旁边显示 `inspect` 返回的编码来源与置信度。只有支持覆盖的格式（Shapefile、MapInfo TAB/MIF、CSV/JSON）才允许选择；GeoPackage、FileGDB、FlatGeobuf、Parquet、GML/GPX/KML 等自描述或内部 Unicode 格式报告 `source: "format", UTF-8`，选择器禁用，避免给出无效覆盖。
+
+对声明 `!charset Neutral` 的 MapInfo TAB，先前无法推断编码而导致属性预览返回空样本。现在从伴生 `.DAT` 的 NUL 分隔文本片段做候选推断（chardet + 解码文本打分），并在暂存副本中用 `.DAT` 头部正确字段名回填 TAB 头部的损坏 DBCS 字节，再改写 `!charset`；源文件保持不变。该行为与 QGIS 中“用户可以人工覆盖编码、驱动负责实际解码”的分工一致。
+
 ## 实测
 
 - 本机 GDAL 3.12.2 的 `test:integration:gis-encoding` 用五种目标格式做编码 smoke；UTF-8、CP936 Shapefile/TAB fixtures、中文属性读写/预览均通过。2026-11-02 的回归还验证 GBK Shapefile 重投影为 UTF-8 Shapefile 后 DBF 字节可按 `.cpg` 声明解码，中文属性完整。

@@ -208,6 +208,7 @@ export interface DbStudioApi {
   };
   files: {
     pathForFile(file: File): string;
+    rememberPath(filePath: string): Promise<void>;
     openSql(): Promise<{ path: string; content: string } | null>;
     saveSql(initial: string | null, content: string): Promise<string | null>;
     saveResult(format: "csv" | "json", content: string): Promise<string | null>;

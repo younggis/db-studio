@@ -97,6 +97,14 @@ const MAPINFO_CHARSETS = {
 };
 const MAPINFO_NEUTRAL_SAMPLE_BYTES = 64 * 1024;
 const MAPINFO_SUPPORTED_ENCODINGS = new Set(Object.keys(MAPINFO_CHARSETS));
+// Formats whose attributes are Unicode or whose driver manages encoding
+// internally. Without a metadata result these layers would be treated as
+// "unknown" and previewAttributes would return an empty sample.
+const SELF_DESCRIBING_VECTOR_EXTENSIONS = new Set([
+    ".sqlite", ".db", ".gdb", ".fgb", ".parquet", ".arrow", ".feather", ".gml", ".gpx", ".osm",
+    ".mvt", ".geojsonl", ".geojsons", ".topojson", ".kmz", ".vrt", ".ods", ".xlsx", ".xlsm",
+    ".xls", ".dwg", ".pdf", ".e00", ".sxf", ".vfk", ".jml",
+]);
 export function normalizeTextEncoding(value) {
     const trimmed = value.trim().replace(/^['"]|['"]$/g, "");
     if (!trimmed)
@@ -426,7 +434,7 @@ export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFi
             throw error;
         }
     }
-    if ([".geojson", ".json", ".kml", ".gpkg", ".mif"].includes(extension)) {
+    if ([".geojson", ".json", ".kml", ".mif", ".gpkg", ...SELF_DESCRIBING_VECTOR_EXTENSIONS].includes(extension)) {
         return { path: filePath, env, cleanup: async () => undefined };
     }
     if (normalized !== "UTF-8") {
@@ -720,6 +728,11 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
         if (sqliteEncoding === 3)
             return encodingResult("metadata", "UTF-16BE", 1);
         return encodingResult("metadata", "UTF-8", 1);
+    }
+    if (SELF_DESCRIBING_VECTOR_EXTENSIONS.has(extension)) {
+        return encodingResult("format", "UTF-8", 1, [
+            `${extension.slice(1).toUpperCase()} stores text internally; a source encoding override is not applicable to this format.`,
+        ]);
     }
     return encodingResult("unknown", undefined, null, ["No encoding metadata reader is available for this format."]);
 }

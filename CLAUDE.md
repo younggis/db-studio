@@ -136,7 +136,9 @@ Database scopes: `database:open-scope` allows opening a named database on an exi
 - **Validation**: `checkGeometry` uses unified `gdal` when available and falls back to `ogr2ogr -dialect SQLite` with `ST_IsValid`/`ST_IsValidReason`/`ST_PointOnSurface`
 - **Preview budgets** (`packages/gis/src/preview.ts`): point layers 100,000 features, multipoint 50,000, lines 40,000, polygons/unknown 10,000; simplification tolerance `span / 2048` for line/polygon layers; `previewAttributes` accepts limits up to 100,000 and uses a 64 MB stdout buffer.
 
-GIS operations report progress via callbacks and clean up on cancellation or failure.
+GIS operations report progress via callbacks and clean up on cancellation or failure. Self-describing/folder vector formats (`.gpkg`, `.sqlite`, `.gdb`, `.fgb`, `.parquet`, `.gml`, `.gpx`, `.dxf`, …) report UTF-8 as format metadata so preview is not blocked; MapInfo TAB with `!charset Neutral` infers GBK/CP936 from its `.dat` companion. The desktop import panel exposes a QGIS-style encoding picker with the detected encoding shown.
+
+Native file dialogs remember the last chosen directory in `userData/file-dialogs.json` via `electron/file-dialog-store.ts`; all dialogs in `electron/main.ts` use `dialogDefaultPath()`/`rememberDialogSelection()`, and dropped files update the same directory through `files:remember-path`. `files:open-vector` accepts files and folders and exposes the bundled GDAL format set.
 
 ### AI SQL Assistant
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { detectGisEncoding, encodingForGisDriver, effectiveSourceEncoding, findInvalidDbfUtf8Field, normalizeTextEncoding, prepareGisInput, toGdalEncodingName } from "./encoding.js";
@@ -659,6 +659,23 @@ describe("GIS source encoding", () => {
     }
     const prepared = await prepareGisInput("roads.shp", "windows-1252", process.env);
     expect(prepared.openOptions).toEqual(["ENCODING=WINDOWS-1252"]);
+  });
+
+  it("reports UTF-8 for self-describing and folder-based vector formats", async () => {
+    const directory = await makeDirectory();
+    const flatGeobuf = path.join(directory, "roads.fgb");
+    await writeFile(flatGeobuf, Buffer.from([0x46, 0x47, 0x42]));
+    await mkdir(path.join(directory, "roads.gdb"), { recursive: true });
+    for (const input of [flatGeobuf, path.join(directory, "roads.gdb")]) {
+      expect(await detectGisEncoding(input)).toMatchObject({ source: "format", declaredEncoding: "UTF-8" });
+      const prepared = await prepareGisInput(input, "UTF-8", process.env);
+      try {
+        expect(prepared.path).toBe(input);
+      } finally {
+        await prepared.cleanup();
+      }
+      await expect(detectGisEncoding(input, "CP936")).rejects.toThrow("does not support a CP936 override");
+    }
   });
 
   it("infers GBK for a MapInfo TAB that declares Neutral charset from its DAT attributes", async () => {

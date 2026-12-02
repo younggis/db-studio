@@ -10,6 +10,10 @@
 | MapInfo TAB | OGR MITAB 驱动；TAB 是含多个关联文件的图层集合，可通过图层列表选择 | TAB 的 `Charset` 元数据映射为编码；GDAL 提供 `ENCODING`；支持近期 MapInfo 15.2+ 的 UTF-8 写出 | CRS 可以保存在 TAB 元数据中；驱动可能报告 WKT，而非简短 EPSG 标识；支持多种 OGR 几何 | 驱动写出字段类型主要是 Integer、Real、String；字符串宽度可能截断；严格字段名净化可被关闭但接收端兼容性需验证 | PostGIS 往返通过；CP936 与 UTF-8 的 fixture/覆盖实测；TAB CRS WKT 规范化已修复 |
 | GeoPackage | OGR GPKG 驱动；SQLite 容器，可包含多个矢量图层 | SQLite 文本按 Unicode 存储 | `gpkg_contents`、`gpkg_geometry_columns`、`gpkg_spatial_ref_sys` 描述图层、几何列和 CRS；使用 GeoPackage geometry 编码；每表一个 geometry column | 比 Shapefile/TAB 可表达更丰富的字段；SQLite/GeoPackage 类型和目标驱动仍有映射差异；同一文件可有多个图层 | PostGIS 往返、两层选择、字段映射和多种几何覆盖通过 |
 
+## 桌面导入格式范围
+
+随包 GDAL 3.12.2 的 `--formats` 已确认可读取 FileGDB 文件夹、SpatiaLite/SQLite、GML、GPX、FlatGeobuf、Parquet、Arrow、DXF/DWG、OSM/PBF、MVT 等。桌面“打开矢量数据”对话框据此扩展过滤器，并允许选择文件夹（用于 `.gdb` 这类目录型数据集）；导入面板会列出 `inspect` 返回的多图层供选择。`packages/gis` 对自描述格式报告 UTF-8 元数据，因此不会因“编码未知”而跳过属性预览；不支持的编码覆盖会被拒绝，而不是静默产生错误文字。
+
 ## OGR 能力复用和输出规则
 
 DB Studio 将读取、格式写入、驱动选项与 CRS 转换委派给 GDAL/OGR/PROJ；TypeScript 层统一做图层选择、字段映射、编码覆盖、警告、取消和结果校验。Shapefile 及 TAB 以临时副本和驱动选项处理编码，不改源文件。GeoJSON 与 KML 采用固定地理坐标输出策略，不能把项目 CRS 标签冒充真正的坐标转换。

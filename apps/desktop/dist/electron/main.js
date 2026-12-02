@@ -19,6 +19,7 @@ import { isJobDue, loadAutomationJobs, saveAutomationJobs, validateJob } from ".
 import { finishAiOperation, handleAiCancellationRequest, registerAiOperation, throwIfAiOperationCancelled } from "./ai-operation-registry.js";
 import { assertConnectionStoreShape, backupAndResetUnreadableConnectionStore, ConnectionStoreUnreadableError } from "./connection-store-recovery.js";
 import { commitConnectionRemoval } from "./connection-store-mutations.js";
+import { dialogDefaultPath, loadFileDialogState, rememberDialogPath } from "./file-dialog-store.js";
 const userDataOverride = process.env.DBSTUDIO_USER_DATA_DIR?.trim();
 if (userDataOverride) {
     const userDataPath = path.resolve(userDataOverride);
@@ -49,6 +50,7 @@ let biWidgets = [];
 async function initBi() {
     biWidgets = await loadWidgets(app.getPath("userData"));
 }
+const rememberDialogSelection = (filePath) => rememberDialogPath(app.getPath("userData"), filePath);
 async function persistAutomation() {
     await saveAutomationJobs(app.getPath("userData"), automationJobs);
 }
@@ -1635,7 +1637,7 @@ function registerHandlers() {
             throw new Error("表名不能为空。");
         const safeName = table.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "table";
         const result = await dialog.showSaveDialog({
-            defaultPath: `${safeName}.csv`,
+            defaultPath: dialogDefaultPath(`${safeName}.csv`),
             filters: [
                 { name: "CSV 表格", extensions: ["csv"] },
                 { name: "JSON 数据", extensions: ["json"] },
@@ -1644,6 +1646,7 @@ function registerHandlers() {
         });
         if (result.canceled || !result.filePath)
             return null;
+        await rememberDialogSelection(result.filePath);
         const extension = path.extname(result.filePath).toLowerCase();
         if (extension && extension !== ".csv" && extension !== ".json" && extension !== ".xlsx") {
             throw new Error("导出文件扩展名必须是 .csv、.json 或 .xlsx。");
@@ -1665,6 +1668,7 @@ function registerHandlers() {
         if (typeof table !== "string" || !table.trim())
             throw new Error("表名不能为空。");
         const selection = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
             properties: ["openFile"],
             filters: [
                 { name: "CSV、JSON 或 Excel 数据", extensions: ["csv", "json", "xlsx"] },
@@ -1676,6 +1680,7 @@ function registerHandlers() {
         if (selection.canceled || !selection.filePaths[0])
             return null;
         const file = selection.filePaths[0];
+        await rememberDialogSelection(file);
         const extension = path.extname(file).toLowerCase();
         if (extension !== ".csv" && extension !== ".json" && extension !== ".xlsx") {
             throw new Error("仅支持 CSV、JSON 或 XLSX 文件。");
@@ -1692,6 +1697,7 @@ function registerHandlers() {
         if (schema !== undefined && (typeof schema !== "string" || !schema.trim()))
             throw new Error("Schema 名称不能为空。");
         const selection = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
             properties: ["openFile"],
             filters: [
                 { name: "CSV、JSON 或 Excel 数据", extensions: ["csv", "json", "xlsx"] },
@@ -1703,6 +1709,7 @@ function registerHandlers() {
         if (selection.canceled || !selection.filePaths[0])
             return null;
         const file = selection.filePaths[0];
+        await rememberDialogSelection(file);
         const extension = path.extname(file).toLowerCase();
         if (extension !== ".csv" && extension !== ".json" && extension !== ".xlsx") {
             throw new Error("仅支持 CSV、JSON 或 XLSX 文件。");
@@ -1777,12 +1784,14 @@ function registerHandlers() {
         if (typeof collection !== "string" || !collection.trim())
             throw new Error("MongoDB Collection 名称不能为空。");
         const selection = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
             properties: ["openFile"],
             filters: [{ name: "JSON / Extended JSON", extensions: ["json", "ejson"] }, { name: "所有文件", extensions: ["*"] }],
         });
         if (selection.canceled || !selection.filePaths[0])
             return null;
         const file = selection.filePaths[0];
+        await rememberDialogSelection(file);
         const insertedCount = await mongoFor(await connectionFor(id)).importJson(database, collection, await readFile(file, "utf8"));
         return { path: file, insertedCount };
     });
@@ -1792,11 +1801,12 @@ function registerHandlers() {
         if (typeof collection !== "string" || !collection.trim())
             throw new Error("MongoDB Collection 名称不能为空。");
         const result = await dialog.showSaveDialog({
-            defaultPath: `${collection.replace(/[<>:\"/\\\\|?*\\x00-\\x1f]/g, "_") || "documents"}.json`,
+            defaultPath: dialogDefaultPath(`${collection.replace(/[<>:\"/\\\\|?*\\x00-\\x1f]/g, "_") || "documents"}.json`),
             filters: [{ name: "JSON / Extended JSON", extensions: ["json"] }],
         });
         if (result.canceled || !result.filePath)
             return null;
+        await rememberDialogSelection(result.filePath);
         const documents = await mongoFor(await connectionFor(id)).exportDocuments(database, collection, { filter, limit: 100_000 });
         await writeFile(result.filePath, `${stringifyMongoJson(documents)}\\n`, "utf8");
         return { path: result.filePath, documentCount: documents.length };
@@ -1807,12 +1817,14 @@ function registerHandlers() {
         if (typeof collection !== "string" || !collection.trim())
             throw new Error("MongoDB Collection 名称不能为空。");
         const selection = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
             properties: ["openFile"],
             filters: [{ name: "GeoJSON", extensions: ["geojson", "json"] }, { name: "所有文件", extensions: ["*"] }],
         });
         if (selection.canceled || !selection.filePaths[0])
             return null;
         const file = selection.filePaths[0];
+        await rememberDialogSelection(file);
         const insertedCount = await mongoFor(await connectionFor(id)).importGeoJson(database, collection, await readFile(file, "utf8"), geometryField);
         return { path: file, insertedCount };
     });
@@ -1822,11 +1834,12 @@ function registerHandlers() {
         if (typeof collection !== "string" || !collection.trim())
             throw new Error("MongoDB Collection 名称不能为空。");
         const result = await dialog.showSaveDialog({
-            defaultPath: `${collection.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "features"}.geojson`,
+            defaultPath: dialogDefaultPath(`${collection.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "features"}.geojson`),
             filters: [{ name: "GeoJSON", extensions: ["geojson"] }],
         });
         if (result.canceled || !result.filePath)
             return null;
+        await rememberDialogSelection(result.filePath);
         const featureCollection = await mongoFor(await connectionFor(id)).exportGeoJson(database, collection, { filter, limit: 100_000 }, geometryField);
         await writeFile(result.filePath, `${stringifyMongoJson(featureCollection)}\n`, "utf8");
         return { path: result.filePath, featureCount: featureCollection.features.length };
@@ -1891,11 +1904,12 @@ function registerHandlers() {
             throw new Error("MongoDB 请使用集合导出工具进行备份。");
         const result = await coreFor(connection).createBackup(schema, options ?? {});
         const save = await dialog.showSaveDialog({
-            defaultPath: `${connection.name}-${schema}-backup.sql`,
+            defaultPath: dialogDefaultPath(`${connection.name}-${schema}-backup.sql`),
             filters: [{ name: "SQL 备份", extensions: ["sql"] }],
         });
         if (save.canceled || !save.filePath)
             return null;
+        await rememberDialogSelection(save.filePath);
         await writeFile(save.filePath, result.sql, "utf8");
         return { path: save.filePath, tableCount: result.tableCount, rowCount: result.rowCount };
     });
@@ -2145,16 +2159,18 @@ function registerHandlers() {
         }
     });
     ipcMain.handle("files:open-sql", async () => {
-        const result = await dialog.showOpenDialog({ properties: ["openFile"], filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
+        const result = await dialog.showOpenDialog({ defaultPath: dialogDefaultPath(), properties: ["openFile"], filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
         if (result.canceled || !result.filePaths[0])
             return null;
         const file = result.filePaths[0];
+        await rememberDialogSelection(file);
         return { path: file, content: await readFile(file, "utf8") };
     });
     ipcMain.handle("files:save-sql", async (_event, initial, content) => {
-        const result = await dialog.showSaveDialog({ defaultPath: initial ?? "query.sql", filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
+        const result = await dialog.showSaveDialog({ defaultPath: dialogDefaultPath(initial ?? "query.sql"), filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
         if (result.canceled || !result.filePath)
             return null;
+        await rememberDialogSelection(result.filePath);
         await writeFile(result.filePath, content, "utf8");
         return result.filePath;
     });
@@ -2164,24 +2180,44 @@ function registerHandlers() {
         if (typeof content !== "string")
             throw new Error("导出内容必须是文本。");
         const result = await dialog.showSaveDialog({
-            defaultPath: `query-result.${format}`,
+            defaultPath: dialogDefaultPath(`query-result.${format}`),
             filters: [{ name: format.toUpperCase(), extensions: [format] }],
         });
         if (result.canceled || !result.filePath)
             return null;
+        await rememberDialogSelection(result.filePath);
         await writeFile(result.filePath, content, "utf8");
         return result.filePath;
     });
+    ipcMain.handle("files:remember-path", async (_event, filePath) => {
+        if (typeof filePath !== "string" || !filePath.trim() || filePath.length > 4096)
+            throw new Error("文件路径无效。");
+        await rememberDialogSelection(filePath);
+    });
     ipcMain.handle("files:open-vector", async () => {
         const result = await dialog.showOpenDialog({
-            properties: ["openFile"],
-            filters: [{ name: "矢量数据", extensions: ["shp", "geojson", "json", "kml", "tab", "gpkg", "pbf", "zip"] }, { name: "所有文件", extensions: ["*"] }],
+            defaultPath: dialogDefaultPath(),
+            properties: ["openFile", "openDirectory"],
+            filters: [
+                { name: "所有支持的矢量数据", extensions: ["shp", "geojson", "json", "geojsonl", "topojson", "kml", "kmz", "gml", "gpx", "tab", "mif", "mid", "gpkg", "sqlite", "db", "fgb", "parquet", "arrow", "feather", "dxf", "dwg", "csv", "tsv", "osm", "pbf", "mvt", "zip"] },
+                { name: "ESRI Shapefile", extensions: ["shp"] },
+                { name: "MapInfo TAB / MIF", extensions: ["tab", "mif"] },
+                { name: "GeoPackage / SpatiaLite / FileGDB", extensions: ["gpkg", "sqlite", "db", "gdb"] },
+                { name: "GeoJSON / KML / GML / GPX", extensions: ["geojson", "json", "kml", "kmz", "gml", "gpx"] },
+                { name: "FlatGeobuf / Parquet / Arrow", extensions: ["fgb", "parquet", "arrow", "feather"] },
+                { name: "CSV / DXF / OSM / MVT", extensions: ["csv", "tsv", "dxf", "dwg", "osm", "pbf", "mvt"] },
+                { name: "压缩文件", extensions: ["zip"] },
+                { name: "所有文件", extensions: ["*"] },
+            ],
         });
-        return result.canceled ? null : result.filePaths[0] ?? null;
+        const file = result.canceled ? null : result.filePaths[0] ?? null;
+        if (file)
+            await rememberDialogSelection(file);
+        return file;
     });
     ipcMain.handle("files:save-vector", async () => {
         const result = await dialog.showSaveDialog({
-            defaultPath: "export.gpkg",
+            defaultPath: dialogDefaultPath("export.gpkg"),
             filters: [
                 { name: "GeoPackage", extensions: ["gpkg"] },
                 { name: "GeoJSON", extensions: ["geojson"] },
@@ -2190,7 +2226,10 @@ function registerHandlers() {
                 { name: "MapInfo TAB", extensions: ["tab"] },
             ],
         });
-        return result.canceled ? null : result.filePath ?? null;
+        if (result.canceled || !result.filePath)
+            return null;
+        await rememberDialogSelection(result.filePath);
+        return result.filePath;
     });
 }
 async function createWindow() {
@@ -2231,6 +2270,7 @@ app.whenReady().then(async () => {
     });
     await initBi();
     await initAutomation();
+    await loadFileDialogState(app.getPath("userData"));
     await createWindow();
     app.on("activate", () => {
         if (BrowserWindow.getAllWindows().length === 0)
