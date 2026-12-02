@@ -21,7 +21,11 @@ import "./navicat-workbench.css";
 import "./bi-panel.css";
 import "./spatial-result.css";
 import "./product-skin.css";
+import "./window-menu.css";
 import "./vendor/index-CLh2VPBN.js";
+import { mountWindowMenu } from "./window-menu";
+
+mountWindowMenu();
 
 // Phase3Launcher is loaded lazily after the App chunk has initialised so both
 // roots use the same bundled React instance.

@@ -5,7 +5,7 @@
   --ds-bg: var(--wb-bg-app);
   --ds-surface: var(--wb-bg-surface);
   --ds-surface-2: var(--wb-bg-subtle);
-  --ds-sidebar: var(--wb-bg-surface);
+  --ds-sidebar: var(--wb-bg-sidebar);
   --ds-line: var(--wb-border);
   --ds-line-strong: var(--wb-border-strong);
   --ds-ink: var(--wb-text);
@@ -16,7 +16,7 @@
   --ds-brand-soft: var(--wb-brand-soft);
   --ds-hover: var(--wb-bg-hover);
   --ds-selected: var(--wb-bg-selected);
-  --ds-shadow: 0 8px 24px rgb(26 39 55 / 12%);
+  --ds-shadow: 0 8px 28px rgb(32 45 38 / 10%);
   --ds-radius: var(--wb-radius);
   --ds-font: var(--wb-font-sans);
 }
@@ -25,7 +25,7 @@
   --ds-bg: var(--wb-bg-app);
   --ds-surface: var(--wb-bg-surface);
   --ds-surface-2: var(--wb-bg-subtle);
-  --ds-sidebar: var(--wb-bg-surface);
+  --ds-sidebar: var(--wb-bg-sidebar);
   --ds-line: var(--wb-border);
   --ds-line-strong: var(--wb-border-strong);
   --ds-ink: var(--wb-text);
@@ -48,41 +48,40 @@ body, .shell, .wb-app, .wb-surface {
 .shell { background: var(--wb-bg-app); }
 .main-frame, .workspace { background: var(--wb-bg-app) !important; }
 
-/* App identity: a quiet ink header anchors all work areas without taking
-   visual weight from the database content. */
+/* App identity and navigation share the subdued window chrome. */
 .topbar {
   color: var(--wb-header-text) !important;
   background: var(--wb-bg-header) !important;
   border-bottom: 1px solid var(--wb-header-border) !important;
-  box-shadow: 0 1px 2px rgb(12 23 34 / 12%) !important;
+  box-shadow: none !important;
 }
 .topbar .brand-mark {
   display: grid;
   place-items: center;
-  color: #fff !important;
-  background: var(--wb-brand) !important;
+  color: var(--wb-brand) !important;
+  background: var(--wb-brand-soft) !important;
   border: 0 !important;
   border-radius: 5px !important;
   box-shadow: none !important;
 }
 .topbar .brand-lockup strong { color: var(--wb-header-text) !important; font-size: 13px; font-weight: 650; letter-spacing: .025em; }
-.topbar .brand-lockup span { color: var(--wb-header-muted) !important; font-size: 10px; letter-spacing: .08em; }
+.topbar .brand-lockup span { display: none; }
 .topbar-divider { background: var(--wb-header-border) !important; }
 .topbar .breadcrumb { color: var(--wb-header-muted) !important; }
 .topbar .breadcrumb b { color: var(--wb-header-text) !important; font-weight: 550; }
 .topbar .topbar-actions { color: var(--wb-header-muted); }
 .topbar .env-label { color: var(--wb-header-muted) !important; letter-spacing: .02em !important; }
-.topbar .environment-dot { background: #50b887 !important; box-shadow: 0 0 0 3px rgb(80 184 135 / 16%) !important; }
+.topbar .environment-dot { background: var(--wb-success) !important; box-shadow: none !important; }
 .topbar .ant-btn-text, .topbar .help-icon { color: var(--wb-header-muted) !important; }
-.topbar .ant-btn-text:hover { color: var(--wb-header-text) !important; background: rgb(255 255 255 / 9%) !important; }
+.topbar .ant-btn-text:hover { color: var(--wb-header-text) !important; background: var(--wb-bg-hover) !important; }
 .topbar .phase3-launcher {
   border-inline-start-color: var(--wb-header-border) !important;
   background: transparent !important;
   box-shadow: none !important;
 }
 .topbar .phase3-launcher .wb-tool-btn { color: var(--wb-header-text); }
-.topbar .phase3-launcher .wb-tool-btn:hover:not(:disabled) { background: rgb(255 255 255 / 9%); }
-.topbar .phase3-launcher .wb-tool-btn.is-active { color: #fff; background: rgb(22 119 255 / 22%); border-color: rgb(122 174 255 / 45%); }
+.topbar .phase3-launcher .wb-tool-btn:hover:not(:disabled) { background: var(--wb-bg-hover); }
+.topbar .phase3-launcher .wb-tool-btn.is-active { color: var(--wb-text); background: var(--wb-bg-selected); border-color: transparent; }
 
 /* Work area and navigation: white work surfaces, soft app canvas, restrained
    selection and persistent section boundaries. */
@@ -95,51 +94,40 @@ body, .shell, .wb-app, .wb-surface {
 .workspace-head .title-icon { color: var(--wb-brand) !important; background: var(--wb-brand-soft) !important; border-radius: 4px !important; }
 .sidebar {
   color: var(--wb-text);
-  background: var(--wb-bg-surface) !important;
+  background: var(--ds-sidebar) !important;
   border-right: 1px solid var(--wb-border) !important;
 }
 .sidebar-heading, .shell .sidebar-heading {
   min-height: 32px;
   color: var(--wb-text-secondary) !important;
-  background: var(--wb-bg-toolbar) !important;
+  background: var(--ds-sidebar) !important;
   border-bottom: 1px solid var(--wb-border);
   font-size: 11px !important;
   font-weight: 600 !important;
   letter-spacing: 0 !important;
   text-transform: none !important;
 }
-.shell .sidebar .connection-list { background: var(--wb-bg-surface); }
+.shell .sidebar .connection-list { background: var(--ds-sidebar); }
 .shell .sidebar .connection-card {
   position: relative;
   background: transparent !important;
   border: 1px solid transparent !important;
-  border-radius: 3px !important;
+  border-radius: var(--wb-radius) !important;
+  margin-inline: 4px;
   transition: background-color .12s ease, border-color .12s ease;
 }
 .shell .sidebar .connection-card:hover { background: var(--wb-bg-hover) !important; }
 .shell .sidebar .connection-card.selected {
   background: var(--wb-bg-selected) !important;
-  border-color: color-mix(in srgb, var(--wb-brand) 22%, var(--wb-border)) !important;
-  box-shadow: inset 2px 0 0 var(--wb-brand) !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
 }
 .shell .sidebar .connection-select { min-height: 34px; }
 .shell .sidebar .connection-name b { color: var(--wb-text) !important; font-size: 12px !important; font-weight: 570 !important; }
 .shell .sidebar .connection-name small { color: var(--wb-text-muted) !important; font-size: 11px !important; }
-.shell .sidebar .db-icon { color: var(--wb-text-secondary) !important; background: var(--wb-bg-subtle) !important; }
-.shell .sidebar .db-icon.active { color: var(--wb-brand) !important; background: var(--wb-brand-soft) !important; }
-.connection-card[data-engine="postgres"] { --db-engine-color: #527bc4; }
-.connection-card[data-engine="mysql"] { --db-engine-color: #b97818; }
-.connection-card[data-engine="mariadb"] { --db-engine-color: #287b92; }
-.connection-card[data-engine="sqlserver"] { --db-engine-color: #a44d45; }
-.connection-card[data-engine="oracle"] { --db-engine-color: #c44a45; }
-.connection-card[data-engine="sqlite"] { --db-engine-color: #4a83a3; }
-.connection-card[data-engine="mongodb"] { --db-engine-color: #358362; }
-.shell .sidebar .connection-card[data-engine] .db-icon {
-  color: var(--db-engine-color) !important;
-  background: color-mix(in srgb, var(--db-engine-color) 11%, var(--wb-bg-surface)) !important;
-}
-.shell .sidebar .connection-card[data-engine].selected .db-icon {
-  background: color-mix(in srgb, var(--db-engine-color) 16%, var(--wb-bg-surface)) !important;
+.shell .sidebar .connection-card .connection-select .db-icon {
+  color: var(--wb-text-secondary) !important;
+  background: transparent !important;
 }
 .shell .sidebar .connection-tools { background: var(--wb-bg-surface); border-radius: 3px; }
 .shell .sidebar .connection-card:focus-within .connection-tools,
@@ -153,7 +141,8 @@ body, .shell, .wb-app, .wb-surface {
   letter-spacing: 0 !important;
   text-transform: none !important;
 }
-.shell .sidebar-bottom { background: var(--wb-bg-surface); border-top: 1px solid var(--wb-border) !important; }
+.shell .sidebar-bottom { background: var(--ds-sidebar); border-top: 1px solid var(--wb-border) !important; }
+.sql-workbench .wb-main > .wb-sidebar { background: var(--ds-sidebar) !important; }
 .runtime-chip { color: var(--wb-text-secondary) !important; background: var(--wb-bg-subtle) !important; border-color: var(--wb-border) !important; }
 .runtime-dot { background: #50a982 !important; }
 .sidebar-footer { color: var(--wb-text-muted) !important; }
@@ -262,16 +251,62 @@ body, .shell, .wb-app, .wb-surface {
 
 /* Dialogs and overlays have a consistent surface, title band and readable
    shadow; this does not style the persistent full-screen drawer root. */
-.ant-modal-content, .ant-drawer-content, .ant-popover-inner,
+.ant-modal-content, .ant-modal-container, .ant-drawer-content, .ant-drawer-section, .ant-popover-inner,
 .ant-dropdown, .ant-select-dropdown, .ant-picker-dropdown, .ant-tooltip-inner {
   color: var(--wb-text);
   border-color: var(--wb-border) !important;
   border-radius: 5px !important;
   box-shadow: var(--ds-shadow) !important;
 }
-.ant-modal-header, .ant-drawer-header { background: var(--wb-bg-toolbar) !important; border-color: var(--wb-border) !important; }
+.ant-modal-header, .ant-drawer-header { background: var(--wb-bg-surface) !important; border-color: var(--wb-border) !important; }
 .ant-modal-title, .ant-drawer-title { color: var(--wb-text) !important; font-weight: 600; }
 .conn-ctx-menu, .ant-dropdown-menu { border-color: var(--wb-border) !important; box-shadow: var(--ds-shadow) !important; }
+
+/* Ant Design portals sit outside the workbench roots. Apply shared surface
+   and control styles there so configuration screens use the same palette. */
+body :is(.ant-modal-content, .ant-modal-container, .ant-drawer-content, .ant-drawer-section, .ant-popover-inner, .ant-dropdown-menu, .ant-select-dropdown, .ant-picker-panel-container) {
+  font-family: var(--wb-font-sans);
+  color: var(--wb-text);
+  background: var(--wb-bg-surface) !important;
+  border: 1px solid var(--wb-border);
+  border-radius: 10px !important;
+}
+body :is(.ant-modal, .ant-drawer) :is(.ant-form-item-label > label, .ant-typography, .ant-checkbox-wrapper, .ant-radio-wrapper, .ant-tabs-tab) {
+  color: var(--wb-text);
+}
+body :is(.ant-modal, .ant-drawer) :is(.ant-modal-close, .ant-drawer-close, .ant-form-item-extra) {
+  color: var(--wb-text-secondary);
+}
+body :is(.ant-modal, .ant-drawer) .ant-table { color: var(--wb-text); background: var(--wb-bg-surface); }
+body :is(.ant-modal, .ant-drawer) .ant-table-thead > tr > th {
+  color: var(--wb-text-secondary);
+  background: var(--wb-bg-toolbar);
+  border-color: var(--wb-border);
+}
+body :is(.ant-modal, .ant-drawer) .ant-table-tbody > tr > td { border-color: var(--wb-border); }
+body :is(.ant-modal, .ant-drawer) .ant-table-tbody > tr:hover > td { background: var(--wb-bg-hover); }
+body :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select .ant-select-selector, .ant-picker, .ant-btn-default) {
+  color: var(--wb-text);
+  background: var(--wb-bg-surface);
+  border-color: var(--wb-border-strong);
+}
+body .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled) {
+  color: var(--wb-text-on-brand) !important;
+  background: var(--wb-brand) !important;
+  border-color: var(--wb-brand) !important;
+  box-shadow: none !important;
+}
+body .ant-btn-primary:not(.ant-btn-dangerous):not(:disabled):hover {
+  background: var(--wb-brand-hover) !important;
+  border-color: var(--wb-brand-hover) !important;
+}
+body :is(.ant-select-item, .ant-dropdown-menu-item, .ant-dropdown-menu-submenu-title) { color: var(--wb-text); }
+body :is(.ant-select-item-option-active, .ant-dropdown-menu-item:hover, .ant-dropdown-menu-submenu-title:hover) { background: var(--wb-bg-hover) !important; }
+body .ant-select-item-option-selected:not(.ant-select-item-option-disabled) { background: var(--wb-bg-selected) !important; }
+body :is(.ant-tabs-ink-bar, .ant-switch-checked, .ant-checkbox-checked .ant-checkbox-inner) { background: var(--wb-brand) !important; }
+body .ant-checkbox-checked .ant-checkbox-inner { border-color: var(--wb-brand) !important; }
+body :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .ant-picker):focus-within { border-color: var(--wb-brand); }
+.object-tree .ant-tree-iconEle svg { color: var(--wb-text-secondary); }
 
 /* Consistent icon weight, keyboard focus and scrollbar treatment. */
 .shell svg.lucide, .wb-app svg.lucide, .wb-surface svg.lucide { stroke-width: 1.8; }
@@ -290,9 +325,7 @@ body, .shell, .wb-app, .wb-surface {
 [data-theme="dark"] .topbar { background: var(--wb-bg-header) !important; }
 [data-theme="dark"] .shell, [data-theme="dark"] .main-frame,
 [data-theme="dark"] .workspace, [data-theme="dark"] .wb-app { background-color: var(--wb-bg-app); }
-[data-theme="dark"] .workspace-head, [data-theme="dark"] .sidebar,
-[data-theme="dark"] .shell .sidebar .connection-list,
-[data-theme="dark"] .shell .sidebar-bottom { background: var(--wb-bg-surface) !important; }
+[data-theme="dark"] .workspace-head { background: var(--wb-bg-surface) !important; }
 [data-theme="dark"] .shell .sidebar-heading,
 [data-theme="dark"] .shell .sidebar .tree-label,
 [data-theme="dark"] .panel-toolbar, [data-theme="dark"] .results-toolbar,
@@ -305,7 +338,6 @@ body, .shell, .wb-app, .wb-surface {
 }
 [data-theme="dark"] .shell .sidebar .connection-card.selected { background: var(--wb-bg-selected) !important; }
 [data-theme="dark"] .shell .sidebar .connection-name b { color: var(--wb-text) !important; }
-[data-theme="dark"] .shell .sidebar .connection-card[data-engine] .db-icon { background: color-mix(in srgb, var(--db-engine-color) 19%, var(--wb-bg-surface)) !important; }
 [data-theme="dark"] .ant-modal-content, [data-theme="dark"] .ant-drawer-content,
 [data-theme="dark"] .ant-popover-inner, [data-theme="dark"] .ant-dropdown,
 [data-theme="dark"] .ant-select-dropdown { color: var(--wb-text); background: var(--wb-bg-surface) !important; }
@@ -316,36 +348,8 @@ body, .shell, .wb-app, .wb-surface {
 [data-theme="dark"] .mongo-results-panel { background: var(--wb-bg-surface) !important; }
 
 @media (max-width: 1120px) {
-  .topbar .brand-lockup span { display: none; }
   .topbar .phase3-launcher .wb-tool-btn { padding-inline: 5px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
-
-
-
-
-
-
-/* Query history drawer: keep the list scrollable inside a bounded tab pane.
-   antd 6 uses .ant-tabs-body-holder / .ant-tabs-body (not .ant-tabs-content-holder). */
-.query-history-drawer .query-history-body { min-height: 0; overflow: hidden; }
-.query-history-drawer .query-history-controls { flex: 0 0 auto; }
-.query-history-drawer .query-history-tabs { position: relative; min-height: 0; overflow: hidden; }
-.query-history-drawer .query-history-tabs > .ant-tabs-nav { flex: 0 0 auto; }
-.query-history-drawer .query-history-tabs > .ant-tabs-body-holder,
-.query-history-drawer .query-history-tabs > .ant-tabs-content-holder { position: absolute; inset: 32px 0 0 0; height: auto; min-height: 0; overflow: hidden; }
-.query-history-drawer .query-history-tabs .ant-tabs-body,
-.query-history-drawer .query-history-tabs .ant-tabs-content { height: 100%; min-height: 0; overflow: hidden; }
-.query-history-drawer .query-history-tabs .ant-tabs-tabpane { height: 100%; min-height: 0; overflow: hidden; }
-.query-history-drawer .query-history-tab-content { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
-.query-history-drawer .query-history-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; }
-
-
-
-.query-history-drawer .query-history-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: 0 0 auto; padding: 6px 0; font-size: 11px; color: var(--ds-ink-2); }
-.query-history-drawer .query-history-retention label { display: inline-flex; align-items: center; gap: 6px; }
-.query-history-drawer .query-history-retention .ant-input-number { width: 96px; }
-.query-history-drawer .query-history-retention-hint { font-size: 10px; color: var(--ds-ink-3); }
-

@@ -99,6 +99,7 @@ export default function Phase3Launcher() {
     const next = !dark;
     setDark(next);
     document.documentElement.setAttribute("data-theme", next ? "dark" : "light");
+    void window.dbStudio.windowMenu?.setDark(next);
   }
 
   async function openLayerHealth() {

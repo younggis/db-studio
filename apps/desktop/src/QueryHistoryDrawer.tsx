@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Drawer, Empty, Input, InputNumber, List, Modal, Popconfirm, Select, Space, Tabs, Tag, Typography, message } from "antd";
-import { ArrowDownToLine, Clock3, Database, History as HistoryIcon, Star, Trash2 } from "lucide-react";
+import { Button, Drawer, Empty, Input, InputNumber, List, Modal, Popconfirm, Popover, Select, Space, Tabs, Tag, Typography, message } from "antd";
+import { ArrowDownToLine, Clock3, Database, Search, Settings2, Star, Trash2 } from "lucide-react";
+import "./query-history.css";
 import { createEmptyQueryHistorySnapshot, DEFAULT_QUERY_HISTORY_RETENTION, MAX_QUERY_HISTORY_ENTRIES_LIMIT, MAX_QUERY_HISTORY_RETENTION_DAYS } from "@db-studio/shared/query-history";
 import type { DatabaseEngine, QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 
@@ -39,10 +40,10 @@ function formatTime(value: string): string {
   return Number.isNaN(date.getTime()) ? value : new Intl.DateTimeFormat("zh-CN", { dateStyle: "short", timeStyle: "short" }).format(date);
 }
 
-function matchesFilter(source: QueryTextSource, query: string, connectionFilter: string): boolean {
+function matchesFilter(source: QueryTextSource & { title?: string }, query: string, connectionFilter: string): boolean {
   if (connectionFilter !== "all" && source.connectionId !== connectionFilter) return false;
   if (!query) return true;
-  const haystack = `${source.connectionName}\n${source.engine}\n${source.sql}`.toLocaleLowerCase();
+  const haystack = `${source.title ?? ""}\n${source.connectionName}\n${source.engine}\n${source.sql}`.toLocaleLowerCase();
   return haystack.includes(query.toLocaleLowerCase());
 }
 
@@ -144,6 +145,9 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
   }
 
   const retentionDirty = draft.maxEntries !== retention.maxEntries || draft.retentionDays !== retention.retentionDays;
+  const hasFilters = !!search.trim() || filter !== "all";
+  const emptyMessage = hasFilters ? "没有符合当前筛选的查询" : undefined;
+  const canClearHistory = snapshot.history.some((entry) => filter === "all" || entry.connectionId === filter);
 
   function restore(source: QueryTextSource) {
     onRestore(source);
@@ -152,34 +156,40 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
 
   const historyContent = <div className="query-history-tab-content">
     <div className="query-history-tab-heading">
-          <span>{history.length} 条记录</span>
-          <Popconfirm
-            title={filter === "all" ? "清空全部查询历史？" : "清空该连接的查询历史？"}
-            description="收藏的查询不会受影响。"
-            okText="清空"
-            cancelText="取消"
-            onConfirm={() => void clearHistory()}
-          >
-            <Button size="small" type="text" icon={<Trash2 size={13} />} disabled={!snapshot.history.length}>清空</Button>
-          </Popconfirm>
-    </div>
-    <div className="query-history-retention">
-      <label>最大条数
-        <InputNumber size="small" min={1} max={MAX_QUERY_HISTORY_ENTRIES_LIMIT} precision={0} value={draft.maxEntries ?? undefined}
-          onChange={(v) => setDraft((d) => ({ ...d, maxEntries: typeof v === "number" && Number.isFinite(v) ? v : null }))} />
-      </label>
-      <label>保留天数
-        <InputNumber size="small" min={1} max={MAX_QUERY_HISTORY_RETENTION_DAYS} precision={0} placeholder="不限" value={draft.retentionDays ?? undefined}
-          onChange={(v) => setDraft((d) => ({ ...d, retentionDays: typeof v === "number" && Number.isFinite(v) ? v : null }))} />
-      </label>
-      <Button size="small" type="primary" disabled={!retentionDirty || draft.maxEntries === null} onClick={() => void applyRetention()}>应用</Button>
-      <span className="query-history-retention-hint">留空不限天数；收藏不受此限制；调小上限或缩短天数会立即删除超出范围的旧记录。</span>
+      <span>{history.length} 条记录</span>
+      <Space size={4}>
+        <Popover title="历史保留设置" trigger="click" placement="bottomRight" content={
+          <div className="query-history-retention">
+            <label>最大条数
+              <InputNumber size="small" min={1} max={MAX_QUERY_HISTORY_ENTRIES_LIMIT} precision={0} value={draft.maxEntries}
+                onChange={(value) => setDraft((previous) => ({ ...previous, maxEntries: value }))} />
+            </label>
+            <label>保留天数
+              <InputNumber size="small" min={1} max={MAX_QUERY_HISTORY_RETENTION_DAYS} precision={0} placeholder="不限" value={draft.retentionDays}
+                onChange={(value) => setDraft((previous) => ({ ...previous, retentionDays: value }))} />
+            </label>
+            <small>留空不限天数。应用后会删除超出范围的历史记录，收藏会保留。</small>
+            <Button size="small" type="primary" disabled={!retentionDirty || draft.maxEntries === null} onClick={() => void applyRetention()}>应用</Button>
+          </div>
+        }>
+          <Button size="small" type="text" icon={<Settings2 size={14} />}>保留设置</Button>
+        </Popover>
+        <Popconfirm
+          title={filter === "all" ? "清空全部查询历史？" : "清空该连接的查询历史？"}
+          description="收藏的查询不会受影响。"
+          okText="清空"
+          cancelText="取消"
+          onConfirm={() => void clearHistory()}
+        >
+          <Button size="small" type="text" icon={<Trash2 size={13} />} disabled={!canClearHistory}>清空</Button>
+        </Popconfirm>
+      </Space>
     </div>
     <List
       className="query-history-list"
       loading={loading}
       dataSource={history}
-      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有查询记录" /> }}
+      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyMessage ?? "还没有查询记录"} /> }}
       renderItem={(entry: QueryExecutionRecord) => <List.Item
         key={entry.id}
         actions={[
@@ -208,7 +218,7 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
       className="query-history-list"
       loading={loading}
       dataSource={favorites}
-      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="还没有收藏的查询" /> }}
+      locale={{ emptyText: <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={emptyMessage ?? "还没有收藏的查询"} /> }}
       renderItem={(entry: QueryFavorite) => <List.Item
         key={entry.id}
         actions={[
@@ -234,20 +244,23 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
       className="query-history-drawer"
       open={open}
       onClose={onClose}
-      styles={{ wrapper: { width: 560 } }}
+      styles={{ wrapper: { width: "min(100%, 560px)" } }}
       destroyOnHidden
-      title={<div className="query-history-title"><span><HistoryIcon size={16} /></span><div><b>查询历史与收藏</b><small>本机加密保存 · 最近 {retention.maxEntries} 条{retention.retentionDays !== null ? ` · ${retention.retentionDays} 天` : ""} · 不保存查询结果</small></div></div>}
+      title="查询历史与收藏"
       extra={<Button size="small" icon={<Star size={13} />} disabled={!currentSource} onClick={() => { if (currentSource) beginFavorite(currentSource); }}>收藏当前 SQL</Button>}
     >
       <div className="query-history-body">
         <div className="query-history-controls">
-          <Input.Search
+          <Input
             allowClear
+            aria-label="搜索查询历史与收藏"
+            prefix={<Search size={15} />}
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索 SQL 或连接"
+            placeholder="搜索 SQL、收藏名称或连接"
           />
           <Select
+            aria-label="按连接筛选"
             value={filter}
             onChange={(value) => setFilter(value)}
             options={[{ value: "all", label: "全部连接" }, ...connections.map((item) => ({ value: item.id, label: item.name }))]}
@@ -256,8 +269,8 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
         <Tabs
           className="query-history-tabs"
           items={[
-            { key: "history", label: <span><Clock3 size={13} /> 最近查询</span>, children: historyContent },
-            { key: "favorites", label: <span><Star size={13} /> 收藏夹</span>, children: favoritesContent },
+            { key: "history", label: "最近查询", children: historyContent },
+            { key: "favorites", label: "收藏夹", children: favoritesContent },
           ]}
         />
       </div>

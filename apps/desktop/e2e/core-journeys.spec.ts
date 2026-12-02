@@ -842,13 +842,13 @@ test("global workbench tokens are consistent across all pages", async () => {
     };
   });
   expect(tokens).toEqual({
-    brand: "#1677ff",
-    brandHover: "#0958d9",
-    toolbar: "#f3f4f6",
-    hover: "#f0f4f8",
-    selected: "#e9f1ff",
-    border: "#d8dee6",
-    text: "#202b38",
+    brand: "#315e87",
+    brandHover: "#264d72",
+    toolbar: "#f7f8f6",
+    hover: "#edf1ed",
+    selected: "#e6ede7",
+    border: "#e2e7e1",
+    text: "#232925",
     fontSize: "12px",
     controlH: "26px",
   });

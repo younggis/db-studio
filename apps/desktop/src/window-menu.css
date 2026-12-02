@@ -1,0 +1,47 @@
+:root {
+  --window-menu-height: 32px;
+}
+
+.window-menu {
+  height: var(--window-menu-height);
+  box-sizing: border-box;
+  background: var(--wb-bg-header);
+  color: var(--wb-header-muted);
+  -webkit-app-region: drag;
+}
+
+.window-menu nav {
+  display: flex;
+  align-items: center;
+  width: max-content;
+  height: 100%;
+  padding-inline: 4px;
+  -webkit-app-region: no-drag;
+}
+
+.window-menu button {
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: 13px system-ui, sans-serif;
+  cursor: default;
+}
+
+.window-menu button:hover,
+.window-menu button:focus-visible {
+  background: var(--wb-bg-hover);
+  color: var(--wb-header-text);
+}
+
+.window-menu + #root .shell {
+  height: calc(100vh - var(--window-menu-height));
+}
+
+/* Ant Design portals are outside the workbench shell. Keep their panels
+   and masks below the native Windows caption buttons and title-bar menu. */
+body:has(> .window-menu) :is(.ant-drawer-right, .ant-modal-wrap, .ant-modal-mask) {
+  top: var(--window-menu-height);
+}

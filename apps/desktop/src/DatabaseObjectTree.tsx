@@ -15,6 +15,8 @@ interface DatabaseObjectTreeProps {
   onSearch: () => void;
   onRefresh: () => void;
   onSelect: (keys: Key[]) => void;
+  onExpandDatabase?: (key: string) => void;
+  activeDatabaseKey?: string;
   getContextMenuItems?: (node: DataNode) => MenuProps["items"];
 }
 
@@ -43,6 +45,8 @@ export default function DatabaseObjectTree({
   onSearch,
   onRefresh,
   onSelect,
+  onExpandDatabase,
+  activeDatabaseKey,
   getContextMenuItems,
 }: DatabaseObjectTreeProps) {
   const [fieldCache, setFieldCache] = useState<Record<string, FieldInfo[]>>({});
@@ -79,7 +83,8 @@ export default function DatabaseObjectTree({
     if (data.length && !expandedKeys.length) {
       setExpandedKeys(data.flatMap((node) => [
         node.key,
-        ...(node.children ?? []).filter((child) => String(child.key).startsWith("db:")).map((child) => child.key),
+        ...(node.children ?? []).filter((child) => activeDatabaseKey
+          ? child.key === activeDatabaseKey : String(child.key).startsWith("db:")).map((child) => child.key),
       ]).filter((key): key is Key => key != null));
     }
   }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -88,6 +93,10 @@ export default function DatabaseObjectTree({
     const newlyExpanded = keys.find((key) => !expandedKeys.includes(key));
     setExpandedKeys(keys);
     if (newlyExpanded == null) return;
+    if (String(newlyExpanded).startsWith("db:")) {
+      onExpandDatabase?.(String(newlyExpanded));
+      return;
+    }
 
     // Expanding a schema is the Navicat-style lazy-load affordance: selecting
     // the schema updates the query context, whose metadata request fills the

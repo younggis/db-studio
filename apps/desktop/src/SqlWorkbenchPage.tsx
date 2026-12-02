@@ -88,6 +88,7 @@ export default function SqlWorkbenchPage() {
   const [connections, setConnections] = useState<Connection[]>([]);
   const [schemaMetadata, setSchemaMetadata] = useState<{ id: string; items: string[]; failed?: boolean }>();
   const [catalog, setCatalog] = useState<{ profileId: string; names: string[] }>();
+  const [databaseSchemas, setDatabaseSchemas] = useState<Record<string, { id: string; items: string[] }>>({});
   const [tableMetadata, setTableMetadata] = useState<{ id: string; schema: string; items: TableInfo[] }>();
   const [functionMetadata, setFunctionMetadata] = useState<{ id: string; schema: string; items: DatabaseFunctionInfo[]; failed?: boolean }>();
   const [metadataRevision, setMetadataRevision] = useState(0);
@@ -110,6 +111,10 @@ export default function SqlWorkbenchPage() {
   const profileId = activeQuery?.connectionId ?? "";
   const databaseScope = activeQuery?.databaseScope;
   const connectionId = databaseScope?.id ?? profileId;
+  const activeConnection = connections.find((c) => c.id === profileId);
+  const defaultDatabase = activeConnection?.database || activeConnection?.path?.split(/[\\/]/).pop() || "默认数据库";
+  const databaseLabel = databaseScope?.name ?? defaultDatabase;
+  const databaseKey = `db:${profileId}:${databaseLabel}`;
   const schema = activeQuery?.schema ?? "";
   const schemas = schemaMetadata?.id === connectionId ? schemaMetadata.items : EMPTY_NAMES;
   const tables = tableMetadata?.id === connectionId && tableMetadata.schema === schema ? tableMetadata.items : EMPTY_TABLES;
@@ -274,12 +279,13 @@ export default function SqlWorkbenchPage() {
   }, []);
 
   useEffect(() => {
-    if (!connectionId || !connections.some((item) => item.id === connectionId && item.engine !== "mongodb")) return;
+    if (!connectionId || !activeConnection || activeConnection.engine === "mongodb") return;
     const queryId = activeQueryId;
     let cancelled = false;
     window.dbStudio.database.schemas(connectionId).then((items) => {
       if (cancelled) return;
       setSchemaMetadata({ id: connectionId, items, failed: false });
+      setDatabaseSchemas((previous) => ({ ...previous, [databaseKey]: { id: connectionId, items } }));
       setQueryTabs((tabs) => tabs.map((tab) => {
         if (tab.id !== queryId || (tab.databaseScope?.id ?? tab.connectionId) !== connectionId || (tab.schema && items.includes(tab.schema))) return tab;
         const fallback = items.includes("public") ? "public" : (items[0] ?? "");
@@ -287,19 +293,19 @@ export default function SqlWorkbenchPage() {
       }));
     }).catch(() => { if (!cancelled) setSchemaMetadata({ id: connectionId, items: [], failed: true }); });
     return () => { cancelled = true; };
-  }, [connectionId, activeQueryId, metadataRevision, connections]);
+  }, [connectionId, activeQueryId, metadataRevision, activeConnection, databaseKey]);
 
   useEffect(() => {
-    if (!connectionId || !schema || !connections.some((item) => item.id === connectionId && item.engine !== "mongodb")) return;
+    if (!connectionId || !schema || !activeConnection || activeConnection.engine === "mongodb") return;
     let cancelled = false;
     void window.dbStudio.database.tables(connectionId, schema).then((items) => {
       if (!cancelled) setTableMetadata({ id: connectionId, schema, items });
     }).catch(() => { if (!cancelled) setTableMetadata({ id: connectionId, schema, items: [] }); });
     return () => { cancelled = true; };
-  }, [connectionId, schema, metadataRevision, connections]);
+  }, [connectionId, schema, metadataRevision, activeConnection]);
 
   useEffect(() => {
-    if (!connectionId || !schema || !connections.some((item) => item.id === connectionId && item.engine !== "mongodb")) return;
+    if (!connectionId || !schema || !activeConnection || activeConnection.engine === "mongodb") return;
     let cancelled = false;
     void window.dbStudio.database.functions(connectionId, schema).then((items) => {
       if (!cancelled) setFunctionMetadata({ id: connectionId, schema, items });
@@ -307,7 +313,7 @@ export default function SqlWorkbenchPage() {
       if (!cancelled) setFunctionMetadata({ id: connectionId, schema, items: [], failed: true });
     });
     return () => { cancelled = true; };
-  }, [connectionId, schema, metadataRevision, connections]);
+  }, [connectionId, schema, metadataRevision, activeConnection]);
 
   // The left connection list is shared compiled chrome. Selecting a card there
   // updates the active query window's database context, so the object browser
@@ -354,12 +360,8 @@ export default function SqlWorkbenchPage() {
 
   // Navicat-style object tree: only the selected connection's schema/tables.
   // (Connection selection lives in the leftmost compiled connection panel.)
-  const activeConnection = connections.find((c) => c.id === profileId);
   const schemasLoading = !!connectionId && schemaMetadata?.id !== connectionId;
   const schemasError = schemaMetadata?.id === connectionId && !!schemaMetadata.failed;
-  const defaultDatabase = activeConnection?.database || activeConnection?.path?.split(/[\\/]/).pop() || "默认数据库";
-  const databaseLabel = databaseScope?.name ?? defaultDatabase;
-  const databaseKey = `db:${profileId}:${databaseLabel}`;
   const catalogRequest = useRef(0);
   function refreshCatalog(id: string) {
     const request = ++catalogRequest.current;
@@ -375,16 +377,27 @@ export default function SqlWorkbenchPage() {
     return () => { catalogRequest.current++; };
   }, [profileId, canSwitchDatabase]);
 
-  const databaseNames = useMemo(() => [...new Set([databaseLabel,
+  const databaseNames = useMemo(() => [...new Set([defaultDatabase,
     ...(catalog?.profileId === profileId && canSwitchDatabase ? catalog.names : []),
-  ])], [catalog, profileId, canSwitchDatabase, databaseLabel]);
+    databaseLabel,
+  ])], [catalog, profileId, canSwitchDatabase, defaultDatabase, databaseLabel]);
 
   const openDatabaseRequest = useRef(0);
   async function resolveDatabase(name: string) {
     const id = name === defaultDatabase ? profileId : await window.dbStudio.database.openScope(profileId, name);
     return { id, scope: id === profileId ? undefined : { id, name } };
   }
-  async function openDatabase(name: string, newTab: boolean) {
+  async function loadDatabaseSchemas(key: string) {
+    const name = databaseNames.find((item) => key === `db:${profileId}:${item}`);
+    if (!name || name === databaseLabel) return;
+    try {
+      const { id } = await resolveDatabase(name);
+      const items = await window.dbStudio.database.schemas(id);
+      setDatabaseSchemas((previous) => ({ ...previous, [key]: { id, items } }));
+    } catch (cause) { message.error(String(cause)); }
+  }
+
+  async function openDatabase(name: string, newTab: boolean, targetSchema = "") {
     if (!profileId) return;
     const request = newTab ? undefined : ++openDatabaseRequest.current;
     const queryId = activeQueryId;
@@ -394,7 +407,7 @@ export default function SqlWorkbenchPage() {
       if (request !== undefined && request !== openDatabaseRequest.current) return;
       if (newTab) openQuery({ connectionId: sourceProfileId, databaseScope: scope, schema: "" });
       else setQueryTabs((tabs) => tabs.map((tab) => tab.id === queryId && tab.connectionId === sourceProfileId && !tab.busy
-        ? { ...tab, databaseScope: scope, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined }
+        ? { ...tab, databaseScope: scope, schema: targetSchema, inspected: undefined, columns: [], result: undefined, error: undefined }
         : tab));
     } catch (cause) { message.error(String(cause)); }
   }
@@ -410,43 +423,52 @@ export default function SqlWorkbenchPage() {
       key: rootKey,
       title: activeConnection?.name ?? "当前连接",
       icon: <Database size={13} />,
-      children: databaseNames.map((name) => ({
-        key: `db:${profileId}:${name}`,
-        title: name,
-        icon: <Database size={13} />,
-        isLeaf: name !== databaseLabel,
-        children: name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
-          const tablesLoaded = tableMetadata?.id === connectionId && tableMetadata.schema === name;
-          const functionsLoaded = functionMetadata?.id === connectionId && functionMetadata.schema === name;
-          const objects = name === schema && tablesLoaded && functionsLoaded ? [
-            ...tables.map((table) => ({
-              key: `${connectionId}:${table.schema || schema}.${table.name}`,
-              title: table.name,
-              icon: <Table2 size={13} />,
-              objectType: table.type,
-              parentName: table.parentName,
-            })),
-            ...functions.map((fn) => ({
-              key: functionNodeKey(connectionId, fn),
-              title: `${fn.packageName ? `${fn.packageName}.` : ""}${fn.name}(${fn.signature})`,
-              icon: <Braces size={13} />,
-              objectType: "function",
-              returnType: fn.returnType,
-              isLeaf: true,
-            })),
-          ] : [];
-          return {
-            key: `${schemaPrefix}${name}`,
-            title: name,
+      children: databaseNames.map((name) => {
+        const key = `db:${profileId}:${name}`;
+        const cached = databaseSchemas[key];
+        return {
+          key,
+          title: name,
+          icon: <Database size={13} />,
+          isLeaf: false,
+          children: name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
+            const tablesLoaded = tableMetadata?.id === connectionId && tableMetadata.schema === name;
+            const functionsLoaded = functionMetadata?.id === connectionId && functionMetadata.schema === name;
+            const objects = name === schema && tablesLoaded && functionsLoaded ? [
+              ...tables.map((table) => ({
+                key: `${connectionId}:${table.schema || schema}.${table.name}`,
+                title: table.name,
+                icon: <Table2 size={13} />,
+                objectType: table.type,
+                parentName: table.parentName,
+              })),
+              ...functions.map((fn) => ({
+                key: functionNodeKey(connectionId, fn),
+                title: `${fn.packageName ? `${fn.packageName}.` : ""}${fn.name}(${fn.signature})`,
+                icon: <Braces size={13} />,
+                objectType: "function",
+                returnType: fn.returnType,
+                isLeaf: true,
+              })),
+            ] : [];
+            return {
+              key: `${schemaPrefix}${name}`,
+              title: name,
+              icon: <Database size={13} />,
+              // Expanding a schema loads tables, views and functions together.
+              isLeaf: name === schema && tablesLoaded && functionsLoaded && objects.length === 0,
+              children: name === schema && tablesLoaded && functionsLoaded ? objects : undefined,
+            };
+          }) : cached?.items.map((item) => ({
+            key: `obj:${cached.id}:${item}`,
+            title: item,
             icon: <Database size={13} />,
-            // Expanding a schema loads tables, views and functions together.
-            isLeaf: name === schema && tablesLoaded && functionsLoaded && objects.length === 0,
-            children: name === schema && tablesLoaded && functionsLoaded ? objects : undefined,
-          };
-        }) : undefined,
-      })),
+            isLeaf: false,
+          })),
+        };
+      }),
     }];
-  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix]);
+  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix, databaseSchemas]);
 
   async function inspect(table: TableInfo) {
     if (!connectionId) return;
@@ -1633,6 +1655,8 @@ export default function SqlWorkbenchPage() {
       sidebar={
         <DatabaseObjectTree
           data={treeData}
+          activeDatabaseKey={databaseKey}
+          onExpandDatabase={loadDatabaseSchemas}
           loading={false}
           onSearch={() => openObjectSearch()}
           onRefresh={refreshMetadata}
@@ -1648,6 +1672,17 @@ export default function SqlWorkbenchPage() {
             if (targetSchema && schemas.includes(targetSchema) && targetSchema !== schema) {
               patchActive({ schema: targetSchema, inspected: undefined, columns: [] });
               return;
+            }
+            if (!busy) {
+              const database = databaseNames.find((name) => {
+                const cached = databaseSchemas[`db:${profileId}:${name}`];
+                return name !== databaseLabel && cached && key.startsWith(`obj:${cached.id}:`);
+              });
+              if (database) {
+                const { id } = databaseSchemas[`db:${profileId}:${database}`];
+                void openDatabase(database, false, key.slice(`obj:${id}:`.length));
+                return;
+              }
             }
             const table = tables.find((item) => key === `${connectionId}:${item.schema || schema}.${item.name}`);
             if (table) void inspect(table);

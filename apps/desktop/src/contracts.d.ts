@@ -43,6 +43,10 @@ export interface SshConnectionMetadata {
 }
 
 export interface DbStudioApi {
+  windowMenu?: {
+    popup(label: string, x: number, y: number): Promise<void>;
+    setDark(dark: boolean): Promise<void>;
+  };
   queryHistory: {
     list(): Promise<QueryHistorySnapshot>;
     record(entry: QueryExecutionRecord): Promise<QueryHistorySnapshot>;

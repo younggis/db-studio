@@ -91,6 +91,8 @@
     },
     "files": [
       "dist/**/*",
+      "resources/dbstudio.ico",
+      "resources/dbstudio.png",
       "electron/preload.cjs",
       "electron/gis-export-bridge.cjs",
       "electron/ai-cancellation-bridge.cjs",
@@ -99,6 +101,7 @@
       "../../node_modules/**/*"
     ],
     "win": {
+      "icon": "resources/dbstudio.ico",
       "target": [
         "nsis"
       ]

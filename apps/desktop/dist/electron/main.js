@@ -1,6 +1,6 @@
 // RECONSTRUCTED from dist/electron/main.js (tsc output of the lost source).
 // @ts-nocheck -- temporary: original type annotations were not preserved in the build output.
-import { app, BrowserWindow, dialog, ipcMain, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -2336,7 +2336,13 @@ function registerHandlers() {
         return result.filePath;
     });
 }
+function titleBarOverlay(dark) {
+    return { color: dark ? "#1e2422" : "#f4f6f2", symbolColor: dark ? "#eef3f8" : "#232925", height: 32 };
+}
 async function createWindow() {
+    const compactTitleBar = process.platform === "win32";
+    const iconDirectory = path.resolve(here, "../../resources");
+    const iconPath = path.join(iconDirectory, compactTitleBar ? "dbstudio.ico" : "dbstudio.png");
     const window = new BrowserWindow({
         width: 1500,
         height: 960,
@@ -2344,6 +2350,11 @@ async function createWindow() {
         minHeight: 720,
         backgroundColor: "#f4f6f8",
         title: "DB Studio",
+        icon: iconPath,
+        ...(compactTitleBar ? {
+            titleBarStyle: "hidden",
+            titleBarOverlay: titleBarOverlay(false),
+        } : {}),
         webPreferences: {
             preload: path.join(here, "preload.cjs"),
             contextIsolation: true,
@@ -2351,6 +2362,16 @@ async function createWindow() {
             sandbox: true,
         },
     });
+    if (compactTitleBar) {
+        window.removeMenu();
+        // The development runtime carries its own executable icon. Give its
+        // taskbar button a separate identity and the same icon as the build.
+        if (!app.isPackaged)
+            window.setAppDetails({
+                appId: "com.dbstudio.desktop.preview",
+                appIconPath: iconPath,
+            });
+    }
     if (process.env.VITE_DEV_SERVER_URL) {
         await window.loadURL(process.env.VITE_DEV_SERVER_URL);
     }
@@ -2360,6 +2381,19 @@ async function createWindow() {
 }
 app.whenReady().then(async () => {
     registerHandlers();
+    ipcMain.handle("window:set-dark-title-bar", (event, dark) => {
+        if (process.platform === "win32" && typeof dark === "boolean")
+            BrowserWindow.fromWebContents(event.sender)?.setTitleBarOverlay(titleBarOverlay(dark));
+    });
+    ipcMain.handle("window:popup-menu", (event, label, x, y) => {
+        const window = BrowserWindow.fromWebContents(event.sender);
+        if (process.platform !== "win32" || !window || typeof label !== "string"
+            || typeof x !== "number" || typeof y !== "number" || !Number.isInteger(x) || !Number.isInteger(y)
+            || x < 0 || x > window.getContentBounds().width || y < 0 || y > 32)
+            return;
+        Menu.getApplicationMenu()?.items.find((item) => item.label.replace(/&/g, "") === label)
+            ?.submenu?.popup({ window, x, y });
+    });
     let shuttingDown = false;
     app.on("before-quit", (event) => {
         for (const operation of activeGisOperations.list())

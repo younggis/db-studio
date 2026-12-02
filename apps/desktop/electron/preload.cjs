@@ -17,6 +17,10 @@ function invoke(channel, ...args) {
 }
 
 contextBridge.exposeInMainWorld("dbStudio", {
+  windowMenu: process.platform === "win32" ? {
+    popup: (label, x, y) => ipcRenderer.invoke("window:popup-menu", label, x, y),
+    setDark: (dark) => ipcRenderer.invoke("window:set-dark-title-bar", dark),
+  } : undefined,
   queryHistory: {
     list: () => ipcRenderer.invoke("query-history:list"),
     record: (entry) => invoke("query-history:record", entry),
