@@ -1,6 +1,6 @@
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { constants as fsConstants, existsSync, statSync } from "node:fs";
-import { copyFile, link, mkdtemp, readdir, rm, unlink, writeFile } from "node:fs/promises";
+import { copyFile, link, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { delimiter } from "node:path";
@@ -278,8 +278,26 @@ const OUTPUT_DRIVERS: Record<string, string> = {
   ".json": "GeoJSON",
   ".kml": "KML",
   ".tab": "MapInfo File",
+  ".mif": "MapInfo File",
+  ".mid": "MapInfo File",
   ".gpkg": "GPKG",
   ".dxf": "DXF",
+  ".sqlite": "SQLite",
+  ".gml": "GML",
+  ".gpx": "GPX",
+  ".fgb": "FlatGeobuf",
+  ".parquet": "Parquet",
+  ".arrow": "Arrow",
+  ".geojsonl": "GeoJSONSeq",
+  ".jsonfg": "JSONFG",
+  ".gdb": "OpenFileGDB",
+};
+
+const OUTPUT_EXTENSION_COMPANIONS: Record<string, Set<string>> = {
+  ".mif": new Set([".mif", ".mid"]),
+  ".mid": new Set([".mif", ".mid"]),
+  ".sqlite": new Set([".sqlite", ".sqlite-wal", ".sqlite-shm", ".sqlite-journal"]),
+  ".gdb": new Set([".gdb"]),
 };
 
 export class GdalService {
@@ -982,7 +1000,8 @@ export class GdalService {
     const extension = path.extname(output).toLowerCase();
     const spatialFilter = options.spatialFilter ? validateSpatialExtent(options.spatialFilter) : undefined;
     const requiresSourceLayer = Boolean(options.fieldMappings?.length || options.layerCreationOptions?.length || options.targetCrs || options.coordinateOperation)
-      || [".csv", ".shp", ".tab", ".kml", ".geojson", ".json", ".gpkg", ".dxf"].includes(extension);
+      || [".csv", ".shp", ".tab", ".kml", ".geojson", ".json", ".gpkg", ".dxf", ".mif", ".mid",
+        ".sqlite", ".gml", ".gpx", ".fgb", ".parquet", ".arrow", ".geojsonl", ".jsonfg", ".gdb"].includes(extension);
     const sourceLayer = requiresSourceLayer && !operationOptions.signal?.aborted
       ? await this.inspectPostgresTable(table, connection)
       : undefined;
@@ -1780,7 +1799,7 @@ async function assertVectorOutputAvailable(output: string): Promise<void> {
         ? GEOPACKAGE_COMPANIONS
         : extension === ".csv"
           ? CSV_COMPANIONS
-          : new Set([extension]);
+          : OUTPUT_EXTENSION_COMPANIONS[extension] ?? new Set([extension]);
   const entries = await readdir(directory);
   const collision = entries.find((entry) => {
     const lower = entry.toLowerCase();
@@ -1797,8 +1816,7 @@ async function createTemporaryOutput(output: string): Promise<{ directory: strin
 
 async function commitTemporaryOutput(temporaryDirectory: string, output: string): Promise<void> {
   const files = await readdir(temporaryDirectory, { withFileTypes: true });
-  if (!files.length || files.some((entry) => !entry.isFile())) throw new Error("OGR did not create a valid vector output set.");
-
+  if (!files.length) throw new Error("OGR did not create a valid vector output set.");
   const outputDirectory = path.dirname(output);
   const targets = files.map((entry) => path.join(outputDirectory, entry.name));
   const created: string[] = [];
@@ -1806,6 +1824,15 @@ async function commitTemporaryOutput(temporaryDirectory: string, output: string)
     for (let index = 0; index < files.length; index += 1) {
       const source = path.join(temporaryDirectory, files[index]!.name);
       const target = targets[index]!;
+      if (files[index]!.isDirectory()) {
+        // Folder-based drivers such as OpenFileGDB create a directory instead
+        // of a file; the staging directory sits on the same volume, so rename
+        // is atomic and link/copy do not apply to directories.
+        if (existsSync(target)) throw new Error("Output or one of its companion files was created during export.");
+        await rename(source, target);
+        created.push(target);
+        continue;
+      }
       try {
         await link(source, target);
         created.push(target);
@@ -1822,7 +1849,7 @@ async function commitTemporaryOutput(temporaryDirectory: string, output: string)
       throw new Error("OGR did not create the requested vector output file.");
     }
   } catch (error) {
-    await Promise.all(created.map((file) => unlink(file).catch(() => undefined)));
+    await Promise.all(created.map((file) => rm(file, { recursive: true, force: true }).catch(() => undefined)));
     throw error;
   }
 }
@@ -1972,6 +1999,33 @@ export function formatConversionWarnings(
   if (extension === ".geojson" || extension === ".json") {
     return ["GeoJSON output uses RFC 7946 WGS 84 longitude/latitude coordinates and writes up to 17 decimal places so finite binary64 coordinates can round-trip; reprojection to WGS 84 may change coordinate values.", ...dimensionWarnings];
   }
+  if (extension === ".geojsonl") {
+    return ["GeoJSON Sequence writes one feature per line using RFC 7946 WGS 84 coordinates; reprojection to WGS 84 may change coordinate values.", ...dimensionWarnings];
+  }
+  if (extension === ".mif" || extension === ".mid") {
+    return ["MapInfo MIF/MID writes attributes into a .mid sidecar; keep the .mif and .mid files together.", "MapInfo MIF supports Integer, Real and String fields; long string values may be truncated.", ...dimensionWarnings];
+  }
+  if (extension === ".sqlite") {
+    return ["SpaTiaLite/SQLite output writes geometry into a single database file; verify spatial metadata (geometry_columns) with the target client.", ...dimensionWarnings];
+  }
+  if (extension === ".gpx") {
+    return ["GPX stores WGS 84 coordinates only, supports point/line geometry families and a fixed set of attributes (name, cmt, desc, ele, time, ...); polygons, styling and arbitrary fields may be rejected or flattened.", ...dimensionWarnings];
+  }
+  if (extension === ".gml") {
+    return ["GML output stores CRS/geometry in XML; keep namespace-aware clients for round-trip and verify optional schema validation settings.", ...dimensionWarnings];
+  }
+  if (extension === ".fgb") {
+    return ["FlatGeobuf stores one geometry type per layer and drops attribute constraints; mixed-geometry layers may be rejected.", ...dimensionWarnings];
+  }
+  if (extension === ".parquet" || extension === ".arrow") {
+    return ["GeoParquet/Arrow output stores geometry as WKB columns; verify geometry metadata (CRS, encoding) with the target analytics client.", ...dimensionWarnings];
+  }
+  if (extension === ".jsonfg") {
+    return ["OGC Features and Geometries JSON writes CRS-aware coordinates; verify axis order and coordinate metadata with the target client.", ...dimensionWarnings];
+  }
+  if (extension === ".gdb") {
+    return ["OpenFileGDB output is a directory; move or copy the whole folder together. Field aliases, domains and topology are not written.", ...dimensionWarnings];
+  }
   return dimensionWarnings;
 }
 
@@ -2070,22 +2124,22 @@ function geometryDimensionWarnings(extension: string, sourceLayers: GisLayerInfo
     .join(", ");
   const warnings: string[] = [];
 
-  if (extension === ".tab") {
+  if (extension === ".tab" || extension === ".mif" || extension === ".mid") {
+    const target = extension === ".tab" ? "MapInfo TAB" : "MapInfo MIF/MID";
     const zLayers = namesWith("Z");
     const mLayers = namesWith("M");
-    if (zLayers) warnings.push(`MapInfo TAB output is 2D and will drop Z (elevation) ordinates from layers: ${zLayers}.`);
-    if (mLayers) warnings.push(`MapInfo TAB output does not preserve M (measure) ordinates; those values will be dropped from layers: ${mLayers}.`);
+    if (zLayers) warnings.push(`${target} output is 2D and will drop Z (elevation) ordinates from layers: ${zLayers}.`);
+    if (mLayers) warnings.push(`${target} output does not preserve M (measure) ordinates; those values will be dropped from layers: ${mLayers}.`);
     if (namesWithUnspecifiedDimensions) {
-      warnings.push(`MapInfo TAB output is 2D; generic geometry layers may contain Z/M ordinates that will be dropped: ${namesWithUnspecifiedDimensions}.`);
+      warnings.push(`${target} output is 2D; generic geometry layers may contain Z/M ordinates that will be dropped: ${namesWithUnspecifiedDimensions}.`);
     }
-  } else if ([".geojson", ".json", ".kml"].includes(extension)) {
+  } else if ([".geojson", ".json", ".kml", ".geojsonl"].includes(extension)) {
     const mLayers = namesWith("M");
+    const target = extension === ".kml" ? "KML" : "GeoJSON";
     if (mLayers) {
-      const target = extension === ".kml" ? "KML" : "GeoJSON";
       warnings.push(`${target} output does not preserve M (measure) ordinates; those values will be dropped from layers: ${mLayers}.`);
     }
     if (namesWithUnspecifiedDimensions) {
-      const target = extension === ".kml" ? "KML" : "GeoJSON";
       warnings.push(`${target} output does not preserve M (measure) ordinates; generic geometry layers may contain M values that will be dropped: ${namesWithUnspecifiedDimensions}.`);
     }
   }
@@ -2107,6 +2161,7 @@ function validateGisOutputFormatOptions(
   const layerCreationOptions = validateDriverCreationOptions(options.layerCreationOptions, "layer");
   const extension = path.extname(output).toLowerCase();
   const managedLayerOptions = new Set<string>();
+  const managedDatasetOptions = new Set<string>();
   if (extension === ".csv") {
     managedLayerOptions.add("GEOMETRY");
     managedLayerOptions.add("CREATE_CSVT");
@@ -2115,16 +2170,24 @@ function validateGisOutputFormatOptions(
     if (geoPackageGeometryColumnName(sourceLayers)) managedLayerOptions.add("GEOMETRY_NAME");
   } else if (extension === ".shp") {
     managedLayerOptions.add("ENCODING");
-  } else if (extension === ".tab" || extension === ".mif") {
+  } else if (extension === ".tab" || extension === ".mif" || extension === ".mid") {
     managedLayerOptions.add("ENCODING");
     managedLayerOptions.add("STRICT_FIELDS_NAME_LAUNDERING");
   } else if (extension === ".geojson" || extension === ".json") {
     managedLayerOptions.add("RFC7946");
     managedLayerOptions.add("COORDINATE_PRECISION");
+  } else if (extension === ".geojsonl") {
+    managedLayerOptions.add("RFC7946");
+  } else if (extension === ".sqlite") {
+    managedDatasetOptions.add("SPATIALITE");
   }
   const conflict = layerCreationOptions.find((option) => managedLayerOptions.has(option.name.toUpperCase()));
   if (conflict) {
     throw new Error(`Layer creation option ${conflict.name} is managed by DB Studio for ${extension}; use the dedicated conversion setting.`);
+  }
+  const datasetConflict = datasetCreationOptions.find((option) => managedDatasetOptions.has(option.name.toUpperCase()));
+  if (datasetConflict) {
+    throw new Error(`Dataset creation option ${datasetConflict.name} is managed by DB Studio for ${extension}; use the dedicated conversion setting.`);
   }
   return { datasetCreationOptions, layerCreationOptions };
 }
@@ -2155,11 +2218,18 @@ function appendOutputFormatOptions(
     if (geometryColumn) args.push("-lco", `GEOMETRY_NAME=${geometryColumn}`);
   } else if (extension === ".shp") {
     args.push("-lco", `ENCODING=${toGdalEncodingName(encoding)}`);
-  } else if (extension === ".tab" || extension === ".mif") {
+  } else if (extension === ".tab" || extension === ".mif" || extension === ".mid") {
     args.push("-lco", `ENCODING=${encoding}`, "-lco", "STRICT_FIELDS_NAME_LAUNDERING=NO");
   } else if (extension === ".geojson" || extension === ".json") {
     if (encoding !== "UTF-8") throw new Error(`RFC 7946 GeoJSON output uses UTF-8 and cannot use ${encoding}.`);
     args.push("-lco", "RFC7946=YES", "-lco", "COORDINATE_PRECISION=17");
+  } else if (extension === ".geojsonl") {
+    if (encoding !== "UTF-8") throw new Error(`GeoJSON Sequence output uses UTF-8 and cannot use ${encoding}.`);
+    args.push("-lco", "RFC7946=YES");
+  } else if (extension === ".sqlite") {
+    args.push("-dsco", "SPATIALITE=YES");
+    creationOptions.datasetCreationOptions = creationOptions.datasetCreationOptions
+      .filter((option) => option.name.toUpperCase() !== "SPATIALITE");
   } else if (encoding !== "UTF-8") {
     throw new Error(`${extension || "This"} output format stores text as UTF-8 and cannot use ${encoding}.`);
   }
@@ -2187,10 +2257,15 @@ function geoPackageFidColumnName(sourceLayers: GisLayerInfo[]): string | undefin
 
 function assertStandardOutputCrs(output: string, targetCrs?: string): void {
   const extension = path.extname(output).toLowerCase();
-  if (!targetCrs || (extension !== ".geojson" && extension !== ".json" && extension !== ".kml")) return;
+  const wgs84OnlyExtensions = new Set([".geojson", ".json", ".kml", ".geojsonl", ".gpx"]);
+  if (!targetCrs || !wgs84OnlyExtensions.has(extension)) return;
   const normalized = targetCrs.trim().toUpperCase().replace(/\s+/g, "");
   if (["EPSG:4326", "4326", "CRS84", "OGC:CRS84", "URN:OGC:DEF:CRS:EPSG::4326", "URN:OGC:DEF:CRS:OGC::CRS84"].includes(normalized)) return;
-  throw new Error(`${extension === ".kml" ? "KML" : "RFC 7946 GeoJSON"} output uses WGS 84 (EPSG:4326). Choose EPSG:4326 or leave the target CRS blank.`);
+  const label = extension === ".kml" ? "KML"
+    : extension === ".gpx" ? "GPX"
+    : extension === ".geojsonl" ? "GeoJSON Sequence"
+    : "RFC 7946 GeoJSON";
+  throw new Error(`${label} output uses WGS 84 (EPSG:4326). Choose EPSG:4326 or leave the target CRS blank.`);
 }
 
 function formatLabel(driver: string, longName: string | null): string {

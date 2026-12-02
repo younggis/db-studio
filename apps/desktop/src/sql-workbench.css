@@ -60,7 +60,7 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
 
 /* One tab per SQL window; the "+" button creates a new independent buffer. */
 .wb-query-tabs { flex: 0 0 auto; }
-.wb-query-tabs .ant-tabs-nav { margin: 0; }
+.wb-query-tabs .ant-tabs-nav { margin: 0; height: var(--wb-tab-header-h); }
 .wb-query-tabs .ant-tabs-nav::before { display: none; }
 .wb-query-tabs .ant-tabs-tab { padding: 2px 8px; }
 .wb-query-tabs .ant-tabs-tab-btn, .wb-query-tabs .ant-tabs-tab-remove { font-size: var(--wb-font-size); }

@@ -100,6 +100,7 @@
 .wb-tab-container .ant-tabs { height: 100%; }
 .wb-tab-container .ant-tabs-nav {
   margin: 0;
+  height: var(--wb-tab-header-h);
   background: var(--wb-bg-toolbar);
   border-bottom: 1px solid var(--wb-border);
 }
@@ -144,3 +145,11 @@
   color: var(--wb-text-secondary);
   font-size: var(--wb-font-size-sm);
 }
+
+
+/* ---- fixed tab-header height ---- */
+.wb-app .ant-tabs-nav,
+.wb-surface .ant-tabs-nav,
+.wb-app-drawer .ant-tabs-nav,
+.gis-exchange .ant-tabs-nav { height: var(--wb-tab-header-h); }
+

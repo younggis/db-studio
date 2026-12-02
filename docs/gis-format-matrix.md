@@ -55,6 +55,10 @@ OGR 支持 ISO SQL/MM 曲线类型（CircularString、CompoundCurve、CurvePolyg
 
 **注意**：Shapefile、GeoJSON、KML 和 MapInfo TAB 不支持曲线类型；OGR 在导出时自动线性化，但 DB Studio 在操作报告的 warnings 中标注该行为。
 
+## 扩展导出格式（2026-12-02）
+
+PostGIS/SQLite 导出与文件转换除上表格式外，还支持随包 GDAL 3.12.2 的以下写出驱动：`.mif/.mid`（MapInfo MIF/MID，属性写入 .mid sidecar）、`.sqlite`（SQLite/SpatiaLite，固定 `SPATIALITE=YES` 数据集选项）、`.gml`、`.gpx`（仅 WGS 84 且限定点/线几何与固定属性集）、`.fgb`（FlatGeobuf）、`.parquet`（GeoParquet）、`.arrow`（GeoArrow）、`.geojsonl`（GeoJSON Sequence，RFC 7946/WGS 84）、`.jsonfg`（OGC Features and Geometries JSON）与 `.gdb`（OpenFileGDB 目录型输出，导出前在输出同级暂存目录生成，成功后原子 rename 进位）。每类格式在操作报告 warnings 中标注兼容限制；GeoJSON Sequence 与 GPX 与 KML/GeoJSON 一样拒绝投影目标 CRS。OpenFileGDB 为目录输出，暂存目录包含目录条目时按目录 rename 提交，冲突时整体回滚。
+
 Dimension probe (`pnpm run test:integration:gis-dimensions`, GDAL 3.12.2): a PointZM feature keeps Z/M in Shapefile and GeoPackage; GeoJSON/KML keep Z but drop M; MapInfo TAB drops both and is reported as 2D. These losses appear in `operationReport.warnings`. Generic `Geometry`/`GeometryCollection` sources trigger a conservative warning where the target cannot preserve the unknown dimensions.
 
 Evidence: `node tests/integration/postgis-gis-roundtrip.mjs` against the project PostGIS service. Each format retained two features (including one null geometry) and Chinese values 甲/乙 when imported to EPSG:3857 and exported to EPSG:4326. The test also checks transformed coordinates and output extent.

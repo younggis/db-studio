@@ -1260,6 +1260,41 @@ describe("GIS conversion limitation reports", () => {
     await expect(new GdalService().convert(input, output, { targetCrs: "EPSG:3857" }))
       .rejects.toThrow("RFC 7946 GeoJSON output uses WGS 84");
   });
+
+  it("rejects projected output CRS for GeoJSON Sequence and GPX before invoking GDAL", async () => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-wgs84-"));
+    temporaryDirectories.push(directory);
+    const input = path.join(directory, "input.geojson");
+    await writeFile(input, "{}");
+
+    await expect(new GdalService().convert(input, path.join(directory, "output.geojsonl"), { targetCrs: "EPSG:3857" }))
+      .rejects.toThrow("GeoJSON Sequence output uses WGS 84");
+    await expect(new GdalService().convert(input, path.join(directory, "output.gpx"), { targetCrs: "EPSG:3857" }))
+      .rejects.toThrow("GPX output uses WGS 84");
+  });
+
+  it("documents export limitations for the expanded output formats", () => {
+    const layer = {
+      name: "roads",
+      geometryType: "LineStringZM",
+      crs: "EPSG:4326",
+      featureCount: 1,
+      extent: null,
+      fields: [],
+    };
+    expect(formatConversionWarnings("roads.mif", [layer]).join(" ")).toMatch(/\.mid sidecar/);
+    expect(formatConversionWarnings("roads.mid", [layer]).join(" ")).toMatch(/MapInfo MIF\/MID output is 2D/);
+    expect(formatConversionWarnings("roads.mid", [layer]).join(" ")).toMatch(/does not preserve M \(measure\) ordinates/);
+    expect(formatConversionWarnings("roads.sqlite", [layer]).join(" ")).toMatch(/geometry_columns/);
+    expect(formatConversionWarnings("roads.gpx", [layer]).join(" ")).toMatch(/point\/line geometry families/);
+    expect(formatConversionWarnings("roads.gml", [layer]).join(" ")).toMatch(/namespace-aware clients/);
+    expect(formatConversionWarnings("roads.fgb", [layer]).join(" ")).toMatch(/one geometry type per layer/);
+    expect(formatConversionWarnings("roads.parquet", [layer]).join(" ")).toMatch(/WKB columns/);
+    expect(formatConversionWarnings("roads.arrow", [layer]).join(" ")).toMatch(/WKB columns/);
+    expect(formatConversionWarnings("roads.jsonfg", [layer]).join(" ")).toMatch(/CRS-aware coordinates/);
+    expect(formatConversionWarnings("roads.gdb", [layer]).join(" ")).toMatch(/directory; move or copy the whole folder/);
+    expect(formatConversionWarnings("roads.geojsonl", [layer]).join(" ")).toMatch(/RFC 7946 WGS 84/);
+  });
 });
 
 describe("normalizeBaseGeometryType", () => {

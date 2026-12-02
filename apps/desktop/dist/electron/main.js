@@ -2230,11 +2230,12 @@ function registerHandlers() {
         const result = await dialog.showSaveDialog({
             defaultPath: dialogDefaultPath("export.gpkg"),
             filters: [
-                { name: "GeoPackage", extensions: ["gpkg"] },
-                { name: "GeoJSON", extensions: ["geojson"] },
-                { name: "Shapefile", extensions: ["shp"] },
-                { name: "KML", extensions: ["kml"] },
-                { name: "MapInfo TAB", extensions: ["tab"] },
+                { name: "所有支持的矢量格式", extensions: ["gpkg", "geojson", "shp", "kml", "tab", "mif", "mid", "sqlite", "gml", "gpx", "fgb", "parquet", "arrow", "geojsonl", "jsonfg", "dxf", "gdb"] },
+                { name: "GeoPackage / FileGDB / SpatiaLite", extensions: ["gpkg", "gdb", "sqlite"] },
+                { name: "GeoJSON / GeoJSON Lines / JSON-FG", extensions: ["geojson", "geojsonl", "jsonfg"] },
+                { name: "Shapefile / MapInfo TAB / MIF", extensions: ["shp", "tab", "mif", "mid"] },
+                { name: "KML / GML / GPX / DXF", extensions: ["kml", "gml", "gpx", "dxf"] },
+                { name: "FlatGeobuf / GeoParquet / GeoArrow", extensions: ["fgb", "parquet", "arrow"] },
             ],
         });
         if (result.canceled || !result.filePath)

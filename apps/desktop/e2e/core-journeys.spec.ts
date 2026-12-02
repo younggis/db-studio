@@ -11,6 +11,8 @@ const desktopRoot = path.join(root, "apps", "desktop");
 const runtime = process.env.DBSTUDIO_E2E_ELECTRON
   || path.join(root, ".cache", "electron-rea-dev-runtime-20261117", "electron.exe");
 const gisInvalidFixture = path.join(root, ".cache", `db-studio-gis-invalid-${process.pid}.geojson`);
+// Keep in sync with EXPORT_FORMATS in GisExchangePage.tsx.
+const EXPORT_FORMAT_COUNT = 15;
 
 let appProcess: ChildProcess | undefined;
 let appLaunchFailure: string | undefined;
@@ -952,7 +954,7 @@ test("GIS exchange page has import/export segmented flow", async () => {
   await expect(page.getByRole("button", { name: "应用编码并重新读取" })).toBeDisabled();
   // switch to export mode
   await page.locator(".gis-exchange .ant-segmented-item").nth(1).click();
-  await expect(page.locator(".gx-format-pill")).toHaveCount(5, { timeout: 10_000 });
+  await expect(page.locator(".gx-format-pill")).toHaveCount(EXPORT_FORMAT_COUNT, { timeout: 10_000 });
   await expect(page.getByPlaceholder("留空使用文件名")).toBeVisible();
   await expect(page.getByPlaceholder("默认；SHP / TAB 可指定 UTF-8、CP936")).toBeVisible();
 });

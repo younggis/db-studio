@@ -32,6 +32,16 @@ const EXPORT_FORMATS = [
   { value: ".shp", label: "Shapefile" },
   { value: ".kml", label: "KML" },
   { value: ".tab", label: "MapInfo TAB" },
+  { value: ".mif", label: "MapInfo MIF/MID" },
+  { value: ".sqlite", label: "SpatiaLite" },
+  { value: ".gml", label: "GML" },
+  { value: ".gpx", label: "GPX" },
+  { value: ".fgb", label: "FlatGeobuf" },
+  { value: ".parquet", label: "GeoParquet" },
+  { value: ".arrow", label: "GeoArrow" },
+  { value: ".geojsonl", label: "GeoJSON Lines" },
+  { value: ".jsonfg", label: "OGC JSON-FG" },
+  { value: ".gdb", label: "FileGDB" },
 ];
 const ENCODING_OPTIONS = [
   { value: "", label: "自动检测（由文件元数据或属性样本推断）" },
