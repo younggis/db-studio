@@ -175,11 +175,17 @@ export {
   parseQueryFavorite,
   removeQueryFavorite,
   upsertQueryFavorite,
+  normalizeQueryHistoryRetention,
+  setQueryHistoryRetention,
   MAX_QUERY_HISTORY_ENTRIES,
   MAX_QUERY_FAVORITES,
   MAX_QUERY_SQL_LENGTH,
+  MIN_QUERY_HISTORY_ENTRIES,
+  MAX_QUERY_HISTORY_ENTRIES_LIMIT,
+  MAX_QUERY_HISTORY_RETENTION_DAYS,
+  DEFAULT_QUERY_HISTORY_RETENTION,
 } from "./query-history.js";
-export type { QueryExecutionRecord, QueryFavorite, QueryHistorySnapshot } from "./query-history.js";
+export type { QueryExecutionRecord, QueryFavorite, QueryHistorySnapshot, QueryHistoryRetention } from "./query-history.js";
 
 export interface ColumnInfo {
   name: string;

@@ -9,7 +9,7 @@ import { schemaTableKey } from "@db-studio/shared/schema-table-key";
 import { CoreService, GisOperationError, MongoDocumentService, OperationRegistry, buildDesignerSql, diffSchemaSnapshots, stringifyMongoJson } from "@db-studio/core";
 import { SshTunnelManager, validateSshTunnelConfig } from "@db-studio/database";
 import { parseExcelWorkbook, parseTabularData, queryResultToCsv, queryResultToXlsx } from "@db-studio/shared";
-import { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, removeQueryFavorite, upsertQueryFavorite, } from "@db-studio/shared";
+import { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, removeQueryFavorite, setQueryHistoryRetention, upsertQueryFavorite, } from "@db-studio/shared";
 import { copyFile, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -472,7 +472,7 @@ async function readQueryHistorySnapshot() {
             return createEmptyQueryHistorySnapshot();
         throw error;
     }
-    if (encrypted.length > 2 * 1024 * 1024)
+    if (encrypted.length > 64 * 1024 * 1024)
         throw new Error("本机查询历史文件超过安全上限。");
     const hasDpapi = encrypted.subarray(0, queryHistoryDpapiHeader.length).equals(queryHistoryDpapiHeader);
     const hasSafeStorage = encrypted.subarray(0, queryHistorySafeStorageHeader.length).equals(queryHistorySafeStorageHeader);
@@ -490,7 +490,7 @@ async function readQueryHistorySnapshot() {
 }
 async function writeQueryHistorySnapshot(snapshot) {
     const serialized = Buffer.from(JSON.stringify(snapshot), "utf8");
-    const maxPlaintextBytes = 1800 * 1024;
+    const maxPlaintextBytes = 32 * 1024 * 1024;
     if (serialized.length > maxPlaintextBytes)
         throw new Error("本机查询历史超过安全存储上限，请清理较早记录或收藏较短 SQL。");
     let encrypted;
@@ -1629,6 +1629,7 @@ function registerHandlers() {
             throw new Error("查询收藏标识无效。");
         return mutateQueryHistory((snapshot) => removeQueryFavorite(snapshot, id));
     });
+    ipcMain.handle("query-history:set-retention", async (_event, retention) => mutateQueryHistory((snapshot) => setQueryHistoryRetention(snapshot, retention)));
     ipcMain.handle("database:export-table", async (_event, id, table, schema) => {
         if (typeof table !== "string" || !table.trim())
             throw new Error("表名不能为空。");

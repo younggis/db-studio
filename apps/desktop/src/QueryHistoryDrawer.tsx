@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { Button, Drawer, Empty, Input, List, Modal, Popconfirm, Select, Space, Tabs, Tag, Typography, message } from "antd";
+import { Button, Drawer, Empty, Input, InputNumber, List, Modal, Popconfirm, Select, Space, Tabs, Tag, Typography, message } from "antd";
 import { ArrowDownToLine, Clock3, Database, History as HistoryIcon, Star, Trash2 } from "lucide-react";
-import { createEmptyQueryHistorySnapshot } from "@db-studio/shared/query-history";
-import type { DatabaseEngine, QueryExecutionRecord, QueryFavorite, QueryHistorySnapshot } from "@db-studio/shared";
+import { createEmptyQueryHistorySnapshot, DEFAULT_QUERY_HISTORY_RETENTION, MAX_QUERY_HISTORY_ENTRIES_LIMIT, MAX_QUERY_HISTORY_RETENTION_DAYS } from "@db-studio/shared/query-history";
+import type { DatabaseEngine, QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 
 export interface QueryHistoryConnection {
   id: string;
@@ -122,6 +122,29 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
     }
   }
 
+  const retention: QueryHistoryRetention = snapshot.retention ?? DEFAULT_QUERY_HISTORY_RETENTION;
+  type DraftRetention = { maxEntries: number | null; retentionDays: number | null };
+  const [draft, setDraft] = useState<DraftRetention>({ maxEntries: retention.maxEntries, retentionDays: retention.retentionDays });
+  useEffect(() => { setDraft({ maxEntries: retention.maxEntries, retentionDays: retention.retentionDays }); }, [retention.maxEntries, retention.retentionDays]);
+
+  // Persist only on explicit apply: pruning is destructive, so we must not save on every keystroke.
+  async function applyRetention() {
+    const maxEntries = Math.min(MAX_QUERY_HISTORY_ENTRIES_LIMIT, Math.max(1, Math.floor(draft.maxEntries ?? retention.maxEntries)));
+    const retentionDays = draft.retentionDays === null
+      ? null
+      : Math.min(MAX_QUERY_HISTORY_RETENTION_DAYS, Math.max(1, Math.floor(draft.retentionDays)));
+    const next: QueryHistoryRetention = { maxEntries, retentionDays };
+    if (next.maxEntries === retention.maxEntries && next.retentionDays === retention.retentionDays) return;
+    try {
+      setSnapshot(await window.dbStudio.queryHistory.setRetention(next));
+      message.success("保留设置已更新。");
+    } catch {
+      message.error("无法更新保留设置。");
+    }
+  }
+
+  const retentionDirty = draft.maxEntries !== retention.maxEntries || draft.retentionDays !== retention.retentionDays;
+
   function restore(source: QueryTextSource) {
     onRestore(source);
     onClose();
@@ -139,6 +162,18 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
           >
             <Button size="small" type="text" icon={<Trash2 size={13} />} disabled={!snapshot.history.length}>清空</Button>
           </Popconfirm>
+    </div>
+    <div className="query-history-retention">
+      <label>最大条数
+        <InputNumber size="small" min={1} max={MAX_QUERY_HISTORY_ENTRIES_LIMIT} precision={0} value={draft.maxEntries ?? undefined}
+          onChange={(v) => setDraft((d) => ({ ...d, maxEntries: typeof v === "number" && Number.isFinite(v) ? v : null }))} />
+      </label>
+      <label>保留天数
+        <InputNumber size="small" min={1} max={MAX_QUERY_HISTORY_RETENTION_DAYS} precision={0} placeholder="不限" value={draft.retentionDays ?? undefined}
+          onChange={(v) => setDraft((d) => ({ ...d, retentionDays: typeof v === "number" && Number.isFinite(v) ? v : null }))} />
+      </label>
+      <Button size="small" type="primary" disabled={!retentionDirty || draft.maxEntries === null} onClick={() => void applyRetention()}>应用</Button>
+      <span className="query-history-retention-hint">留空不限天数；收藏不受此限制；调小上限或缩短天数会立即删除超出范围的旧记录。</span>
     </div>
     <List
       className="query-history-list"
@@ -201,7 +236,7 @@ export default function QueryHistoryDrawer({ open, sql, connection, connections,
       onClose={onClose}
       styles={{ wrapper: { width: 560 } }}
       destroyOnHidden
-      title={<div className="query-history-title"><span><HistoryIcon size={16} /></span><div><b>查询历史与收藏</b><small>本机加密保存 · 最近 80 条 · 不保存查询结果</small></div></div>}
+      title={<div className="query-history-title"><span><HistoryIcon size={16} /></span><div><b>查询历史与收藏</b><small>本机加密保存 · 最近 {retention.maxEntries} 条{retention.retentionDays !== null ? ` · ${retention.retentionDays} 天` : ""} · 不保存查询结果</small></div></div>}
       extra={<Button size="small" icon={<Star size={13} />} disabled={!currentSource} onClick={() => { if (currentSource) beginFavorite(currentSource); }}>收藏当前 SQL</Button>}
     >
       <div className="query-history-body">

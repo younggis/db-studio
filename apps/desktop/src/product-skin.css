@@ -342,3 +342,10 @@ body, .shell, .wb-app, .wb-surface {
 .query-history-drawer .query-history-tab-content { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
 .query-history-drawer .query-history-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; }
 
+
+
+.query-history-drawer .query-history-retention { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; flex: 0 0 auto; padding: 6px 0; font-size: 11px; color: var(--ds-ink-2); }
+.query-history-drawer .query-history-retention label { display: inline-flex; align-items: center; gap: 6px; }
+.query-history-drawer .query-history-retention .ant-input-number { width: 96px; }
+.query-history-drawer .query-history-retention-hint { font-size: 10px; color: var(--ds-ink-3); }
+

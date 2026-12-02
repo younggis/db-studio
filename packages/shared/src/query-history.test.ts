@@ -8,6 +8,7 @@ import {
   normalizeQueryHistorySnapshot,
   removeQueryFavorite,
   upsertQueryFavorite,
+  setQueryHistoryRetention,
   MAX_QUERY_FAVORITES,
 } from "./query-history.js";
 import type { QueryExecutionRecord, QueryFavorite } from "./query-history.js";
@@ -83,5 +84,33 @@ describe("query history", () => {
     const snapshot = normalizeQueryHistorySnapshot({ version: 1, history: [historyRecord("valid"), { sql: "invalid" }], favorites: [favorite("ok")] });
     expect(snapshot.history.map((item) => item.id)).toEqual(["valid"]);
     expect(snapshot.favorites.map((item) => item.id)).toEqual(["ok"]);
+  });
+
+  it("honours configurable retention: max entries and optional day-based pruning", () => {
+    const now = Date.parse("2026-12-02T00:00:00.000Z");
+    const old = historyRecord("old", "pg-test");
+    old.executedAt = new Date(now - 400 * 86_400_000).toISOString();
+    const recent = historyRecord("recent", "pg-test");
+    recent.executedAt = new Date(now - 10 * 86_400_000).toISOString();
+    let snapshot = createEmptyQueryHistorySnapshot();
+    snapshot = appendQueryHistory(snapshot, old, { maxEntries: 100, retentionDays: null }, now - 400 * 86_400_000);
+    snapshot = appendQueryHistory(snapshot, recent, { maxEntries: 100, retentionDays: null }, now - 10 * 86_400_000);
+    snapshot = setQueryHistoryRetention(snapshot, { maxEntries: 100, retentionDays: 365 }, now);
+    expect(snapshot.history.map((item) => item.id)).toEqual(["recent"]);
+    expect(snapshot.retention).toEqual({ maxEntries: 100, retentionDays: 365 });
+
+    const bounded = setQueryHistoryRetention(snapshot, { maxEntries: 1, retentionDays: null }, now);
+    expect(bounded.history).toHaveLength(1);
+    expect(bounded.retention).toEqual({ maxEntries: 1, retentionDays: null });
+  });
+
+  it("normalizes invalid retention and preserves favorites", () => {
+    let snapshot = createEmptyQueryHistorySnapshot();
+    snapshot = upsertQueryFavorite(snapshot, favorite("fav"));
+    snapshot = appendQueryHistory(snapshot, historyRecord("x"), { maxEntries: 1, retentionDays: null });
+    const next = setQueryHistoryRetention(snapshot, { maxEntries: 0, retentionDays: -5, extra: true } as unknown);
+    expect(next.retention).toEqual({ maxEntries: 1, retentionDays: null });
+    expect(next.favorites).toHaveLength(1);
+    expect(setQueryHistoryRetention(snapshot, { retentionDays: null } as unknown).retention.maxEntries).toBe(1);
   });
 });

@@ -4,6 +4,22 @@ import type { DatabaseEngine } from "./index.js";
 export const MAX_QUERY_HISTORY_ENTRIES = 80;
 export const MAX_QUERY_FAVORITES = 20;
 export const MAX_QUERY_SQL_LENGTH = 5_000;
+export const MIN_QUERY_HISTORY_ENTRIES = 1;
+export const MAX_QUERY_HISTORY_ENTRIES_LIMIT = 100_000;
+export const MAX_QUERY_HISTORY_RETENTION_DAYS = 36_500;
+
+/** Retention policy for saved query history. `retentionDays: null` means no time limit. */
+export interface QueryHistoryRetention {
+  /** Maximum number of most-recent history entries kept. */
+  maxEntries: number;
+  /** Drop history entries older than this many days; null disables time pruning. */
+  retentionDays: number | null;
+}
+
+export const DEFAULT_QUERY_HISTORY_RETENTION: QueryHistoryRetention = {
+  maxEntries: MAX_QUERY_HISTORY_ENTRIES,
+  retentionDays: null,
+};
 
 export interface QueryExecutionRecord {
   id: string;
@@ -33,6 +49,7 @@ export interface QueryHistorySnapshot {
   version: 1;
   history: QueryExecutionRecord[];
   favorites: QueryFavorite[];
+  retention: QueryHistoryRetention;
 }
 
 type UnknownRecord = Record<string, unknown>;
@@ -110,31 +127,63 @@ export function parseQueryFavorite(value: unknown): QueryFavorite {
 }
 
 export function createEmptyQueryHistorySnapshot(): QueryHistorySnapshot {
-  return { version: 1, history: [], favorites: [] };
+  return { version: 1, history: [], favorites: [], retention: { ...DEFAULT_QUERY_HISTORY_RETENTION } };
+}
+
+export function normalizeQueryHistoryRetention(value: unknown, fallback: QueryHistoryRetention = DEFAULT_QUERY_HISTORY_RETENTION): QueryHistoryRetention {
+  const base = fallback ?? DEFAULT_QUERY_HISTORY_RETENTION;
+  if (!isRecord(value)) return { maxEntries: base.maxEntries, retentionDays: base.retentionDays };
+  const maxEntries = value.maxEntries;
+  const retentionDays = value.retentionDays;
+  const safeMaxEntries = typeof maxEntries === "number" && Number.isSafeInteger(maxEntries) && maxEntries >= MIN_QUERY_HISTORY_ENTRIES
+    ? Math.min(maxEntries, MAX_QUERY_HISTORY_ENTRIES_LIMIT)
+    : base.maxEntries;
+  let safeRetentionDays: number | null;
+  if (retentionDays === null) safeRetentionDays = null;
+  else if (typeof retentionDays === "number" && Number.isSafeInteger(retentionDays) && retentionDays >= 1) {
+    safeRetentionDays = Math.min(retentionDays, MAX_QUERY_HISTORY_RETENTION_DAYS);
+  } else safeRetentionDays = base.retentionDays;
+  return { maxEntries: safeMaxEntries, retentionDays: safeRetentionDays };
+}
+
+function pruneQueryHistory(history: QueryExecutionRecord[], retention: QueryHistoryRetention, nowMs: number): QueryExecutionRecord[] {
+  let result = history;
+  if (retention.retentionDays !== null) {
+    const cutoffMs = nowMs - retention.retentionDays * 86_400_000;
+    result = result.filter((item) => {
+      const time = Date.parse(item.executedAt);
+      return Number.isFinite(time) && time >= cutoffMs;
+    });
+  }
+  return result.slice(0, retention.maxEntries);
 }
 
 export function normalizeQueryHistorySnapshot(value: unknown): QueryHistorySnapshot {
   if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.history) || !Array.isArray(value.favorites)) {
     throw new Error("本机查询历史文件格式无效。");
   }
+  const retention = normalizeQueryHistoryRetention(value.retention);
   const history: QueryExecutionRecord[] = [];
-  for (const item of value.history.slice(0, MAX_QUERY_HISTORY_ENTRIES)) {
+  for (const item of value.history) {
     try { history.push(parseQueryExecutionRecord(item)); } catch { /* Ignore individual damaged entries. */ }
   }
   const favorites: QueryFavorite[] = [];
   for (const item of value.favorites.slice(0, MAX_QUERY_FAVORITES)) {
     try { favorites.push(parseQueryFavorite(item)); } catch { /* Ignore individual damaged entries. */ }
   }
-  return { version: 1, history, favorites };
+  return { version: 1, history: pruneQueryHistory(history, retention, Date.now()), favorites, retention };
 }
 
-export function appendQueryHistory(snapshot: QueryHistorySnapshot, input: unknown): QueryHistorySnapshot {
+export function appendQueryHistory(snapshot: QueryHistorySnapshot, input: unknown, retentionOverride?: unknown, nowMs: number = Date.now()): QueryHistorySnapshot {
   const entry = parseQueryExecutionRecord(input);
-  return {
-    version: 1,
-    history: [entry, ...snapshot.history.filter((item) => item.id !== entry.id)].slice(0, MAX_QUERY_HISTORY_ENTRIES),
-    favorites: snapshot.favorites,
-  };
+  const retention = normalizeQueryHistoryRetention(retentionOverride ?? snapshot.retention ?? DEFAULT_QUERY_HISTORY_RETENTION);
+  const history = pruneQueryHistory([entry, ...snapshot.history.filter((item) => item.id !== entry.id)], retention, nowMs);
+  return { version: 1, history, favorites: snapshot.favorites, retention };
+}
+
+export function setQueryHistoryRetention(snapshot: QueryHistorySnapshot, input: unknown, nowMs: number = Date.now()): QueryHistorySnapshot {
+  const retention = normalizeQueryHistoryRetention(input, snapshot.retention ?? DEFAULT_QUERY_HISTORY_RETENTION);
+  return { version: 1, history: pruneQueryHistory(snapshot.history, retention, nowMs), favorites: snapshot.favorites, retention };
 }
 
 export function clearQueryHistory(snapshot: QueryHistorySnapshot, connectionId?: string): QueryHistorySnapshot {
@@ -142,6 +191,7 @@ export function clearQueryHistory(snapshot: QueryHistorySnapshot, connectionId?:
     version: 1,
     history: connectionId ? snapshot.history.filter((item) => item.connectionId !== connectionId) : [],
     favorites: snapshot.favorites,
+    retention: snapshot.retention ?? { ...DEFAULT_QUERY_HISTORY_RETENTION },
   };
 }
 
@@ -151,9 +201,10 @@ export function upsertQueryFavorite(snapshot: QueryHistorySnapshot, input: unkno
     version: 1,
     history: snapshot.history,
     favorites: [favorite, ...snapshot.favorites.filter((item) => item.id !== favorite.id)].slice(0, MAX_QUERY_FAVORITES),
+    retention: snapshot.retention ?? { ...DEFAULT_QUERY_HISTORY_RETENTION },
   };
 }
 
 export function removeQueryFavorite(snapshot: QueryHistorySnapshot, id: string): QueryHistorySnapshot {
-  return { version: 1, history: snapshot.history, favorites: snapshot.favorites.filter((item) => item.id !== id) };
+  return { version: 1, history: snapshot.history, favorites: snapshot.favorites.filter((item) => item.id !== id), retention: snapshot.retention ?? { ...DEFAULT_QUERY_HISTORY_RETENTION } };
 }

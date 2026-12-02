@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     clear: (connectionId) => invoke("query-history:clear", connectionId),
     saveFavorite: (favorite) => ipcRenderer.invoke("query-history:favorite:save", favorite),
     removeFavorite: (id) => invoke("query-history:favorite:remove", id),
+    setRetention: (retention) => ipcRenderer.invoke("query-history:set-retention", retention),
   },
   ai: {
     settings: () => ipcRenderer.invoke("ai:settings:get"),

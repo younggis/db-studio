@@ -17,7 +17,7 @@ export function isQueryStreamCell(value) {
 export { parseTabularData, queryResultToCsv } from "./format.js";
 export { formatSelectionAsPlainText, formatSelectionAsCsv, formatSelectionAsJson, formatSelectionAsInsert, formatSelectionWithHeaders, calculateSelectionStats, isSelectionTooLarge, } from "./result-formatters.js";
 export { parseExcelWorkbook, queryResultToXlsx } from "./spreadsheet.js";
-export { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, parseQueryExecutionRecord, parseQueryFavorite, removeQueryFavorite, upsertQueryFavorite, MAX_QUERY_HISTORY_ENTRIES, MAX_QUERY_FAVORITES, MAX_QUERY_SQL_LENGTH, } from "./query-history.js";
+export { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, parseQueryExecutionRecord, parseQueryFavorite, removeQueryFavorite, upsertQueryFavorite, normalizeQueryHistoryRetention, setQueryHistoryRetention, MAX_QUERY_HISTORY_ENTRIES, MAX_QUERY_FAVORITES, MAX_QUERY_SQL_LENGTH, MIN_QUERY_HISTORY_ENTRIES, MAX_QUERY_HISTORY_ENTRIES_LIMIT, MAX_QUERY_HISTORY_RETENTION_DAYS, DEFAULT_QUERY_HISTORY_RETENTION, } from "./query-history.js";
 export function isSpatialTransferValue(value) {
     if (typeof value !== "object" || value === null)
         return false;

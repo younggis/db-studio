@@ -1,6 +1,6 @@
 import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange } from "@db-studio/shared";
-import type { QueryExecutionRecord, QueryFavorite, QueryHistorySnapshot } from "@db-studio/shared";
+import type { QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
 
 export interface ConnectionProfile {
@@ -49,6 +49,7 @@ export interface DbStudioApi {
     clear(connectionId?: string): Promise<QueryHistorySnapshot>;
     saveFavorite(favorite: QueryFavorite): Promise<QueryHistorySnapshot>;
     removeFavorite(id: string): Promise<QueryHistorySnapshot>;
+    setRetention(retention: QueryHistoryRetention): Promise<QueryHistorySnapshot>;
   };
   ai: {
     settings(): Promise<PublicAiModelSettings>;

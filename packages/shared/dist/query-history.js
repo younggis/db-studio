@@ -2,6 +2,13 @@ import { databaseEngines } from "./database-engines.js";
 export const MAX_QUERY_HISTORY_ENTRIES = 80;
 export const MAX_QUERY_FAVORITES = 20;
 export const MAX_QUERY_SQL_LENGTH = 5_000;
+export const MIN_QUERY_HISTORY_ENTRIES = 1;
+export const MAX_QUERY_HISTORY_ENTRIES_LIMIT = 100_000;
+export const MAX_QUERY_HISTORY_RETENTION_DAYS = 36_500;
+export const DEFAULT_QUERY_HISTORY_RETENTION = {
+    maxEntries: MAX_QUERY_HISTORY_ENTRIES,
+    retentionDays: null,
+};
 function isRecord(value) {
     return Boolean(value && typeof value === "object" && !Array.isArray(value));
 }
@@ -74,14 +81,45 @@ export function parseQueryFavorite(value) {
     };
 }
 export function createEmptyQueryHistorySnapshot() {
-    return { version: 1, history: [], favorites: [] };
+    return { version: 1, history: [], favorites: [], retention: { ...DEFAULT_QUERY_HISTORY_RETENTION } };
+}
+export function normalizeQueryHistoryRetention(value, fallback = DEFAULT_QUERY_HISTORY_RETENTION) {
+    const base = fallback ?? DEFAULT_QUERY_HISTORY_RETENTION;
+    if (!isRecord(value))
+        return { maxEntries: base.maxEntries, retentionDays: base.retentionDays };
+    const maxEntries = value.maxEntries;
+    const retentionDays = value.retentionDays;
+    const safeMaxEntries = typeof maxEntries === "number" && Number.isSafeInteger(maxEntries) && maxEntries >= MIN_QUERY_HISTORY_ENTRIES
+        ? Math.min(maxEntries, MAX_QUERY_HISTORY_ENTRIES_LIMIT)
+        : base.maxEntries;
+    let safeRetentionDays;
+    if (retentionDays === null)
+        safeRetentionDays = null;
+    else if (typeof retentionDays === "number" && Number.isSafeInteger(retentionDays) && retentionDays >= 1) {
+        safeRetentionDays = Math.min(retentionDays, MAX_QUERY_HISTORY_RETENTION_DAYS);
+    }
+    else
+        safeRetentionDays = base.retentionDays;
+    return { maxEntries: safeMaxEntries, retentionDays: safeRetentionDays };
+}
+function pruneQueryHistory(history, retention, nowMs) {
+    let result = history;
+    if (retention.retentionDays !== null) {
+        const cutoffMs = nowMs - retention.retentionDays * 86_400_000;
+        result = result.filter((item) => {
+            const time = Date.parse(item.executedAt);
+            return Number.isFinite(time) && time >= cutoffMs;
+        });
+    }
+    return result.slice(0, retention.maxEntries);
 }
 export function normalizeQueryHistorySnapshot(value) {
     if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.history) || !Array.isArray(value.favorites)) {
         throw new Error("本机查询历史文件格式无效。");
     }
+    const retention = normalizeQueryHistoryRetention(value.retention);
     const history = [];
-    for (const item of value.history.slice(0, MAX_QUERY_HISTORY_ENTRIES)) {
+    for (const item of value.history) {
         try {
             history.push(parseQueryExecutionRecord(item));
         }
@@ -94,21 +132,24 @@ export function normalizeQueryHistorySnapshot(value) {
         }
         catch { /* Ignore individual damaged entries. */ }
     }
-    return { version: 1, history, favorites };
+    return { version: 1, history: pruneQueryHistory(history, retention, Date.now()), favorites, retention };
 }
-export function appendQueryHistory(snapshot, input) {
+export function appendQueryHistory(snapshot, input, retentionOverride, nowMs = Date.now()) {
     const entry = parseQueryExecutionRecord(input);
-    return {
-        version: 1,
-        history: [entry, ...snapshot.history.filter((item) => item.id !== entry.id)].slice(0, MAX_QUERY_HISTORY_ENTRIES),
-        favorites: snapshot.favorites,
-    };
+    const retention = normalizeQueryHistoryRetention(retentionOverride ?? snapshot.retention ?? DEFAULT_QUERY_HISTORY_RETENTION);
+    const history = pruneQueryHistory([entry, ...snapshot.history.filter((item) => item.id !== entry.id)], retention, nowMs);
+    return { version: 1, history, favorites: snapshot.favorites, retention };
+}
+export function setQueryHistoryRetention(snapshot, input, nowMs = Date.now()) {
+    const retention = normalizeQueryHistoryRetention(input, snapshot.retention ?? DEFAULT_QUERY_HISTORY_RETENTION);
+    return { version: 1, history: pruneQueryHistory(snapshot.history, retention, nowMs), favorites: snapshot.favorites, retention };
 }
 export function clearQueryHistory(snapshot, connectionId) {
     return {
         version: 1,
         history: connectionId ? snapshot.history.filter((item) => item.connectionId !== connectionId) : [],
         favorites: snapshot.favorites,
+        retention: snapshot.retention ?? { ...DEFAULT_QUERY_HISTORY_RETENTION },
     };
 }
 export function upsertQueryFavorite(snapshot, input) {
@@ -117,9 +158,10 @@ export function upsertQueryFavorite(snapshot, input) {
         version: 1,
         history: snapshot.history,
         favorites: [favorite, ...snapshot.favorites.filter((item) => item.id !== favorite.id)].slice(0, MAX_QUERY_FAVORITES),
+        retention: snapshot.retention ?? { ...DEFAULT_QUERY_HISTORY_RETENTION },
     };
 }
 export function removeQueryFavorite(snapshot, id) {
-    return { version: 1, history: snapshot.history, favorites: snapshot.favorites.filter((item) => item.id !== id) };
+    return { version: 1, history: snapshot.history, favorites: snapshot.favorites.filter((item) => item.id !== id), retention: snapshot.retention ?? { ...DEFAULT_QUERY_HISTORY_RETENTION } };
 }
 //# sourceMappingURL=query-history.js.map
