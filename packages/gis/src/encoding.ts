@@ -120,6 +120,8 @@ const MAPINFO_CHARSETS: Record<string, string> = {
   CP1251: "WindowsCyrillic", CP1253: "WindowsGreek", CP1254: "WindowsTurkish", CP1255: "WindowsHebrew",
   CP1256: "WindowsArabic", CP1257: "WindowsBalticRim", CP1258: "WindowsVietnamese", CP874: "WindowsThai",
 };
+const MAPINFO_NEUTRAL_SAMPLE_BYTES = 64 * 1024;
+const MAPINFO_SUPPORTED_ENCODINGS = new Set(Object.keys(MAPINFO_CHARSETS));
 
 export function normalizeTextEncoding(value: string): string {
   const trimmed = value.trim().replace(/^['"]|['"]$/g, "");
@@ -245,7 +247,7 @@ function normalizeMapInfoFieldNames(header: Buffer): { header: Buffer; changed: 
   const usedNames = new Set<string>();
   let changed = false;
   const normalized = text.replace(
-    /^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|Date|Logical)\b[^\r\n]*;[\t ]*)$/gim,
+    /^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim,
     (_line, indent: string, originalName: string, typeAndTerminator: string) => {
       // Bytes below 0x40 cannot be trailing bytes in GBK, Big5, or Shift-JIS;
       // preserve 0x40-0x7e because those ranges can occur inside multibyte names.
@@ -265,6 +267,35 @@ function normalizeMapInfoFieldNames(header: Buffer): { header: Buffer; changed: 
     },
   );
   return { header: changed ? Buffer.from(normalized, "latin1") : header, changed };
+}
+
+function mapInfoFieldNamesFromDat(bytes: Buffer, count: number): string[] {
+  const names: string[] = [];
+  for (let index = 0; index < count; index += 1) {
+    const offset = 32 + index * 32;
+    if (offset + 32 > bytes.length) break;
+    const descriptor = bytes.subarray(offset, offset + 32);
+    const terminator = descriptor.indexOf(0);
+    if (terminator < 1) break;
+    const name = descriptor.subarray(0, terminator).toString("latin1");
+    if (/[\x00-\x1f";]/.test(name)) break;
+    names.push(name);
+  }
+  return names;
+}
+
+function replaceMapInfoFieldNames(header: string, names: string[]): string {
+  let index = 0;
+  return header.replace(
+    /^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim,
+    (line, indent: string, originalName: string, typeAndTerminator: string) => {
+      const replacement = names[index++];
+      // .DAT truncates ASCII names to 10 characters; only replace names that
+      // actually contain undecodable DBCS bytes in the TAB header.
+      if (!replacement || /^[\x20-\x7e]*$/.test(originalName)) return line;
+      return `${indent}${replacement}${typeAndTerminator}`;
+    },
+  );
 }
 
 export async function prepareGisInput(
@@ -351,7 +382,25 @@ export async function prepareGisInput(
     const charset = normalized ? MAPINFO_CHARSETS[normalized] : undefined;
     if (normalized && !charset) throw new Error(`MapInfo TAB cannot apply the ${normalized} encoding override. Choose UTF-8, GBK/CP936, Big5/CP950, or a supported Windows/ISO-8859 charset.`);
     const originalHeader = await readFile(filePath);
-    const normalizedHeader = normalizeMapInfoFieldNames(originalHeader);
+    // Some TAB writers (including GBK exports) store damaged DBCS bytes in the
+    // header field names while the .DAT header keeps the correct names. When an
+    // explicit MapInfo charset is applied, splice those names back in as raw
+    // bytes so OGR decodes them with the same charset as the attribute values.
+    let headerForRewrite = originalHeader;
+    if (normalized && MAPINFO_CHARSETS[normalized]) {
+      const datPath = await findCompanion(filePath, ".dat");
+      if (datPath) {
+        const fieldCount = Number(/^\s*Fields\s+(\d+)/im.exec(originalHeader.toString("latin1"))?.[1] ?? 0);
+        if (fieldCount > 0 && fieldCount <= 256) {
+          const datBytes = await readHeaderBytes(datPath, 4096);
+          const names = mapInfoFieldNamesFromDat(datBytes, fieldCount);
+          if (names.length === fieldCount && decodesStrictly(Buffer.from(names.join(" "), "latin1"), normalized)) {
+            headerForRewrite = Buffer.from(replaceMapInfoFieldNames(originalHeader.toString("latin1"), names), "latin1");
+          }
+        }
+      }
+    }
+    const normalizedHeader = normalizeMapInfoFieldNames(headerForRewrite);
     if (!normalized && !normalizedHeader.changed) return { path: filePath, env, cleanup: async () => undefined };
     const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-"));
     try {
@@ -367,18 +416,18 @@ export async function prepareGisInput(
       for (const entry of companions) await copyFile(path.join(sourceDirectory, entry), path.join(directory, entry));
       const tabName = companions.find((entry) => entry.toLowerCase().endsWith(".tab"))!;
       const tabPath = path.join(directory, tabName);
-      let rewritten = normalizedHeader.header.toString("latin1");
+      const originalText = normalizedHeader.header.toString("latin1");
+      let rewritten = originalText;
       if (charset) {
-        const originalText = originalHeader.toString("latin1");
         rewritten = rewritten.replace(/^\s*!charset\s+([^\r\n]+)$/im, `!charset ${charset}`);
         rewritten = rewritten.replace(/(\bCharset\s+")[^"]*(")/i, `$1${charset}$2`);
-        if (rewritten === normalizedHeader.header.toString("latin1")) {
+        if (rewritten === originalText) {
           const versionLine = /(^!version[^\r\n]*\r?\n)/im;
           rewritten = versionLine.test(originalText)
             ? originalText.replace(versionLine, `$1!charset ${charset}\r\n`)
             : `!charset ${charset}\r\n${originalText}`;
-          rewritten = normalizeMapInfoFieldNames(Buffer.from(rewritten, "latin1")).header.toString("latin1");
         }
+        rewritten = normalizeMapInfoFieldNames(Buffer.from(rewritten, "latin1")).header.toString("latin1");
       }
       await writeFile(tabPath, Buffer.from(rewritten, "latin1"));
       return {
@@ -423,6 +472,100 @@ function encodingResult(source: EncodingSource, encoding: string | undefined, co
     confidence,
     warnings,
   };
+}
+
+function mapInfoEncodingCandidate(value: string): string | undefined {
+  try {
+    const normalized = normalizeTextEncoding(value);
+    // GB18030 is a superset of GBK; MapInfo's WindowsSimpChinese is the closest match.
+    if (normalized === "GB18030") return "CP936";
+    return MAPINFO_SUPPORTED_ENCODINGS.has(normalized) ? normalized : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function decodesStrictly(bytes: Buffer, encoding: string): boolean {
+  try {
+    new TextDecoder(textDecoderLabel(encoding), { fatal: true }).decode(bytes);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function decodedTextScore(bytes: Buffer, encoding: string): number {
+  const text = new TextDecoder(textDecoderLabel(encoding)).decode(bytes);
+  let score = 0;
+  for (const character of text) {
+    const code = character.codePointAt(0)!;
+    if (code === 0xfffd) { score -= 3; continue; }
+    const isCjk = (code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3040 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7a3);
+    const isOtherScript = (code >= 0x0370 && code <= 0x04ff) || (code >= 0x00c0 && code <= 0x024f);
+    if (isCjk || isOtherScript) score += 2;
+    else if (/[A-Za-z0-9 .,:;_\\/()\-]/.test(character)) score += 1;
+  }
+  return score;
+}
+
+// MapInfo `Neutral` means "do not translate", so the TAB header field names may
+// contain raw (and sometimes damaged) DBCS bytes. The .DAT header repeats the
+// field names in the source encoding and its values are plain text records, so
+// those NUL-terminated runs are a much better encoding sample than the header.
+async function mapInfoTextSample(filePath: string, header: Buffer): Promise<Buffer> {
+  const companion = await findCompanion(filePath, ".dat");
+  const bytes = companion
+    ? await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES)
+    : header.subarray(0, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+  const runs: Buffer[] = [];
+  let start = 0;
+  for (let index = 0; index <= bytes.length; index += 1) {
+    if (index !== bytes.length && bytes[index] !== 0) continue;
+    const run = bytes.subarray(start, index);
+    start = index + 1;
+    if (run.length < 2 || run.some((byte) => byte < 0x20 || byte === 0x7f)) continue;
+    runs.push(Buffer.concat([run, Buffer.from(" ", "ascii")]));
+  }
+  return runs.length > 0 ? Buffer.concat(runs) : Buffer.alloc(0);
+}
+
+async function detectMapInfoNeutralEncoding(filePath: string, header: Buffer): Promise<EncodingDetectionResult> {
+  const sample = await mapInfoTextSample(filePath, header);
+  if (sample.length === 0 || !sample.some((byte) => byte >= 0x80)) {
+    return encodingResult("unknown", undefined, null, [
+      "MapInfo declares Charset \"Neutral\" and its attribute sample has no non-ASCII text. Specify the source encoding manually if the attribute preview is incorrect.",
+    ]);
+  }
+  const candidates = chardet.analyse(sample)
+    .map((item) => ({ encoding: mapInfoEncodingCandidate(item.name), confidence: Math.max(0, Math.min(1, item.confidence / 100)) }))
+    .filter((item): item is { encoding: string; confidence: number } => item.encoding !== undefined && item.encoding !== "ASCII")
+    .reduce<Array<{ encoding: string; confidence: number }>>((unique, item) => {
+      const existing = unique.find((candidate) => candidate.encoding === item.encoding);
+      if (existing) existing.confidence = Math.max(existing.confidence, item.confidence);
+      else unique.push(item);
+      return unique;
+    }, [])
+    .sort((left, right) => right.confidence - left.confidence);
+  const nextConfidenceOf = (encoding: string) =>
+    candidates.find((candidate) => candidate.encoding !== encoding)?.confidence ?? 0;
+  const leading = candidates[0]!;
+  let selected: { encoding: string; confidence: number } = leading;
+  if (leading.confidence < 0.75 || leading.confidence - nextConfidenceOf(leading.encoding) < 0.25) {
+    // Binary record headers inside the .DAT sample make strict decoding
+    // unreliable. Prefer the candidate that decodes to the most real text.
+    const scored = candidates
+      .map((candidate) => ({ ...candidate, score: decodedTextScore(sample, candidate.encoding) }))
+      .sort((left, right) => right.score - left.score);
+    selected = scored[0]!;
+    if (scored[0]!.score < 20 || scored[0]!.score - (scored[1]?.score ?? 0) < 10) {
+      return encodingResult("unknown", undefined, null, [
+        "MapInfo declares Charset \"Neutral\" and its attribute sample does not identify a MapInfo-compatible encoding reliably. Specify the source encoding manually.",
+      ]);
+    }
+  }
+  return encodingResult("heuristic", selected.encoding, selected.confidence, [
+    `${selected.encoding} was inferred from MapInfo attribute samples because the TAB declares Charset "Neutral"; verify the attribute preview before importing.`,
+  ]);
 }
 
 async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<EncodingDetectionResult> {
@@ -496,15 +639,27 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
   }
   if (extension === ".tab" || extension === ".mif") {
     try {
-      const header = await readHeader(filePath);
+      const headerBytes = await readHeaderBytes(filePath, 4096);
+      const header = headerBytes.toString("latin1");
       const charset = header.match(/^\s*!charset\s+["']?([^\r\n"']+)/im)?.[1]
         ?? header.match(/\bCharset\s+["']([^"']+)["']/i)?.[1];
       if (charset) {
         const normalized = mapInfoCharsetToEncoding(charset.trim());
-        return normalized
-          ? encodingResult("metadata", normalized, 1)
-          : encodingResult("unknown", undefined, null, [`MapInfo declares Charset "${charset.trim()}"; choose a concrete source encoding if the attribute preview is incorrect.`]);
+        if (normalized) return encodingResult("metadata", normalized, 1);
+        const inferred = await detectMapInfoNeutralEncoding(filePath, headerBytes);
+        return inferred.source === "heuristic"
+          ? inferred
+          : encodingResult("unknown", undefined, null, [
+            `MapInfo declares Charset "${charset.trim()}"; ${inferred.warnings[0] ?? "Specify the source encoding manually if the attribute preview is incorrect."}`,
+          ]);
       }
+      const inferred = await detectMapInfoNeutralEncoding(filePath, headerBytes);
+      return inferred.source === "heuristic"
+        ? inferred
+        : encodingResult("unknown", undefined, null, [
+          "MapInfo has no recognized Charset declaration. Specify the source encoding manually before importing.",
+          ...inferred.warnings,
+        ]);
     } catch { /* Missing or unreadable header is reported below. */ }
     return encodingResult("unknown", undefined, null, ["MapInfo has no recognized Charset declaration. Specify the source encoding manually before importing."]);
   }

@@ -660,4 +660,63 @@ describe("GIS source encoding", () => {
     const prepared = await prepareGisInput("roads.shp", "windows-1252", process.env);
     expect(prepared.openOptions).toEqual(["ENCODING=WINDOWS-1252"]);
   });
+
+  it("infers GBK for a MapInfo TAB that declares Neutral charset from its DAT attributes", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const header = Buffer.from(
+      "!table\r\n!version 900\r\n!charset Neutral\r\n\r\nDefinition Table\r\n  Type NATIVE Charset \"Neutral\"\r\n  Fields 2\r\n    ",
+      "ascii",
+    );
+    const mangledName = Buffer.from([0x5f, 0xd8, 0xca, 0xd0]);
+    const suffix = Buffer.from(" Char (254) ;\r\n    ", "ascii");
+    const asciiName = Buffer.from("name Char (254) ;\r\n", "ascii");
+    await writeFile(tab, Buffer.concat([header, mangledName, suffix, asciiName]));
+
+    const dat = Buffer.alloc(4 + 64 + 32, 0);
+    Buffer.from("b5d8cad0", "hex").copy(dat, 32);
+    Buffer.from("cfdfc2b7", "hex").copy(dat, 64);
+    const attributes = ["b5d8cad0", "cfdfc2b7c3fbb3c6", "c0efb3cc", "b8cad7d7", "b9fad3c2ca¡¹c6be", "c8fdd6dd", "cef7c7f8b3¡¡be", "47333137"]
+      .map((value) => Buffer.concat([Buffer.from(value.replace("¡¹", "a1bf").replace("¡¡", "a1a1"), "hex"), Buffer.from([0])]));
+    await writeFile(path.join(directory, "roads.dat"), Buffer.concat([dat, ...attributes]));
+
+    expect(await detectGisEncoding(tab)).toMatchObject({ source: "heuristic", detectedEncoding: "CP936" });
+  });
+
+  it("repairs damaged TAB field names from DAT and stages all MapInfo companions", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const header = Buffer.from(
+      "!table\r\n!version 900\r\n!charset Neutral\r\n\r\nDefinition Table\r\n  Type NATIVE Charset \"Neutral\"\r\n  Fields 2\r\n    ",
+      "ascii",
+    );
+    const mangledName = Buffer.from([0x5f, 0xd8, 0xca, 0xd0]);
+    const suffix = Buffer.from(" Char (254) ;\r\n    ", "ascii");
+    const asciiName = Buffer.from("description Char (254) ;\r\n", "ascii");
+    const original = Buffer.concat([header, mangledName, suffix, asciiName]);
+    await writeFile(tab, original);
+
+    const dat = Buffer.alloc(4 + 64 + 32, 0);
+    Buffer.from("b5d8cad0", "hex").copy(dat, 32);
+    Buffer.from("cfdfc2b7", "hex").copy(dat, 64);
+    await writeFile(path.join(directory, "roads.dat"), dat);
+    await writeFile(path.join(directory, "roads.map"), Buffer.from([1]));
+    await writeFile(path.join(directory, "roads.id"), Buffer.from([2]));
+
+    const prepared = await prepareGisInput(tab, "CP936", process.env);
+    try {
+      expect(prepared.path).not.toBe(tab);
+      const staged = await readFile(prepared.path);
+      expect(staged.toString("latin1")).toContain("!charset WindowsSimpChinese");
+      expect(staged.indexOf(Buffer.from("b5d8cad0", "hex"))).toBeGreaterThanOrEqual(0);
+      expect(staged.toString("latin1")).toContain("description Char (254) ;");
+      expect(await readFile(tab)).toEqual(original);
+      const stagedDirectory = path.dirname(prepared.path);
+      expect((await readFile(path.join(stagedDirectory, "roads.dat"))).length).toBe(dat.length);
+      expect(await readFile(path.join(stagedDirectory, "roads.map"))).toEqual(Buffer.from([1]));
+      expect(await readFile(path.join(stagedDirectory, "roads.id"))).toEqual(Buffer.from([2]));
+    } finally {
+      await prepared.cleanup();
+    }
+  });
 });
