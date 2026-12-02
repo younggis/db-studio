@@ -322,3 +322,23 @@ body, .shell, .wb-app, .wb-surface {
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+
+
+
+
+
+
+/* Query history drawer: keep the list scrollable inside a bounded tab pane.
+   antd 6 uses .ant-tabs-body-holder / .ant-tabs-body (not .ant-tabs-content-holder). */
+.query-history-drawer .query-history-body { min-height: 0; overflow: hidden; }
+.query-history-drawer .query-history-controls { flex: 0 0 auto; }
+.query-history-drawer .query-history-tabs { position: relative; min-height: 0; overflow: hidden; }
+.query-history-drawer .query-history-tabs > .ant-tabs-nav { flex: 0 0 auto; }
+.query-history-drawer .query-history-tabs > .ant-tabs-body-holder,
+.query-history-drawer .query-history-tabs > .ant-tabs-content-holder { position: absolute; inset: 32px 0 0 0; height: auto; min-height: 0; overflow: hidden; }
+.query-history-drawer .query-history-tabs .ant-tabs-body,
+.query-history-drawer .query-history-tabs .ant-tabs-content { height: 100%; min-height: 0; overflow: hidden; }
+.query-history-drawer .query-history-tabs .ant-tabs-tabpane { height: 100%; min-height: 0; overflow: hidden; }
+.query-history-drawer .query-history-tab-content { display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden; }
+.query-history-drawer .query-history-list { min-height: 0; flex: 1 1 auto; overflow-y: auto; overflow-x: hidden; }
+
