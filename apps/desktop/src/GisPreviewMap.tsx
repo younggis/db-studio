@@ -77,7 +77,7 @@ export default function GisPreviewMap({
 
   useEffect(() => { setViewExtent(extent ?? null); }, [extent?.minX, extent?.minY, extent?.maxX, extent?.maxY]);
 
-  function svgPoint(event: React.PointerEvent<SVGSVGElement> | React.WheelEvent<SVGSVGElement>): PreviewPoint | undefined {
+  function svgPoint(event: { clientX: number; clientY: number }): PreviewPoint | undefined {
     const svg = svgRef.current;
     const matrix = svg?.getScreenCTM();
     if (!svg || !matrix) return undefined;
@@ -144,11 +144,21 @@ export default function GisPreviewMap({
     }
   }
 
-  function handleWheel(event: React.WheelEvent<SVGSVGElement>) {
+  // React registers wheel handlers as passive, so preventDefault() there cannot
+  // stop the page from scrolling. Attach a native non-passive listener instead.
+  const wheelHandlerRef = useRef<(event: WheelEvent) => void>(() => undefined);
+  wheelHandlerRef.current = (event) => {
     if (disabled || !visible || !view || !extent) return;
     event.preventDefault();
     zoom(event.deltaY < 0 ? 0.82 : 1.22, svgPoint(event));
-  }
+  };
+  useEffect(() => {
+    const svg = svgRef.current;
+    if (!svg) return;
+    const listener = (event: WheelEvent) => wheelHandlerRef.current(event);
+    svg.addEventListener("wheel", listener, { passive: false });
+    return () => svg.removeEventListener("wheel", listener);
+  }, [Boolean(view)]);
 
   const selectedTopLeft = selectedExtent && view ? view.toSvg({ x: selectedExtent.minX, y: selectedExtent.maxY }) : undefined;
   const selectedBottomRight = selectedExtent && view ? view.toSvg({ x: selectedExtent.maxX, y: selectedExtent.minY }) : undefined;
@@ -186,7 +196,6 @@ export default function GisPreviewMap({
             onPointerUp={handleUp}
             onPointerCancel={() => { gestureRef.current = null; setGesture(null); }}
             onPointerLeave={() => setCursorCoordinate(null)}
-            onWheel={handleWheel}
           >
             <rect x="0" y="0" width={WIDTH} height={HEIGHT} rx="8" fill="var(--wb-bg-subtle)" />
             <path
