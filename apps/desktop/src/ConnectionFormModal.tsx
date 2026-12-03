@@ -2,8 +2,55 @@
 import { Fragment, useLayoutEffect, useMemo, useState } from "react";
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Typography } from "antd";
 import { Database } from "lucide-react";
-import type { DatabaseEngine } from "@db-studio/shared";
+import type { DatabaseEngine, TlsCaCertificate, TlsMode } from "@db-studio/shared";
 import { initialConnectionValues } from "./connection-form-values";
+
+const TLS_MODE_OPTIONS: Array<{ value: TlsMode; label: string }> = [
+  { value: "disable", label: "不使用 TLS（明文）" },
+  { value: "require", label: "TLS（不校验服务器证书）" },
+  { value: "verify-ca", label: "TLS + 校验证书链" },
+  { value: "verify-full", label: "TLS + 校验证书链与主机名" },
+];
+
+function tlsModeHelp(mode: TlsMode | undefined): string {
+  switch (mode) {
+    case "disable":
+      return "连接不加密，仅用于本机或受信任内网。";
+    case "require":
+      return "连接已加密，但不校验服务器证书。自签证书的集群（如托管 Citus）需要此模式。";
+    case "verify-ca":
+      return "校验证书链，但校验证书中的主机名。可在下方指定 CA 证书。";
+    case "verify-full":
+      return "完整校验证书链与主机名。可在下方指定 CA 证书。";
+    default:
+      return "TLS 模式决定连接是否加密，以及是否校验服务器证书。";
+  }
+}
+
+/** Engines whose driver can honour every TLS mode. */
+function supportsTlsMode(engine: DatabaseEngine): boolean {
+  return engine === "postgres" || engine === "mysql" || engine === "mariadb";
+}
+
+/**
+ * Drop empty CA entries and collapse the form's `tlsCaCertificates[0].pem`
+ * shape into the stored array form. A blank CA field must not turn into an
+ * empty certificate, which would make the TLS handshake fail in a way the
+ * user cannot diagnose.
+ */
+function normalizeTlsValues(values: ConnectionValues): ConnectionValues {
+  const mode = values.tlsMode ?? "disable";
+  const certificates = (values.tlsCaCertificates ?? [])
+    .map((certificate) => ({ pem: (certificate?.pem ?? "").trim(), label: certificate?.label }))
+    .filter((certificate) => certificate.pem.length > 0);
+  return {
+    ...values,
+    tlsMode: mode,
+    tlsCaCertificates: certificates.length ? certificates : undefined,
+    // The boolean is superseded by the TLS mode; do not persist both.
+    ssl: undefined,
+  };
+}
 
 export interface ConnectionSummary {
   id: string;
@@ -18,6 +65,9 @@ export interface ConnectionSummary {
   encrypt?: boolean;
   trustServerCertificate?: boolean;
   ssl?: boolean;
+  tlsMode?: TlsMode;
+  tlsCaCertificates?: TlsCaCertificate[];
+  tlsClientCertificate?: { cert: string; key: string; passphrase?: string };
   path?: string;
   hasPassword: boolean;
   ssh?: {
@@ -44,6 +94,9 @@ export interface ConnectionValues {
   encrypt?: boolean;
   trustServerCertificate?: boolean;
   ssl?: boolean;
+  tlsMode?: TlsMode;
+  tlsCaCertificates?: TlsCaCertificate[];
+  tlsClientCertificate?: { cert: string; key: string; passphrase?: string };
   path?: string;
   ssh?: {
     enabled: boolean;
@@ -90,7 +143,7 @@ export default function ConnectionFormModal({
     setTesting(true);
     setTestState(null);
     try {
-      const values = form.getFieldsValue(true) as ConnectionValues;
+      const values = normalizeTlsValues(form.getFieldsValue(true) as ConnectionValues);
       const details = await window.dbStudio.connections.testDraft({
         ...values,
         id: editingConnection?.id,
@@ -158,7 +211,7 @@ export default function ConnectionFormModal({
         className="connection-form"
         initialValues={initialValues}
         onValuesChange={(changed) => handleValuesChange(changed)}
-        onFinish={(values) => onSave({ ...values, id: editingConnection?.id })}
+        onFinish={(values) => onSave({ ...normalizeTlsValues(values), id: editingConnection?.id })}
       >
         <Form.Item name="id" hidden><Input /></Form.Item>
         <Form.Item name="name" label="连接名称" rules={[{ required: true }]}>
@@ -170,10 +223,12 @@ export default function ConnectionFormModal({
 
         <Form.Item
           noStyle
-          shouldUpdate={(previous, current) => previous.engine !== current.engine}
+          shouldUpdate={(previous, current) => previous.engine !== current.engine
+            || previous.tlsMode !== current.tlsMode}
         >
           {({ getFieldValue }) => {
             const engine = getFieldValue("engine") ?? "postgres";
+            const tlsModeValue = getFieldValue("tlsMode") as TlsMode | undefined;
             if (engine === "mongodb") {
               return (
                 <Fragment>
@@ -241,10 +296,33 @@ export default function ConnectionFormModal({
                   />
                 </Form.Item>
 
-                {isPostgres && (
-                  <Form.Item name="ssl" valuePropName="checked">
-                    <Checkbox>使用 SSL/TLS</Checkbox>
-                  </Form.Item>
+                {supportsTlsMode(engine) && (
+                  <Fragment>
+                    <Form.Item
+                      name="tlsMode"
+                      label="TLS 模式"
+                      extra={tlsModeHelp(tlsModeValue)}
+                    >
+                      <Select options={TLS_MODE_OPTIONS} />
+                    </Form.Item>
+                    {tlsModeValue === "verify-ca" || tlsModeValue === "verify-full" ? (
+                      <Form.Item
+                        name={["tlsCaCertificates", 0, "pem"]}
+                        label={<span>证书颁发机构 (CA) <Text type="secondary">· PEM</Text></span>}
+                        extra="粘贴集群使用的 CA 证书。留空时使用系统信任库。"
+                      >
+                        <Input.TextArea rows={3} autoSize={{ minRows: 3, maxRows: 8 }} placeholder="-----BEGIN CERTIFICATE-----" />
+                      </Form.Item>
+                    ) : null}
+                    {tlsModeValue === "require" ? (
+                      <Alert
+                        showIcon
+                        type="warning"
+                        className="security-note"
+                        message="TLS 已加密，但不校验服务器证书。适用于使用自签证书的集群（如托管 Citus），无法防止主动中间人攻击。"
+                      />
+                    ) : null}
+                  </Fragment>
                 )}
 
                 {engine === "sqlserver" && (

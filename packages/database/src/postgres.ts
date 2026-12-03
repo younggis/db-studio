@@ -1,17 +1,58 @@
 import { Pool, type PoolClient, type PoolConfig } from "pg";
-import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface PostgresConnectionConfig extends Omit<PoolConfig, "password"> {
   password?: string;
+  /** TLS mode; `require` tolerates a self-signed server certificate. */
+  tlsMode?: TlsMode;
+  /** PEM encoded certificate authorities for `verify-ca` / `verify-full`. */
+  tlsCaCertificates?: TlsCaCertificate[];
+}
+
+/**
+ * Map a TLS mode onto the `ssl` option that `pg` understands.
+ *
+ * `pg` maps `ssl: true` onto `rejectUnauthorized: true`, which rejects a
+ * self-signed server certificate. That is exactly the case a managed Citus
+ * deployment presents, so `require` has to spell out
+ * `rejectUnauthorized: false` instead.
+ */
+export function postgresSslOption(
+  tlsMode: TlsMode | undefined,
+  caCertificates: TlsCaCertificate[] | undefined,
+): PoolConfig["ssl"] {
+  if (!tlsMode || tlsMode === "disable") return undefined;
+  const ca = caCertificates?.map((certificate) => certificate.pem).filter(Boolean);
+  if (tlsMode === "require") {
+    // Encrypted, but the server certificate is not verified. This protects
+    // against passive eavesdropping only.
+    return { rejectUnauthorized: false, ...(ca?.length ? { ca } : {}) };
+  }
+  if (tlsMode === "verify-ca") {
+    // The chain is verified against the supplied authorities, but the host
+    // name in the certificate is not checked.
+    return { rejectUnauthorized: true, ...(ca?.length ? { ca } : {}) };
+  }
+  // verify-full: pg checks the host name when a connection string is used;
+  // with explicit host/port it relies on `checkServerIdentity` defaults.
+  return { rejectUnauthorized: true, ...(ca?.length ? { ca } : {}) };
 }
 
 export function postgresConfigFromEnvironment(
   env: NodeJS.ProcessEnv = process.env,
 ): PostgresConnectionConfig {
   const connectionString = env.DBSTUDIO_DATABASE_URL || env.DATABASE_URL;
+  const sslMode = (env.PGSSLMODE ?? "").trim().toLowerCase();
+  const tlsMode: TlsMode | undefined =
+    sslMode === "disable" ? "disable"
+      : sslMode === "verify-ca" ? "verify-ca"
+        : sslMode === "verify-full" ? "verify-full"
+          : sslMode === "require" ? "require"
+            : undefined;
+
   if (connectionString) {
-    return { connectionString, connectionTimeoutMillis: 5_000 };
+    return { connectionString, connectionTimeoutMillis: 5_000, ...(tlsMode ? { tlsMode } : {}) };
   }
 
   if (!env.PGDATABASE || !env.PGUSER) {
@@ -31,7 +72,7 @@ export function postgresConfigFromEnvironment(
     database: env.PGDATABASE,
     user: env.PGUSER,
     password: env.PGPASSWORD || undefined,
-    ssl: env.PGSSLMODE === "require" ? true : undefined,
+    ...(tlsMode ? { tlsMode } : {}),
     connectionTimeoutMillis: 5_000,
   };
 }
@@ -43,7 +84,13 @@ export class PostgresAdapter implements DatabaseAdapter {
   constructor(config: PostgresConnectionConfig) {
     // Keep one extra session available for pg_cancel_backend while a query is
     // occupying its checked-out client.
-    this.pool = new Pool({ ...config, max: Math.max(config.max ?? 4, 2), idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000 });
+    const ssl = postgresSslOption(config.tlsMode, config.tlsCaCertificates);
+    this.pool = new Pool({
+      ...config,
+      ...(ssl ? { ssl } : {}),
+      max: Math.max(config.max ?? 4, 2),
+      idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000,
+    });
   }
 
   async testConnection(): Promise<{ database: string; serverVersion: string }> {
@@ -244,26 +291,46 @@ export class PostgresAdapter implements DatabaseAdapter {
   async listTables(schema = "public", options: { limit?: number } = {}): Promise<TableInfo[]> {
     // Keep the catalog query bounded: schemas with heavily partitioned tables
     // can expose thousands of BASE TABLE rows and stall the object browser.
-    const limit = Math.min(Math.max(Math.floor(options.limit ?? 0), 0), 5_000);
+    const limit = normalizeTableListLimit(options.limit);
     const result = await this.pool.query<{
       schema: string;
       name: string;
       table_type: string;
       comment: string | null;
-      parent_name: string | null;
+      partition_count: number | null;
     }>(
       `SELECT t.table_schema AS schema, t.table_name AS name, t.table_type,
          obj_description(c.oid, 'pg_class') AS comment,
-         CASE WHEN i.inhparent IS NOT NULL
-              THEN pn.nspname || '.' || pc.relname ELSE NULL END AS parent_name
+         part.partcount AS partition_count
        FROM information_schema.tables AS t
        LEFT JOIN pg_catalog.pg_namespace AS n ON n.nspname = t.table_schema
        LEFT JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid AND c.relname = t.table_name
-       LEFT JOIN pg_catalog.pg_inherits AS i ON i.inhrelid = c.oid
-       LEFT JOIN pg_catalog.pg_class AS pc ON pc.oid = i.inhparent
-       LEFT JOIN pg_catalog.pg_namespace AS pn ON pn.oid = pc.relnamespace
+       -- One aggregated pass over pg_inherits instead of a per-table scan:
+       -- pg_inherits has no index on inhparent/inhrelid, so a correlated
+       -- subquery would rescan the catalog once for every listed table.
+       LEFT JOIN (
+         SELECT inh.inhparent AS parent_oid, COUNT(*)::int AS partcount
+         FROM pg_catalog.pg_inherits AS inh
+         JOIN pg_catalog.pg_class AS child ON child.oid = inh.inhrelid
+         JOIN pg_catalog.pg_namespace AS child_ns ON child_ns.oid = child.relnamespace
+         WHERE child_ns.nspname = $1
+         GROUP BY inh.inhparent
+       ) AS part ON part.parent_oid = c.oid
+       LEFT JOIN (
+         SELECT inh.inhrelid AS child_oid
+         FROM pg_catalog.pg_inherits AS inh
+         JOIN pg_catalog.pg_class AS child ON child.oid = inh.inhrelid
+         JOIN pg_catalog.pg_namespace AS child_ns ON child_ns.oid = child.relnamespace
+         WHERE child_ns.nspname = $1
+       ) AS child_ref ON child_ref.child_oid = c.oid
        WHERE t.table_schema = $1 AND t.table_type IN ('BASE TABLE', 'VIEW')
-       ORDER BY COALESCE(pn.nspname || '.' || pc.relname, t.table_name), t.table_name
+         -- Exclude both kinds of child tables:
+         --   relispartition  PostgreSQL 10+ declarative partition children
+         --   child_ref       inheritance children, which is how Citus creates
+         --                   one shard per node (relispartition stays false)
+         AND NOT c.relispartition
+         AND child_ref.child_oid IS NULL
+       ORDER BY t.table_name
        ${limit > 0 ? `LIMIT ${limit}` : ""}`,
       [schema],
     );
@@ -272,8 +339,60 @@ export class PostgresAdapter implements DatabaseAdapter {
       name: row.name,
       type: row.table_type === "VIEW" ? "view" : "table",
       comment: row.comment,
+      ...(row.partition_count ? { partitionCount: row.partition_count } : {}),
+    }));
+  }
+
+  async listTablePartitions(table: string, schema = "public"): Promise<TableInfo[]> {
+    // Partition children are excluded from listTables so a Citus cluster (one
+    // child row per shard) or a heavily partitioned schema does not flood the
+    // object browser. They are fetched on demand instead.
+    const result = await this.pool.query<{
+      schema: string;
+      name: string;
+      parent_name: string;
+    }>(
+      `SELECT child_ns.nspname AS schema, child.relname AS name, parent_ns.nspname || '.' || parent.relname AS parent_name
+       FROM pg_catalog.pg_inherits AS inh
+       JOIN pg_catalog.pg_class AS child ON child.oid = inh.inhrelid
+       JOIN pg_catalog.pg_class AS parent ON parent.oid = inh.inhparent
+       JOIN pg_catalog.pg_namespace AS child_ns ON child_ns.oid = child.relnamespace
+       JOIN pg_catalog.pg_namespace AS parent_ns ON parent_ns.oid = parent.relnamespace
+       WHERE parent_ns.nspname = $1 AND parent.relname = $2
+       ORDER BY child.relname`,
+      [schema, table],
+    );
+    return result.rows.map((row) => ({
+      schema: row.schema,
+      name: row.name,
+      type: "table" as const,
       parentName: row.parent_name,
     }));
+  }
+
+  async findTable(table: string, schema = "public"): Promise<TableInfo | undefined> {
+    // Exact single-object lookup. Must not be derived from a truncated
+    // listTables result: on a schema with more tables than the listing
+    // ceiling, a truncated list would drop the table being checked and
+    // wrongly report it as missing.
+    const result = await this.pool.query<{
+      schema: string;
+      name: string;
+      table_type: string;
+    }>(
+      `SELECT t.table_schema AS schema, t.table_name AS name, t.table_type
+       FROM information_schema.tables AS t
+       WHERE t.table_schema = $1 AND t.table_name = $2
+         AND t.table_type IN ('BASE TABLE', 'VIEW')`,
+      [schema, table],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return {
+      schema: row.schema,
+      name: row.name,
+      type: row.table_type === "VIEW" ? "view" : "table",
+    };
   }
 
   async listFunctions(schema = "public"): Promise<DatabaseFunctionInfo[]> {

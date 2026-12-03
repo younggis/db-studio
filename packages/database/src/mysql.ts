@@ -1,7 +1,7 @@
 import { createConnection } from "mysql2/promise";
 import { createConnection as createRawConnection } from "mysql2";
-import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface MySqlConnectionConfig {
   host: string;
@@ -10,6 +10,10 @@ export interface MySqlConnectionConfig {
   password?: string;
   database?: string;
   connectTimeout?: number;
+  /** TLS mode; `require` tolerates a self-signed server certificate. */
+  tlsMode?: TlsMode;
+  /** PEM encoded certificate authorities for `verify-ca` / `verify-full`. */
+  tlsCaCertificates?: TlsCaCertificate[];
 }
 
 export function mysqlConfigFromEnvironment(
@@ -258,17 +262,45 @@ export class MySqlAdapter implements DatabaseAdapter {
     return this.listDatabases();
   }
 
-  async listTables(schema = this.config.database): Promise<TableInfo[]> {
+  async listTables(schema = this.config.database, options: { limit?: number } = {}): Promise<TableInfo[]> {
     if (!schema) throw new Error("Choose a MySQL database before listing its tables.");
+    // Bound the catalog read: a database with thousands of tables (or a
+    // partitioned server exposing one row per partition) would otherwise
+    // stall the object browser and the IPC boundary.
+    const limit = normalizeTableListLimit(options.limit);
     const result = await this.query(
-      "SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME",
-      [schema],
+      "SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
+        + (limit > 0 ? " LIMIT ?" : ""),
+      limit > 0 ? [schema, limit] : [schema],
     );
     return result.rows.map((row) => ({
       schema,
       name: String(row.name),
       type: String(row.type).toUpperCase() === "VIEW" ? "view" : "table",
     }));
+  }
+
+  async findTable(table: string, schema = this.config.database): Promise<TableInfo | undefined> {
+    if (!schema) throw new Error("Choose a MySQL database before looking up its tables.");
+    const result = await this.query(
+      "SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?",
+      [schema, table],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return {
+      schema,
+      name: String(row.name),
+      type: String(row.type).toUpperCase() === "VIEW" ? "view" : "table",
+    };
+  }
+
+  async listTablePartitions(table: string, schema = this.config.database): Promise<TableInfo[]> {
+    if (!schema) throw new Error("Choose a MySQL database before listing its table partitions.");
+    // MySQL keeps partition definitions inside the parent table rather than
+    // as separate catalog rows, so there is nothing to list as child objects.
+    void table;
+    return [];
   }
 
   async listFunctions(schema = this.config.database): Promise<DatabaseFunctionInfo[]> {
@@ -551,9 +583,26 @@ export class MySqlAdapter implements DatabaseAdapter {
   }
 
   private getConnection(): ReturnType<typeof createConnection> {
-    this.connectionPromise ??= createConnection(this.config);
+    this.connectionPromise ??= createConnection({ ...this.config, ...mysqlSslOption(this.config) });
     return this.connectionPromise;
   }
+}
+
+/**
+ * Map a TLS mode onto the `ssl` option that `mysql2` understands.
+ *
+ * `mysql2` expects `{ rejectUnauthorized }` for certificate handling. The
+ * `require` mode encrypts the connection without verifying the server
+ * certificate, which is what a self-signed certificate needs.
+ */
+export function mysqlSslOption(config: MySqlConnectionConfig): { ssl?: Record<string, unknown> } {
+  const mode = config.tlsMode ?? "disable";
+  if (mode === "disable") return {};
+  const ca = config.tlsCaCertificates?.map((certificate) => certificate.pem).filter(Boolean);
+  if (mode === "require") {
+    return { ssl: { rejectUnauthorized: false, ...(ca?.length ? { ca } : {}) } };
+  }
+  return { ssl: { rejectUnauthorized: true, ...(ca?.length ? { ca } : {}) } };
 }
 
 function quoteIdentifier(value: string): string {

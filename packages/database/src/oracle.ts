@@ -2,8 +2,8 @@ import oracledb from "oracledb";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import type { BindParameters, Connection, ExecuteOptions, Lob } from "oracledb";
-import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface OracleConnectionConfig {
   user: string;
@@ -13,10 +13,41 @@ export interface OracleConnectionConfig {
   connectTimeout?: number;
   /** Maximum duration for each database round trip, in milliseconds. */
   callTimeout?: number;
+  /** TLS mode; `require` tolerates a self-signed server certificate. */
+  tlsMode?: TlsMode;
+  /** PEM encoded certificate authorities for `verify-ca` / `verify-full`. */
+  tlsCaCertificates?: TlsCaCertificate[];
 }
 
 export interface OracleQueryStreamOptions extends QueryStreamOptions {
   fetchTypeHandler?: ExecuteOptions["fetchTypeHandler"];
+}
+
+/**
+ * Build the Oracle connect string for the requested TLS mode.
+ *
+ * The thin driver selects TLS through the `tcps` protocol and matches the
+ * server certificate through `SSL_SERVER_DN_MATCH`. Switching the protocol
+ * in an existing connect string has to replace the `tcp` scheme rather than
+ * append a second one, otherwise the driver sees a malformed descriptor.
+ *
+ * Limitation: the thin driver validates the certificate chain only against
+ * an Oracle wallet (`walletLocation`). Without a wallet it cannot verify the
+ * chain at all, so `verify-ca` cannot be honoured here and behaves like
+ * `require`. `verify-full` still enforces the host name check, which is the
+ * part the thin driver can do on its own.
+ */
+export function oracleConnectStringWithTls(config: OracleConnectionConfig): string {
+  const mode = config.tlsMode ?? "disable";
+  if (mode === "disable") return config.connectString;
+
+  // A connect string may already carry query parameters; keep them.
+  const [descriptor, query = ""] = config.connectString.split("?");
+  const secureDescriptor = descriptor.replace(/^tcp/i, "tcps");
+  const parameters = new URLSearchParams(query);
+  parameters.set("SSL_SERVER_DN_MATCH", mode === "verify-full" ? "true" : "false");
+  const serialized = parameters.toString();
+  return serialized ? `${secureDescriptor}?${serialized}` : secureDescriptor;
 }
 
 export function oracleConfigFromEnvironment(
@@ -353,22 +384,62 @@ export class OracleAdapter implements DatabaseAdapter {
     return result.rows.map((row) => String(row.name));
   }
 
-  async listTables(schema = this.defaultSchema()): Promise<TableInfo[]> {
+  async listTables(schema = this.defaultSchema(), options: { limit?: number } = {}): Promise<TableInfo[]> {
     const owner = schema.toUpperCase();
-    const result = await this.query(
-      `SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
+    // Bound the catalog read: a schema with thousands of tables (including
+    // partitioned and nested-table children) would otherwise stall the object
+    // browser and the IPC boundary. ROWNUM is used instead of FETCH FIRST so
+    // the query keeps working on pre-12c Oracle.
+    const limit = normalizeTableListLimit(options.limit);
+    const inner = `SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
        FROM all_tables WHERE owner = :1
        UNION ALL
        SELECT owner AS "schema", view_name AS "name", 'view' AS "type"
        FROM all_views WHERE owner = :1
-       ORDER BY "name"`,
-      [owner, owner],
+       ORDER BY "name"`;
+    // oracledb binds by position: a name repeated in the SQL consumes one
+    // bind value per occurrence, so the inner query needs two entries for the
+    // two ":1" references. The ROWNUM guard adds a third placeholder, and it
+    // must only be bound when that variant is actually used.
+    const result = await this.query(
+      limit > 0 ? `SELECT * FROM (${inner}) WHERE ROWNUM <= :3` : inner,
+      limit > 0 ? [owner, owner, limit] : [owner, owner],
     );
     return result.rows.map((row) => ({
       schema: String(row.schema),
       name: String(row.name),
       type: String(row.type) === "view" ? "view" : "table",
     }));
+  }
+
+  async findTable(table: string, schema = this.defaultSchema()): Promise<TableInfo | undefined> {
+    // Exact single-object lookup, unaffected by the listTables ceiling.
+    const owner = schema.toUpperCase();
+    const name = table.toUpperCase();
+    const result = await this.query(
+      `SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
+       FROM all_tables WHERE owner = :1 AND table_name = :2
+       UNION ALL
+       SELECT owner AS "schema", view_name AS "name", 'view' AS "type"
+       FROM all_views WHERE owner = :1 AND view_name = :2`,
+      [owner, name, owner, name],
+    );
+    const row = result.rows[0];
+    if (!row) return undefined;
+    return {
+      schema: String(row.schema),
+      name: String(row.name),
+      type: String(row.type) === "view" ? "view" : "table",
+    };
+  }
+
+  async listTablePartitions(table: string, schema = this.defaultSchema()): Promise<TableInfo[]> {
+    // Oracle stores partition definitions in the parent's ALL_PARTITIONS
+    // view rather than as separate catalog tables, so there is nothing to
+    // list as child objects.
+    void table;
+    void schema;
+    return [];
   }
 
   async listFunctions(schema = this.defaultSchema()): Promise<DatabaseFunctionInfo[]> {
@@ -703,7 +774,7 @@ export class OracleAdapter implements DatabaseAdapter {
     this.connection ??= oracledb.getConnection({
       user: this.config.user,
       password: this.config.password,
-      connectString: this.config.connectString,
+      connectString: oracleConnectStringWithTls(this.config),
       connectTimeout: this.config.connectTimeout ?? 10,
     }).then((connection) => {
       connection.callTimeout = this.config.callTimeout ?? 30_000;

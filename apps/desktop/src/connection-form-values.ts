@@ -5,6 +5,8 @@ export function initialConnectionValues(editingConnection?: ConnectionSummary): 
     return {
       name: "本地 PostgreSQL", engine: "postgres", host: "127.0.0.1", port: 5432,
       database: "postgres", user: "postgres", password: "", ssl: false,
+      // Plaintext by default: the local default connection has no TLS server.
+      tlsMode: "disable",
       encrypt: true, trustServerCertificate: true,
       ssh: { enabled: false, port: 22, authentication: "password", password: "", privateKey: "", passphrase: "" },
     };
@@ -13,6 +15,12 @@ export function initialConnectionValues(editingConnection?: ConnectionSummary): 
   return {
     ...editingConnection,
     password: "",
+    // Profiles saved before the TLS mode existed only carry the `ssl`
+    // boolean. Map it onto the closest TLS mode so an existing connection
+    // keeps working: `ssl: true` meant "encrypt, do not verify", which is
+    // exactly the `require` mode.
+    tlsMode: editingConnection.tlsMode ?? (editingConnection.ssl ? "require" : "disable"),
+    ssl: undefined,
     ssh: editingConnection.ssh ? {
       enabled: true,
       host: editingConnection.ssh.host,

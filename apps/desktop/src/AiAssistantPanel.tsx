@@ -6,6 +6,7 @@ import { schemaTableKey } from "@db-studio/shared/schema-table-key";
 import type { PublicAiModelSettings, SqlAssistantResponse, SqlAssistantTask } from "@db-studio/ai";
 import type { DatabaseEngine, TableInfo } from "@db-studio/shared";
 import { createAiRequestLifecycle, createAiRequestScope } from "./ai-request-guard";
+import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text } = Typography;
 const DiffEditor = lazy(() => import("@monaco-editor/react").then(({ DiffEditor }) => ({ default: DiffEditor })));
@@ -148,7 +149,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
     setSchemaTables((current) => ({ ...current, ...next }));
     Promise.all(selectedSchemas.map(async (schema) => {
       try {
-        const tables = await window.dbStudio.database.tables(props.connectionId!, schema);
+        const tables = await window.dbStudio.database.tables(props.connectionId!, schema, { limit: PICKER_TABLE_LIMIT });
         return [schema, { tables, loading: false }] as const;
       } catch (error) {
         return [schema, { loading: false, error }] as const;

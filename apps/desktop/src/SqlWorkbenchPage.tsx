@@ -34,6 +34,7 @@ import PostgisProcessingModal from "./PostgisProcessingModal";
 import PanelErrorBoundary from "./PanelErrorBoundary";
 import { buildPostgisAddGeometryColumnSql, buildPostgisConstraintSql, buildPostgisSpatialIndexSql, buildPostgisSpatialTableSql, POSTGIS_GEOMETRY_TYPES, type PostgisGeometryType } from "./spatial-ddl";
 import { useTableSelection } from "./hooks/useTableSelection";
+import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 import { buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buildTableGrantSql, buildTableMaintenanceDrafts, buildTablePreviewSql, buildViewDefinitionQuery, quoteIdentifier, quoteQualifiedTable } from "./table-data-edit";
 import type { DataNode } from "antd/es/tree";
 
@@ -89,7 +90,7 @@ export default function SqlWorkbenchPage() {
   const [schemaMetadata, setSchemaMetadata] = useState<{ id: string; items: string[]; failed?: boolean }>();
   const [catalog, setCatalog] = useState<{ profileId: string; names: string[] }>();
   const [databaseSchemas, setDatabaseSchemas] = useState<Record<string, { id: string; items: string[] }>>({});
-  const [tableMetadata, setTableMetadata] = useState<{ id: string; schema: string; items: TableInfo[] }>();
+  const [tableMetadata, setTableMetadata] = useState<{ id: string; schema: string; items: TableInfo[]; truncated?: boolean }>();
   const [functionMetadata, setFunctionMetadata] = useState<{ id: string; schema: string; items: DatabaseFunctionInfo[]; failed?: boolean }>();
   const [metadataRevision, setMetadataRevision] = useState(0);
   const [editingTable, setEditingTable] = useState<{ connectionId: string; engine: DatabaseEngine; table: TableInfo }>();
@@ -298,8 +299,15 @@ export default function SqlWorkbenchPage() {
   useEffect(() => {
     if (!connectionId || !schema || !activeConnection || activeConnection.engine === "mongodb") return;
     let cancelled = false;
-    void window.dbStudio.database.tables(connectionId, schema).then((items) => {
-      if (!cancelled) setTableMetadata({ id: connectionId, schema, items });
+    void window.dbStudio.database.tables(connectionId, schema, { limit: OBJECT_BROWSER_TABLE_LIMIT }).then((items) => {
+      if (!cancelled) setTableMetadata({
+        id: connectionId,
+        schema,
+        items,
+        // A full page means the catalog listing hit the ceiling and the
+        // browser is showing only part of the schema.
+        truncated: items.length >= OBJECT_BROWSER_TABLE_LIMIT,
+      });
     }).catch(() => { if (!cancelled) setTableMetadata({ id: connectionId, schema, items: [] }); });
     return () => { cancelled = true; };
   }, [connectionId, schema, metadataRevision, activeConnection]);
@@ -441,6 +449,7 @@ export default function SqlWorkbenchPage() {
                 icon: <Table2 size={13} />,
                 objectType: table.type,
                 parentName: table.parentName,
+                partitionCount: table.partitionCount,
               })),
               ...functions.map((fn) => ({
                 key: functionNodeKey(connectionId, fn),
@@ -1658,6 +1667,9 @@ export default function SqlWorkbenchPage() {
           activeDatabaseKey={databaseKey}
           onExpandDatabase={loadDatabaseSchemas}
           loading={false}
+          truncated={tableMetadata?.id === connectionId && tableMetadata.schema === schema
+            ? tableMetadata.truncated
+            : false}
           onSearch={() => openObjectSearch()}
           onRefresh={refreshMetadata}
           getContextMenuItems={getTreeNodeMenuItems}

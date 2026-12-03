@@ -1196,9 +1196,17 @@ async function cliSqlContext(
 ): Promise<SqlAssistantContext> {
   const context = await cliEmptySqlContext(connectionName, requestedSchema);
   const core = CoreService.fromEnvironment();
-  const available = await core.listTables(context.schema);
-  const requestedKeys = requestedTables.map((name) => name.includes(".") ? name : context.schema + "." + name);
-  const unknown = requestedKeys.filter((key) => !available.some((table) => context.schema + "." + table.name === key));
+  const schema = context.schema ?? "public";
+  const available = await core.listTables(schema);
+  const requestedKeys = requestedTables.map((name) => name.includes(".") ? name : schema + "." + name);
+  // Exact lookups: the catalog listing is bounded, so a requested table that
+  // sorts past the ceiling would otherwise be reported as unknown.
+  const resolved = await Promise.all(requestedKeys.map(async (key) => {
+    const name = key.slice(schema.length + 1);
+    const found = await core.findTable(name, schema);
+    return found ? key : undefined;
+  }));
+  const unknown = requestedKeys.filter((_key, index) => !resolved[index]);
   if (unknown.length) throw new Error("Unknown table(s) in the selected schema: " + unknown.join(", "));
   const candidates = available.map((table) => ({
     schema: table.schema, name: table.name, type: table.type, comment: table.comment ?? undefined, columns: [],

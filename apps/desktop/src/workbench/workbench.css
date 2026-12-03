@@ -69,6 +69,14 @@
 .wb-sidebar-search input:focus { border-color: var(--wb-brand); }
 .wb-tree-host { flex: 1 1 auto; min-height: 0; overflow: hidden; }
 .wb-tree-loading { padding: var(--wb-space-3); color: var(--wb-text-muted); font-size: var(--wb-font-size-sm); }
+.tree-truncated-hint {
+  padding: var(--wb-space-2) var(--wb-space-3);
+  color: var(--wb-text-muted);
+  font-size: var(--wb-font-size-sm);
+  line-height: 1.5;
+  border-top: 1px solid var(--wb-border);
+  background: var(--wb-bg-surface);
+}
 
 /* ---- data table ---- */
 .wb-table-wrap { width: 100%; height: 100%; overflow: auto; background: var(--wb-bg-surface); }

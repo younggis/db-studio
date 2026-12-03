@@ -4,14 +4,20 @@ import { Dropdown, Space, Tooltip } from "antd";
 import type { MenuProps } from "antd";
 import type { DataNode } from "antd/es/tree";
 import { ChevronUp, RefreshCw, Search } from "lucide-react";
-import type { TableForeignKeyInfo, TableIndexInfo } from "@db-studio/shared";
+import type { TableForeignKeyInfo, TableIndexInfo, TableInfo } from "@db-studio/shared";
 import { navicatTransform } from "./tree-navicat";
+import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 import { WbTreeSidebar, WbToolButton } from "./workbench/Workbench";
 
 interface DatabaseObjectTreeProps {
   data: DataNode[];
   loading: boolean;
   error?: string;
+  /**
+   * Set when the catalog listing was cut short by the object-browser ceiling.
+   * The tree shows a hint instead of silently presenting a partial list.
+   */
+  truncated?: boolean;
   onSearch: () => void;
   onRefresh: () => void;
   onSelect: (keys: Key[]) => void;
@@ -27,7 +33,7 @@ function parseTableRef(key: string): TableRef | undefined {
   const colon = key.indexOf(":");
   if (colon < 0) return undefined;
   const connectionId = key.slice(0, colon);
-  const qualified = key.slice(colon + 1).replace(/:(fields|foreign-keys|indexes)$/, "");
+  const qualified = key.slice(colon + 1).replace(/:(fields|foreign-keys|indexes|partitions)$/, "");
   const dot = qualified.indexOf(".");
   if (dot < 0) return undefined;
   return { connectionId, schema: qualified.slice(0, dot), table: qualified.slice(dot + 1) };
@@ -37,11 +43,13 @@ function isFieldsNode(key: string) { return key.endsWith(":fields"); }
 function isFieldLeaf(key: string) { return key.includes(":fields:"); }
 function isForeignKeysNode(key: string) { return key.endsWith(":foreign-keys"); }
 function isIndexesNode(key: string) { return key.endsWith(":indexes"); }
+function isPartitionsNode(key: string) { return key.endsWith(":partitions"); }
 
 export default function DatabaseObjectTree({
   data,
   loading,
   error,
+  truncated,
   onSearch,
   onRefresh,
   onSelect,
@@ -54,6 +62,8 @@ export default function DatabaseObjectTree({
   const [foreignKeyErrors, setForeignKeyErrors] = useState<Record<string, string>>({});
   const [indexCache, setIndexCache] = useState<Record<string, TableIndexInfo[]>>({});
   const [indexErrors, setIndexErrors] = useState<Record<string, string>>({});
+  const [partitionCache, setPartitionCache] = useState<Record<string, TableInfo[]>>({});
+  const [partitionErrors, setPartitionErrors] = useState<Record<string, string>>({});
   const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
   const [filter, setFilter] = useState("");
   const [contextMenu, setContextMenu] = useState<{
@@ -130,6 +140,8 @@ export default function DatabaseObjectTree({
     setForeignKeyErrors({});
     setIndexCache({});
     setIndexErrors({});
+    setPartitionCache({});
+    setPartitionErrors({});
     onRefresh();
   }, [onRefresh]);
 
@@ -153,10 +165,12 @@ export default function DatabaseObjectTree({
     const isFields = isFieldsNode(key);
     const isForeignKeys = isForeignKeysNode(key);
     const isIndexes = isIndexesNode(key);
-    if (!isFields && !isForeignKeys && !isIndexes) return;
+    const isPartitions = isPartitionsNode(key);
+    if (!isFields && !isForeignKeys && !isIndexes && !isPartitions) return;
     if (isFields && fieldCache[key]) return;
     if (isForeignKeys && foreignKeyCache[key]) return;
     if (isIndexes && indexCache[key]) return;
+    if (isPartitions && partitionCache[key]) return;
     const ref = parseTableRef(key);
     if (!ref) return;
     try {
@@ -174,6 +188,11 @@ export default function DatabaseObjectTree({
       } else if (isForeignKeys) {
         const foreignKeys = await window.dbStudio.database.foreignKeys(ref.connectionId, ref.table, ref.schema);
         setForeignKeyCache((current) => ({ ...current, [key]: foreignKeys }));
+      } else if (isPartitions) {
+        // Partition children are fetched on demand: a Citus cluster has one
+        // child per shard, and pulling them all up front would flood the tree.
+        const partitions = await window.dbStudio.database.partitions(ref.connectionId, ref.table, ref.schema);
+        setPartitionCache((current) => ({ ...current, [key]: partitions }));
       } else {
         const indexes = await window.dbStudio.database.indexes(ref.connectionId, ref.table, ref.schema);
         setIndexCache((current) => ({ ...current, [key]: indexes }));
@@ -184,12 +203,15 @@ export default function DatabaseObjectTree({
       } else if (isForeignKeys) {
         setForeignKeyErrors((current) => ({ ...current, [key]: "读取失败" }));
         setForeignKeyCache((current) => ({ ...current, [key]: [] }));
+      } else if (isPartitions) {
+        setPartitionErrors((current) => ({ ...current, [key]: "读取失败" }));
+        setPartitionCache((current) => ({ ...current, [key]: [] }));
       } else {
         setIndexErrors((current) => ({ ...current, [key]: "读取失败" }));
         setIndexCache((current) => ({ ...current, [key]: [] }));
       }
     }
-  }, [fieldCache, foreignKeyCache, indexCache]);
+  }, [fieldCache, foreignKeyCache, indexCache, partitionCache]);
 
   const withLazyChildren = (nodes: DataNode[]): DataNode[] => nodes.map((node) => {
     const key = String(node.key ?? "");
@@ -236,6 +258,26 @@ export default function DatabaseObjectTree({
       }] : indexCache[key].map((index, position) => ({
         key: `${key}:${position}`,
         title: `${index.name}${index.columns.length ? ` (${index.columns.join(", ")})` : ""}${index.primaryKey ? " · PK" : index.unique ? " · UNIQUE" : ""}${index.method ? ` · ${index.method}` : ""}`,
+        isLeaf: true,
+        selectable: false,
+      }));
+      return {
+        ...node,
+        isLeaf: children.length === 0,
+        selectable: false,
+        children,
+      };
+    }
+    if (isPartitionsNode(key) && partitionCache[key]) {
+      const error = partitionErrors[key];
+      const children = error ? [{
+        key: `${key}:error`,
+        title: error,
+        isLeaf: true,
+        selectable: false,
+      }] : partitionCache[key].map((partition, position) => ({
+        key: `${key}:${position}`,
+        title: partition.name,
         isLeaf: true,
         selectable: false,
       }));
@@ -321,6 +363,11 @@ export default function DatabaseObjectTree({
         );
       }}
     />
+    {truncated ? (
+      <div className="tree-truncated-hint" role="status">
+        对象过多，仅显示前 {OBJECT_BROWSER_TABLE_LIMIT} 项；请使用搜索或按 Schema 浏览。
+      </div>
+    ) : null}
     <Dropdown
       open={Boolean(contextMenu)}
       onOpenChange={(open) => { if (!open) setContextMenu(undefined); }}

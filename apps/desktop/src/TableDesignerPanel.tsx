@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Checkbox, Drawer, Input, Radio, Select, Space, Table, Typography, message } from "antd";
 import { Columns3, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { DatabaseEngine } from "@db-studio/shared";
+import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text } = Typography;
 
@@ -69,7 +70,7 @@ export default function TableDesignerPanel({ open, onClose, activeId, initialSch
   useEffect(() => {
     if (!connectionId || !schema) return;
     let cancelled = false;
-    window.dbStudio.database.tables(connectionId, schema).then((items) => {
+    window.dbStudio.database.tables(connectionId, schema, { limit: PICKER_TABLE_LIMIT }).then((items) => {
       if (cancelled) return;
       setTables(items.filter((item) => item.type === "table").map((item) => item.name));
     }).catch(() => { if (!cancelled) setTables([]); });

@@ -1,6 +1,8 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository. For the most current, high-signal constraints (overlay architecture, E2E selectors, IPC additions), read `AGENTS.md` first — the working tree contains substantial uncommitted changes that some older design docs do not yet describe.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+For the most current, high-signal constraints (overlay architecture, E2E selectors, IPC additions), read `AGENTS.md` first — it carries the non-obvious "don't break this" rules that only surface when reading several files together.
 
 ## Project Overview
 
@@ -23,6 +25,8 @@ This is a pnpm monorepo with TypeScript packages:
 Business logic belongs in packages; Electron is not a dependency of Core. Both CLI and desktop call the same Core services.
 
 ## Commands
+
+Toolchain: pnpm `10.33.0`, Node `>=22.13` (CI pins 22.13), TypeScript `7.0.2`, Vitest `5.0.5`. **There is no linter or formatter** — no ESLint, Prettier, or Biome config exists, and no `lint` script is wired in any package. `pnpm typecheck` is the only static gate.
 
 ### Development
 
@@ -47,14 +51,38 @@ pnpm --filter @db-studio/desktop run test:e2e
 
 # Build Windows MSI installer with bundled GDAL runtime
 pnpm --filter @db-studio/desktop run build
-pnpm --filter @db-studio/desktop run dist:win:static-gdal-geos-msi-bundled-preload-20261120
+pnpm --filter @db-studio/desktop run dist:win:static-gdal-geos-msi-polygon-hitfix-20261127
 ```
+
+CI (`.github/workflows/ci.yml`) runs `pnpm install --frozen-lockfile` → `pnpm typecheck` → `pnpm build` → `pnpm test` on `windows-latest`. Integration tests are a separate Docker job that `needs: verify`.
+
+### Running a single test
+
+Unit tests are Vitest files colocated as `*.test.ts` next to their source. Pass a path filter after `--dir src`:
+
+```powershell
+# One file in a package
+pnpm --filter @db-studio/core exec vitest run --dir src src/table-update.test.ts
+
+# One file in the desktop renderer
+pnpm --filter @db-studio/desktop exec vitest run --dir src src/query-builder.test.ts
+
+# One test name inside a file
+pnpm --filter @db-studio/shared exec vitest run --dir src src/format.test.ts -t "some test name"
+```
+
+`pnpm --filter <pkg> run test` runs the whole package. The desktop `test` script rebuilds the preload bundle first (`build:preload`) because `electron/preload.cjs` is esbuild-bundled, not compiled by `tsc`.
+
+Desktop unit tests are **pure-function tests only** — no React rendering, no jsdom, no testing-library. Any test that needs a DOM or a real Electron window belongs in `apps/desktop/e2e/`.
 
 ### Running the CLI
 
 ```powershell
 # Run CLI during development
 pnpm --filter @db-studio/cli run cli -- --help
+
+# Check runtime prerequisites (GDAL, drivers, etc.)
+pnpm --filter @db-studio/cli run cli -- doctor
 
 # CLI commands use environment variables for database credentials
 pnpm --filter @db-studio/cli run cli -- connections add --name local-pg --engine postgres --host 127.0.0.1 --port 5432 --database demo --user app --password-env DBSTUDIO_LOCAL_PG_PASSWORD
@@ -75,7 +103,7 @@ pnpm --filter @db-studio/cli run cli -- ai sql generate --connection local-pg --
 
 ### Integration Tests
 
-There are 82+ integration test scripts in `tests/integration/`. Most require specific database services running (use Docker Compose profiles in `docker/` with credentials in `docker/.env`).
+There are 83 integration test scripts in `tests/integration/` (plus `run-all.mjs`). Most require specific database services running (use Docker Compose profiles in `docker/` with credentials in `docker/.env`).
 
 ```powershell
 # Run specific integration tests
@@ -88,6 +116,8 @@ pnpm run test:integration:ai-provider
 pnpm run test:integration:all
 ```
 
+Most `test:integration:*` scripts rebuild their prerequisite packages first (`pnpm --filter @db-studio/shared build && …`) because the scripts import built `dist` output. Some (e.g. `test:integration:sqlite-data`, `test:integration:sql`, `test:integration:postgis`) do **not** — build the workspace yourself if you changed a package.
+
 ### Build Individual Packages
 
 ```powershell
@@ -96,6 +126,16 @@ pnpm --filter @db-studio/core run build
 pnpm --filter @db-studio/gis run typecheck
 pnpm --filter @db-studio/ai run test
 ```
+
+### Cross-package type resolution (important gotcha)
+
+Workspace packages resolve each other through `dist/`, not `src/`. TypeScript resolves `@db-studio/shared` to `packages/shared/dist/index.d.ts`, so **a new export added to `packages/shared/src` is invisible to `packages/core` until `packages/shared` is rebuilt.**
+
+```powershell
+pnpm --filter @db-studio/shared run build   # required after changing shared/
+```
+
+This produces a confusing `TS2305: Module '"@db-studio/shared"' has no exported member 'X'` error in the *consumer* package even though the export exists in the source. Run the upstream build first. `pnpm build` at the root does this correctly via `--recursive --sort`.
 
 ## Architecture Principles
 
@@ -117,13 +157,28 @@ Each database adapter exposes:
 - Transactional CSV/JSON/XLSX import/export
 - Cross-database table transfer (all 30 directions among 6 relational engines verified)
 
-Cancellation behavior is vendor-specific: PostgreSQL checks out a reserved `PoolClient` and calls `pg_cancel_backend(pid)`; MySQL/MariaDB destroy the connection; SQL Server calls `request.cancel()`; Oracle calls `connection.break()`; SQLite (synchronous driver) only checks the signal before preparing. `throwIfQueryAborted(signal)` and `groupTableIndexRows(rows)` are shared helpers exported from `adapter.ts`.
+Adapter implementations live in `packages/database/src/<engine>.ts` — **not** `<engine>-adapter.ts`. The shared contract and helpers are in `packages/database/src/adapter.ts`.
+
+Cancellation behavior is vendor-specific: PostgreSQL checks out a reserved `PoolClient` and calls `pg_cancel_backend(pid)`; MySQL/MariaDB destroy the connection; SQL Server calls `request.cancel()`; Oracle calls `connection.break()`; SQLite (synchronous driver) only checks the signal before preparing. `throwIfQueryAborted(signal)` and `groupTableIndexRows(rows)` are shared helpers exported from `adapter.ts` — note they are **not** re-exported from `packages/database/src/index.ts`; import them from the module path directly.
 
 MongoDB uses a separate `MongoDocumentAdapter` and service with native Find/Aggregate, GeoJSON conversion, and `2dsphere` spatial index support.
 
 SQLite uses Node's built-in `node:sqlite` (synchronous API, requires Node ≥22.13) to avoid native addon dependencies. `listFunctions()` returns `[]` for SQLite because functions are connection-registered, not persistent schema objects; `getTableIndexes()` reads `PRAGMA index_list`/`index_info`.
 
-Database scopes: `database:open-scope` allows opening a named database on an existing postgres/mysql/mariadb/sqlserver connection, returns a `db-scope-*` key capped at 1024 scopes, and `database:schemas` reports only the scoped database for MySQL/MariaDB. `connections:duplicate` clones a saved connection with a new UUID and a `副本` name suffix.
+#### Bounded table listings
+
+`listTables(schema, options?: { limit?: number })` is bounded so a schema with thousands of tables cannot stall the object browser. `normalizeTableListLimit()` (in `adapter.ts`) maps an unspecified limit to `MAX_TABLE_LIST_LIMIT` (5 000); `0` means "no limit"; anything else is clamped into `1..5000`.
+
+**Two rules follow from this, and both matter:**
+
+1. **Existence checks must use `findTable(table, schema)`, never a scan of `listTables`.** A truncated listing silently drops the table being checked, so the caller would wrongly report it as missing. `findTable` is an exact single-row lookup and is unaffected by the ceiling.
+2. **Operations that must cover every table opt out with `{ limit: 0 }`.** `createBackup` and `readSchemaSnapshot` do this — a truncated list would silently omit tables from the archive or the snapshot.
+
+PostgreSQL additionally hides partition children from `listTables` and reports the child count on the parent as `partitionCount`; the children are fetched on demand through `listTablePartitions(table, schema)` (IPC `database:table-partitions`). Both child shapes are covered: declarative partitions (`relispartition`) and inheritance children, which is how Citus creates one shard per node — a Citus shard has `relispartition = false`, so filtering on `relispartition` alone does not exclude it.
+
+Oracle notes: `oracledb` binds by position, so a bind name repeated in the SQL consumes one array slot per occurrence. `listTables` uses `:1` twice and the `ROWNUM` guard adds `:3`, so the bind array must have three entries in the limited variant and two otherwise.
+
+Database scopes: `database:open-scope` allows opening a named database on an existing postgres/mysql/mariadb/sqlserver connection, returns a `db-scope-*` key capped at 1024 scopes per session, and `database:schemas` reports only the scoped database for MySQL/MariaDB. `connections:duplicate` clones a saved connection with a new UUID and a `副本` name suffix.
 
 ### GIS Operations
 
@@ -138,7 +193,7 @@ Database scopes: `database:open-scope` allows opening a named database on an exi
 
 GIS operations report progress via callbacks and clean up on cancellation or failure. Self-describing/folder vector formats (`.gpkg`, `.sqlite`, `.gdb`, `.fgb`, `.parquet`, `.gml`, `.gpx`, `.dxf`, …) report UTF-8 as format metadata so preview is not blocked; MapInfo TAB with `!charset Neutral` infers GBK/CP936 from its `.dat` companion. The desktop import panel exposes a QGIS-style encoding picker with the detected encoding shown.
 
-Native file dialogs remember the last chosen directory in `userData/file-dialogs.json` via `electron/file-dialog-store.ts`; all dialogs in `electron/main.ts` use `dialogDefaultPath()`/`rememberDialogSelection()`, and dropped files update the same directory through `files:remember-path`. `files:open-vector` accepts files and folders and exposes the bundled GDAL format set.
+Native file dialogs remember the last chosen directory in `userData/file-dialogs.json` via `electron/file-dialog-store.ts`; all dialogs in `electron/main.ts` use `dialogDefaultPath()`/`rememberDialogSelection()`, and dropped files update the same directory through `files:remember-path`. `files:open-vector` is **file-only** (`openFile`); `files:open-vector-directory` is the separate folder picker used for `.gdb`.
 
 ### AI SQL Assistant
 
@@ -147,7 +202,7 @@ The AI assistant generates SQL drafts that are **never automatically executed**.
 - **Desktop**: Renderer requests AI operations from Main via IPC. Main reads encrypted settings and database schema (with user consent).
 - **CLI**: Uses environment variables for model credentials (never persisted in config files)
 - **Schema context**: User explicitly enables sending schema; limited to 8 tables, 160 columns, 40 foreign keys per request
-- **Security**: Rejects multi-statement SQL, write operations, row-locking reads, and validates column references against schema using AST parsing (PostgreSQL, MySQL, MariaDB, SQLite, SQL Server)
+- **Security**: Rejects multi-statement SQL, write operations, row-locking reads, and validates column references against schema using AST parsing. The AST dialect map (`packages/ai/src/sql-validator.ts`) covers PostgreSQL, MySQL, MariaDB, SQLite, and SQL Server via `node-sql-parser`; Oracle has no AST entry and falls back to conservative keyword checks.
 - **PostGIS mode**: Loads PostGIS metadata (`geometry_columns`, function signatures) and enforces CRS/unit validation for measurement operations
 - **MongoDB assistant**: Separate Find/Aggregate helper; rejects `$where`, `$function`, `$out`, `$merge`, and other write stages
 
@@ -166,11 +221,11 @@ Main process (`apps/desktop/electron/main.ts`):
 
 Renderer (`apps/desktop/src/`):
 - React 19 + Zustand for state management, Ant Design 6, TanStack Query, Monaco Editor, and a lightweight SVG preview for GIS (no MapLibre dependency)
-- `main.tsx` imports the preserved vendor entry as a side effect, then mounts four separate React roots under `body`: phase-3 launcher, GIS page overlay, compiled-workbench bridge, SQL workbench overlay. There is only one `QueryClientProvider` — the compiled one.
+- `main.tsx` imports the preserved vendor entry as a side effect, then mounts four separate React roots under `body`: phase-3 launcher (`#phase3-launcher-root`), GIS page overlay (`#gis-page-overlay-root`), compiled-workbench bridge (`#compiled-wb-bridge-root`), SQL workbench overlay (`#sql-wb-overlay-root`). There is only one `QueryClientProvider` — the compiled one.
 - Body classes `sql-wb-active`, `gis-page-active`, `mongo-page-active` hide compiled nodes while overlays render fixed roots; never inject into React-managed containers or add a second provider. `vite.config.ts` aliases React entry points to vendor-backed compat shims until every vendor chunk is source-ized.
 - The SQL page supports multiple query windows (`wb-query-tabs`, `type="editable-card"`); each window owns SQL, result, error, busy/operationId, and database context. Editor and results are vertical panes with a persisted splitter share (`localStorage:db-studio:sql-editor-share`).
 - `workbench-theme.css` owns the `wb-*` tokens; `design-system.css`/`product-skin.css` add `--ds-*`, `navicat-workbench.css` adds Navicat-style compact overrides. Drawers use `wb-app-drawer`, never `rootClassName="wb-app"`.
-- Spatial results use an offline canvas viewer (`SpatialResultPanel`) with browser-side WKB parsing (`wkb-browser.ts`), geometry-class sampling (200,000 vertices total / 16,000 per feature), and `PanelErrorBoundary`. No Node `Buffer` in the renderer.
+- Spatial results use an offline canvas viewer (`SpatialResultPanel`) with browser-side WKB parsing (`wkb-browser.ts`), geometry-class sampling (`SPATIAL_PREVIEW_VERTEX_BUDGET = 200_000` total / 16,000 per feature), and `PanelErrorBoundary`. No Node `Buffer` in the renderer.
 - Object tree groups (`tree-navicat.ts`) present Tables/Views/Functions and Fields/Indexes/Foreign Keys; functions come from `database.functions`.
 
 Preload script (`apps/desktop/electron/preload.cjs`):
@@ -186,6 +241,7 @@ Preload script (`apps/desktop/electron/preload.cjs`):
 - Strict mode enabled
 - `verbatimModuleSyntax: true` (requires explicit `type` imports)
 - Each package has its own `tsconfig.json` extending `tsconfig.base.json`
+- Package `tsconfig.json` files exclude `*.test.ts` from the build output
 
 ### Module Patterns
 
@@ -202,8 +258,8 @@ Preload script (`apps/desktop/electron/preload.cjs`):
 
 ### Testing
 
-- Unit tests: Vitest, colocated with source as `*.test.ts`. New coverage includes `gis-preview-map.test.ts`, `wkb-browser.test.ts`, `postgis-processing.test.ts`, `query-builder.test.ts`, `spatial-ddl.test.ts`, `spatial-preview-sampling.test.ts`, `DatabaseObjectTree.partition.test.ts`, and `table-data-edit.test.ts`.
-- Integration tests: Standalone `.mjs` scripts in `tests/integration/`
+- Unit tests: Vitest, colocated with source as `*.test.ts`. Coverage includes `gis-preview-map.test.ts`, `wkb-browser.test.ts`, `postgis-processing.test.ts`, `query-builder.test.ts`, `spatial-ddl.test.ts`, `spatial-preview-sampling.test.ts`, `DatabaseObjectTree.partition.test.ts`, and `table-data-edit.test.ts`.
+- Integration tests: Standalone `.mjs` scripts in `tests/integration/`; runner is `tests/integration/run-all.mjs`
 - Integration tests require real database containers (see `docker/README.md`)
 - Desktop E2E: Playwright over CDP; see `AGENTS.md` and `apps/desktop/e2e/core-journeys.spec.ts` for exact selectors and token values
 - Use temporary/prefixed resources and always clean up in `finally`
@@ -264,14 +320,14 @@ MODEL_EMBEDDING_MODEL=embedding-model
 MODEL_RERANK_MODEL=rerank-model
 ```
 
-Desktop app stores encrypted credentials and AI settings in app user data directory; does not read environment variables for credentials. Desktop E2E can override the Electron runtime with `DBSTUDIO_E2E_ELECTRON`.
+Desktop app stores encrypted credentials and AI settings in app user data directory; does not read environment variables for credentials. Desktop E2E can override the Electron runtime with `DBSTUDIO_E2E_ELECTRON` (defaults to `.cache/electron-rea-dev-runtime-20261117/electron.exe`, which is gitignored — it must exist locally or the E2E suite aborts in `beforeAll`).
 
 ## Common Patterns
 
 ### Adding a Database Feature
 
 1. Add capability declaration to adapter interface in `packages/shared` if needed
-2. Implement in database adapter (`packages/database/src/<engine>-adapter.ts`)
+2. Implement in database adapter (`packages/database/src/<engine>.ts`)
 3. Add Core service method (`packages/core/src/index.ts`)
 4. Add IPC channel + preload method, and extend `ipcArgSchemas` in `packages/shared/src/ipc-contracts.ts`
 5. Add CLI command (`apps/cli/src/index.ts`)
@@ -304,6 +360,7 @@ Desktop app stores encrypted credentials and AI settings in app user data direct
 - Excel import/export have size limits: 50 MiB compressed, 128 MiB expanded, 100K rows, 2K columns
 - The compiled vendor shell cannot be replaced wholesale; SQL is source-ized through an overlay instead
 - Renderer spatial preview is budget-bounded by geometry class and vertex counts, not a fixed row cap (no `MAX_ROWS` constant)
+- No lint/format tooling exists in this repo — formatting is whatever is already in the file
 
 ## Windows-Specific Notes
 
@@ -312,7 +369,8 @@ Desktop app stores encrypted credentials and AI settings in app user data direct
 - Encrypted storage uses Windows DPAPI (current user scope)
 - Build scripts assume PowerShell environment
 - File paths use forward slashes in code; Node.js normalizes automatically
-- Many dated `electron-builder.*.cjs` MSI configs exist; most are thin output-directory wrappers and are not wired into `package.json` scripts
+- `apps/desktop/build/msi-windows-version.cjs` rewrites the generated WiX project to gate on the real Windows build number (MSI reports 8.1-compatibility values on newer systems); `apps/desktop/build/installer.nsh` grants the AppContainer SID read access to the install dir for the Electron sandbox
+- Many dated `electron-builder.*.cjs` MSI configs exist; most are thin output-directory wrappers that are not wired into `package.json` scripts (116 configs on disk, ~35 wired). They form an inheritance chain ending at `msi-sandbox-access-hook.cjs`. Do not assume a config is "wired in" just because it exists.
 
 ## Git Branch Strategy
 
@@ -323,3 +381,5 @@ Recent commits show iterative MSI installer builds and UI refinements. When maki
 - Reference issue numbers if applicable
 - Run `pnpm typecheck` and `pnpm build` before committing
 - Integration tests require database containers; run relevant tests for affected adapters
+
+Note that `packages/*/dist` and `apps/desktop/dist` are **tracked in git** in this repo (the compiled shell is preserved deliberately), so `pnpm build` usually produces a large diff. Review it before committing.

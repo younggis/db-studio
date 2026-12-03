@@ -21,6 +21,22 @@ export const connectionProfileSchema = z.object({
   uri: z.string().max(4096).optional(),
   path: z.string().max(2048).optional(),
   ssl: z.boolean().optional(),
+  /**
+   * TLS mode. Replaces the boolean `ssl` for new profiles; `ssl` is kept so
+   * profiles saved before the TLS mode existed keep working.
+   */
+  tlsMode: z.enum(["disable", "require", "verify-ca", "verify-full"]).optional(),
+  /** PEM encoded certificate authorities used by `verify-ca` / `verify-full`. */
+  tlsCaCertificates: z.array(z.object({
+    pem: z.string().max(64_000),
+    label: z.string().max(256).optional(),
+  }).strict()).max(8).optional(),
+  /** Client certificate and its private key for mutual TLS. */
+  tlsClientCertificate: z.object({
+    cert: z.string().max(64_000),
+    key: z.string().max(64_000),
+    passphrase: z.string().max(4096).optional(),
+  }).strict().optional(),
   encrypt: z.boolean().optional(),
   trustServerCertificate: z.boolean().optional(),
   ssh: z.object({
@@ -59,6 +75,7 @@ export const ipcArgSchemas = {
   "database:columns": z.tuple([identifier, identifier, optionalIdentifier]),
   "database:foreign-keys": z.tuple([identifier, identifier, optionalIdentifier]),
   "database:table-indexes": z.tuple([identifier, identifier, optionalIdentifier]),
+  "database:table-partitions": z.tuple([identifier, identifier, optionalIdentifier]),
   "database:update-rows": z.tuple([identifier, z.object({
     schema: identifier,
     table: identifier,

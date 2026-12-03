@@ -62,6 +62,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     columns: (id, table, schema) => invoke("database:columns", id, table, schema),
     foreignKeys: (id, table, schema) => invoke("database:foreign-keys", id, table, schema),
     indexes: (id, table, schema) => invoke("database:table-indexes", id, table, schema),
+    partitions: (id, table, schema) => invoke("database:table-partitions", id, table, schema),
     query: (id, sql, parameters, operationId) => invoke("database:query", id, sql, parameters, operationId),
     cancelQuery: (operationId) => invoke("database:query:cancel", operationId),
     updateRows: (id, input) => invoke("database:update-rows", id, input),
@@ -124,7 +125,7 @@ contextBridge.exposeInMainWorld("dbStudio", {
     },
   },
   files: {
-    pathForFile: (file) => webUtils.getPathForFile(file),
+    pathForFile: (file) => webUtils?.getPathForFile ? webUtils.getPathForFile(file) : file instanceof File ? (file.path ?? "") : "",
     rememberPath: (filePath) => ipcRenderer.invoke("files:remember-path", filePath),
     openSql: () => ipcRenderer.invoke("files:open-sql"),
     saveSql: (initial, text) => ipcRenderer.invoke("files:save-sql", initial, text),

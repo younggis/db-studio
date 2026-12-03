@@ -10,6 +10,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.
 const desktopRoot = path.join(root, "apps", "desktop");
 const runtime = process.env.DBSTUDIO_E2E_ELECTRON
   || path.join(root, ".cache", "electron-rea-dev-runtime-20261117", "electron.exe");
+// The CDP port is configurable so a second run does not collide with an
+// Electron instance that is already listening on the default port.
+const cdpPort = Number(process.env.DBSTUDIO_E2E_CDP_PORT || 9222);
+const cdpBase = `http://127.0.0.1:${cdpPort}`;
 const gisInvalidFixture = path.join(root, ".cache", `db-studio-gis-invalid-${process.pid}.geojson`);
 // Keep in sync with EXPORT_FORMATS in GisExchangePage.tsx.
 const EXPORT_FORMAT_COUNT = 15;
@@ -20,10 +24,10 @@ let appLaunchFailure: string | undefined;
 test.beforeAll(async () => {
   if (!fs.existsSync(runtime)) throw new Error(`Electron runtime not found: ${runtime}`);
   try {
-    await fetch("http://127.0.0.1:9222/json/list");
-    throw new Error("CDP port 9222 already in use");
+    await fetch(`${cdpBase}/json/list`);
+    throw new Error(`CDP port ${cdpPort} already in use`);
   } catch (error) { if (error instanceof Error && error.message.includes("already in use")) throw error; /* free */ }
-  const appArguments = ["--remote-debugging-port=9222", "--window-size=1600,1000"];
+  const appArguments = [`--remote-debugging-port=${cdpPort}`, "--window-size=1600,1000"];
   if (path.basename(runtime).toLowerCase() === "electron.exe") appArguments.push(".");
   appProcess = spawn(runtime, appArguments, {
     cwd: desktopRoot, stdio: "inherit",
@@ -36,7 +40,7 @@ test.beforeAll(async () => {
   while (Date.now() < deadline) {
     if (appLaunchFailure) throw new Error(appLaunchFailure);
     try {
-      const targets = await (await fetch("http://127.0.0.1:9222/json/list")).json();
+      const targets = await (await fetch(`${cdpBase}/json/list`)).json();
       if (Array.isArray(targets) && targets.some((target) => target.type === "page")) return;
     } catch { /* not ready */ }
     await new Promise((resolve) => setTimeout(resolve, 500));
@@ -65,9 +69,9 @@ test.afterAll(async () => {
 });
 
 async function attach(): Promise<Page> {
-  const targets = await (await fetch("http://127.0.0.1:9222/json/list")).json();
+  const targets = await (await fetch(`${cdpBase}/json/list`)).json();
   if (!targets.some((item: { type: string }) => item.type === "page")) throw new Error("No page target in Electron CDP");
-  const browser = await (await import("@playwright/test")).chromium.connectOverCDP("http://127.0.0.1:9222");
+  const browser = await (await import("@playwright/test")).chromium.connectOverCDP(cdpBase);
   const context = browser.contexts()[0];
   return context.pages()[0] ?? (await context.newPage());
 }

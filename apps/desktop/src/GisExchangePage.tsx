@@ -18,6 +18,7 @@ import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
 import type { DatabaseEngine, TableInfo } from "@db-studio/shared";
 import GisPreviewMap from "./GisPreviewMap";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
+import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text, Title } = Typography;
 
@@ -255,7 +256,7 @@ export default function GisExchangePage() {
 
   async function loadExportTables() {
     if (!exportConn) return;
-    const tables = await window.dbStudio.database.tables(exportConn);
+    const tables = await window.dbStudio.database.tables(exportConn, undefined, { limit: PICKER_TABLE_LIMIT });
     setExportTables(tables.filter((t) => t.type === "table"));
   }
   useEffect(() => { if (mode === "export" && exportConn) void loadExportTables(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, exportConn]);

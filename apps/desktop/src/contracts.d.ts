@@ -1,5 +1,5 @@
 import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
-import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange } from "@db-studio/shared";
+import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange, TlsCaCertificate, TlsMode } from "@db-studio/shared";
 import type { QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
 
@@ -16,6 +16,9 @@ export interface ConnectionProfile {
   encrypt?: boolean;
   trustServerCertificate?: boolean;
   ssl?: boolean;
+  tlsMode?: TlsMode;
+  tlsCaCertificates?: TlsCaCertificate[];
+  tlsClientCertificate?: { cert: string; key: string; passphrase?: string };
   path?: string;
   ssh?: SshConnectionDraft;
 }
@@ -111,6 +114,7 @@ export interface DbStudioApi {
     columns(id: string, table: string, schema?: string): Promise<ColumnInfo[]>;
     foreignKeys(id: string, table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
     indexes(id: string, table: string, schema?: string): Promise<TableIndexInfo[]>;
+    partitions(id: string, table: string, schema?: string): Promise<TableInfo[]>;
     query(id: string, sql: string, parameters?: unknown[], operationId?: string): Promise<QueryResult>;
     cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;

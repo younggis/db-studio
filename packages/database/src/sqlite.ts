@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface SqliteConnectionConfig {
   path: string;
@@ -165,15 +165,19 @@ export class SqliteAdapter {
     return [...new Set([...databases, "temp"])];
   }
 
-  async listTables(schema = "main"): Promise<TableInfo[]> {
+  async listTables(schema = "main", options: { limit?: number } = {}): Promise<TableInfo[]> {
     const databaseNames = await this.listDatabases();
     if (schema !== "temp" && !databaseNames.includes(schema)) {
       throw new Error(`SQLite schema '${schema}' is not attached to this connection.`);
     }
     const identifier = `"${schema.replaceAll('"', '""')}"`;
+    // Bound the catalog read so a database with thousands of tables cannot
+    // stall the object browser.
+    const limit = normalizeTableListLimit(options.limit);
     const rows = this.database
       .prepare(
-        `SELECT name, type FROM ${identifier}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`,
+        `SELECT name, type FROM ${identifier}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`
+          + (limit > 0 ? ` LIMIT ${limit}` : ""),
       )
       .all() as Array<{ name: string; type: string }>;
     return rows.map((row) => ({
@@ -181,6 +185,33 @@ export class SqliteAdapter {
       name: row.name,
       type: row.type === "view" ? "view" : "table",
     }));
+  }
+
+  async findTable(table: string, schema = "main"): Promise<TableInfo | undefined> {
+    // Exact single-object lookup, unaffected by the listTables ceiling.
+    const databaseNames = await this.listDatabases();
+    if (schema !== "temp" && !databaseNames.includes(schema)) {
+      throw new Error(`SQLite schema '${schema}' is not attached to this connection.`);
+    }
+    const identifier = `"${schema.replaceAll('"', '""')}"`;
+    const row = this.database
+      .prepare(
+        `SELECT name, type FROM ${identifier}.sqlite_master WHERE type IN ('table', 'view') AND name = ?`,
+      )
+      .get(table) as { name: string; type: string } | undefined;
+    if (!row) return undefined;
+    return {
+      schema,
+      name: row.name,
+      type: row.type === "view" ? "view" : "table",
+    };
+  }
+
+  async listTablePartitions(table: string, schema = "main"): Promise<TableInfo[]> {
+    // SQLite has no partitioned tables; there is nothing to list.
+    void table;
+    void schema;
+    return [];
   }
 
   async listFunctions(_schema = "main"): Promise<DatabaseFunctionInfo[]> {

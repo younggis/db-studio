@@ -13,5 +13,5 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   reporter: [["list"], ["json", { outputFile: path.join(dir, "test-results/e2e-report.json") }]],
-  use: { baseURL: "http://127.0.0.1:9222", trace: "off" },
+  use: { baseURL: `http://127.0.0.1:${process.env.DBSTUDIO_E2E_CDP_PORT || 9222}`, trace: "off" },
 });

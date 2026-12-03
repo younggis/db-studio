@@ -33,6 +33,8 @@ function createRecordingAdapter() {
   const inserted: Array<{ table: string; columns: string[]; rows: unknown[][]; schema?: string }> = [];
   const adapter = {
     listTables: async () => [],
+    findTable: async () => undefined,
+    listTablePartitions: async () => [],
     createTable: async (table: string, columns: ImportTableColumn[], schema?: string) => {
       created.push({ table, columns, schema });
     },

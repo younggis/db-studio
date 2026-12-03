@@ -34,6 +34,7 @@ import {
   saveWorkspaceLayout,
   type WorkspaceLayoutPreferences,
 } from "./workspace-layout";
+import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 
 const Editor = lazy(() => import("@monaco-editor/react"));
 const MongoDocumentsPage = lazy(() => import("./MongoDocumentsPage"));
@@ -363,7 +364,7 @@ export default function App() {
       : "public";
   const tablesQuery = useQuery({
     queryKey: ["tables", activeId, activeConnection?.database, defaultSchema],
-    queryFn: () => window.dbStudio.database.tables(activeId!, defaultSchema),
+    queryFn: () => window.dbStudio.database.tables(activeId!, defaultSchema, { limit: OBJECT_BROWSER_TABLE_LIMIT }),
     enabled: Boolean(activeId && defaultSchema && activeConnection?.engine !== "mongodb"),
   });
   const tableColumnsQuery = useQuery({

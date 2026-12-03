@@ -102,6 +102,38 @@ export function groupForeignKeyRows(rows: ForeignKeyMetadataRow[]): TableForeign
   return [...grouped.values()];
 }
 
+/**
+ * Ceiling for catalog listings. Schemas with heavily partitioned tables (Citus
+ * creates one child row per shard) or simply very many tables can expose tens of
+ * thousands of catalog rows; returning all of them stalls the object browser and
+ * the IPC boundary.
+ */
+export const MAX_TABLE_LIST_LIMIT = 5_000;
+
+/**
+ * Normalize a requested listing limit.
+ *
+ * `undefined` means "the caller did not ask for a bound" and resolves to the
+ * default ceiling. `0` is kept as an explicit "no limit" escape hatch for
+ * callers that genuinely need the complete list (for example existence
+ * checks). Any other value is clamped into `1..MAX_TABLE_LIST_LIMIT`.
+ */
+export function normalizeTableListLimit(limit?: number): number {
+  if (limit === undefined) return MAX_TABLE_LIST_LIMIT;
+  if (!Number.isFinite(limit)) return MAX_TABLE_LIST_LIMIT;
+  const floored = Math.floor(limit);
+  if (floored <= 0) return 0;
+  return Math.min(floored, MAX_TABLE_LIST_LIMIT);
+}
+
+/**
+ * True when the adapter applied the listing limit and therefore may have
+ * omitted rows.
+ */
+export function isTableListTruncated(returned: number, limit: number): boolean {
+  return limit > 0 && returned >= limit;
+}
+
 export interface DatabaseAdapter {
   testConnection(): Promise<{ database: string; serverVersion: string }>;
   query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
@@ -110,6 +142,23 @@ export interface DatabaseAdapter {
   listDatabases(): Promise<string[]>;
   listSchemas(): Promise<string[]>;
   listTables(schema?: string, options?: { limit?: number }): Promise<TableInfo[]>;
+  /**
+   * Exact single-object lookup, unaffected by the `listTables` ceiling.
+   *
+   * Existence checks must not be derived from a possibly truncated
+   * `listTables` result: on a schema with more tables than the listing limit,
+   * a truncated list would silently drop the table being checked and the
+   * caller would wrongly report it as missing.
+   */
+  findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
+  /**
+   * Child partitions of a partitioned table.
+   *
+   * Partition children are excluded from `listTables` so a Citus cluster (one
+   * child row per shard) or a heavily partitioned schema cannot flood the
+   * object browser. They are fetched on demand through this method.
+   */
+  listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
   listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
   getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
   getTableForeignKeys(table: string, schema?: string): Promise<TableForeignKeyInfo[]>;

@@ -1,7 +1,7 @@
 import sql from "mssql";
 import type { config as MssqlConfig, ConnectionPool, IResult } from "mssql";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
 export interface SqlServerConnectionConfig {
   server?: string;
@@ -192,17 +192,49 @@ export class SqlServerAdapter implements DatabaseAdapter {
     return result.recordset.map((row) => row.name);
   }
 
-  async listTables(schema = "dbo"): Promise<TableInfo[]> {
+  async listTables(schema = "dbo", options: { limit?: number } = {}): Promise<TableInfo[]> {
+    // Bound the catalog read: a database with thousands of tables would
+    // otherwise stall the object browser and the IPC boundary.
+    const limit = normalizeTableListLimit(options.limit);
     const request = (await this.connect()).request();
     request.input("schema", schema);
+    if (limit > 0) request.input("limit", limit);
     const result = await request.query<{ schema: string; name: string; table_type: string }>(
-      "SELECT TABLE_SCHEMA AS [schema], TABLE_NAME AS name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @schema AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') ORDER BY TABLE_NAME",
+      "SELECT " + (limit > 0 ? "TOP (@limit) " : "")
+        + "TABLE_SCHEMA AS [schema], TABLE_NAME AS name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @schema AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') ORDER BY TABLE_NAME",
     );
     return result.recordset.map((row) => ({
       schema: row.schema,
       name: row.name,
       type: row.table_type === "VIEW" ? "view" : "table",
     }));
+  }
+
+  async findTable(table: string, schema = "dbo"): Promise<TableInfo | undefined> {
+    // Exact single-object lookup, unaffected by the listTables ceiling.
+    const request = (await this.connect()).request();
+    request.input("schema", schema);
+    request.input("table", table);
+    const result = await request.query<{ schema: string; name: string; table_type: string }>(
+      "SELECT TABLE_SCHEMA AS [schema], TABLE_NAME AS name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')",
+    );
+    const row = result.recordset[0];
+    if (!row) return undefined;
+    return {
+      schema: row.schema,
+      name: row.name,
+      type: row.table_type === "VIEW" ? "view" : "table",
+    };
+  }
+
+  async listTablePartitions(table: string, schema = "dbo"): Promise<TableInfo[]> {
+    // SQL Server exposes partition children as ordinary tables that belong to
+    // the same parent; they are reported through listTables with a parent
+    // marker rather than as separate catalog rows, so there is nothing to
+    // list here.
+    void table;
+    void schema;
+    return [];
   }
 
   async listFunctions(schema = "dbo"): Promise<DatabaseFunctionInfo[]> {

@@ -132,6 +132,10 @@ describe("CoreService.transferTableRows", () => {
     const exactJson = "{\"large\":1234567890123456789012345678901234567890,\"fraction\":0.12345678901234567890123456789012345}";
     const sourceAdapter = {
       listTables: async () => [{ schema: "public", name: "source_values", type: "table" }],
+        findTable: async (table: string) => ({ schema: "public", name: table, type: "table" }),
+        listTablePartitions: async () => [],
+      findTable: async (table: string) => ({ schema: "public", name: table, type: "table" }),
+      listTablePartitions: async () => [],
       getTableColumns: async () => [
         { name: "id", dataType: "INTEGER", ordinalPosition: 1, primaryKey: true, nullable: false, defaultValue: null },
         { name: "payload", dataType: "JSONB", ordinalPosition: 2, primaryKey: false, nullable: true, defaultValue: null },
@@ -152,6 +156,8 @@ describe("CoreService.transferTableRows", () => {
     } as unknown as DatabaseAdapter;
     const targetAdapter = {
       listTables: async () => [{ schema: "public", name: "target_values", type: "table" }],
+      findTable: async (table: string) => ({ schema: "public", name: table, type: "table" }),
+      listTablePartitions: async () => [],
       getTableColumns: async () => [
         { name: "id", dataType: "INTEGER", ordinalPosition: 1, primaryKey: true, nullable: false, defaultValue: null },
         { name: "payload", dataType: "JSONB", ordinalPosition: 2, primaryKey: false, nullable: true, defaultValue: null },
@@ -180,6 +186,8 @@ describe("CoreService.transferTableRows", () => {
       let insertedRows: unknown[][] = [];
       const sourceAdapter = {
         listTables: async () => [{ schema: "public", name: "source_values", type: "table" }],
+        findTable: async (table: string) => ({ schema: "public", name: table, type: "table" }),
+        listTablePartitions: async () => [],
         getTableColumns: async () => [
           { name: "id", dataType: "INTEGER", ordinalPosition: 1, primaryKey: true, nullable: false, defaultValue: null },
           { name: "payload", dataType: "JSONB", ordinalPosition: 2, primaryKey: false, nullable: true, defaultValue: null },
@@ -193,6 +201,8 @@ describe("CoreService.transferTableRows", () => {
       } as unknown as DatabaseAdapter;
       const targetAdapter = {
         listTables: async () => [{ schema: "test_db", name: "target_values", type: "table" }],
+        findTable: async (table: string) => ({ schema: "test_db", name: table, type: "table" }),
+        listTablePartitions: async () => [],
         getTableColumns: async () => [
           { name: "id", dataType: "INTEGER", ordinalPosition: 1, primaryKey: true, nullable: false, defaultValue: null },
           { name: "payload", dataType: "JSON", ordinalPosition: 2, primaryKey: false, nullable: true, defaultValue: null },
@@ -277,6 +287,8 @@ describe("CoreService.transferTableRows", () => {
     const column = { name: "shape", dataType: "geometry(Point,3857)", nullable: false, defaultValue: null, primaryKey: true, ordinalPosition: 1 };
     const makeAdapter = () => ({
       listTables: vi.fn().mockResolvedValue([{ name: "items", type: "table" }]),
+      findTable: vi.fn().mockResolvedValue({ name: "items", type: "table" }),
+      listTablePartitions: vi.fn().mockResolvedValue([]),
       getTableColumns: vi.fn().mockResolvedValue([column]),
       readTablePage: vi.fn(),
       insertRows: vi.fn(),

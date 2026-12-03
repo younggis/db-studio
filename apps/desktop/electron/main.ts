@@ -1,6 +1,6 @@
 // RECONSTRUCTED from dist/electron/main.js (tsc output of the lost source).
 // @ts-nocheck -- temporary: original type annotations were not preserved in the build output.
-import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage as electronSafeStorage } from "electron";
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync } from "node:fs";
@@ -20,7 +20,16 @@ import { finishAiOperation, handleAiCancellationRequest, registerAiOperation, th
 import { assertConnectionStoreShape, backupAndResetUnreadableConnectionStore, ConnectionStoreUnreadableError } from "./connection-store-recovery.js";
 import { commitConnectionRemoval } from "./connection-store-mutations.js";
 import { dialogDefaultPath, loadFileDialogState, rememberDialogPath } from "./file-dialog-store.js";
-const userDataOverride = process.env.DBSTUDIO_USER_DATA_DIR?.trim();
+const legacyDesktop = typeof __DBSTUDIO_LEGACY__ !== "undefined" && __DBSTUDIO_LEGACY__;
+const safeStorage = legacyDesktop ? {
+    async isAsyncEncryptionAvailable() { return electronSafeStorage.isEncryptionAvailable(); },
+    async encryptStringAsync(value: string) { return electronSafeStorage.encryptString(value); },
+    async decryptStringAsync(value: Buffer) {
+        return { result: electronSafeStorage.decryptString(value), shouldReEncrypt: false };
+    },
+} : electronSafeStorage;
+const userDataOverride = process.env.DBSTUDIO_USER_DATA_DIR?.trim()
+    || (legacyDesktop ? path.join(app.getPath("appData"), "DB Studio Legacy") : undefined);
 if (userDataOverride) {
     const userDataPath = path.resolve(userDataOverride);
     const sessionDataPath = path.join(userDataPath, "session");
@@ -740,6 +749,8 @@ function coreFor(connection) {
             password: connection.password,
             database: connection.database,
             connectTimeout: 8_000,
+            tlsMode: connection.tlsMode ?? (connection.ssl ? "require" : "disable"),
+            tlsCaCertificates: connection.tlsCaCertificates,
         };
         return connection.engine === "mariadb"
             ? CoreService.fromMariaDbConfig(config)
@@ -766,6 +777,8 @@ function coreFor(connection) {
             connectString: `//${connection.host ?? "127.0.0.1"}:${connection.port ?? 1521}/${connection.database ?? ""}`,
             connectTimeout: 8,
             callTimeout: 30_000,
+            tlsMode: connection.tlsMode ?? (connection.ssl ? "require" : "disable"),
+            tlsCaCertificates: connection.tlsCaCertificates,
         };
         return CoreService.fromOracleConfig(config);
     }
@@ -778,7 +791,12 @@ function coreFor(connection) {
         database: connection.database,
         user: connection.user,
         password: connection.password,
-        ssl: connection.ssl,
+        // `tlsMode` supersedes the boolean `ssl` flag. Profiles saved before
+        // the TLS mode existed only carry `ssl`, so they keep working:
+        // `ssl: true` maps to `require`, which tolerates a self-signed
+        // server certificate (the case a managed Citus deployment presents).
+        tlsMode: connection.tlsMode ?? (connection.ssl ? "require" : undefined),
+        tlsCaCertificates: connection.tlsCaCertificates,
         connectionTimeoutMillis: 8_000,
     };
     return CoreService.fromPostgresConfig(config);
@@ -892,7 +910,14 @@ function registerHandlers() {
             throwIfAiOperationCancelled(operation);
             if (!availableSchemas.includes(schema))
                 throw new Error("请求的 Schema 不属于当前连接。");
-            const chosen = selectedKeys.map((key) => availableTables.find((table) => schemaTableKey(table.schema, table.name) === key || schema + "." + table.name === key));
+            // Exact lookups: the catalog listing is bounded, so a selected table
+            // that sorts past the ceiling would otherwise look stale.
+            const chosen = await Promise.all(selectedKeys.map(async (key) => {
+                const matched = availableTables.find((table) => schemaTableKey(table.schema, table.name) === key || schema + "." + table.name === key);
+                if (matched) return matched;
+                const name = key.includes(".") ? key.slice(key.indexOf(".") + 1) : key;
+                return core.findTable(name, schema);
+            }));
             if (chosen.some((table) => !table))
                 throw new Error("索引表清单已过期，请刷新对象浏览器后重试。");
             const tables = await Promise.all(chosen.map((table) => getAiSchemaTable(core, connectionId, table, true)));
@@ -1052,9 +1077,20 @@ function registerHandlers() {
                 const requestedKeys = Array.isArray(input.selectedTables)
                     ? input.selectedTables.filter((value) => typeof value === "string" && value.length <= 400).slice(0, 100)
                     : [];
-                const validKeys = availableTables
-                    .filter((table) => requestedKeys.includes(schemaTableKey(table.schema, table.name))
-                    || (selectedSchemas.length === 1 && requestedKeys.includes(table.schema + "." + table.name)))
+                // Exact lookups so a requested table that sorts past the
+                // catalog listing ceiling is still recognised.
+                const resolvedTables = await Promise.all(requestedKeys.map(async (key) => {
+                    const matched = availableTables.find((table) => schemaTableKey(table.schema, table.name) === key
+                    || (selectedSchemas.length === 1 && table.schema + "." + table.name === key));
+                    if (matched) return matched;
+                    const targetSchema = selectedSchemas.length === 1
+                        ? selectedSchemas[0]
+                        : (key.includes(".") ? key.slice(0, key.indexOf(".")) : schema);
+                    const name = key.includes(".") ? key.slice(key.indexOf(".") + 1) : key;
+                    return core.findTable(name, targetSchema);
+                }));
+                const validKeys = resolvedTables
+                    .filter((table): table is NonNullable<typeof table> => !!table)
                     .map((table) => schemaTableKey(table.schema, table.name));
                 if (task === "gis" && !validKeys.length)
                     throw new Error("GIS SQL 助手需要你明确选择一个或多个空间表。");
@@ -1642,6 +1678,11 @@ function registerHandlers() {
         if (typeof table !== "string" || !table.trim())
             throw new Error("表名不能为空。");
         return coreFor(await connectionFor(id)).getTableIndexes(table, schema);
+    });
+    ipcMain.handle("database:table-partitions", async (_event, id, table, schema) => {
+        if (typeof table !== "string" || !table.trim())
+            throw new Error("表名不能为空。");
+        return coreFor(await connectionFor(id)).listTablePartitions(table, schema);
     });
     ipcMain.handle("database:query", async (event, id, sql, parameters = [], operationId) => {
         if (typeof sql !== "string" || !sql.trim())
@@ -2331,7 +2372,7 @@ async function createWindow() {
         minWidth: 1120,
         minHeight: 720,
         backgroundColor: "#f4f6f8",
-        title: "DB Studio",
+        title: legacyDesktop ? "DB Studio Legacy" : "DB Studio",
         icon: iconPath,
         ...(compactTitleBar ? {
             titleBarStyle: "hidden" as const,
