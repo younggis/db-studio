@@ -1,0 +1,18 @@
+{
+  "name": "@db-studio/tauri-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --dir src",
+    "sidecar": "tsx src/index.ts"
+  },
+  "dependencies": {
+    "@db-studio/ai": "workspace:*",
+    "@db-studio/core": "workspace:*",
+    "@db-studio/shared": "workspace:*"
+  }
+}

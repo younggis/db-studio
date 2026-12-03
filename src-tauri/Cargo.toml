@@ -1,0 +1,31 @@
+[package]
+name = "db-studio-desktop"
+version = "0.1.0"
+description = "DB Studio desktop shell: Tauri host for the workbench renderer"
+authors = ["DB Studio contributors"]
+license = "MIT"
+repository = ""
+edition = "2021"
+rust-version = "1.82"
+
+[lib]
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.0" }
+
+[dependencies]
+serde_json = "1.0"
+serde = { version = "1.0", features = ["derive"] }
+log = "0.4"
+tauri = { version = "2.13.0" }
+tauri-plugin-log = "2"
+
+[profile.release]
+# Windows Server 2012 R2 compatibility: the default LLVM target already emits
+# a 6.0 subsystem version, but keep LTO off so the toolchain cannot pull in
+# newer import-library requirements, and prefer smaller binaries for slow
+# installer targets.
+lto = false
+codegen-units = 16

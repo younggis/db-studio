@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <!-- Windows Server 2012 R2 (6.3) is the floor for the legacy target.
+       Declaring each supported OS keeps the loader from applying automatic
+       compatibility shims, which would otherwise report 8.1 compatibility
+       values to GetVersionEx and confuse the WebView2 loader. -->
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <!-- Windows 10 / Server 2016 and newer -->
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+      <!-- Windows 8.1 / Server 2012 R2 -->
+      <supportedOS Id="{1f676c76-80e1-4239-95bb-83d0f6d0da78}"/>
+      <!-- Windows 8 / Server 2012 -->
+      <supportedOS Id="{4a2f28e8-53b9-4551-97cd-3ff3d2a4b2bc}"/>
+      <!-- Windows 7 / Server 2008 R2 -->
+      <supportedOS Id="{35138b9a-5d96-4fbd-8e2d-a2440225f93a}"/>
+    </application>
+  </compatibility>
+</assembly>

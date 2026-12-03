@@ -13,6 +13,10 @@ apps/desktop/release/
 apps/desktop/release-*/
 apps/desktop/build/
 
+# Rust build output. The Tauri target directory is large and regenerable.
+src-tauri/target/
+src-tauri/gen/
+
 # Desktop UI source is currently missing; keep compiled artifacts
 # (apps/desktop/dist, packages/*/dist, apps/cli/dist) in version control
 # so the working application is preserved.
