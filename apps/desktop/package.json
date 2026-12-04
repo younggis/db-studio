@@ -15,7 +15,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.electron.json --noEmit",
     "test": "pnpm run build:preload && vitest run --dir src",
     "start": "electron .",
+    "tauri:webview2": "node ../../scripts/fetch-webview2-runtime.mjs",
+    "tauri:build": "pnpm run tauri:webview2 && tauri build --config ../../src-tauri/tauri.conf.json",
+    "tauri:dev": "tauri dev --config ../../src-tauri/tauri.conf.json",
     "dist:win": "pnpm build && electron-builder --win nsis",
+    "dist:win:legacy": "node legacy/build.mjs",
     "dist:win:static-gdal": "pnpm build && electron-builder --win nsis --config electron-builder.static-gdal.cjs",
     "dist:win:static-gdal-584": "pnpm build && electron-builder --win nsis --config electron-builder.static-gdal-584.cjs",
     "dist:win:static-gdal-584-connection-recovery-20261111": "pnpm build && electron-builder --win nsis --config electron-builder.static-gdal-584-connection-recovery-20261111.cjs",
@@ -85,6 +89,7 @@
   "build": {
     "appId": "com.dbstudio.desktop",
     "productName": "DB Studio",
+    "msiProjectCreated": "./build/msi-windows-version.cjs",
     "electronDist": "node_modules/electron/dist",
     "directories": {
       "output": "release"

@@ -23,3 +23,8 @@ src-tauri/gen/
 
 test-results/
 playwright-report/
+
+# The fixed WebView2 runtime is fetched from Microsoft at build time; the
+# directory itself is kept so the build can check it.
+src-tauri/webview2-runtime/*
+!src-tauri/webview2-runtime/README.md

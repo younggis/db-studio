@@ -32,7 +32,9 @@
         "type": "embedBootstrapper"
       }
     },
-    "resources": [],
+    "resources": [
+      "webview2-runtime"
+    ],
     "externalBin": []
   }
 }
