@@ -208,6 +208,47 @@ The AI assistant generates SQL drafts that are **never automatically executed**.
 
 Encrypted settings use Windows DPAPI (desktop) or Electron `safeStorage` (other platforms). Schema embeddings and rerank are optional enhancements; fallback to keyword matching when unavailable.
 
+### Tauri Migration
+
+The desktop is being moved from Electron to Rust + Tauri. The migration is
+incremental: the Electron code stays until every IPC channel has been ported,
+and each channel is a separate unit verified against the recorded behaviour of
+the original with rust-anything.
+
+**Layout:**
+- `src-tauri/` — the Rust shell: window, IPC surface, and the seam the
+  migration moves through.
+- `apps/tauri-sidecar/` — the Node sidecar. It still runs the business logic
+  from `@db-studio/core`; the shell forwards IPC channels to it over a pipe,
+  one JSON object per line.
+- `src-tauri/tauri-bridge.js` — the renderer's `window.dbStudio` bridge. It
+  is an **initialization script**, not a bundled module: the renderer reads
+  `window.dbStudio` in its first statement, so the bridge has to be in place
+  before the document is parsed.
+
+**Non-obvious constraints:**
+- The bridge uses Tauri's injected `window.__TAURI_INTERNALS__.invoke`. The
+  `window.__TAURI__` object has no `invoke` in Tauri 2 — it moved under
+  `__TAURI__.core` — and the properties on `__TAURI_INTERNALS__` are defined
+  with `defineProperty`, so `Object.keys` does not list them.
+- The IPC command is **synchronous**. An async command holding the sidecar
+  state across an await point crashed the webview.
+- Tauri sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` on its own for a
+  `fixedRuntime` bundle, unconditionally and without checking that the
+  directory exists, which stops the loader from finding the installed
+  runtime. The shell resolves the runtime directory itself instead.
+- The Rust runtime supports Windows Server 2012 R2 (the produced binary
+  declares subsystem version 6.0). The renderer does not, because WebView2
+  has no release for it — see "Windows Server 2012 R2" below.
+
+**Windows Server 2012 R2:** WebView2 supports Server 2016 and newer only, so
+the Windows bundle carries a fixed WebView2 runtime from the 109 series, the
+last one that runs on the R2 kernel. `scripts/fetch-webview2-runtime.mjs`
+fetches it and checks its SHA-256. That runtime receives no further security
+updates, the same exposure the Electron 22 legacy build already carries
+through Chromium 108. The Electron 22 legacy build stays the supported path
+for that operating system until a target machine has been verified.
+
 ### Desktop Composition and IPC Architecture
 
 Main process (`apps/desktop/electron/main.ts`):
