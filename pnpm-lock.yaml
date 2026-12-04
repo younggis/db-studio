@@ -115,6 +115,22 @@ importers:
         specifier: ^8.0.4
         version: 8.0.5
 
+  apps/tauri-sidecar:
+    dependencies:
+      '@db-studio/ai':
+        specifier: workspace:*
+        version: link:../../packages/ai
+      '@db-studio/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@db-studio/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+    devDependencies:
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+
   packages/ai:
     dependencies:
       '@db-studio/shared':

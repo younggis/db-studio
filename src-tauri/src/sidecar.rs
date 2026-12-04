@@ -137,13 +137,16 @@ impl Sidecar {
 
 /// Starts the sidecar.
 ///
-/// Three ways to point at it, in order of precedence:
+/// Four ways to point at it, in order of precedence:
 ///
 ///   1. `DBSTUDIO_SIDECAR` — an explicit executable path. The development
 ///      flow sets this to a wrapper that runs the TypeScript source.
-///   2. A bundled `sidecar/sidecar.exe` next to the application.
-///   3. The workspace build of `apps/tauri-sidecar/dist/index.js`, run
-///      with the `node` on PATH. This is what the repository checkout uses.
+///   2. A bundled `sidecar/sidecar.exe` next to the application, for a
+///      build that ships the sidecar as a native executable.
+///   3. The bundled `sidecar/index.js` next to the application, run with
+///      the `node` on PATH. This is the bundle the Windows package ships.
+///   4. The workspace build of `apps/tauri-sidecar/dist/index.js`. This is
+///      what the repository checkout uses.
 pub fn sidecar_command(app_dir: &std::path::Path) -> Command {
     let mut command = match std::env::var("DBSTUDIO_SIDECAR") {
         Ok(path) if !path.trim().is_empty() => {
@@ -152,16 +155,21 @@ pub fn sidecar_command(app_dir: &std::path::Path) -> Command {
             command
         }
         _ => {
-            let bundled = app_dir.join("sidecar").join(sidecar_exe_name());
-            if bundled.exists() {
-                let mut command = Command::new(&bundled);
+            let native = app_dir.join("sidecar").join(sidecar_exe_name());
+            if native.exists() {
+                let mut command = Command::new(&native);
                 command.current_dir(app_dir);
                 command
             } else {
-                // Fall back to the workspace build. The application
-                // directory differs between a bundle and a checkout, so
-                // the repository root is searched for rather than assumed.
-                let entry = find_sidecar_entry(app_dir)
+                // The sidecar is a Node program. A package ships it as a
+                // bundle next to the application; a checkout runs the
+                // workspace build.
+                let entry = app_dir
+                    .join("sidecar")
+                    .join("index.js")
+                    .exists()
+                    .then(|| app_dir.join("sidecar").join("index.js"))
+                    .or_else(|| find_sidecar_entry(app_dir))
                     .or_else(workspace_sidecar_entry)
                     .unwrap_or_else(|| app_dir.join("sidecar").join("index.js"));
                 let mut command = Command::new("node");
