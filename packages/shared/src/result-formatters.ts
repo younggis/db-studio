@@ -7,6 +7,7 @@
  * - JSON
  * - SQL INSERT statements
  */
+import { isSpatialPreviewValue } from "./spatial-preview.js";
 
 /**
  * Format selection as plain text (tab-delimited)
@@ -114,6 +115,27 @@ export function formatSelectionWithHeaders(
   return `${header}\n${data}`;
 }
 
+function toUint8Array(value: unknown): Uint8Array | null {
+  if (value instanceof Uint8Array) return value;
+  if (
+    typeof value === "object"
+    && value !== null
+    && (value as { type?: unknown }).type === "Buffer"
+    && Array.isArray((value as { data?: unknown }).data)
+  ) {
+    return Uint8Array.from((value as { data: number[] }).data);
+  }
+  return null;
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  let hex = "";
+  for (let i = 0; i < bytes.byteLength; i += 1) {
+    hex += bytes[i]!.toString(16).padStart(2, "0");
+  }
+  return hex;
+}
+
 /**
  * Format a single cell value as string
  */
@@ -122,9 +144,13 @@ function formatCellValue(value: unknown): string {
     return '';
   }
 
-  if (value instanceof Buffer) {
-    // Format binary data as hex string
-    return `0x${value.toString('hex')}`;
+  if (isSpatialPreviewValue(value)) {
+    return value.wktExcerpt;
+  }
+
+  const bytes = toUint8Array(value);
+  if (bytes) {
+    return `0x${bytesToHex(bytes)}`;
   }
 
   if (value instanceof Date) {
@@ -158,6 +184,10 @@ function formatSqlValue(value: unknown): string {
     return 'NULL';
   }
 
+  if (isSpatialPreviewValue(value)) {
+    return `'${value.wktExcerpt.replace(/'/g, "''")}'`;
+  }
+
   if (typeof value === 'number') {
     return String(value);
   }
@@ -166,9 +196,9 @@ function formatSqlValue(value: unknown): string {
     return value ? 'TRUE' : 'FALSE';
   }
 
-  if (value instanceof Buffer) {
-    // Binary data as hex literal
-    return `'\\x${value.toString('hex')}'`;
+  const bytes = toUint8Array(value);
+  if (bytes) {
+    return `'\\x${bytesToHex(bytes)}'`;
   }
 
   if (value instanceof Date) {
@@ -215,10 +245,15 @@ export function calculateSelectionStats(
         estimatedSize += cell.length;
       } else if (typeof cell === 'number') {
         estimatedSize += 8;
-      } else if (cell instanceof Buffer) {
-        estimatedSize += cell.length * 2; // hex representation
+      } else if (isSpatialPreviewValue(cell)) {
+        estimatedSize += cell.wktExcerpt.length;
       } else {
-        estimatedSize += JSON.stringify(cell).length;
+        const bytes = toUint8Array(cell);
+        if (bytes) {
+          estimatedSize += bytes.byteLength * 2;
+        } else {
+          estimatedSize += JSON.stringify(cell).length;
+        }
       }
     }
   }

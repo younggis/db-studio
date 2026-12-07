@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import SqlWorkbenchPage from "./SqlWorkbenchPage";
+import PanelErrorBoundary from "./PanelErrorBoundary";
 
 function Overlay() {
   const [active, setActive] = useState(false);
@@ -47,12 +48,20 @@ function Overlay() {
   }, []);
 
   if (!active) return null;
-  return <SqlWorkbenchPage />;
+  return (
+    <PanelErrorBoundary context="SQL 工作台">
+      <SqlWorkbenchPage />
+    </PanelErrorBoundary>
+  );
 }
 
 export function mountSqlWorkbenchOverlay(): void {
   const host = document.createElement("div");
   host.id = "sql-wb-overlay-root";
   document.body.appendChild(host);
-  ReactDOM.createRoot(host).render(<Overlay />);
+  ReactDOM.createRoot(host).render(
+    <PanelErrorBoundary context="SQL 工作台容器">
+      <Overlay />
+    </PanelErrorBoundary>,
+  );
 }

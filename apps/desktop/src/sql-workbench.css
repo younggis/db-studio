@@ -112,23 +112,136 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
   overflow: visible !important;
 }
 .wb-results-table-host .ant-table-content > table {
-  width: max-content !important;
-  min-width: 100% !important;
-  table-layout: fixed;
+  width: var(--wb-result-table-width, 100%) !important;
+  min-width: 0 !important;
+  table-layout: fixed !important;
+}
+.wb-results-table-host .ant-table-tbody > tr > td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-results-table-host .ant-table-tbody > tr > td.wb-cell-selected,
+.wb-results-table-host .ant-table-tbody > tr.wb-row-even > td.wb-cell-selected,
+.wb-results-table-host .ant-table-tbody > tr.wb-row-odd > td.wb-cell-selected,
+.wb-results-table-host .ant-table-tbody > tr:hover > td.wb-cell-selected {
+  background: #dbeafe !important;
 }
 .wb-results-table-host .ant-table-thead > tr > th {
   position: sticky;
   top: 0;
   z-index: 2;
+  padding-right: 12px !important;
+  user-select: none;
+}
+.wb-results-table-host .ant-table-thead > tr > th.wb-col-selected {
+  background: var(--wb-bg-selected, #e9f1ff) !important;
+  color: var(--wb-brand, #1677ff);
+}
+.wb-col-header-cell {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  cursor: pointer;
+}
+.wb-col-header-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-col-resize-handle {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  cursor: col-resize;
+  z-index: 3;
+  touch-action: none;
+}
+.wb-col-resize-handle::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  right: 2px;
+  width: 2px;
+  border-radius: 1px;
+  background: transparent;
+  transition: background-color 120ms ease;
+}
+.wb-col-resize-handle:hover::after,
+.wb-col-resize-handle.is-resizing::after {
+  background: var(--wb-brand, #1677ff);
+}
+.wb-result-context-menu {
+  min-width: 210px;
+  padding: 4px 0;
+  background: var(--wb-bg-surface, #ffffff);
+  color: var(--wb-text, #202b38);
+  font-size: 12px;
+  user-select: none;
+}
+.wb-result-context-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.wb-result-context-item:hover:not(:disabled) {
+  background: var(--wb-bg-hover, #f0f4f8);
+  color: var(--wb-brand, #1677ff);
+}
+.wb-result-context-item:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.wb-result-context-icon {
+  display: inline-flex;
+  align-items: center;
+  width: 14px;
+  color: var(--wb-text-secondary, #64748b);
+  flex-shrink: 0;
+}
+.wb-result-context-label {
+  flex: 1 1 auto;
+  white-space: nowrap;
+}
+.wb-result-context-shortcut {
+  font-size: 11px;
+  color: var(--wb-text-muted, #94a3b8);
+  margin-left: 12px;
+}
+.wb-result-context-divider {
+  height: 1px;
+  margin: 4px 0;
+  background: var(--wb-border, #d8dee6);
+}
+.wb-result-context-footer {
+  padding: 4px 12px 2px;
+  font-size: 11px;
+  color: var(--wb-text-muted, #64748b);
+  border-top: 1px solid var(--wb-border, #d8dee6);
+  margin-top: 4px;
 }
 .wb-selection-bar {
-  position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px;
+  position: sticky; bottom: 0; display: flex; align-items: center; gap: 10px;
   padding: 4px 8px; background: var(--wb-bg-selected);
   border-top: 1px solid var(--wb-border);
   font-size: var(--wb-font-size-sm); color: var(--wb-brand);
 }
 .wb-selection-hint { color: var(--wb-text-muted); }
-.wb-selection-bar button { margin-left: auto; border: 0; background: none; color: var(--wb-brand); cursor: pointer; padding: 0; font-size: inherit; }
+.wb-selection-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 10px; }
+.wb-selection-bar button { border: 0; background: none; color: var(--wb-brand); cursor: pointer; padding: 0; font-size: inherit; }
+.wb-selection-bar button:hover { text-decoration: underline; }
 .wb-results-head { padding: 3px 8px; font-size: var(--wb-font-size-sm); color: var(--wb-text-muted); border-bottom: 1px solid var(--wb-border); }
 .geometry-cell-button {
   display: inline-flex;

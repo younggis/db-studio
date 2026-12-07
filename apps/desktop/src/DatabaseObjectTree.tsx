@@ -292,6 +292,25 @@ export default function DatabaseObjectTree({
     return node.children ? { ...node, children: withLazyChildren(node.children) } : node;
   });
 
+  // Memoize lazy-children enrichment so opening/closing the right-click menu
+  // never re-clones a 10,000-node tree or forces Ant Design Tree to re-flatten.
+  const displayTreeData = useMemo(
+    () => withLazyChildren(treeData),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [treeData, fieldCache, foreignKeyCache, foreignKeyErrors, indexCache, indexErrors, partitionCache, partitionErrors],
+  );
+
+  const openNodeContextMenu = useCallback((event: React.MouseEvent, node: DataNode) => {
+    const items = getContextMenuItems?.(node);
+    if (!items?.length) {
+      setContextMenu(undefined);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu({ x: event.clientX, y: event.clientY, items });
+  }, [getContextMenuItems]);
+
   // Look up field metadata for a leaf from its key (`...:fields:<index>`).
   const fieldFor = (key: string): FieldInfo | undefined => {
     const marker = key.lastIndexOf(":fields:");
@@ -333,25 +352,21 @@ export default function DatabaseObjectTree({
       }
       searchInputRef={searchRef}
       loading={loading}
-      treeData={withLazyChildren(treeData)}
+      treeData={displayTreeData}
       expandedKeys={expandedKeys}
       onExpand={expandNode}
       selectedKeys={[]}
       onSelect={(keys) => onSelect(keys)}
+      onRightClick={({ event, node }) => openNodeContextMenu(event, node)}
       loadData={loadData}
       titleRender={(node) => {
         const key = String(node.key ?? "");
-        const items = getContextMenuItems?.(node);
-        const openContextMenu = (event: React.MouseEvent) => {
-          if (!items?.length) return;
-          event.preventDefault();
-          setContextMenu({ x: event.clientX, y: event.clientY, items });
-        };
+        const handleContextMenu = (event: React.MouseEvent) => openNodeContextMenu(event, node);
         if (isFieldLeaf(key)) {
           const field = fieldFor(key);
           if (field) {
             return (
-              <span className="tree-field" onContextMenu={openContextMenu}>
+              <span className="tree-field" onContextMenu={handleContextMenu}>
                 <span className="tree-field-name">{field.name}</span>
                 <span className="tree-field-type">{field.dataType}</span>
                 {field.primaryKey && <span className="tree-field-pk">PK</span>}
@@ -360,10 +375,10 @@ export default function DatabaseObjectTree({
           }
         }
         const title = typeof node.title === "function" ? node.title(node) : node.title;
-        return items?.length ? (
-          <span className="tree-node-title" onContextMenu={openContextMenu}><span className="tree-node-title-text">{title}</span></span>
-        ) : (
-          <span className="tree-node-title"><span className="tree-node-title-text">{title}</span></span>
+        return (
+          <span className="tree-node-title" onContextMenu={handleContextMenu}>
+            <span className="tree-node-title-text">{title}</span>
+          </span>
         );
       }}
       footer={truncated ? (

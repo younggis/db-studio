@@ -270,8 +270,12 @@ export default function GisExchangePage() {
 
   async function loadExportTables() {
     if (!exportConn) return;
-    const tables = await window.dbStudio.database.tables(exportConn, undefined, { limit: PICKER_TABLE_LIMIT });
-    setExportTables(tables.filter((t) => t.type === "table"));
+    try {
+      const tables = await window.dbStudio.database.tables(exportConn, undefined, { limit: PICKER_TABLE_LIMIT });
+      setExportTables(Array.isArray(tables) ? tables.filter((t) => t.type === "table") : []);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "加载导出表清单失败。");
+    }
   }
   useEffect(() => { if (mode === "export" && exportConn) void loadExportTables(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, exportConn]);
 
@@ -281,7 +285,7 @@ export default function GisExchangePage() {
       message.warning("源文件编码已修改，请先应用编码并重新读取图层。");
       return;
     }
-    const op = crypto.randomUUID();
+    const op = globalThis.crypto?.randomUUID?.() ?? `gis-import-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
     setBusy(true); setProgress(0); setReport(undefined);
     try {
@@ -301,10 +305,13 @@ export default function GisExchangePage() {
         initializeSpatialite: importConnInfo?.engine === "sqlite" && importMode === "create" && initializeSpatialite,
         spatialColumnType: importConnInfo?.engine === "sqlserver" ? sqlServerSpatialColumnType : undefined,
       }, op);
-      setReport(result.report);
-      if (result.ok) setProgress(100);
-      if (result.ok) message.success(`导入完成 · ${result.report.successfulFeatures ?? "未知"} 个要素`);
-      else message.error(result.error);
+      if (result?.report) setReport(result.report);
+      if (result?.ok) {
+        setProgress(100);
+        message.success(`导入完成 · ${result.report?.successfulFeatures ?? "未知"} 个要素`);
+      } else {
+        message.error(result?.error ?? "导入失败。");
+      }
     } catch (e) { message.error(e instanceof Error ? e.message : "导入失败。"); }
     finally { setBusy(false); opRef.current = null; }
   }
@@ -334,7 +341,7 @@ export default function GisExchangePage() {
 
   async function doExport() {
     if (!exportConn || !sourceTable || !outputPath.trim()) { message.warning("请选择源表并填写输出路径。"); return; }
-    const op = crypto.randomUUID();
+    const op = globalThis.crypto?.randomUUID?.() ?? `gis-export-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
     setBusy(true); setProgress(0); setExportReport(undefined);
     const normalizedOutputPath = outputPathWithExtension(outputPath.trim(), exportFormat);
@@ -348,12 +355,12 @@ export default function GisExchangePage() {
         datasetCreationOptions: creationOptionsFromText(exportDatasetCreationOptions),
         layerCreationOptions: creationOptionsFromText(exportLayerCreationOptions),
       }, op);
-      if (result.ok) {
+      if (result?.ok) {
         setProgress(100);
-        message.success(`导出完成 · ${result.dataset.layers[0]?.featureCount ?? "未知"} 个要素`);
+        message.success(`导出完成 · ${result.dataset?.layers?.[0]?.featureCount ?? "未知"} 个要素`);
       } else {
-        setExportReport(result.report);
-        message.error(result.error);
+        if (result?.report) setExportReport(result.report);
+        message.error(result?.error ?? "导出失败。");
       }
     } catch (e) { message.error(e instanceof Error ? e.message : "导出失败。"); }
     finally { setBusy(false); opRef.current = null; }
@@ -669,7 +676,14 @@ export default function GisExchangePage() {
             <div className="gx-field"><label>输出路径</label>
               <Space.Compact style={{ width: "100%" }}>
                 <Input value={outputPath} onChange={(e) => setOutputPath(e.target.value)} placeholder={`选择路径并保存为 ${exportFormat}`} />
-                <Button icon={<FolderOpen size={13} />} onClick={async () => { const p = await window.dbStudio.files.saveVector(); if (p) setOutputPath(outputPathWithExtension(p, exportFormat)); }}>选择路径</Button>
+                <Button icon={<FolderOpen size={13} />} onClick={async () => {
+                  try {
+                    const p = await window.dbStudio.files.saveVector();
+                    if (p) setOutputPath(outputPathWithExtension(p, exportFormat));
+                  } catch (error) {
+                    message.error(error instanceof Error ? error.message : "选择保存路径失败。");
+                  }
+                }}>选择路径</Button>
               </Space.Compact>
             </div>
             <div className="gx-row">

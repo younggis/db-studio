@@ -1,15 +1,15 @@
 {
-  "productName": "DB Studio (Server 2012 R2)",
+  "productName": "DB Studio",
   "identifier": "com.dbstudio.desktop.legacy",
   "bundle": {
-    "shortDescription": "DB Studio for Windows Server 2012 R2",
+    "shortDescription": "Database management and vector GIS workbench",
     "targets": [
-      "nsis",
-      "msi"
+      "nsis"
     ],
     "windows": {
       "nsis": {
-        "installerHooks": "./legacy-compression.nsh"
+        "installerIcon": "./icons/icon.ico",
+        "compression": "zlib"
       },
       "webviewInstallMode": {
         "type": "skip"

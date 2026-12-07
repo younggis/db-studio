@@ -1,20 +1,13 @@
 //! The application menu bar.
 //!
-//! The previous shell kept a native menu (`File`, `Edit`,
-//! `View`, `Window`) above the webview; the renderer only draws the 32px
-//! strip that the native caption buttons sit in and asks the shell to pop
-//! the menu at the clicked item. The Tauri shell reproduces the same thing:
-//! the window has no decorations, the renderer draws the strip, and this
-//! module builds and pops the submenu at the requested position.
-//!
-//! The items mirror the previous shell's default application menu, and the edit and
-//! window entries are predefined menu items so the operating system performs
-//! the action against the focused webview (the same mechanism the previous shell's
-//! roles use).
+//! The renderer draws the 32px strip at the top of the frameless window and
+//! asks the shell to pop the requested submenu at the clicked button.
+//! Every menu item is wired to an explicit action so Edit / View / Window / File
+//! commands work reliably in WebView2 on both modern Windows and Server 2012 R2.
 
 use std::sync::Mutex;
 
-use tauri::menu::{ContextMenu, MenuEvent, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu, SubmenuBuilder};
+use tauri::menu::{ContextMenu, MenuEvent, MenuItem, MenuItemBuilder, Submenu, SubmenuBuilder};
 use tauri::{AppHandle, LogicalPosition, Manager, Position, Runtime, Window};
 
 /// The menu labels the renderer may pop. Anything else is rejected so a
@@ -22,7 +15,7 @@ use tauri::{AppHandle, LogicalPosition, Manager, Position, Runtime, Window};
 const LABELS: [&str; 4] = ["File", "Edit", "View", "Window"];
 
 /// The webview exposes `set_zoom` but no getter, so the current level is kept
-/// here. The previous shell's zoom menu had the same three fixed steps.
+/// here.
 static ZOOM: Mutex<f64> = Mutex::new(1.0);
 
 fn text_item<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str) -> tauri::Result<MenuItem<R>> {
@@ -32,23 +25,22 @@ fn text_item<R: Runtime>(app: &AppHandle<R>, id: &str, text: &str) -> tauri::Res
 fn submenu<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Result<Option<Submenu<R>>> {
     let menu = match label {
         "File" => SubmenuBuilder::new(app, "File")
-            .item(&PredefinedMenuItem::quit(app, Some("Exit"))?)
+            .item(&text_item(app, "file:exit", "Exit")?)
             .build()?,
         "Edit" => SubmenuBuilder::new(app, "Edit")
-            .item(&PredefinedMenuItem::undo(app, Some("Undo"))?)
-            .item(&PredefinedMenuItem::redo(app, Some("Redo"))?)
+            .item(&text_item(app, "edit:undo", "Undo")?)
+            .item(&text_item(app, "edit:redo", "Redo")?)
             .separator()
-            .item(&PredefinedMenuItem::cut(app, Some("Cut"))?)
-            .item(&PredefinedMenuItem::copy(app, Some("Copy"))?)
-            .item(&PredefinedMenuItem::paste(app, Some("Paste"))?)
-            .item(&PredefinedMenuItem::delete(app, Some("Delete"))?)
+            .item(&text_item(app, "edit:cut", "Cut")?)
+            .item(&text_item(app, "edit:copy", "Copy")?)
+            .item(&text_item(app, "edit:paste", "Paste")?)
+            .item(&text_item(app, "edit:delete", "Delete")?)
             .separator()
-            .item(&PredefinedMenuItem::select_all(app, Some("Select All"))?)
+            .item(&text_item(app, "edit:select-all", "Select All")?)
             .build()?,
         "View" => SubmenuBuilder::new(app, "View")
             .item(&text_item(app, "view:reload", "Reload")?)
             .item(&text_item(app, "view:force-reload", "Force Reload")?)
-            .item(&text_item(app, "view:devtools", "Toggle Developer Tools")?)
             .separator()
             .item(&text_item(app, "view:actual-size", "Actual Size")?)
             .item(&text_item(app, "view:zoom-in", "Zoom In")?)
@@ -57,8 +49,8 @@ fn submenu<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Result<Option<
             .item(&text_item(app, "view:fullscreen", "Toggle Full Screen")?)
             .build()?,
         "Window" => SubmenuBuilder::new(app, "Window")
-            .item(&PredefinedMenuItem::minimize(app, Some("Minimize"))?)
-            .item(&PredefinedMenuItem::close_window(app, Some("Close"))?)
+            .item(&text_item(app, "window:minimize", "Minimize")?)
+            .item(&text_item(app, "window:close", "Close")?)
             .build()?,
         _ => return Ok(None),
     };
@@ -66,9 +58,6 @@ fn submenu<R: Runtime>(app: &AppHandle<R>, label: &str) -> tauri::Result<Option<
 }
 
 /// Pops the submenu named by `label` at window-relative logical coordinates.
-///
-/// The renderer passes the clicked button's left edge and bottom edge, which
-/// is where the previous shell opened the native menu as well.
 #[tauri::command]
 pub fn window_menu_popup<R: Runtime>(
     app: AppHandle<R>,
@@ -87,20 +76,36 @@ pub fn window_menu_popup<R: Runtime>(
         .map_err(|error| error.to_string())
 }
 
-/// Runs the custom items. Predefined items (edit, minimize, close, exit) are
-/// handled by the operating system and never reach this function.
+/// Executes all menu actions explicitly against the main webview window.
 pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
     let Some(window) = app.get_webview_window("main") else { return };
     match event.id().as_ref() {
+        "file:exit" => app.exit(0),
+        "edit:undo" => {
+            let _ = window.eval("document.execCommand('undo')");
+        }
+        "edit:redo" => {
+            let _ = window.eval("document.execCommand('redo')");
+        }
+        "edit:cut" => {
+            let _ = window.eval("document.execCommand('cut')");
+        }
+        "edit:copy" => {
+            let _ = window.eval("document.execCommand('copy')");
+        }
+        "edit:paste" => {
+            let _ = window.eval(
+                "(async () => { try { const t = await navigator.clipboard.readText(); if (t) document.execCommand('insertText', false, t); } catch { document.execCommand('paste'); } })()",
+            );
+        }
+        "edit:delete" => {
+            let _ = window.eval("document.execCommand('delete')");
+        }
+        "edit:select-all" => {
+            let _ = window.eval("document.execCommand('selectAll')");
+        }
         "view:reload" | "view:force-reload" => {
             let _ = window.eval("location.reload()");
-        }
-        "view:devtools" => {
-            if window.is_devtools_open() {
-                window.close_devtools();
-            } else {
-                window.open_devtools();
-            }
         }
         "view:actual-size" => set_zoom(&window, 1.0),
         "view:zoom-in" => {
@@ -113,6 +118,12 @@ pub fn handle_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         }
         "view:fullscreen" => {
             let _ = window.set_fullscreen(!window.is_fullscreen().unwrap_or(false));
+        }
+        "window:minimize" => {
+            let _ = window.minimize();
+        }
+        "window:close" => {
+            let _ = window.close();
         }
         _ => {}
     }

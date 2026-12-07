@@ -27,6 +27,7 @@ const option = (name, fallback) => {
 };
 const channel = option("--channel", "modern");
 if (!["modern", "legacy"].includes(channel)) throw new Error(`Unknown channel: ${channel}`);
+const withPortable = args.includes("--with-portable") || args.includes("--portable-only");
 const portableOnly = args.includes("--portable-only");
 
 const configs = {
@@ -57,12 +58,14 @@ if (channel === "legacy") {
   );
 }
 
+const nsisBundleDir = path.join(root, "src-tauri", "target", "release", "bundle", "nsis");
 if (!portableOnly) {
+  // Clear prior NSIS outputs so modern/legacy never pick up a stale installer from the other channel.
+  fs.rmSync(nsisBundleDir, { recursive: true, force: true });
   console.log(`package: building the ${channel} channel`);
   run(process.execPath, [pnpm, "exec", "tauri", "build", "--config", configs[channel]]);
 }
 
-// The layout `tauri build` leaves behind, plus the portable copy.
 const files = ["db-studio-desktop.exe"];
 const directories = ["gdal", "sidecar"];
 if (channel === "legacy") directories.push("webview2-runtime");
@@ -73,41 +76,49 @@ for (const name of files) {
 fs.rmSync(output, { recursive: true, force: true });
 fs.mkdirSync(output, { recursive: true });
 
-const portable = path.join(output, "portable");
-fs.mkdirSync(portable, { recursive: true });
-for (const name of files) {
-  fs.copyFileSync(path.join(release, name), path.join(portable, name));
+const product = "DB Studio";
+const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
+const entry = (file) => ({
+  file: path.basename(file),
+  bytes: fs.statSync(file).size,
+  sha256: sha256(file),
+});
+
+let portableEntry;
+if (withPortable) {
+  const portable = path.join(output, "portable");
+  fs.mkdirSync(portable, { recursive: true });
+  for (const name of files) {
+    fs.copyFileSync(path.join(release, name), path.join(portable, name));
+  }
+  for (const name of directories) {
+    const source = path.join(release, name);
+    if (!fs.existsSync(source)) continue;
+    fs.cpSync(source, path.join(portable, name), { recursive: true, dereference: true });
+  }
+  fs.writeFileSync(
+    path.join(portable, "PORTABLE.txt"),
+    [
+      `${product} ${version} — 免安装版`,
+      "",
+      "Run db-studio-desktop.exe from this directory.",
+      channel === "legacy"
+        ? "WebView2 109 and Node 18 are included; nothing has to be installed."
+        : "A WebView2 runtime must already be installed (Windows 10/11 ship one).",
+      "Keep the folder structure intact: the application resolves sidecar/, gdal/",
+      "and webview2-runtime/ relative to the executable.",
+      "",
+    ].join("\r\n"),
+  );
+  const archive = path.join(output, `DB-Studio-${version}-${channel}-x64-portable.zip`);
+  if (fs.existsSync(archive)) fs.rmSync(archive);
+  run("tar.exe", ["-a", "-c", "-f", archive, "-C", portable, "."], root);
+  fs.rmSync(portable, { recursive: true, force: true });
+  portableEntry = entry(archive);
 }
-for (const name of directories) {
-  const source = path.join(release, name);
-  if (!fs.existsSync(source)) continue;
-  fs.cpSync(source, path.join(portable, name), { recursive: true, dereference: true });
-}
 
-const product = channel === "legacy" ? "DB Studio (Server 2012 R2)" : "DB Studio";
-fs.writeFileSync(
-  path.join(portable, "PORTABLE.txt"),
-  [
-    `${product} ${version} — 免安装版`,
-    "",
-    "Run db-studio-desktop.exe from this directory.",
-    channel === "legacy"
-      ? "WebView2 109 and Node 18 are included; nothing has to be installed."
-      : "A WebView2 runtime must already be installed (Windows 10/11 ship one).",
-    "Keep the folder structure intact: the application resolves sidecar/, gdal/",
-    "and webview2-runtime/ relative to the executable.",
-    "",
-  ].join("\r\n"),
-);
-
-const archive = path.join(output, `DB-Studio-${version}-${channel}-x64-portable.zip`);
-if (fs.existsSync(archive)) fs.rmSync(archive);
-// bsdtar writes a zip from a directory without needing extra tooling.
-run("tar.exe", ["-a", "-c", "-f", archive, "-C", portable, "."], root);
-
-// The bundle directory can hold artifacts from earlier runs (other channels
-// share it), so only the newest file of each type is copied.
 function newest(directory, extension) {
+  if (!fs.existsSync(directory)) return undefined;
   const entries = fs.readdirSync(directory)
     .filter((name) => name.endsWith(extension))
     .map((name) => ({ name, time: fs.statSync(path.join(directory, name)).mtimeMs }))
@@ -116,39 +127,16 @@ function newest(directory, extension) {
 }
 
 const artifacts = [];
-const installers = [
-  ["nsis", ".exe", `DB-Studio-${version}-${channel}-x64-setup.exe`],
-  ["msi", ".msi", `DB-Studio-${version}-${channel}-x64.msi`],
-];
-// Refuse to package installers from the other channel: both channels write to
-// the same bundle directory, so a stale build would be renamed silently.
-const channelMarker = channel === "legacy" ? "Server 2012 R2" : "DB Studio_";
-for (const [directory] of installers) {
-  const source = path.join(root, "src-tauri", "target", "release", "bundle", directory);
-  const name = newest(source, directory === "msi" ? ".msi" : ".exe");
-  if (name && !name.includes(channelMarker)) {
-    throw new Error(
-      `The ${channel} bundle directory holds "${name}", which belongs to the other channel. ` +
-      `Run the ${channel} build first (pnpm run package:${channel}).`,
-    );
+if (!portableOnly) {
+  const installerName = newest(nsisBundleDir, ".exe");
+  if (!installerName) {
+    throw new Error(`No NSIS .exe installer found in ${nsisBundleDir}.`);
   }
-}
-
-for (const [directory, extension, fileName] of installers) {
-  const source = path.join(root, "src-tauri", "target", "release", "bundle", directory);
-  const name = newest(source, extension);
-  if (!name) continue;
-  const target = path.join(output, fileName);
-  fs.copyFileSync(path.join(source, name), target);
+  const target = path.join(output, `DB-Studio-${version}-${channel}-x64-setup.exe`);
+  fs.copyFileSync(path.join(nsisBundleDir, installerName), target);
   artifacts.push(target);
 }
 
-const sha256 = (file) => createHash("sha256").update(fs.readFileSync(file)).digest("hex");
-const entry = (file) => ({
-  file: path.basename(file),
-  bytes: fs.statSync(file).size,
-  sha256: sha256(file),
-});
 const manifest = {
   product,
   channel,
@@ -156,12 +144,11 @@ const manifest = {
   webview2: channel === "legacy" ? "109.0.1518.78 (bundled)" : "installed runtime",
   node: channel === "legacy" ? "18.20.8 (bundled)" : "system node",
   installers: artifacts.map(entry),
-  portable: entry(archive),
+  ...(portableEntry ? { portable: portableEntry } : {}),
 };
 fs.writeFileSync(path.join(output, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`);
-fs.rmSync(portable, { recursive: true, force: true });
 
 console.log(`package: ${channel} channel ready at ${output}`);
-for (const item of [manifest.portable, ...manifest.installers]) {
+for (const item of [...manifest.installers, ...(portableEntry ? [portableEntry] : [])]) {
   console.log(`  ${item.file}  ${(item.bytes / 1024 / 1024).toFixed(1)} MiB  ${item.sha256}`);
 }

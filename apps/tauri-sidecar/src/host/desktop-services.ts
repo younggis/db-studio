@@ -1949,14 +1949,23 @@ function registerHandlers() {
         return mutateQueryHistory((snapshot) => removeQueryFavorite(snapshot, id));
     });
     ipcMain.handle("query-history:set-retention", async (_event, retention) => mutateQueryHistory((snapshot) => setQueryHistoryRetention(snapshot, retention)));
-    ipcMain.handle("database:export-table", async (_event, id, table, schema) => {
+    ipcMain.handle("database:export-table", async (_event, id, table, schema, options) => {
         if (typeof table !== "string" || !table.trim())
             throw new Error("表名不能为空。");
+        const explicitDelimiter = typeof options?.delimiter === "string" ? options.delimiter : undefined;
+        const includeHeader = options?.includeHeader !== false;
+        const defaultExt = explicitDelimiter === "\t"
+            ? "tsv"
+            : explicitDelimiter && explicitDelimiter !== "," && explicitDelimiter !== ";"
+                ? "txt"
+                : "csv";
         const safeName = table.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "table";
         const result = await dialog.showSaveDialog({
-            defaultPath: dialogDefaultPath(`${safeName}.csv`),
+            defaultPath: dialogDefaultPath(`${safeName}.${defaultExt}`),
             filters: [
                 { name: "CSV 表格", extensions: ["csv"] },
+                { name: "TSV 制表符文本", extensions: ["tsv"] },
+                { name: "分隔符文本文件", extensions: ["txt"] },
                 { name: "JSON 数据", extensions: ["json"] },
                 { name: "Excel 工作簿", extensions: ["xlsx"] },
             ],
@@ -1965,31 +1974,43 @@ function registerHandlers() {
             return null;
         await rememberDialogSelection(result.filePath);
         const extension = path.extname(result.filePath).toLowerCase();
-        if (extension && extension !== ".csv" && extension !== ".json" && extension !== ".xlsx") {
-            throw new Error("导出文件扩展名必须是 .csv、.json 或 .xlsx。");
+        if (extension && ![".csv", ".tsv", ".txt", ".json", ".xlsx"].includes(extension)) {
+            throw new Error("导出文件扩展名必须是 .csv、.tsv、.txt、.json 或 .xlsx。");
         }
-        const format = extension === ".json" ? "json" : extension === ".xlsx" ? "xlsx" : "csv";
+        const format = extension === ".json"
+            ? "json"
+            : extension === ".xlsx"
+                ? "xlsx"
+                : extension === ".tsv"
+                    ? "tsv"
+                    : extension === ".txt"
+                        ? "txt"
+                        : "csv";
         const rows = await coreFor(await connectionFor(id)).exportTable(table, schema);
         if (format === "xlsx") {
             await writeFile(result.filePath, await queryResultToXlsx(rows));
         }
+        else if (format === "json") {
+            const content = `${JSON.stringify({ columns: rows.columns, rows: rows.rows, rowCount: rows.rowCount }, null, 2)}\n`;
+            await writeFile(result.filePath, content, "utf8");
+        }
         else {
-            const content = format === "csv"
-                ? `\uFEFF${queryResultToCsv(rows, { nullValue: "\\N" })}\n`
-                : `${JSON.stringify({ columns: rows.columns, rows: rows.rows, rowCount: rows.rowCount }, null, 2)}\n`;
+            const delimiter = explicitDelimiter ?? (format === "tsv" ? "\t" : ",");
+            const content = `\uFEFF${queryResultToCsv(rows, { nullValue: "\\N", delimiter, includeHeader })}\n`;
             await writeFile(result.filePath, content, "utf8");
         }
         return { path: result.filePath, format, rowCount: rows.rowCount, columnCount: rows.columns.length };
     });
-    ipcMain.handle("database:import-table", async (_event, id, table, schema) => {
+    ipcMain.handle("database:import-table", async (_event, id, table, schema, options) => {
         if (typeof table !== "string" || !table.trim())
             throw new Error("表名不能为空。");
+        const explicitDelimiter = typeof options?.delimiter === "string" ? options.delimiter : undefined;
         const selection = await dialog.showOpenDialog({
             defaultPath: dialogDefaultPath(),
             properties: ["openFile"],
             filters: [
-                { name: "CSV、JSON 或 Excel 数据", extensions: ["csv", "json", "xlsx"] },
-                { name: "CSV", extensions: ["csv"] },
+                { name: "文本、JSON 或 Excel 数据", extensions: ["csv", "tsv", "txt", "json", "xlsx"] },
+                { name: "分隔符文本 (CSV / TSV / TXT)", extensions: ["csv", "tsv", "txt"] },
                 { name: "JSON", extensions: ["json"] },
                 { name: "Excel", extensions: ["xlsx"] },
             ],
@@ -1999,26 +2020,32 @@ function registerHandlers() {
         const file = selection.filePaths[0];
         await rememberDialogSelection(file);
         const extension = path.extname(file).toLowerCase();
-        if (extension !== ".csv" && extension !== ".json" && extension !== ".xlsx") {
-            throw new Error("仅支持 CSV、JSON 或 XLSX 文件。");
+        if (![".csv", ".tsv", ".txt", ".json", ".xlsx"].includes(extension)) {
+            throw new Error("仅支持 CSV、TSV、TXT、JSON 或 XLSX 文件。");
         }
         const core = coreFor(await connectionFor(id));
+        const delimiter = explicitDelimiter ?? (extension === ".tsv" ? "\t" : ",");
         const imported = extension === ".xlsx"
             ? await core.importTableWorkbook(table, await readFile(file), schema)
-            : await core.importRows(table, parseTabularData(await readFile(file, "utf8"), extension === ".csv" ? "csv" : "json"), schema);
+            : await core.importRows(
+                table,
+                parseTabularData(await readFile(file, "utf8"), extension === ".json" ? "json" : "csv", { delimiter }),
+                schema,
+            );
         return { path: file, ...imported };
     });
-    ipcMain.handle("database:import-table-new", async (_event, id, table, schema) => {
+    ipcMain.handle("database:import-table-new", async (_event, id, table, schema, options) => {
         if (typeof table !== "string" || !table.trim())
             throw new Error("表名不能为空。");
         if (schema !== undefined && (typeof schema !== "string" || !schema.trim()))
             throw new Error("Schema 名称不能为空。");
+        const explicitDelimiter = typeof options?.delimiter === "string" ? options.delimiter : undefined;
         const selection = await dialog.showOpenDialog({
             defaultPath: dialogDefaultPath(),
             properties: ["openFile"],
             filters: [
-                { name: "CSV、JSON 或 Excel 数据", extensions: ["csv", "json", "xlsx"] },
-                { name: "CSV", extensions: ["csv"] },
+                { name: "文本、JSON 或 Excel 数据", extensions: ["csv", "tsv", "txt", "json", "xlsx"] },
+                { name: "分隔符文本 (CSV / TSV / TXT)", extensions: ["csv", "tsv", "txt"] },
                 { name: "JSON", extensions: ["json"] },
                 { name: "Excel", extensions: ["xlsx"] },
             ],
@@ -2028,13 +2055,18 @@ function registerHandlers() {
         const file = selection.filePaths[0];
         await rememberDialogSelection(file);
         const extension = path.extname(file).toLowerCase();
-        if (extension !== ".csv" && extension !== ".json" && extension !== ".xlsx") {
-            throw new Error("仅支持 CSV、JSON 或 XLSX 文件。");
+        if (![".csv", ".tsv", ".txt", ".json", ".xlsx"].includes(extension)) {
+            throw new Error("仅支持 CSV、TSV、TXT、JSON 或 XLSX 文件。");
         }
         const core = coreFor(await connectionFor(id));
+        const delimiter = explicitDelimiter ?? (extension === ".tsv" ? "\t" : ",");
         const imported = extension === ".xlsx"
             ? await core.importWorkbookToNewTable(table, await readFile(file), schema)
-            : await core.createTableFromRows(table, parseTabularData(await readFile(file, "utf8"), extension === ".csv" ? "csv" : "json"), schema);
+            : await core.createTableFromRows(
+                table,
+                parseTabularData(await readFile(file, "utf8"), extension === ".json" ? "json" : "csv", { delimiter }),
+                schema,
+            );
         return { path: file, ...imported };
     });
     ipcMain.handle("mongo:databases", async (_event, id) => mongoFor(await connectionFor(id)).listDatabases());
@@ -2494,13 +2526,22 @@ function registerHandlers() {
         return result.filePath;
     });
     ipcMain.handle("files:save-result", async (_event, format, content) => {
-        if (format !== "csv" && format !== "json")
-            throw new Error("仅支持导出 CSV 或 JSON。");
+        if (format !== "csv" && format !== "tsv" && format !== "txt" && format !== "json")
+            throw new Error("仅支持导出 CSV、TSV、TXT 或 JSON。");
         if (typeof content !== "string")
             throw new Error("导出内容必须是文本。");
+        const filterNames = {
+            csv: "CSV 表格",
+            tsv: "TSV 制表符文本",
+            txt: "分隔符文本文件",
+            json: "JSON 数据",
+        };
         const result = await dialog.showSaveDialog({
             defaultPath: dialogDefaultPath(`query-result.${format}`),
-            filters: [{ name: format.toUpperCase(), extensions: [format] }],
+            filters: [
+                { name: filterNames[format], extensions: [format] },
+                { name: "所有文件", extensions: ["*"] },
+            ],
         });
         if (result.canceled || !result.filePath)
             return null;

@@ -93,8 +93,21 @@ export default function TreeContextMenu({ x, y, items, onClose }: TreeContextMen
 
   // Close on any press outside, on Escape, and when the window moves.
   useEffect(() => {
-    const handlePointerDown = (event: MouseEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) onClose();
+    const handleMouseDown = (event: MouseEvent) => {
+      if (rootRef.current?.contains(event.target as Node)) return;
+      // When right-clicking another tree row directly, let its contextmenu handler
+      // replace this menu in-place instead of closing and racing.
+      if (event.button === 2 && (event.target as HTMLElement | null)?.closest?.(".object-tree .ant-tree-treenode")) {
+        return;
+      }
+      onClose();
+    };
+    const handleContextMenu = (event: MouseEvent) => {
+      if (rootRef.current?.contains(event.target as Node)) return;
+      if ((event.target as HTMLElement | null)?.closest?.(".object-tree .ant-tree-treenode")) {
+        return;
+      }
+      onClose();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
@@ -102,13 +115,13 @@ export default function TreeContextMenu({ x, y, items, onClose }: TreeContextMen
         onClose();
       }
     };
-    document.addEventListener("mousedown", handlePointerDown, true);
-    document.addEventListener("contextmenu", handlePointerDown, true);
+    document.addEventListener("mousedown", handleMouseDown, true);
+    document.addEventListener("contextmenu", handleContextMenu, true);
     document.addEventListener("keydown", handleKeyDown);
     window.addEventListener("blur", onClose);
     return () => {
-      document.removeEventListener("mousedown", handlePointerDown, true);
-      document.removeEventListener("contextmenu", handlePointerDown, true);
+      document.removeEventListener("mousedown", handleMouseDown, true);
+      document.removeEventListener("contextmenu", handleContextMenu, true);
       document.removeEventListener("keydown", handleKeyDown);
       window.removeEventListener("blur", onClose);
     };

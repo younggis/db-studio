@@ -119,9 +119,24 @@ export interface DbStudioApi {
     exportQuery(id: string, sql: string, parameters: unknown[], operationId: string): Promise<{ path: string; rowCount: number } | null>;
     cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;
-    exportTable(id: string, table: string, schema?: string): Promise<{ path: string; format: "csv" | "json" | "xlsx"; rowCount: number; columnCount: number } | null>;
-    importTable(id: string, table: string, schema?: string): Promise<{ path: string; insertedRows: number; columns: string[] } | null>;
-    importTableToNewTable(id: string, table: string, schema?: string): Promise<{ path: string; table: string; insertedRows: number; columns: string[]; inferredTypes: Record<string, string> } | null>;
+    exportTable(
+      id: string,
+      table: string,
+      schema?: string,
+      options?: { delimiter?: string; includeHeader?: boolean },
+    ): Promise<{ path: string; format: "csv" | "tsv" | "txt" | "json" | "xlsx"; rowCount: number; columnCount: number } | null>;
+    importTable(
+      id: string,
+      table: string,
+      schema?: string,
+      options?: { delimiter?: string },
+    ): Promise<{ path: string; insertedRows: number; columns: string[] } | null>;
+    importTableToNewTable(
+      id: string,
+      table: string,
+      schema?: string,
+      options?: { delimiter?: string },
+    ): Promise<{ path: string; table: string; insertedRows: number; columns: string[]; inferredTypes: Record<string, string> } | null>;
     transferTable(id: string, input: {
       targetConnectionId: string;
       sourceTable: string;
@@ -224,7 +239,7 @@ export interface DbStudioApi {
     rememberPath(filePath: string): Promise<void>;
     openSql(): Promise<{ path: string; content: string } | null>;
     saveSql(initial: string | null, content: string): Promise<string | null>;
-    saveResult(format: "csv" | "json", content: string): Promise<string | null>;
+    saveResult(format: "csv" | "tsv" | "txt" | "json", content: string): Promise<string | null>;
     openVector(): Promise<string | null>;
     openVectorDirectory(): Promise<string | null>;
     saveVector(): Promise<string | null>;

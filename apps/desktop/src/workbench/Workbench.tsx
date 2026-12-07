@@ -71,7 +71,7 @@ export function WbDataTable<RecordType extends object>(props: TableProps<RecordT
 export function WbTreeSidebar({
   treeData, expandedKeys, onExpand, selectedKeys, onSelect, loading, title, actions, height = 600,
   className, headClassName, searchClassName, hostClassName, hostRef, searchValue, onSearchChange,
-  searchPlaceholder, searchSuffix, searchInputRef, loadData, titleRender, footer,
+  searchPlaceholder, searchSuffix, searchInputRef, loadData, titleRender, onRightClick, footer,
 }: {
   treeData: DataNode[];
   expandedKeys?: Key[];
@@ -94,6 +94,7 @@ export function WbTreeSidebar({
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   loadData?: (node: DataNode) => Promise<void>;
   titleRender?: (node: DataNode) => ReactNode;
+  onRightClick?: (info: { event: React.MouseEvent; node: DataNode }) => void;
   footer?: ReactNode;
 }) {
   return (
@@ -124,6 +125,7 @@ export function WbTreeSidebar({
               onExpand={(keys) => onExpand?.(keys)}
               selectedKeys={selectedKeys}
               onSelect={(keys) => onSelect?.(keys)}
+              onRightClick={onRightClick}
               loadData={loadData}
               titleRender={titleRender}
             />

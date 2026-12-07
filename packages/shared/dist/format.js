@@ -1,11 +1,26 @@
+export function normalizeTextDelimiter(delimiter) {
+    if (delimiter === undefined)
+        return ",";
+    const normalized = delimiter === "\\t" ? "\t" : delimiter;
+    if (!normalized || /["\r\n]/.test(normalized)) {
+        throw new Error("文本分隔符不能为空，且不能包含双引号或换行符。");
+    }
+    return normalized;
+}
 export function queryResultToCsv(result, options = {}) {
-    const lines = [result.columns.map((column) => csvCell(column, options.spreadsheetSafe)).join(",")];
+    const delimiter = normalizeTextDelimiter(options.delimiter);
+    const lines = [];
+    if (options.includeHeader !== false) {
+        lines.push(result.columns.map((column) => csvCell(column, delimiter, options.spreadsheetSafe)).join(delimiter));
+    }
     for (const row of result.rows) {
-        lines.push(result.columns.map((column) => csvCell(row[column], options.spreadsheetSafe, options.nullValue)).join(","));
+        lines.push(result.columns
+            .map((column) => csvCell(row[column], delimiter, options.spreadsheetSafe, options.nullValue))
+            .join(delimiter));
     }
     return lines.join("\n");
 }
-function csvCell(value, spreadsheetSafe = false, nullValue) {
+function csvCell(value, delimiter, spreadsheetSafe = false, nullValue) {
     if (value === null || value === undefined)
         return nullValue ?? "";
     let text = displayCell(value);
@@ -14,7 +29,10 @@ function csvCell(value, spreadsheetSafe = false, nullValue) {
         /^[\t\r ]*[=+\-@]/.test(text)) {
         text = `'${text}`;
     }
-    return /[",\r\n]/.test(text) || (nullValue !== undefined && text === nullValue)
+    const needsQuote = text.includes(delimiter)
+        || /["\r\n]/.test(text)
+        || (nullValue !== undefined && text === nullValue);
+    return needsQuote
         ? `"${text.replaceAll('"', '""')}"`
         : text;
 }
@@ -30,7 +48,7 @@ function displayCell(value) {
 export function parseTabularData(content, format, options = {}) {
     if (format === "json")
         return parseJsonData(content);
-    return parseCsvData(content, options.nullValue ?? "\\N");
+    return parseCsvData(content, options.nullValue ?? "\\N", normalizeTextDelimiter(options.delimiter));
 }
 function parseJsonData(content) {
     let value;
@@ -72,7 +90,7 @@ function parseJsonData(content) {
     });
     return { columns, rows };
 }
-function parseCsvData(content, nullValue) {
+function parseCsvData(content, nullValue, delimiter) {
     if (!nullValue)
         throw new Error("CSV null marker must not be empty.");
     const input = content.replace(/^\uFEFF/, "");
@@ -119,10 +137,10 @@ function parseCsvData(content, nullValue) {
             endedAtRecordBoundary = false;
             index += 1;
         }
-        else if (character === ",") {
+        else if (input.startsWith(delimiter, index)) {
             finishField();
             endedAtRecordBoundary = false;
-            index += 1;
+            index += delimiter.length;
         }
         else if (character === "\n" || character === "\r") {
             finishRecord();

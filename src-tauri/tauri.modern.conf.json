@@ -3,8 +3,12 @@
   "identifier": "com.dbstudio.desktop",
   "bundle": {
     "shortDescription": "Database management and vector GIS workbench",
-    "targets": ["nsis", "msi"],
+    "targets": ["nsis"],
     "windows": {
+      "nsis": {
+        "installerIcon": "./icons/icon.ico",
+        "compression": "zlib"
+      },
       "webviewInstallMode": {
         "type": "downloadBootstrapper"
       }

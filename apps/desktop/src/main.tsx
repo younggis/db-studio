@@ -26,7 +26,9 @@ import "./product-skin.css";
 import "./window-menu.css";
 import "./vendor/index-CLh2VPBN.js";
 import { mountWindowMenu } from "./window-menu";
+import { installGlobalCrashHandlers } from "./crash-guard";
 
+installGlobalCrashHandlers();
 mountWindowMenu();
 
 // Phase3Launcher is loaded lazily after the App chunk has initialised so both
