@@ -115,7 +115,8 @@ export interface DbStudioApi {
     foreignKeys(id: string, table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
     indexes(id: string, table: string, schema?: string): Promise<TableIndexInfo[]>;
     partitions(id: string, table: string, schema?: string): Promise<TableInfo[]>;
-    query(id: string, sql: string, parameters?: unknown[], operationId?: string): Promise<QueryResult>;
+    query(id: string, sql: string, parameters?: unknown[], operationId?: string, options?: { preview: true }): Promise<QueryResult>;
+    exportQuery(id: string, sql: string, parameters: unknown[], operationId: string): Promise<{ path: string; rowCount: number } | null>;
     cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;
     exportTable(id: string, table: string, schema?: string): Promise<{ path: string; format: "csv" | "json" | "xlsx"; rowCount: number; columnCount: number } | null>;
@@ -162,6 +163,7 @@ export interface DbStudioApi {
   };
   bi: {
     list(): Promise<Array<{ id: string; title: string; type: string; connectionId: string; sql: string; xField: string; yFields: string[]; aggregation: string; createdAt: string }>>;
+    chart(id: string): Promise<import("@db-studio/shared").ChartData>;
     save(input: Record<string, unknown>): Promise<Array<{ id: string; title: string; type: string; connectionId: string; sql: string; xField: string; yFields: string[]; aggregation: string; createdAt: string }>>;
     remove(id: string): Promise<Array<{ id: string; title: string; type: string; connectionId: string; sql: string; xField: string; yFields: string[]; aggregation: string; createdAt: string }>>;
   };
@@ -217,6 +219,7 @@ export interface DbStudioApi {
     onProgress(listener: (event: { operationId: string; percent: number }) => void): () => void;
   };
   files: {
+    onDrop?(listener: (event: { paths: string[]; position: { x: number; y: number } }) => void): () => void;
     pathForFile(file: File): string;
     rememberPath(filePath: string): Promise<void>;
     openSql(): Promise<{ path: string; content: string } | null>;

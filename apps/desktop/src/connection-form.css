@@ -1,0 +1,100 @@
+/*
+ * The database-engine picker in the connection dialog.
+ *
+ * It replaces an Ant Design `Select` with a plain button and an inline list.
+ * The metrics below mirror the Ant Design control it replaced (32px tall,
+ * 6px radius, 11px inline padding) so the dialog still looks like one piece,
+ * but the popup no longer depends on a body portal, a motion phase or the
+ * virtual list's measurement.
+ */
+.conn-engine-select {
+  position: relative;
+  width: 100%;
+}
+
+.conn-engine-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 11px;
+  font: inherit;
+  line-height: 1.4;
+  color: var(--wb-text, #202b38);
+  text-align: left;
+  cursor: pointer;
+  background: var(--wb-bg-surface, #fff);
+  border: 1px solid var(--wb-border-strong, #d0d8e2);
+  border-radius: 6px;
+  transition: border-color .15s ease, box-shadow .15s ease;
+}
+
+.conn-engine-trigger:hover {
+  border-color: #8fa3b8;
+}
+
+.conn-engine-trigger:focus-visible {
+  outline: none;
+  border-color: var(--wb-brand, #1677ff);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--wb-brand, #1677ff) 18%, transparent);
+}
+
+.conn-engine-trigger:disabled {
+  color: var(--wb-text-muted, #8a97a8);
+  cursor: not-allowed;
+  background: var(--wb-bg-toolbar, #f3f4f6);
+}
+
+.conn-engine-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.conn-engine-chevron {
+  flex: none;
+  color: var(--wb-text-muted, #8a97a8);
+  transition: transform .15s ease;
+}
+
+.conn-engine-chevron.is-open {
+  transform: rotate(180deg);
+}
+
+.conn-engine-popup {
+  position: absolute;
+  top: calc(100% + 4px);
+  right: 0;
+  left: 0;
+  z-index: 40;
+  max-height: 260px;
+  padding: 4px;
+  overflow: auto;
+  background: var(--wb-bg-surface, #fff);
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: 6px;
+  box-shadow: var(--ds-shadow, 0 4px 14px rgba(25, 42, 62, .14));
+}
+
+.conn-engine-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 9px;
+  color: var(--wb-text, #202b38);
+  cursor: pointer;
+  border-radius: 4px;
+}
+
+.conn-engine-option.is-active {
+  background: var(--wb-bg-hover, #f0f4f8);
+}
+
+.conn-engine-option.is-selected {
+  font-weight: 600;
+  color: var(--wb-brand, #1677ff);
+  background: var(--wb-bg-selected, #e9f1ff);
+}

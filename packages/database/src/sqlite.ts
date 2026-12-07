@@ -1,4 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate } from "node:timers/promises";
+import { QueryPreview } from "./query-preview.js";
 import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
 import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
@@ -47,16 +49,36 @@ export class SqliteAdapter {
       const bindings = normalizeParameters(parameters);
       const columns = statement.columns().map((column) => column.name);
       const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
-      const endTime = new Date();
-
       if (columns.length > 0) {
-        const rows = statement.all(...bindings) as Record<string, unknown>[];
-        const rowCount = rows.length;
+        const { rowCollector } = options;
+        let rows: Record<string, unknown>[];
+        let rowCount: number;
+        let preview: QueryResult["preview"];
+        if (options.preview || rowCollector) {
+          const bounded = new QueryPreview();
+          rowCount = 0;
+          for (const row of statement.iterate(...bindings) as Iterable<Record<string, unknown>>) {
+            if (rowCollector) rowCollector.add(row);
+            else bounded.add(row);
+            if (++rowCount % 128 === 0) {
+              // Return control between batches so Node can service other IPC.
+              await setImmediate();
+              throwIfQueryAborted(options.signal);
+            }
+          }
+          rows = bounded.rows;
+          preview = bounded.omissions;
+        } else {
+          rows = statement.all(...bindings) as Record<string, unknown>[];
+          rowCount = rows.length;
+        }
+        const endTime = new Date();
         return {
           columns,
           rows,
           rowCount,
           command,
+          ...(preview ? { preview } : {}),
           metrics: {
             startTime,
             endTime,
@@ -69,6 +91,7 @@ export class SqliteAdapter {
       }
 
       const result = statement.run(...bindings);
+      const endTime = new Date();
       const affectedRows = Number(result.changes);
       return {
         columns: [],
@@ -124,7 +147,7 @@ export class SqliteAdapter {
       yielded = true;
       yield { columns, rows, rowCount: rows.length, command };
       rows = [];
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      await setImmediate();
     }
     throwIfQueryStreamAborted(options.signal);
     if (rows.length > 0 || !yielded) yield { columns, rows, rowCount: rows.length, command };

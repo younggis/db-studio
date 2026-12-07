@@ -1,6 +1,6 @@
 import oracledb from "oracledb";
 import type { ExecuteOptions } from "oracledb";
-import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
 import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
 export interface OracleConnectionConfig {
     user: string;
@@ -10,10 +10,29 @@ export interface OracleConnectionConfig {
     connectTimeout?: number;
     /** Maximum duration for each database round trip, in milliseconds. */
     callTimeout?: number;
+    /** TLS mode; `require` tolerates a self-signed server certificate. */
+    tlsMode?: TlsMode;
+    /** PEM encoded certificate authorities for `verify-ca` / `verify-full`. */
+    tlsCaCertificates?: TlsCaCertificate[];
 }
 export interface OracleQueryStreamOptions extends QueryStreamOptions {
     fetchTypeHandler?: ExecuteOptions["fetchTypeHandler"];
 }
+/**
+ * Build the Oracle connect string for the requested TLS mode.
+ *
+ * The thin driver selects TLS through the `tcps` protocol and matches the
+ * server certificate through `SSL_SERVER_DN_MATCH`. Switching the protocol
+ * in an existing connect string has to replace the `tcp` scheme rather than
+ * append a second one, otherwise the driver sees a malformed descriptor.
+ *
+ * Limitation: the thin driver validates the certificate chain only against
+ * an Oracle wallet (`walletLocation`). Without a wallet it cannot verify the
+ * chain at all, so `verify-ca` cannot be honoured here and behaves like
+ * `require`. `verify-full` still enforces the host name check, which is the
+ * part the thin driver can do on its own.
+ */
+export declare function oracleConnectStringWithTls(config: OracleConnectionConfig): string;
 export declare function oracleConfigFromEnvironment(env?: NodeJS.ProcessEnv): OracleConnectionConfig;
 export interface OracleSdoWkbValue {
     wkb: Buffer;
@@ -35,7 +54,11 @@ export declare class OracleAdapter implements DatabaseAdapter {
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
-    listTables(schema?: string): Promise<TableInfo[]>;
+    listTables(schema?: string, options?: {
+        limit?: number;
+    }): Promise<TableInfo[]>;
+    findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
+    listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
     listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;

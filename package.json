@@ -8,6 +8,7 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "build:tauri-assets": "node scripts/build-tauri-assets.mjs",
     "build": "pnpm --recursive --sort --if-present run build",
     "test": "pnpm --recursive --sort --if-present run test",
     "typecheck": "pnpm --recursive --sort --if-present run typecheck",
@@ -92,9 +93,13 @@
     "test:integration:adapter-contract": "node tests/integration/adapter-contract.mjs",
     "test:integration:postgres-partition-listing": "pnpm --filter @db-studio/database build && node tests/integration/postgres-partition-listing-smoke.mjs",
     "test:integration:oracle-table-listing": "pnpm --filter @db-studio/database build && node tests/integration/oracle-table-listing-smoke.mjs",
-    "test:integration:all": "node tests/integration/run-all.mjs"
+    "test:integration:all": "node tests/integration/run-all.mjs",
+    "build:tauri-assets:legacy": "node scripts/build-tauri-assets.mjs --legacy",
+    "package:modern": "node scripts/package-tauri.mjs --channel modern",
+    "package:legacy": "node scripts/package-tauri.mjs --channel legacy"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "^2.13.0",
     "@types/node": "^26.6.6",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",

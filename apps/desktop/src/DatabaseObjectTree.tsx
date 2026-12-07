@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Key } from "react";
-import { Dropdown, Space, Tooltip } from "antd";
+import { Space } from "antd";
+import TreeContextMenu, { type ContextMenuItem } from "./TreeContextMenu";
 import type { MenuProps } from "antd";
 import type { DataNode } from "antd/es/tree";
-import { ChevronUp, RefreshCw, Search } from "lucide-react";
+import { ChevronUp, RefreshCw } from "lucide-react";
 import type { TableForeignKeyInfo, TableIndexInfo, TableInfo } from "@db-studio/shared";
 import { navicatTransform } from "./tree-navicat";
 import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
@@ -312,21 +313,24 @@ export default function DatabaseObjectTree({
       title={<span>对象浏览器</span>}
       actions={
         <Space size={0}>
-          <Tooltip title="折叠全部对象">
-            <WbToolButton ariaLabel="折叠全部对象" icon={<ChevronUp size={13} />} onClick={() => setExpandedKeys([])} />
-          </Tooltip>
-          <Tooltip title="搜索数据库对象（Ctrl/⌘+P）">
-            <WbToolButton ariaLabel="搜索数据库对象" icon={<Search size={13} />} onClick={() => searchRef.current?.focus()} />
-          </Tooltip>
-          <Tooltip title="刷新对象列表">
-            <WbToolButton ariaLabel="刷新对象列表" icon={<RefreshCw size={13} />} onClick={handleRefresh} />
-          </Tooltip>
+          <WbToolButton ariaLabel="折叠全部对象" tooltip="折叠全部对象" icon={<ChevronUp size={13} />} onClick={() => setExpandedKeys([])} />
+          <WbToolButton ariaLabel="刷新对象列表" tooltip="刷新对象列表" icon={<RefreshCw size={13} />} onClick={handleRefresh} />
         </Space>
       }
       searchValue={filter}
       onSearchChange={setFilter}
       searchPlaceholder="过滤对象 / Schema…"
-      searchSuffix={<kbd className="tree-filter-kbd">⌘P</kbd>}
+      searchSuffix={
+        <button
+          type="button"
+          className="tree-filter-kbd"
+          title="全局搜索数据库对象（Ctrl+P）"
+          style={{ cursor: "pointer" }}
+          onClick={onSearch}
+        >
+          ⌘P
+        </button>
+      }
       searchInputRef={searchRef}
       loading={loading}
       treeData={withLazyChildren(treeData)}
@@ -362,24 +366,21 @@ export default function DatabaseObjectTree({
           <span className="tree-node-title"><span className="tree-node-title-text">{title}</span></span>
         );
       }}
+      footer={truncated ? (
+        <div className="tree-truncated-hint" role="status">
+          对象过多，仅显示前 {OBJECT_BROWSER_TABLE_LIMIT} 项；请使用搜索或按 Schema 浏览。
+        </div>
+      ) : undefined}
     />
-    {truncated ? (
-      <div className="tree-truncated-hint" role="status">
-        对象过多，仅显示前 {OBJECT_BROWSER_TABLE_LIMIT} 项；请使用搜索或按 Schema 浏览。
-      </div>
+    {contextMenu ? (
+      <TreeContextMenu
+        x={contextMenu.x}
+        y={contextMenu.y}
+        items={contextMenu.items as ContextMenuItem[]}
+        onClose={() => setContextMenu(undefined)}
+      />
     ) : null}
-    <Dropdown
-      open={Boolean(contextMenu)}
-      onOpenChange={(open) => { if (!open) setContextMenu(undefined); }}
-      trigger={["click"]}
-      destroyPopupOnHide
-      menu={{ items: contextMenu?.items, onClick: () => setContextMenu(undefined) }}
-    >
-      <span aria-hidden="true" style={{
-        position: "fixed", left: contextMenu?.x, top: contextMenu?.y,
-        width: 1, height: 1, pointerEvents: "none",
-      }} />
-    </Dropdown>
+  
     </>
   );
 }

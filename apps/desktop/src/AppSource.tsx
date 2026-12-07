@@ -408,6 +408,10 @@ export default function App() {
       const id = values.id ?? crypto.randomUUID();
       await window.dbStudio.connections.save({ ...values, password: values.password ?? "", id });
       await queryClient.invalidateQueries({ queryKey: ["connections"] });
+      // Other pages keep their own connection lists; announce the change so
+      // the object browser, the database picker and the workbench rename the
+      // edited connection instead of showing the pre-edit copy.
+      window.dispatchEvent(new CustomEvent("db-studio:profiles-changed"));
       setActiveId(id);
       setQueryFailure(undefined);
       setConnectionModal(false);

@@ -157,6 +157,12 @@ export default function GisExchangePage() {
 
   const importConnInfo = connections.find((c) => c.id === importConn);
   const exportConnInfo = connections.find((c) => c.id === exportConn);
+  useEffect(() => window.dbStudio.files.onDrop?.(({ paths, position }) => {
+    const target = document.elementFromPoint(position.x / window.devicePixelRatio, position.y / window.devicePixelRatio);
+    if (!target?.closest(".gis-exchange .gx-dropzone") || !paths[0] || opRef.current) return;
+    void window.dbStudio.files.rememberPath(paths[0]).catch(() => undefined);
+    void loadFile(paths[0]);
+  }), [filePath, sourceEncoding, zipFilenameEncoding, importConnInfo]);
   const sourceOptionsPending = sourceEncoding.trim() !== appliedSourceEncoding.trim()
     || zipFilenameEncoding.trim() !== appliedZipFilenameEncoding.trim();
 
@@ -182,13 +188,21 @@ export default function GisExchangePage() {
 
   async function pickFile() {
     if (opRef.current) return;
-    const path = await window.dbStudio.files.openVector();
-    if (path) await loadFile(path);
+    try {
+      const path = await window.dbStudio.files.openVector();
+      if (path) await loadFile(path);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : String(error));
+    }
   }
   async function pickDirectory() {
     if (opRef.current) return;
-    const directory = await window.dbStudio.files.openVectorDirectory();
-    if (directory) await loadFile(directory);
+    try {
+      const directory = await window.dbStudio.files.openVectorDirectory();
+      if (directory) await loadFile(directory);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : String(error));
+    }
   }
   async function loadFile(path: string) {
     if (opRef.current) return;

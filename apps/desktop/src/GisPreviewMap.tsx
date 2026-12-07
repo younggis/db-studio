@@ -150,14 +150,25 @@ export default function GisPreviewMap({
   wheelHandlerRef.current = (event) => {
     if (disabled || !visible || !view || !extent) return;
     event.preventDefault();
-    zoom(event.deltaY < 0 ? 0.82 : 1.22, svgPoint(event));
+    // Standard web-map zoom step: 1 level (2x) per wheel notch anchored at cursor.
+    zoom(event.deltaY < 0 ? 0.5 : 2, svgPoint(event));
   };
   useEffect(() => {
     const svg = svgRef.current;
     if (!svg) return;
     const listener = (event: WheelEvent) => wheelHandlerRef.current(event);
     svg.addEventListener("wheel", listener, { passive: false });
-    return () => svg.removeEventListener("wheel", listener);
+    const currentZoomLevel = useMemo(() => {
+    const active = viewExtent ?? extent;
+    if (!active || !extent) return 10;
+    const isGeographic = extent.minX >= -185 && extent.maxX <= 185 && extent.minY >= -95 && extent.maxY <= 95;
+    const fullSpan = Math.max(extent.maxX - extent.minX, extent.maxY - extent.minY, 1e-6);
+    const activeSpan = Math.max(active.maxX - active.minX, active.maxY - active.minY, 1e-9);
+    const baseLevel = isGeographic ? Math.max(2, Math.min(18, Math.round(Math.log2(360 / fullSpan)))) : 10;
+    return Math.max(2, Math.min(20, Math.round(baseLevel + Math.log2(fullSpan / activeSpan))));
+  }, [viewExtent, extent]);
+
+  return () => svg.removeEventListener("wheel", listener);
   }, [Boolean(view)]);
 
   const selectedTopLeft = selectedExtent && view ? view.toSvg({ x: selectedExtent.minX, y: selectedExtent.maxY }) : undefined;
@@ -166,6 +177,16 @@ export default function GisPreviewMap({
   const help = tool === "filter"
     ? "拖动框选导入范围 · 仅对导入操作生效"
     : tool === "pan" ? "拖动平移 · 滚轮缩放" : "点击要素识别属性 · 仅检查预览样本";
+
+  const currentZoomLevel = useMemo(() => {
+    const active = viewExtent ?? extent;
+    if (!active || !extent) return 10;
+    const isGeographic = extent.minX >= -185 && extent.maxX <= 185 && extent.minY >= -95 && extent.maxY <= 95;
+    const fullSpan = Math.max(extent.maxX - extent.minX, extent.maxY - extent.minY, 1e-6);
+    const activeSpan = Math.max(active.maxX - active.minX, active.maxY - active.minY, 1e-9);
+    const baseLevel = isGeographic ? Math.max(2, Math.min(18, Math.round(Math.log2(360 / fullSpan)))) : 10;
+    return Math.max(2, Math.min(20, Math.round(baseLevel + Math.log2(fullSpan / activeSpan))));
+  }, [viewExtent, extent]);
 
   return (
     <div className="gis-map-preview" data-testid="gis-map-preview">
@@ -178,9 +199,10 @@ export default function GisPreviewMap({
         <Button size="small" type="text" className={tool === "pan" ? "gx-map-tool active" : "gx-map-tool"} aria-label="平移地图" aria-pressed={tool === "pan"} title="平移地图" disabled={disabled || !extent || !visible} onClick={() => setTool("pan")} icon={<Hand size={14} />} />
         <Button size="small" type="text" className={tool === "identify" ? "gx-map-tool active" : "gx-map-tool"} aria-label="识别要素" aria-pressed={tool === "identify"} title="识别要素" disabled={disabled || !extent || !visible} onClick={() => setTool("identify")} icon={<Crosshair size={14} />} />
         <span className="gx-map-toolbar-divider" />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="放大地图" title="放大" disabled={disabled || !extent} onClick={() => zoom(0.72)} icon={<Plus size={14} />} />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="缩小地图" title="缩小" disabled={disabled || !extent} onClick={() => zoom(1.38)} icon={<Minus size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="放大地图" title="放大一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => zoom(0.5)} icon={<Plus size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="缩小地图" title="缩小一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => zoom(2)} icon={<Minus size={14} />} />
         <Button size="small" type="text" className="gx-map-tool" aria-label="缩放至图层" title="缩放至图层" disabled={disabled || !extent} onClick={() => setViewExtent(extent ?? null)} icon={<Maximize2 size={14} />} />
+        {extent && <span style={{ fontSize: 11, color: "var(--wb-text-muted)", padding: "0 4px" }} title="当前缩放级别（Z2–Z20，每级 2 倍）">Z{currentZoomLevel}</span>}
         <span className="gx-map-toolbar-spacer" />
         {selectedExtent && <span className="gx-map-filter-badge">空间范围已启用</span>}
       </div>

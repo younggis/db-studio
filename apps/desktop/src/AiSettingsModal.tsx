@@ -165,7 +165,7 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
             <Alert
               showIcon
               icon={<Settings2 size={15} />}
-              message="密钥只在此处录入，并由 Electron 主进程使用系统安全存储加密。Renderer 无法读取已保存的密钥。"
+              message="密钥只在此处录入，并由桌面外壳使用系统安全存储加密。Renderer 无法读取已保存的密钥。"
               description="模型请求只发送你主动提交的需求；Schema、SQL 和错误消息会随单次请求发送给所选服务。不会读取或上传业务行、数据库密码或连接 URI。"
               type="info"
               className="ai-security-alert"

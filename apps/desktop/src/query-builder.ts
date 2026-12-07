@@ -33,7 +33,10 @@ export function buildSelectQuery(input: SelectQueryBuilderInput): string {
   const orderBy = input.orderBy?.trim();
   if (orderBy) lines.push(`ORDER BY ${quoteIdentifier(input.engine, orderBy)} ${input.orderDirection === "DESC" ? "DESC" : "ASC"}`);
   if (limit !== undefined && input.engine !== "sqlserver") {
-    lines.push(input.engine === "oracle" ? `FETCH FIRST ${limit} ROWS ONLY` : `LIMIT ${limit}`);
+    if (input.engine === "oracle") {
+      return `SELECT *\nFROM (\n  ${lines.join("\n  ")}\n)\nWHERE ROWNUM <= ${limit}\n;`;
+    }
+    lines.push(`LIMIT ${limit}`);
   }
   return `${lines.join("\n")}\n;`;
 }

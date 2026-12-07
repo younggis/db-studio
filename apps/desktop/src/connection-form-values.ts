@@ -7,7 +7,7 @@ export function initialConnectionValues(editingConnection?: ConnectionSummary): 
       database: "postgres", user: "postgres", password: "", ssl: false,
       // Plaintext by default: the local default connection has no TLS server.
       tlsMode: "disable",
-      encrypt: true, trustServerCertificate: true,
+      encrypt: false, trustServerCertificate: true,
       ssh: { enabled: false, port: 22, authentication: "password", password: "", privateKey: "", passphrase: "" },
     };
   }

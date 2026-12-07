@@ -1,6 +1,7 @@
-import { Pool, type PoolClient, type PoolConfig } from "pg";
+import { Pool, Query, type PoolClient, type PoolConfig, type QueryResult as PgQueryResult } from "pg";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
 import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { QueryPreview } from "./query-preview.js";
 
 export interface PostgresConnectionConfig extends Omit<PoolConfig, "password"> {
   password?: string;
@@ -91,6 +92,9 @@ export class PostgresAdapter implements DatabaseAdapter {
       max: Math.max(config.max ?? 4, 2),
       idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000,
     });
+    // A remote server may close an idle pooled connection between requests.
+    // pg removes that client before emitting the error.
+    this.pool.on("error", () => undefined);
   }
 
   async testConnection(): Promise<{ database: string; serverVersion: string }> {
@@ -124,7 +128,9 @@ export class PostgresAdapter implements DatabaseAdapter {
       };
       signal?.addEventListener("abort", abortHandler, { once: true });
       throwIfQueryAborted(signal);
-      const result = await client.query(sql, parameters);
+      const result: PgQueryResult & { preview?: QueryResult["preview"] } = options.preview || options.rowCollector
+        ? await this.collectQueryRows(client, sql, parameters, options.rowCollector)
+        : await client.query(sql, parameters);
       const endTime = new Date();
       const rowCount = result.rowCount ?? result.rows.length;
 
@@ -169,6 +175,7 @@ export class PostgresAdapter implements DatabaseAdapter {
         rows: result.rows as Record<string, unknown>[],
         rowCount,
         command: result.command,
+        ...(result.preview ? { preview: result.preview } : {}),
         columnMetadata: columnMetadata.some(c => c.geometryType) ? columnMetadata : undefined,
         metrics: {
           startTime,
@@ -201,6 +208,43 @@ export class PostgresAdapter implements DatabaseAdapter {
     }
   }
 
+  private collectQueryRows(
+    client: PoolClient, sql: string, parameters: unknown[], collector?: QueryExecutionOptions["rowCollector"],
+  ): Promise<PgQueryResult & { preview?: QueryResult["preview"] }> {
+    return new Promise((resolve, reject) => {
+      let activeResult: PgQueryResult | undefined;
+      let preview = new QueryPreview();
+      let collectorError: unknown;
+      const query = new Query({ text: sql, values: parameters });
+      // With a row listener and no callback, pg emits each row without also
+      // keeping a copy of the complete result in memory.
+      query.on("row", (row, result) => {
+        if (activeResult !== result) {
+          activeResult = result;
+          preview = new QueryPreview();
+          collector?.reset();
+          collectorError = undefined;
+        }
+        if (collectorError) return;
+        try {
+          if (collector) collector.add(row);
+          else preview.add(row);
+        } catch (error) {
+          // Drain the response before returning the client to its pool.
+          collectorError = error;
+        }
+      });
+      query.once("end", (output: PgQueryResult | PgQueryResult[]) => {
+        const result = Array.isArray(output) ? output[output.length - 1] : output;
+        if (activeResult !== result) collector?.reset();
+        else if (collectorError) { reject(collectorError); return; }
+        resolve(activeResult === result ? { ...result, rows: preview.rows, preview: preview.omissions } : result);
+      });
+      query.once("error", reject);
+      client.query(query);
+    });
+  }
+
   async *queryStream(sql: string, parameters: unknown[] = [], options: QueryStreamOptions = {}): AsyncGenerator<QueryResultBatch> {
     const batchSize = queryStreamBatchSize(options);
     throwIfQueryStreamAborted(options.signal);
@@ -209,11 +253,31 @@ export class PostgresAdapter implements DatabaseAdapter {
     const quotedCursor = `"${cursor}"`;
     let transactionStarted = false;
     let cursorDeclared = false;
+    let cancel: Promise<unknown> | undefined;
+    let abortHandler: (() => void) | undefined;
     try {
+      if (options.signal) {
+        const backend = await client.query<{ pid: number }>("SELECT pg_backend_pid() AS pid");
+        const pid = backend.rows[0]?.pid;
+        abortHandler = () => {
+          cancel = this.pool.query("SELECT pg_cancel_backend($1)", [pid]).catch(() => undefined);
+        };
+        options.signal.addEventListener("abort", abortHandler, { once: true });
+      }
+      throwIfQueryStreamAborted(options.signal);
       await client.query("BEGIN");
       transactionStarted = true;
-      await client.query(`DECLARE ${quotedCursor} NO SCROLL CURSOR FOR ${sql}`, parameters);
+      throwIfQueryStreamAborted(options.signal);
+      // The extended protocol rejects multiple statements before executing
+      // any of them, even when the exported SELECT has no bind parameters.
+      const declaration = {
+        text: `DECLARE ${quotedCursor} NO SCROLL CURSOR FOR ${sql}`,
+        values: parameters,
+        queryMode: "extended",
+      };
+      await client.query(declaration);
       cursorDeclared = true;
+      throwIfQueryStreamAborted(options.signal);
       const header = await client.query(`FETCH FORWARD 0 FROM ${quotedCursor}`);
       const columns = header.fields.map((field) => field.name);
       let yielded = false;
@@ -229,18 +293,22 @@ export class PostgresAdapter implements DatabaseAdapter {
         yield { columns, rows, rowCount: rows.length, command: "SELECT" };
         if (rows.length < batchSize) break;
       }
+      throwIfQueryStreamAborted(options.signal);
       await client.query(`CLOSE ${quotedCursor}`);
       await client.query("COMMIT");
       transactionStarted = false;
     } catch (error) {
+      if (cancel) await cancel;
       if (transactionStarted) await client.query("ROLLBACK").catch(() => undefined);
       transactionStarted = false;
-      if (cursorDeclared || options.signal?.aborted) throw error;
+      if (cursorDeclared || options.signal?.aborted || options.allowBufferedFallback === false) throw error;
       // A cursor can only wrap a row-producing SELECT. Preserve ordinary CLI
       // query semantics for statements (such as DML or SHOW) that cannot be
       // declared as cursors; the failed declaration was rolled back first.
       yield* batchBufferedQueryResult(await this.query(sql, parameters), options);
     } finally {
+      if (abortHandler) options.signal?.removeEventListener("abort", abortHandler);
+      if (cancel) await cancel;
       if (transactionStarted) await client.query("ROLLBACK").catch(() => undefined);
       client.release();
     }
@@ -299,40 +367,33 @@ export class PostgresAdapter implements DatabaseAdapter {
       comment: string | null;
       partition_count: number | null;
     }>(
-      `SELECT t.table_schema AS schema, t.table_name AS name, t.table_type,
-         obj_description(c.oid, 'pg_class') AS comment,
-         part.partcount AS partition_count
-       FROM information_schema.tables AS t
-       LEFT JOIN pg_catalog.pg_namespace AS n ON n.nspname = t.table_schema
-       LEFT JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid AND c.relname = t.table_name
-       -- One aggregated pass over pg_inherits instead of a per-table scan:
-       -- pg_inherits has no index on inhparent/inhrelid, so a correlated
-       -- subquery would rescan the catalog once for every listed table.
+      `SELECT $1::text AS schema, visible.relname AS name,
+         CASE WHEN visible.relkind = 'v' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type,
+         obj_description(visible.oid, 'pg_class') AS comment,
+         part.partition_count
+       FROM (
+         SELECT c.oid, c.relname, c.relkind
+         FROM pg_catalog.pg_namespace AS n
+         JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid
+         WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v')
+           AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)
+           AND CASE WHEN NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits AS inh WHERE inh.inhrelid = c.oid
+           ) THEN (
+             pg_catalog.pg_has_role(c.relowner, 'USAGE')
+             OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+             OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+           ) ELSE false END
+         ORDER BY c.relname
+         LIMIT $2
+       ) AS visible
        LEFT JOIN (
-         SELECT inh.inhparent AS parent_oid, COUNT(*)::int AS partcount
+         SELECT inh.inhparent, COUNT(*)::int AS partition_count
          FROM pg_catalog.pg_inherits AS inh
-         JOIN pg_catalog.pg_class AS child ON child.oid = inh.inhrelid
-         JOIN pg_catalog.pg_namespace AS child_ns ON child_ns.oid = child.relnamespace
-         WHERE child_ns.nspname = $1
          GROUP BY inh.inhparent
-       ) AS part ON part.parent_oid = c.oid
-       LEFT JOIN (
-         SELECT inh.inhrelid AS child_oid
-         FROM pg_catalog.pg_inherits AS inh
-         JOIN pg_catalog.pg_class AS child ON child.oid = inh.inhrelid
-         JOIN pg_catalog.pg_namespace AS child_ns ON child_ns.oid = child.relnamespace
-         WHERE child_ns.nspname = $1
-       ) AS child_ref ON child_ref.child_oid = c.oid
-       WHERE t.table_schema = $1 AND t.table_type IN ('BASE TABLE', 'VIEW')
-         -- Exclude both kinds of child tables:
-         --   relispartition  PostgreSQL 10+ declarative partition children
-         --   child_ref       inheritance children, which is how Citus creates
-         --                   one shard per node (relispartition stays false)
-         AND NOT c.relispartition
-         AND child_ref.child_oid IS NULL
-       ORDER BY t.table_name
-       ${limit > 0 ? `LIMIT ${limit}` : ""}`,
-      [schema],
+       ) AS part ON part.inhparent = visible.oid
+       ORDER BY visible.relname`,
+      [schema, limit || null],
     );
     return result.rows.map((row) => ({
       schema: row.schema,
@@ -406,7 +467,7 @@ export class PostgresAdapter implements DatabaseAdapter {
               pg_get_function_result(p.oid) AS return_type
        FROM pg_catalog.pg_proc AS p
        JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-       WHERE n.nspname = $1 AND p.prokind IN ('f', 'w', 'a')
+       WHERE n.nspname = $1 AND pg_get_function_result(p.oid) IS NOT NULL
        ORDER BY p.proname, signature`,
       [schema],
     );

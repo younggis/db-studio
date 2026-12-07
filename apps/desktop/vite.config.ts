@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 const workspaceRoot = path.dirname(fileURLToPath(import.meta.url));
 const compat = (name: string) => path.resolve(workspaceRoot, "src", name);
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
   base: "./",
   server: { strictPort: true },
@@ -21,7 +21,14 @@ export default defineConfig({
       { find: /^react-dom\/client$/, replacement: compat("react-dom-compat.ts") },
       { find: /^react-dom$/, replacement: compat("react-dom-compat.ts") },
       { find: /^react$/, replacement: compat("react-compat.ts") },
+      { find: /^antd$/, replacement: compat("antd-compat.ts") },
     ],
   },
-  build: { outDir: "dist/renderer", emptyOutDir: true },
-});
+  build: {
+    outDir: "dist/renderer",
+    emptyOutDir: true,
+    ...(mode === "tauri" || process.env.DBSTUDIO_LEGACY_BUILD === "1"
+      ? { target: "chrome108", cssTarget: "chrome108" }
+      : {}),
+  },
+}));

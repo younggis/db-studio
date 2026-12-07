@@ -1,7 +1,7 @@
-import { createConnection } from "mysql2/promise";
 import { createConnection as createRawConnection } from "mysql2";
+import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function mysqlConfigFromEnvironment(env = process.env) {
     const connectionUrl = env.DBSTUDIO_MYSQL_URL || env.DBSTUDIO_DATABASE_URL || env.DATABASE_URL;
     if (connectionUrl) {
@@ -56,6 +56,7 @@ export function mariaDbConfigFromEnvironment(env = process.env) {
 export class MySqlAdapter {
     config;
     connectionPromise;
+    rawConnection;
     constructor(config) {
         this.config = config;
     }
@@ -80,9 +81,23 @@ export class MySqlAdapter {
         let abortHandler;
         try {
             throwIfQueryAborted(signal);
+            if (options.preview || options.rowCollector) {
+                const result = await this.collectPreparedQuery(sql, parameters, options);
+                const endTime = new Date();
+                return {
+                    ...result,
+                    metrics: {
+                        startTime, endTime, duration: endTime.getTime() - startTime.getTime(),
+                        rowCount: result.rowCount,
+                        affectedRows: result.columns.length ? undefined : result.rowCount,
+                        status,
+                    },
+                };
+            }
             const connection = await this.getConnection();
             abortHandler = () => {
                 this.connectionPromise = undefined;
+                this.rawConnection = undefined;
                 connection.destroy();
             };
             signal?.addEventListener("abort", abortHandler, { once: true });
@@ -145,10 +160,86 @@ export class MySqlAdapter {
                 signal?.removeEventListener("abort", abortHandler);
         }
     }
+    async collectPreparedQuery(sql, parameters, options) {
+        await this.getConnection();
+        const connection = this.rawConnection;
+        if (!connection)
+            throw new Error("MySQL connection is unavailable.");
+        throwIfQueryAborted(options.signal);
+        const preview = new QueryPreview();
+        let columns = [];
+        let sawFields = false;
+        let rowCount = 0;
+        let affectedRows = 0;
+        let onAbort;
+        let onError;
+        try {
+            await new Promise((resolve, reject) => {
+                onAbort = () => {
+                    this.rawConnection = undefined;
+                    this.connectionPromise = undefined;
+                    reject(new Error("SQL query was cancelled."));
+                    connection.destroy();
+                };
+                options.signal?.addEventListener("abort", onAbort, { once: true });
+                onError = reject;
+                connection.on("error", onError);
+                try {
+                    throwIfQueryAborted(options.signal);
+                    // Callback-free execute uses the same prepared-statement protocol
+                    // as ordinary queries, without accumulating each decoded row.
+                    const command = connection.execute(sql, normalizeParameters(parameters));
+                    command.on("fields", (fields, index) => {
+                        if (!sawFields && (index ?? 0) === 0 && Array.isArray(fields)) {
+                            sawFields = true;
+                            columns = fields.map((field) => field.name);
+                        }
+                    });
+                    let collectorError;
+                    command.on("result", (value, index) => {
+                        if (index !== undefined && index !== 0)
+                            return;
+                        if (index === undefined && !sawFields && typeof value.affectedRows === "number") {
+                            affectedRows = value.affectedRows;
+                        }
+                        if (!sawFields || index === undefined || collectorError)
+                            return;
+                        rowCount++;
+                        try {
+                            if (options.rowCollector)
+                                options.rowCollector.add(value);
+                            else
+                                preview.add(value);
+                        }
+                        catch (error) {
+                            collectorError = error;
+                        }
+                    });
+                    command.on("error", reject);
+                    command.on("end", () => collectorError ? reject(collectorError) : resolve());
+                }
+                catch (error) {
+                    reject(error);
+                }
+            });
+            throwIfQueryAborted(options.signal);
+            return {
+                columns, rows: preview.rows, rowCount: sawFields ? rowCount : affectedRows,
+                command: sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase(),
+                ...(preview.omissions ? { preview: preview.omissions } : {}),
+            };
+        }
+        finally {
+            if (onAbort)
+                options.signal?.removeEventListener("abort", onAbort);
+            if (onError)
+                connection.removeListener("error", onError);
+        }
+    }
     async *queryStream(sql, parameters = [], options = {}) {
         const batchSize = queryStreamBatchSize(options);
         throwIfQueryStreamAborted(options.signal);
-        const rawConnection = createRawConnection(this.config);
+        const rawConnection = createRawConnection(this.connectionOptions());
         await new Promise((resolve, reject) => {
             rawConnection.connect((error) => error ? reject(error) : resolve());
         });
@@ -243,15 +334,41 @@ export class MySqlAdapter {
     async listSchemas() {
         return this.listDatabases();
     }
-    async listTables(schema = this.config.database) {
+    async listTables(schema = this.config.database, options = {}) {
         if (!schema)
             throw new Error("Choose a MySQL database before listing its tables.");
-        const result = await this.query("SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME", [schema]);
+        // Bound the catalog read: a database with thousands of tables (or a
+        // partitioned server exposing one row per partition) would otherwise
+        // stall the object browser and the IPC boundary.
+        const limit = normalizeTableListLimit(options.limit);
+        const result = await this.query("SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? ORDER BY TABLE_NAME"
+            + (limit > 0 ? " LIMIT ?" : ""), limit > 0 ? [schema, limit] : [schema]);
         return result.rows.map((row) => ({
             schema,
             name: String(row.name),
             type: String(row.type).toUpperCase() === "VIEW" ? "view" : "table",
         }));
+    }
+    async findTable(table, schema = this.config.database) {
+        if (!schema)
+            throw new Error("Choose a MySQL database before looking up its tables.");
+        const result = await this.query("SELECT TABLE_NAME AS name, TABLE_TYPE AS type FROM information_schema.TABLES WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", [schema, table]);
+        const row = result.rows[0];
+        if (!row)
+            return undefined;
+        return {
+            schema,
+            name: String(row.name),
+            type: String(row.type).toUpperCase() === "VIEW" ? "view" : "table",
+        };
+    }
+    async listTablePartitions(table, schema = this.config.database) {
+        if (!schema)
+            throw new Error("Choose a MySQL database before listing its table partitions.");
+        // MySQL keeps partition definitions inside the parent table rather than
+        // as separate catalog rows, so there is nothing to list as child objects.
+        void table;
+        return [];
     }
     async listFunctions(schema = this.config.database) {
         if (!schema)
@@ -499,13 +616,41 @@ export class MySqlAdapter {
             return;
         const connection = await this.connectionPromise.catch(() => undefined);
         this.connectionPromise = undefined;
+        this.rawConnection = undefined;
         if (connection)
             await connection.end();
     }
+    connectionOptions() {
+        const { tlsMode, tlsCaCertificates, ...options } = this.config;
+        return { ...options, ...mysqlSslOption(this.config) };
+    }
     getConnection() {
-        this.connectionPromise ??= createConnection(this.config);
+        if (!this.connectionPromise) {
+            const raw = createRawConnection(this.connectionOptions());
+            this.rawConnection = raw;
+            this.connectionPromise = new Promise((resolve, reject) => {
+                raw.connect((error) => error ? reject(error) : resolve(raw.promise()));
+            });
+        }
         return this.connectionPromise;
     }
+}
+/**
+ * Map a TLS mode onto the `ssl` option that `mysql2` understands.
+ *
+ * `mysql2` expects `{ rejectUnauthorized }` for certificate handling. The
+ * `require` mode encrypts the connection without verifying the server
+ * certificate, which is what a self-signed certificate needs.
+ */
+export function mysqlSslOption(config) {
+    const mode = config.tlsMode ?? "disable";
+    if (mode === "disable")
+        return {};
+    const ca = config.tlsCaCertificates?.map((certificate) => certificate.pem).filter(Boolean);
+    if (mode === "require") {
+        return { ssl: { rejectUnauthorized: false, ...(ca?.length ? { ca } : {}) } };
+    }
+    return { ssl: { rejectUnauthorized: true, ...(ca?.length ? { ca } : {}) } };
 }
 function quoteIdentifier(value) {
     return `\`${value.replaceAll("`", "``")}\``;

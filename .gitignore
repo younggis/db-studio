@@ -28,3 +28,14 @@ playwright-report/
 # directory itself is kept so the build can check it.
 src-tauri/webview2-runtime/*
 !src-tauri/webview2-runtime/README.md
+
+# Generated sidecar bundle (includes better-sqlite3 and the Node 18 runtime).
+apps/tauri-sidecar/dist/bundle/
+
+# Desktop renderer build output (the Tauri package embeds src-tauri/frontend-dist).
+apps/desktop/dist/
+# Packaged Tauri output (installers and portable archives).
+release-tauri/
+
+apps/tauri-sidecar/dist/bundle-legacy/
+.acl-recovery/

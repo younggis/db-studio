@@ -132,7 +132,7 @@ describe("buildTablePreviewSql", () => {
       expect(sql.toUpperCase()).toContain("SELECT");
     }
     expect(buildTablePreviewSql("sqlserver", "dbo", "roads")).toContain("TOP (100)");
-    expect(buildTablePreviewSql("oracle", "HR", "ROADS")).toContain("FETCH FIRST 100 ROWS ONLY");
+    expect(buildTablePreviewSql("oracle", "HR", "ROADS")).toContain("WHERE ROWNUM <= 100");
     expect(buildTablePreviewSql("postgres", "public", "roads")).toContain("LIMIT 100");
   });
 

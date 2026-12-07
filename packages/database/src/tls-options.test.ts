@@ -67,12 +67,12 @@ describe("oracleConnectStringWithTls", () => {
 
   it("switches the descriptor to tcps", () => {
     expect(oracleConnectStringWithTls({ ...base, tlsMode: "require" }))
-      .toBe("//host:1521/SERVICE?SSL_SERVER_DN_MATCH=false");
+      .toBe("tcps://host:1521/SERVICE?SSL_SERVER_DN_MATCH=false");
   });
 
   it("enables the host name check in verify-full mode", () => {
     expect(oracleConnectStringWithTls({ ...base, tlsMode: "verify-full" }))
-      .toBe("//host:1521/SERVICE?SSL_SERVER_DN_MATCH=true");
+      .toBe("tcps://host:1521/SERVICE?SSL_SERVER_DN_MATCH=true");
   });
 
   it("keeps existing query parameters", () => {
@@ -84,8 +84,12 @@ describe("oracleConnectStringWithTls", () => {
   });
 
   it("does not leave a tcp protocol behind", () => {
-    const result = oracleConnectStringWithTls({ ...base, tlsMode: "require" });
-    expect(result.startsWith("//host")).toBe(true);
-    expect(result).not.toContain("tcp:");
+    const result = oracleConnectStringWithTls({ ...base, connectString: "tcp://host:1521/SERVICE", tlsMode: "require" });
+    expect(result).toBe("tcps://host:1521/SERVICE?SSL_SERVER_DN_MATCH=false");
+  });
+
+  it("keeps an explicit tcps scheme", () => {
+    expect(oracleConnectStringWithTls({ ...base, connectString: "tcps://host:1521/SERVICE", tlsMode: "require" }))
+      .toBe("tcps://host:1521/SERVICE?SSL_SERVER_DN_MATCH=false");
   });
 });

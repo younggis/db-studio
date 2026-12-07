@@ -9,7 +9,7 @@ const MAX_PROVIDER_JSON_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_PROVIDER_ERROR_RESPONSE_BYTES = 16 * 1024;
 
 export class AiProviderError extends Error {
-  constructor(message: string, readonly code: "configuration" | "network" | "timeout" | "cancelled" | "provider" | "response" = "provider") {
+  constructor(message: string, readonly code: "configuration" | "network" | "timeout" | "cancelled" | "provider" | "response" | "unsupported_tools" = "provider") {
     super(message);
     this.name = "AiProviderError";
   }
@@ -100,7 +100,19 @@ function isUnsupportedJsonObjectMode(status: number, body: string): boolean {
     && /(?:not supported|unsupported|unrecognized|unknown parameter|invalid parameter)/i.test(body);
 }
 
-async function readLimitedResponseText(response: Response, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
+function isUnsupportedToolsResponse(status: number, body: string): boolean {
+  return (status === 400 || status === 422)
+    && /\b(?:tools|tool_choice|function_call|function calling)\b/i.test(body)
+    && /(?:not supported|unsupported|unrecognized|unknown parameter|invalid parameter|does not support)/i.test(body);
+}
+
+interface ProviderResponse {
+  status: number;
+  ok: boolean;
+  body: ReadableStream<Uint8Array> | null;
+}
+
+async function readLimitedResponseText(response: ProviderResponse, maxBytes: number): Promise<{ text: string; truncated: boolean }> {
   const reader = response.body?.getReader();
   if (!reader) return { text: "", truncated: false };
   const chunks: Uint8Array[] = [];
@@ -134,7 +146,7 @@ async function readLimitedResponseText(response: Response, maxBytes: number): Pr
   return { text: new TextDecoder().decode(bytes), truncated };
 }
 
-async function readProviderJson<T>(response: Response): Promise<T> {
+async function readProviderJson<T>(response: ProviderResponse): Promise<T> {
   const { text, truncated } = await readLimitedResponseText(response, MAX_PROVIDER_JSON_RESPONSE_BYTES);
   if (truncated) throw new AiProviderError("模型服务响应超过 8 MiB 上限。", "response");
   try { return JSON.parse(text) as T; }
@@ -181,7 +193,7 @@ function pinnedLookup(addresses: ModelAddress[]): NonNullable<RequestOptions["lo
   return resolver as unknown as NonNullable<RequestOptions["lookup"]>;
 }
 
-function postModelRequest(url: URL, addresses: ModelAddress[], body: string, apiKey: string, signal: AbortSignal): Promise<Response> {
+function postModelRequest(url: URL, addresses: ModelAddress[], body: string, apiKey: string, signal: AbortSignal): Promise<ProviderResponse> {
   return new Promise((resolve, reject) => {
     const requestOptions = {
       method: "POST",
@@ -202,16 +214,12 @@ function postModelRequest(url: URL, addresses: ModelAddress[], body: string, api
         reject(new Error("模型服务返回了无效 HTTP 状态码。"));
         return;
       }
-      const headers = new Headers();
-      for (const [name, value] of Object.entries(incoming.headers)) {
-        if (value === undefined) continue;
-        for (const item of Array.isArray(value) ? value : [value]) headers.append(name, item);
-      }
-      const responseBody = [204, 205, 304].includes(status)
-        ? null
-        : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
       try {
-        resolve(new Response(responseBody, { status, statusText: incoming.statusMessage, headers }));
+        const body = [204, 205, 304].includes(status)
+          ? null
+          : Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
+        if (!body) incoming.resume();
+        resolve({ status, ok: status >= 200 && status < 300, body });
       } catch (error) {
         incoming.destroy();
         reject(error);
@@ -225,7 +233,7 @@ function postModelRequest(url: URL, addresses: ModelAddress[], body: string, api
 async function postJson<T>(url: URL, addresses: ModelAddress[], body: unknown, apiKey: string, timeoutMs: number, signal?: AbortSignal): Promise<T> {
   const timeout = requestTimeout(timeoutMs, signal);
   try {
-    let response: Response;
+    let response: ProviderResponse;
     try {
       response = await postModelRequest(url, addresses, JSON.stringify(body), apiKey, timeout.signal);
     } catch (error) {
@@ -279,7 +287,7 @@ export async function createChatCompletion(
   const body = JSON.stringify(requestBody);
   const timeout = requestTimeout(config.timeoutMs ?? 60_000, options.signal);
   try {
-    let response: Response;
+    let response: ProviderResponse;
     try {
       response = await postModelRequest(endpoint(base, "chat/completions"), resolvedBase.addresses, body, config.apiKey, timeout.signal);
     } catch (error) {
@@ -455,4 +463,116 @@ export async function testEmbeddingModel(config: EmbeddingModelConfig, signal?: 
 export async function testRerankModel(config: RerankModelConfig, signal?: AbortSignal): Promise<void> {
   const result = await rerank(config, "database schema", ["database tables and columns", "weather forecast"], signal);
   if (!result.length || result[0]!.index !== 0) throw new AiProviderError("Rerank 已连接，但测试响应排序不符合预期。", "response");
+}
+
+export interface ChatToolDefinition {
+  type: "function";
+  function: {
+    name: string;
+    description: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
+export interface ChatToolCall {
+  id: string;
+  type: "function";
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export type ChatToolMessage =
+  | { role: "system" | "user"; content: string }
+  | { role: "assistant"; content: string | null; tool_calls?: ChatToolCall[] }
+  | { role: "tool"; tool_call_id: string; content: string };
+
+export interface ToolChatCompletionResult {
+  content: string;
+  toolCalls: ChatToolCall[];
+}
+
+export async function createToolChatCompletion(
+  config: ChatModelConfig,
+  messages: ChatToolMessage[],
+  tools: ChatToolDefinition[],
+  options: { signal?: AbortSignal; disableThinking?: boolean } = {},
+): Promise<ToolChatCompletionResult> {
+  if (!config.model.trim()) throw new AiProviderError("模型 ID 不能为空。", "configuration");
+  if (config.apiKey.length > 4096) throw new AiProviderError("API Key 长度超过限制。", "configuration");
+  const resolvedBase = await resolveModelBaseUrl(config.baseURL);
+  const base = resolvedBase.url;
+  const requestBody: Record<string, unknown> = {
+    model: config.model.trim(),
+    messages,
+    tools,
+    tool_choice: "auto",
+    temperature: Math.min(2, Math.max(0, config.temperature ?? 0.2)),
+    max_tokens: Math.min(4_096, Math.max(256, config.maxOutputTokens ?? 2_048)),
+    stream: false,
+  };
+  if (options.disableThinking) {
+    const host = new URL(base).hostname.toLowerCase();
+    const isDashScope = host === "dashscope.aliyuncs.com" || host.endsWith(".maas.aliyuncs.com");
+    const isQwenThinkingModel = /^qwen3(?:\.\d+)?-/i.test(config.model.trim());
+    if (isDashScope && isQwenThinkingModel) requestBody.enable_thinking = false;
+  }
+  const body = JSON.stringify(requestBody);
+  const timeout = requestTimeout(config.timeoutMs ?? 60_000, options.signal);
+  try {
+    let response: ProviderResponse;
+    try {
+      response = await postModelRequest(endpoint(base, "chat/completions"), resolvedBase.addresses, body, config.apiKey, timeout.signal);
+    } catch (error) {
+      if (options.signal?.aborted) throw new AiProviderError("模型请求已取消。", "cancelled");
+      if (timeout.timedOut()) throw new AiProviderError("模型请求超时。", "timeout");
+      throw new AiProviderError("无法连接模型服务：" + (error instanceof Error ? error.message.slice(0, 180) : "网络错误"), "network");
+    }
+    if (!response.ok) {
+      let text: string;
+      let truncated: boolean;
+      try {
+        ({ text, truncated } = await readLimitedResponseText(response, MAX_PROVIDER_ERROR_RESPONSE_BYTES));
+      } catch (error) {
+        rethrowRequestFailure(error, options.signal, timeout);
+      }
+      if (isUnsupportedToolsResponse(response.status, text)) {
+        throw new AiProviderError("当前模型不支持 Tool Calling，已自动回退。", "unsupported_tools");
+      }
+      const detail = providerError(response.status, text, config.apiKey);
+      throw new AiProviderError(truncated ? detail + "（错误正文超过 16 KiB，已截断）" : detail, "provider");
+    }
+    let result: {
+      choices?: Array<{
+        message?: {
+          content?: unknown;
+          tool_calls?: Array<{
+            id?: unknown;
+            type?: unknown;
+            function?: { name?: unknown; arguments?: unknown };
+          }>;
+        };
+      }>;
+    };
+    try {
+      result = await readProviderJson(response);
+    } catch (error) {
+      rethrowRequestFailure(error, options.signal, timeout);
+    }
+    const msg = result.choices?.[0]?.message;
+    const content = textContent(msg?.content);
+    const toolCalls: ChatToolCall[] = (msg?.tool_calls ?? [])
+      .filter((tc): tc is { id: string; function: { name: string; arguments: string } } =>
+        Boolean(tc && typeof tc.id === "string" && tc.function && typeof tc.function.name === "string"))
+      .map((tc) => ({
+        id: tc.id,
+        type: "function",
+        function: {
+          name: tc.function.name,
+          arguments: typeof tc.function.arguments === "string" ? tc.function.arguments : JSON.stringify(tc.function.arguments ?? {}),
+        },
+      }));
+    return { content, toolCalls };
+  } finally { timeout.dispose(); }
 }

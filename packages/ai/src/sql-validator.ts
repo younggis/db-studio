@@ -1,7 +1,7 @@
-import { createRequire } from "node:module";
+import sqlParser from "node-sql-parser";
 import type { SqlAssistantContext, SqlValidationResult } from "./types.js";
 
-const { Parser } = createRequire(import.meta.url)("node-sql-parser") as typeof import("node-sql-parser");
+const { Parser } = sqlParser;
 
 const parserDialect: Partial<Record<SqlAssistantContext["engine"], string>> = {
   postgres: "Postgresql",

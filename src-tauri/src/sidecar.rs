@@ -1,137 +1,227 @@
-//! Bridge to the Node sidecar.
-//!
-//! The desktop's business logic lives in `@db-studio/core`, written in
-//! TypeScript. The Tauri shell does not reimplement it: it starts the Node
-//! sidecar as a child process and forwards IPC calls to it over a pipe.
-//!
-//! The framing is one JSON object per line in each direction. A length
-//! prefix would need the total size up front, which a pipe does not give;
-//! a newline does, because no IPC payload may contain a raw newline
-//! (`JSON.stringify` escapes them).
+//! Correlates requests, replies, progress events and native-dialog requests
+//! over the Node sidecar's newline-delimited JSON pipe.
 
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
-use std::process::{ChildStdin, ChildStdout, Command, Stdio};
-use std::sync::{mpsc::Receiver, Mutex};
+use std::process::{Command, Stdio};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::Duration;
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 
 use serde::Deserialize;
-use tauri::State;
+use serde_json::{json, value::RawValue, Value};
+use tauri::ipc::InvokeResponseBody;
+use tauri::{AppHandle, Emitter, Manager};
 
-/// A sidecar response. `ok: false` carries the error message the renderer
-/// shows; the Electron preload rejects with the same text.
-#[derive(Debug, Deserialize)]
-struct SidecarResponse {
-    ok: bool,
-    #[serde(default)]
-    value: Option<serde_json::Value>,
-    #[serde(default)]
+use crate::desktop_dialog::{self, DialogKind, DialogOptions};
+
+#[derive(Deserialize)]
+struct Message<'a> {
+    id: Option<u64>,
+    ok: Option<bool>,
+    // Borrow the validated JSON fragment. Replies need no intermediate Value
+    // tree or second serialization before Tauri transmits them to WebView2.
+    #[serde(borrow)]
+    value: Option<&'a RawValue>,
     error: Option<String>,
+    event: Option<String>,
+    payload: Option<Value>,
+    #[serde(rename = "hostRequest")]
+    host_request: Option<u64>,
+    kind: Option<DialogKind>,
+    options: Option<DialogOptions>,
 }
 
-/// The pipe is a single request/response channel: the write lock is held
-/// from sending the request until its response arrives, so two concurrent
-/// calls cannot interleave and attribute a response to the wrong request.
-type Pipe = Mutex<(Option<ChildStdin>, Receiver<Option<serde_json::Value>>)>;
+type Reply = Result<InvokeResponseBody, String>;
+const MAX_PENDING_REQUESTS: usize = 128;
 
-/// Owns the sidecar process and the pipe used to talk to it.
+enum PendingReply {
+    Startup(mpsc::Sender<Reply>),
+    Command(tauri::async_runtime::Sender<Reply>),
+}
+
+impl PendingReply {
+    fn send(self, reply: Reply) {
+        match self {
+            Self::Startup(sender) => { let _ = sender.send(reply); }
+            Self::Command(sender) => { let _ = sender.try_send(reply); }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Transport {
+    input: Option<mpsc::Sender<Value>>,
+    next_id: u64,
+    pending: HashMap<u64, PendingReply>,
+}
+
+impl Transport {
+    fn write(&mut self, message: Value) -> Result<(), String> {
+        let input = self.input.as_ref().ok_or("服务进程已退出。")?;
+        if input.send(message).is_err() {
+            self.close();
+            return Err("服务进程输入已关闭。".into());
+        }
+        Ok(())
+    }
+
+    fn close(&mut self) {
+        self.input.take();
+        self.pending.clear();
+    }
+}
+
 pub struct Sidecar {
-    pipe: Pipe,
+    transport: Arc<Mutex<Transport>>,
 }
 
 impl Sidecar {
-    /// Starts the sidecar and begins draining its stdout.
-    pub fn spawn(mut command: Command) -> Result<Sidecar, String> {
-        let mut child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()
-            .map_err(|error| format!("无法启动服务进程：{error}"))?;
-
-        let stdout: ChildStdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| "服务进程没有标准输出。".to_string())?;
-        let stdin: ChildStdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| "服务进程没有标准输入。".to_string())?;
-
-        let (sender, receiver) = std::sync::mpsc::channel();
+    pub fn spawn(mut command: Command, app: AppHandle) -> Result<Self, String> {
+        #[cfg(windows)]
+        {
+            // Keep the IPC pipes and start node.exe without a console.
+            const DETACHED_PROCESS: u32 = 0x0000_0008;
+            command.creation_flags(DETACHED_PROCESS);
+        }
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+            .spawn().map_err(|error| format!("无法启动服务进程：{error}"))?;
+        let stdout = child.stdout.take().ok_or("服务进程没有标准输出。")?;
+        let mut stdin = child.stdin.take().ok_or("服务进程没有标准输入。")?;
+        let (writer, requests) = mpsc::channel();
+        let transport = Arc::new(Mutex::new(Transport { input: Some(writer), ..Transport::default() }));
+        let output = Arc::downgrade(&transport);
         std::thread::spawn(move || {
-            let reader = BufReader::new(stdout);
-            for line in reader.lines() {
-                let Ok(line) = line else { break };
-                if line.trim().is_empty() {
-                    continue;
+            for message in requests {
+                if !output.upgrade().and_then(|transport|
+                    transport.lock().ok().map(|transport| transport.input.is_some())
+                ).unwrap_or(false) {
+                    break;
                 }
-                match serde_json::from_str::<SidecarResponse>(&line) {
-                    Ok(response) => {
-                        let payload = if response.ok {
-                            response.value
-                        } else {
-                            Some(serde_json::json!({
-                                "__error__": response.error.unwrap_or_else(|| "未知错误".to_string())
-                            }))
-                        };
-                        let _ = sender.send(payload);
+                if writeln!(stdin, "{message}").and_then(|_| stdin.flush()).is_err() {
+                    if let Some(transport) = output.upgrade() {
+                        if let Ok(mut transport) = transport.lock() { transport.close(); }
                     }
+                    break;
+                }
+            }
+        });
+        let incoming = transport.clone();
+        std::thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            let mut line = String::new();
+            loop {
+                if line.capacity() > 4 * 1024 * 1024 {
+                    line = String::new();
+                } else {
+                    line.clear();
+                }
+                match reader.read_line(&mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+                if line.trim().is_empty() { continue }
+                let message = match serde_json::from_str::<Message>(&line) {
+                    Ok(message) => message,
                     Err(error) => {
-                        let _ = sender.send(Some(serde_json::json!({
-                            "__error__": format!("服务进程响应无法解析：{error}")
-                        })));
+                        log::error!("Invalid sidecar response: {error}");
+                        break;
+                    }
+                };
+                match (message.id, message.ok, message.event, message.host_request) {
+                    (Some(id), Some(ok), None, None) => {
+                        if let Ok(mut transport) = incoming.lock() {
+                            if let Some(sender) = transport.pending.remove(&id) {
+                                let reply = if ok {
+                                    Ok(InvokeResponseBody::Json(
+                                        message.value.map_or("null", RawValue::get).to_owned(),
+                                    ))
+                                } else {
+                                    Err(message.error.unwrap_or_else(|| "服务进程返回未知错误。".into()))
+                                };
+                                sender.send(reply);
+                            }
+                        }
+                    }
+                    (None, None, Some(event), None) => {
+                        let target = match event.as_str() {
+                            "gis:progress" => "db-studio:gis-progress",
+                            "ai:assistant:delta" => "db-studio:ai-delta",
+                            _ => continue,
+                        };
+                        let _ = app.emit_to("main", target, message.payload);
+                    }
+                    (None, None, None, Some(id)) => {
+                        let (Some(kind), Some(options)) = (message.kind, message.options) else {
+                            log::error!("Invalid sidecar dialog request");
+                            break;
+                        };
+                        let outgoing = incoming.clone();
+                        desktop_dialog::select(&app, kind, options, move |result| {
+                            let reply = match result {
+                                Ok(paths) => json!({ "hostReply": id, "paths": paths }),
+                                Err(error) => json!({ "hostReply": id, "error": error }),
+                            };
+                            if let Ok(mut transport) = outgoing.lock() {
+                                if transport.write(reply).is_err() {
+                                    transport.close();
+                                }
+                            }
+                        });
+                    }
+                    _ => {
+                        log::error!("Unrecognized sidecar message");
+                        break;
                     }
                 }
             }
-            // The sidecar closed: wake up anybody waiting on a response.
-            let _ = sender.send(None);
+            if let Ok(mut transport) = incoming.lock() { transport.close(); }
+            let _ = child.wait();
         });
-
-        Ok(Sidecar {
-            pipe: Mutex::new((Some(stdin), receiver)),
-        })
+        Ok(Self { transport })
     }
 
-    /// Verifies the sidecar is alive and answering.
-    ///
-    /// The process can start and then fail to load its entry point, which
-    /// looks like a working shell until the first call rejects. A round
-    /// trip at startup turns that into an immediate, explicit error.
     pub fn verify(&self) -> Result<(), String> {
-        let response = self.call("sidecar:ping", Vec::new())?;
-        match response.get("pong").and_then(|value| value.as_bool()) {
-            Some(true) => Ok(()),
-            _ => Err("服务进程未通过启动握手。".to_string()),
+        let (sender, receiver) = mpsc::channel();
+        let id = self.send_request("sidecar:ping", Vec::new(), PendingReply::Startup(sender))?;
+        let response = match receiver.recv_timeout(Duration::from_secs(15)) {
+            Ok(reply) => reply,
+            Err(mpsc::RecvTimeoutError::Disconnected) => Err("服务进程响应通道已断开。".into()),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if let Ok(mut transport) = self.transport.lock() {
+                    transport.pending.remove(&id);
+                }
+                Err("数据库服务启动超时，请检查随包运行时及日志。".into())
+            }
+        };
+        let reply: Value = response?
+            .deserialize().map_err(|error| error.to_string())?;
+        if reply.get("pong").and_then(Value::as_bool) == Some(true) {
+            Ok(())
+        } else {
+            Err("服务进程未通过启动握手。".into())
         }
     }
 
-    /// Sends one request and waits for the matching response.
-    pub fn call(
-        &self,
-        channel: &str,
-        args: Vec<serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
-        let mut guard = self
-            .pipe
-            .lock()
-            .map_err(|_| "服务进程输入已损坏。".to_string())?;
-        let (stdin, receiver) = &mut *guard;
+    pub fn close(&self) {
+        if let Ok(mut transport) = self.transport.lock() { transport.close(); }
+    }
 
-        let payload = serde_json::json!({ "channel": channel, "args": args });
-        {
-            let writer = stdin
-                .as_mut()
-                .ok_or_else(|| "服务进程已退出。".to_string())?;
-            let line = serde_json::to_string(&payload)
-                .map_err(|error| format!("请求无法序列化：{error}"))?;
-            writeln!(writer, "{line}").map_err(|error| format!("请求无法发送：{error}"))?;
-            writer.flush().map_err(|error| format!("请求无法发送：{error}"))?;
+    fn send_request(&self, channel: &str, args: Vec<Value>, sender: PendingReply) -> Result<u64, String> {
+        let mut transport = self.transport.lock().map_err(|_| "服务进程输入已损坏。")?;
+        if transport.pending.len() >= MAX_PENDING_REQUESTS && channel != "database:query:cancel" {
+            return Err("数据库服务请求过多，请等待已有请求完成。".into());
         }
-
-        match receiver.recv() {
-            Ok(Some(value)) => Ok(value),
-            Ok(None) => Err("服务进程已退出。".to_string()),
-            Err(_) => Err("服务进程响应通道已断开。".to_string()),
+        transport.next_id += 1;
+        let id = transport.next_id;
+        transport.pending.insert(id, sender);
+        if let Err(error) = transport.write(json!({ "id": id, "channel": channel, "args": args })) {
+            transport.pending.remove(&id);
+            return Err(error);
         }
+        Ok(id)
     }
 }
 
@@ -145,7 +235,7 @@ impl Sidecar {
 ///      build that ships the sidecar as a native executable.
 ///   3. The bundled `sidecar/index.js` next to the application, run with
 ///      the `node` on PATH. This is the bundle the Windows package ships.
-///   4. The workspace build of `apps/tauri-sidecar/dist/index.js`. This is
+///   4. The workspace build of `apps/tauri-sidecar/dist/bundle/index.js`. This is
 ///      what the repository checkout uses.
 pub fn sidecar_command(app_dir: &std::path::Path) -> Command {
     let mut command = match std::env::var("DBSTUDIO_SIDECAR") {
@@ -172,7 +262,12 @@ pub fn sidecar_command(app_dir: &std::path::Path) -> Command {
                     .or_else(|| find_sidecar_entry(app_dir))
                     .or_else(workspace_sidecar_entry)
                     .unwrap_or_else(|| app_dir.join("sidecar").join("index.js"));
-                let mut command = Command::new("node");
+                // A Windows Server 2012 R2 package cannot rely on Node being
+                // installed: every Node release newer than 18 refuses to run
+                // on that kernel. The legacy bundle therefore carries its own
+                // runtime next to the sidecar, and the PATH lookup is only the
+                // fallback for a development checkout or a modern machine.
+                let mut command = Command::new(bundled_node(app_dir));
                 command.arg(entry);
                 command.current_dir(app_dir);
                 command
@@ -196,6 +291,7 @@ fn find_sidecar_entry(start: &std::path::Path) -> Option<std::path::PathBuf> {
     let relative = std::path::Path::new("apps")
         .join("tauri-sidecar")
         .join("dist")
+        .join("bundle")
         .join("index.js");
     let mut current = Some(start);
     for _ in 0..8 {
@@ -220,6 +316,7 @@ fn workspace_sidecar_entry() -> Option<std::path::PathBuf> {
         .join("apps")
         .join("tauri-sidecar")
         .join("dist")
+        .join("bundle")
         .join("index.js");
     candidate.exists().then_some(candidate)
 }
@@ -233,38 +330,52 @@ fn sidecar_exe_name() -> &'static str {
     }
 }
 
-/// The error the sidecar reported, if the response carries one.
-pub fn take_error(value: serde_json::Value) -> Option<String> {
-    value
-        .get("__error__")
-        .and_then(|error| error.as_str())
-        .map(str::to_string)
+/// The Node executable that runs the sidecar bundle.
+///
+/// The legacy Windows package ships its own Node 18 runtime, because that is
+/// the last release line that runs on the Windows Server 2012 R2 kernel. The
+/// file is staged next to the sidecar bundle by the release build, so it is
+/// found before the `node` on PATH.
+fn bundled_node(app_dir: &std::path::Path) -> std::path::PathBuf {
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    for candidate in [app_dir.join("sidecar").join(name), app_dir.join("runtime").join(name)] {
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    std::path::PathBuf::from("node")
 }
 
-/// Forwards one IPC channel to the sidecar.
-///
-/// The channel name and arguments match the Electron preload exactly, so the
-/// renderer's `window.dbStudio` bridge needs no per-channel knowledge.
-///
-/// A failure is reported as a rejected promise carrying the message, the
-/// same way the Electron preload rejects, so the renderer's error handling
-/// does not change.
-///
-/// The command is synchronous on purpose: the sidecar answers over a pipe
-/// and the call blocks until it does, which keeps the ordering the Electron
-/// preload had. An async command would have to hold the state across an
-/// await point, and the pipe is already serialized by its own lock.
 #[tauri::command]
-pub fn invoke_ipc(
-    sidecar: State<'_, Sidecar>,
-    channel: String,
-    args: Vec<serde_json::Value>,
-) -> Result<serde_json::Value, String> {
-    let value = sidecar.call(&channel, args)?;
-    // The sidecar reports its own failures with an `__error__` marker,
-    // because a JSON value cannot carry a rejection.
-    match take_error(value.clone()) {
-        Some(message) => Err(message),
-        None => Ok(value),
+pub async fn invoke_ipc(app: AppHandle, channel: String, args: Vec<Value>) -> Reply {
+    let (sender, mut receiver) = tauri::async_runtime::channel(1);
+    // One writer owns the pipe. Commands only enqueue and then await their
+    // replies, even when many database requests are in flight.
+    app.state::<Sidecar>().send_request(&channel, args, PendingReply::Command(sender))?;
+    receiver.recv().await.ok_or_else(|| "服务进程响应通道已断开。".to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reply_keeps_the_wire_representation() {
+        let incoming = r#"{"id":3,"ok":true,"value":{"rows":[{"amount":9007199254740993, "text":"\u6c34"}]}}"#;
+        let message: Message<'_> = serde_json::from_str(incoming).unwrap();
+        assert_eq!(message.id, Some(3));
+        assert_eq!(message.ok, Some(true));
+        assert_eq!(
+            message.value.unwrap().get(),
+            r#"{"rows":[{"amount":9007199254740993, "text":"\u6c34"}]}"#,
+        );
+    }
+
+    #[test]
+    fn null_and_missing_replies_serialize_as_null() {
+        for line in [r#"{"id":3,"ok":true,"value":null}"#, r#"{"id":3,"ok":true}"#] {
+            let message: Message<'_> = serde_json::from_str(line).unwrap();
+            assert_eq!(message.value.map_or("null", RawValue::get), "null");
+        }
     }
 }

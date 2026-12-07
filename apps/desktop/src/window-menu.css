@@ -3,6 +3,9 @@
 }
 
 .window-menu {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   height: var(--window-menu-height);
   box-sizing: border-box;
   background: var(--wb-bg-header);
@@ -44,4 +47,36 @@
    and masks below the native Windows caption buttons and title-bar menu. */
 body:has(> .window-menu) :is(.ant-drawer-right, .ant-modal-wrap, .ant-modal-mask) {
   top: var(--window-menu-height);
+}
+
+/* Window buttons for the Tauri shell. Electron draws these natively through
+   `titleBarOverlay`, so they only exist when the strip is mounted there. */
+.window-controls {
+  display: flex;
+  height: 100%;
+  -webkit-app-region: no-drag;
+}
+
+.window-controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  color: var(--wb-header-muted);
+  background: transparent;
+}
+
+.window-controls button:hover,
+.window-controls button:focus-visible {
+  color: var(--wb-header-text);
+  background: var(--wb-bg-hover);
+}
+
+.window-controls button.close:hover,
+.window-controls button.close:focus-visible {
+  color: #fff;
+  background: #c42b1c;
 }

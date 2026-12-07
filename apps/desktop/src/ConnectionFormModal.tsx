@@ -1,8 +1,11 @@
 // Reconstructed from vendor chunk ConnectionFormModal-CvGV5FvW.js.
 import { Fragment, useLayoutEffect, useMemo, useState } from "react";
-import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Select, Typography } from "antd";
+import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Typography } from "antd";
 import { Database } from "lucide-react";
 import type { DatabaseEngine, TlsCaCertificate, TlsMode } from "@db-studio/shared";
+import type { ConnectionProfile } from "./contracts";
+import EngineSelect from "./EngineSelect";
+import InlineSelect from "./InlineSelect";
 import { initialConnectionValues } from "./connection-form-values";
 
 const TLS_MODE_OPTIONS: Array<{ value: TlsMode; label: string }> = [
@@ -30,6 +33,46 @@ function tlsModeHelp(mode: TlsMode | undefined): string {
 /** Engines whose driver can honour every TLS mode. */
 function supportsTlsMode(engine: DatabaseEngine): boolean {
   return engine === "postgres" || engine === "mysql" || engine === "mariadb";
+}
+
+/**
+ * "password authentication failed" is also what PostgreSQL answers when the
+ * client sent no password at all, so the message alone sends people looking
+ * for a wrong password. Report how many characters were submitted; an empty
+ * or unexpected length identifies the input side of the round-trip instead of
+ * the server.
+ */
+function describeTestFailure(message: string, password: string, engine?: DatabaseEngine): string {
+  if (!message) return "连接失败";
+  if (/ssl_choose_client_version|unsupported protocol|wrong version number|EPROTO/i.test(message)) {
+    return `${message}\n服务器不接受当前的 TLS 握手（旧版 SQL Server/PostgreSQL 常见）。请取消勾选“加密连接”（SQL Server）或改用 TLS 模式“不使用 TLS”后重试；要保留加密，需要在服务器上启用 TLS 1.2。`;
+  }
+  if (!/password authentication failed/i.test(message)) return message;
+  if (password.length === 0) return `${message}\n本次没有提交密码（密码框为空），请重新输入后再测试。`;
+  const nonAscii = Array.from(password).filter((character) => character.charCodeAt(0) > 127).length;
+  const detail = nonAscii
+    ? `（其中 ${nonAscii} 个非 ASCII 字符，可能是全角或不可见字符）`
+    : "";
+  return `${message}\n本次提交了 ${password.length} 个字符的密码${detail}；若与预期长度不符，说明输入时被输入法改写（例如全角字符），请重新输入。`;
+}
+
+/**
+ * The form is seeded from a listed connection, whose public shape carries
+ * `hasPassword` / `hasUri` instead of the secret itself. Those are view
+ * metadata, not profile fields, and the IPC schema rejects unknown keys.
+ */
+function draftProfile(values: ConnectionValues): Partial<ConnectionProfile> & { engine: DatabaseEngine } {
+  const keys = [
+    "id", "name", "engine", "host", "port", "database", "user", "password", "uri",
+    "path", "encrypt", "trustServerCertificate", "ssl", "tlsMode", "tlsCaCertificates",
+    "tlsClientCertificate", "ssh",
+  ] as const;
+  const source = values as unknown as Record<string, unknown>;
+  const draft: Record<string, unknown> = {};
+  for (const key of keys) {
+    if (source[key] !== undefined) draft[key] = source[key];
+  }
+  return draft as Partial<ConnectionProfile> & { engine: DatabaseEngine };
 }
 
 /**
@@ -139,13 +182,32 @@ export default function ConnectionFormModal({
   const [testing, setTesting] = useState(false);
   const [testState, setTestState] = useState<{ kind: "ok" | "err"; text: string } | null>(null);
 
+  /**
+   * The password field lives inside a `shouldUpdate` subtree. If a legacy
+   * renderer drops the value from the form store before the round-trip, the
+   * server answers with "password authentication failed" for a password the
+   * user did type. Re-read the mounted input as a fallback so a stale store
+   * cannot silently send an empty password; the length reported below also
+   * makes that state obvious instead of guessing at the server's answer.
+   */
+  function submittedPassword(values: ConnectionValues): string {
+    if (typeof values.password === "string" && values.password.length > 0) return values.password;
+    const input = document.getElementById("password");
+    return input instanceof HTMLInputElement ? input.value : "";
+  }
+
   async function handleTestConnection() {
     setTesting(true);
     setTestState(null);
+    let password = "";
+    let engine: DatabaseEngine | undefined;
     try {
-      const values = normalizeTlsValues(form.getFieldsValue(true) as ConnectionValues);
+      const raw = normalizeTlsValues(form.getFieldsValue(true) as ConnectionValues);
+      password = submittedPassword(raw);
+      const values: ConnectionValues = password === raw.password ? raw : { ...raw, password };
+      engine = values.engine;
       const details = await window.dbStudio.connections.testDraft({
-        ...values,
+        ...draftProfile(values),
         id: editingConnection?.id,
       });
       const engineLabel = engineLabels[values.engine] ?? values.engine;
@@ -153,7 +215,7 @@ export default function ConnectionFormModal({
       setTestState({ kind: "ok", text: `连接成功 · ${engineLabel}${version} · ${details.database}` });
     } catch (error) {
       const text = error instanceof Error ? error.message : String(error);
-      setTestState({ kind: "err", text: text || "连接失败" });
+      setTestState({ kind: "err", text: describeTestFailure(text, password, engine) });
     } finally {
       setTesting(false);
     }
@@ -218,7 +280,7 @@ export default function ConnectionFormModal({
           <Input placeholder="例如：开发数据库" />
         </Form.Item>
         <Form.Item name="engine" label="数据库类型" rules={[{ required: true }]}>
-          <Select options={desktopEngines.map((engine) => ({ value: engine, label: engineLabels[engine] ?? engine }))} />
+          <EngineSelect options={desktopEngines.map((engine) => ({ value: engine, label: engineLabels[engine] ?? engine }))} />
         </Form.Item>
 
         <Form.Item
@@ -303,7 +365,7 @@ export default function ConnectionFormModal({
                       label="TLS 模式"
                       extra={tlsModeHelp(tlsModeValue)}
                     >
-                      <Select options={TLS_MODE_OPTIONS} />
+                      <InlineSelect options={TLS_MODE_OPTIONS} placeholder="选择 TLS 模式" listLabel="TLS 模式" />
                     </Form.Item>
                     {tlsModeValue === "verify-ca" || tlsModeValue === "verify-full" ? (
                       <Form.Item
@@ -385,7 +447,7 @@ export default function ConnectionFormModal({
                           <Input placeholder="SHA256:…（从可信的服务器管理员或已验证的 known_hosts 获取）" />
                         </Form.Item>
                         <Form.Item name={["ssh", "authentication"]} label="SSH 认证方式" rules={[{ required: true }]}>
-                          <Select options={[{ value: "password", label: "密码" }, { value: "privateKey", label: "私钥" }]} />
+                          <InlineSelect options={[{ value: "password", label: "密码" }, { value: "privateKey", label: "私钥" }]} placeholder="选择认证方式" listLabel="SSH 认证方式" />
                         </Form.Item>
                         {authentication === "password" ? (
                           <Form.Item

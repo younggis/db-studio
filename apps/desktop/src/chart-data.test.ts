@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { prepareChartData } from "./chart-data";
+import { prepareChartData } from "@db-studio/shared/chart-data";
 
 const rows = [
   { city: "成都", sales: 10, cost: 4 },
@@ -31,5 +31,12 @@ describe("chart data preparation", () => {
   it("handles empty rows and missing fields", () => {
     expect(prepareChartData([], "city", ["sales"])).toEqual({ labels: [], series: [{ name: "sales", color: expect.any(String), values: [] }] });
     expect(prepareChartData(rows, "missing", ["sales"]).labels).toEqual(["(空)"]);
+  });
+
+  it("keeps counting rows for displayed categories after reaching the category limit", () => {
+    const categories = Array.from({ length: 250 }, (_, city) => ({ city, sales: 1 }));
+    const data = prepareChartData([...categories, { city: 0, sales: 99 }], "city", ["sales"], "sum");
+    expect(data.labels).toHaveLength(200);
+    expect(data.series[0]?.values[0]).toBe(100);
   });
 });

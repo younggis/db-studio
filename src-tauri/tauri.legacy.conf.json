@@ -1,0 +1,26 @@
+{
+  "productName": "DB Studio (Server 2012 R2)",
+  "identifier": "com.dbstudio.desktop.legacy",
+  "bundle": {
+    "shortDescription": "DB Studio for Windows Server 2012 R2",
+    "targets": [
+      "nsis",
+      "msi"
+    ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "./legacy-compression.nsh"
+      },
+      "webviewInstallMode": {
+        "type": "skip"
+      }
+    },
+    "resources": {
+      "../apps/tauri-sidecar/dist/bundle": "sidecar",
+      "webview2-runtime": "webview2-runtime"
+    }
+  },
+  "build": {
+    "beforeBuildCommand": "pnpm run build:tauri-assets:legacy"
+  }
+}

@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Drawer, Input, Modal, Select, Tag } from "antd";
 import { Crosshair, Maximize2, Ruler, ZoomIn, ZoomOut } from "lucide-react";
-import type { GeoJSONGeometry, QueryResult } from "@db-studio/shared";
+import { isSpatialPreviewValue, parseWktGeometry, type GeoJSONGeometry, type QueryResult } from "@db-studio/shared";
 import { WbToolButton } from "./workbench/Workbench";
 import { parseWkbBrowser } from "./wkb-browser";
 import {
@@ -38,9 +38,46 @@ const PREVIEW_CLASS_LABEL: Record<SpatialPreviewGeometryClass, string> = {
   mixed: "混合几何",
 };
 
+const GEOJSON_TYPES = new Set([
+  "Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection",
+]);
+
+function parseGeoJsonValue(value: unknown): GeoJSONGeometry | undefined {
+  let candidate: unknown = value;
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed.startsWith("{") || trimmed.length > 512_000) return undefined;
+    try { candidate = JSON.parse(trimmed); } catch { return undefined; }
+  }
+  if (!candidate || typeof candidate !== "object") return undefined;
+  const obj = candidate as { type?: unknown; coordinates?: unknown; geometries?: unknown };
+  if (typeof obj.type !== "string" || !GEOJSON_TYPES.has(obj.type)) return undefined;
+  if (obj.type === "GeometryCollection" && Array.isArray(obj.geometries)) {
+    return { type: "GeometryCollection", coordinates: obj.geometries as unknown as never };
+  }
+  if (Array.isArray(obj.coordinates)) {
+    return obj as GeoJSONGeometry;
+  }
+  return undefined;
+}
+
 function parseGeometry(value: unknown, maxVertices = 8): { geometry: GeoJSONGeometry; srid?: number | null; truncated: boolean } | undefined {
-  const parsed = parseWkbBrowser(value, { maxVertices });
-  return parsed ? { geometry: parsed.geometry as GeoJSONGeometry, srid: parsed.srid, truncated: parsed.truncated } : undefined;
+  if (isSpatialPreviewValue(value)) {
+    return { geometry: value.geometry, srid: value.srid, truncated: value.truncated };
+  }
+  const parsedWkb = parseWkbBrowser(value, { maxVertices });
+  if (parsedWkb) {
+    return { geometry: parsedWkb.geometry as GeoJSONGeometry, srid: parsedWkb.srid, truncated: parsedWkb.truncated };
+  }
+  const parsedWkt = parseWktGeometry(value, { maxVertices });
+  if (parsedWkt) {
+    return { geometry: parsedWkt.geometry, srid: parsedWkt.srid, truncated: parsedWkt.truncated };
+  }
+  const parsedGeoJson = parseGeoJsonValue(value);
+  if (parsedGeoJson) {
+    return { geometry: parsedGeoJson, truncated: false };
+  }
+  return undefined;
 }
 
 /** Columns that actually contain renderable geometry (metadata or sampled values). */
@@ -98,6 +135,7 @@ function valueKey(value: unknown): string {
 
 function displayValue(value: unknown): string {
   if (value === null || value === undefined) return "NULL";
+  if (isSpatialPreviewValue(value)) return value.wktExcerpt;
   if (value instanceof Uint8Array) return `<二进制 ${value.length} 字节>`;
   if (typeof value === "bigint") return value.toString();
   if (typeof value === "object") {
@@ -401,7 +439,9 @@ export default function SpatialResultPanel({
     return points;
   }, [features, renderer]);
 
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const wheelCleanupRef = useRef<(() => void) | null>(null);
+  const wheelHandlerRef = useRef<(event: WheelEvent) => void>(() => undefined);
   const wrapObserver = useRef<ResizeObserver | null>(null);
   // The drawer portal mounts after our effects, so measure via a callback ref.
   const setWrapRef = useCallback((node: HTMLDivElement | null) => {
@@ -413,9 +453,47 @@ export default function SpatialResultPanel({
     wrapObserver.current = new ResizeObserver(measure);
     wrapObserver.current.observe(node);
   }, []);
+  const setCanvasRef = useCallback((node: HTMLCanvasElement | null) => {
+    wheelCleanupRef.current?.();
+    wheelCleanupRef.current = null;
+    canvasRef.current = node;
+    if (!node) return;
+    const listener = (event: WheelEvent) => wheelHandlerRef.current(event);
+    node.addEventListener("wheel", listener, { passive: false });
+    wheelCleanupRef.current = () => node.removeEventListener("wheel", listener);
+  }, []);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const sizeRef = useRef(size);
+  sizeRef.current = size;
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const dragRef = useRef<{ pointerId: number; x: number; y: number; panX: number; panY: number } | null>(null);
+
+  const baseZoomLevel = useMemo(() => {
+    if (!bounds) return 10;
+    const isGeographic = bounds.minX >= -185 && bounds.maxX <= 185 && bounds.minY >= -95 && bounds.maxY <= 95;
+    if (!isGeographic) return 10;
+    const span = Math.max(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY, 1e-6);
+    return Math.max(2, Math.min(18, Math.round(Math.log2(360 / span))));
+  }, [bounds]);
+  const minZoom = Math.pow(2, 2 - baseZoomLevel);
+  const maxZoom = Math.pow(2, 20 - baseZoomLevel);
+  const currentZoomLevel = Math.max(2, Math.min(20, Math.round(baseZoomLevel + Math.log2(Math.max(view.zoom, 1e-6)))));
+
+  const zoomByLevel = useCallback((deltaLevel: number, anchor?: ScreenPoint) => {
+    setView((current) => {
+      const factor = Math.pow(2, deltaLevel);
+      const nextZoom = Math.min(maxZoom, Math.max(minZoom, current.zoom * factor));
+      if (nextZoom === current.zoom) return current;
+      const ratio = nextZoom / current.zoom;
+      const ax = anchor ? anchor.x - sizeRef.current.width / 2 : 0;
+      const ay = anchor ? anchor.y - sizeRef.current.height / 2 : 0;
+      return {
+        zoom: nextZoom,
+        panX: ax - (ax - current.panX) * ratio,
+        panY: ay - (ay - current.panY) * ratio,
+      };
+    });
+  }, [minZoom, maxZoom]);
 
   const project = useMemo(() => {
     if (!bounds || size.width === 0 || size.height === 0) return undefined;
@@ -530,17 +608,13 @@ export default function SpatialResultPanel({
     }
   }, [features, open, project, size, renderer, styleField, categoryColors, graduated, heatPoints, selected, measurePoints, toolMode, measurementFinished]);
 
-  useEffect(() => {
+  wheelHandlerRef.current = (event: WheelEvent) => {
+    event.preventDefault();
     const canvas = canvasRef.current;
-    if (!canvas || !open) return;
-    const onWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const factor = event.deltaY < 0 ? 1.15 : 1 / 1.15;
-      setView((current) => ({ ...current, zoom: Math.min(40, Math.max(0.05, current.zoom * factor)) }));
-    };
-    canvas.addEventListener("wheel", onWheel, { passive: false });
-    return () => canvas.removeEventListener("wheel", onWheel);
-  }, [open]);
+    const rect = canvas?.getBoundingClientRect();
+    const anchor = rect ? { x: event.clientX - rect.left, y: event.clientY - rect.top } : undefined;
+    zoomByLevel(event.deltaY < 0 ? 1 : -1, anchor);
+  };
 
   function localPoint(event: React.PointerEvent<HTMLCanvasElement>) {
     const rect = event.currentTarget.getBoundingClientRect();
@@ -574,7 +648,7 @@ export default function SpatialResultPanel({
     if (!Number.isFinite(minX)) return;
     const featureWidth = Math.max((maxX - minX) / view.zoom, 12);
     const featureHeight = Math.max((maxY - minY) / view.zoom, 12);
-    const zoom = Math.max(0.05, Math.min(40, Math.min((size.width - 72) / featureWidth, (size.height - 72) / featureHeight)));
+    const zoom = Math.max(minZoom, Math.min(maxZoom, Math.min((size.width - 72) / featureWidth, (size.height - 72) / featureHeight)));
     const midX = (minX + maxX) / 2;
     const midY = (minY + maxY) / 2;
     const baseCenterX = (midX - size.width / 2 - view.panX) / view.zoom + size.width / 2;
@@ -672,8 +746,9 @@ export default function SpatialResultPanel({
           {toolMode !== "select" && <Button size="small" onClick={() => { setMeasurePoints([]); setMeasurementFinished(false); }}>清除</Button>}
           <WbToolButton icon={<Ruler size={14} />} ariaLabel="切换距离测量" tooltip="切换距离测量" active={toolMode === "distance"} onClick={() => setMeasureMode(toolMode === "distance" ? "select" : "distance")} />
           <WbToolButton icon={<Crosshair size={14} />} ariaLabel="缩放到选中要素" tooltip="缩放到选中要素" disabled={!selected} onClick={zoomToSelected} />
-          <WbToolButton icon={<ZoomIn size={14} />} ariaLabel="放大" tooltip="放大" onClick={() => setView((v) => ({ ...v, zoom: Math.min(40, v.zoom * 1.25) }))} />
-          <WbToolButton icon={<ZoomOut size={14} />} ariaLabel="缩小" tooltip="缩小" onClick={() => setView((v) => ({ ...v, zoom: Math.max(0.05, v.zoom / 1.25) }))} />
+          <Tag title="当前缩放级别（支持 Z2–Z20，每级 2 倍）">Z{currentZoomLevel}</Tag>
+          <WbToolButton icon={<ZoomIn size={14} />} ariaLabel="放大" tooltip="放大一级（以地图中心缩放）" onClick={() => zoomByLevel(1)} />
+          <WbToolButton icon={<ZoomOut size={14} />} ariaLabel="缩小" tooltip="缩小一级（以地图中心缩放）" onClick={() => zoomByLevel(-1)} />
           <WbToolButton icon={<Maximize2 size={14} />} ariaLabel="适应窗口" tooltip="适应窗口" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })} />
         </div>
         {(renderer === "categorized" || renderer === "graduated") && (
@@ -693,7 +768,7 @@ export default function SpatialResultPanel({
         <div className="spatial-body">
           <div className="spatial-canvas-wrap" ref={setWrapRef}>
             <canvas
-              ref={canvasRef}
+              ref={setCanvasRef}
               className="spatial-canvas"
               aria-label="空间结果地图"
               data-tool-mode={toolMode}

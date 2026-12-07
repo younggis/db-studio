@@ -5,6 +5,7 @@ export { oracleSdo2dWkbToDimensionalWkb } from "./oracle-gis-wkb.js";
 export { decodeGeoPackageGeometry, encodeGeoPackageGeometry, importColumnTypeFromSqliteDeclaration } from "./geopackage.js";
 export { decodeSpatiaLiteGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob } from "./spatialite.js";
 export { parseWkbToGeojson, batchParseWkb, getWkbGeometryType } from "./wkb-geojson.js";
+export { createChartAccumulator, prepareChartData, type Aggregation, type ChartData, type ChartType } from "./chart-data.js";
 export type { GeoJSONGeometry, WkbParseResult, WkbParseOptions } from "./wkb-geojson.js";
 
 export type DatabaseEngine = (typeof databaseEngines)[number];
@@ -92,6 +93,8 @@ export interface QueryResult {
   metrics?: QueryExecutionMetrics;
   /** Extended column metadata with geometry information */
   columnMetadata?: QueryResultColumn[];
+  /** Present when the desktop grid leaves rows or large values out of its preview. */
+  preview?: { omittedRows: number; omittedCells: number; omittedFields?: [rowIndex: number, fields: string[]][] };
 }
 
 export interface QueryResultBatch {
@@ -123,6 +126,8 @@ export function isQueryStreamCell(value: unknown): value is QueryStreamCell {
 export interface QueryStreamOptions {
   /** Maximum rows retained by the adapter before yielding to its consumer. */
   batchSize?: number;
+  /** Whether an adapter may retry with a buffered query when a cursor is unavailable. */
+  allowBufferedFallback?: boolean;
   signal?: AbortSignal;
 }
 
@@ -249,6 +254,15 @@ export function isSpatialTransferValue(value: unknown): value is SpatialTransfer
     && candidate.wkb instanceof Uint8Array
     && (candidate.srid === null || Number.isSafeInteger(candidate.srid));
 }
+
+export {
+  createSpatialPreviewValue,
+  isSpatialPreviewValue,
+  looksLikeWkt,
+  parseWkbDataView,
+  parseWktGeometry,
+} from "./spatial-preview.js";
+export type { ParsedSpatialGeometry, SpatialPreviewValue } from "./spatial-preview.js";
 
 export interface ConnectionSummary {
   name: string;

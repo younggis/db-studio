@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./chart-data": {
+      "types": "./dist/chart-data.d.ts",
+      "import": "./dist/chart-data.js"
+    },
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"

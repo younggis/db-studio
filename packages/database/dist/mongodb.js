@@ -131,6 +131,26 @@ export class MongoDocumentAdapter {
         return (await this.connect()).db(database).collection(collection).createIndex({ [field]: "2dsphere" });
     }
     async findDocuments(database, collection, options = {}) {
+        return (await this.findCursor(database, collection, options)).toArray();
+    }
+    async findDocumentsPreview(database, collection, options = {}) {
+        const limit = options.limit ?? 100;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) {
+            throw new Error("每页数量必须在 1 到 1000 之间。");
+        }
+        const cursor = await this.findCursor(database, collection, { ...options, limit });
+        return serializeMongoPreview(cursor);
+    }
+    async *iterateDocuments(database, collection, options) {
+        const cursor = await this.findCursor(database, collection, options);
+        try {
+            yield* cursor;
+        }
+        finally {
+            await cursor.close();
+        }
+    }
+    async findCursor(database, collection, options) {
         const cursor = (await this.connect()).db(database).collection(collection).find((options.filter ?? {}), { projection: options.projection });
         if (options.sort)
             cursor.sort(options.sort);
@@ -138,7 +158,7 @@ export class MongoDocumentAdapter {
             cursor.skip(options.skip);
         if (options.limit !== undefined)
             cursor.limit(options.limit);
-        return cursor.toArray();
+        return cursor;
     }
     async deleteDocument(database, collection, filterJson) {
         const filter = parseMongoEjson(filterJson, "MongoDB 删除条件");
@@ -162,12 +182,22 @@ export class MongoDocumentAdapter {
         return result.matchedCount;
     }
     async aggregateDocuments(database, collection, pipeline, limit = 100) {
+        return (await this.aggregateCursor(database, collection, pipeline, limit)).toArray();
+    }
+    async aggregateDocumentsPreview(database, collection, pipeline, limit) {
+        if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) {
+            throw new Error("每页数量必须在 1 到 1000 之间。");
+        }
+        const cursor = await this.aggregateCursor(database, collection, pipeline, limit);
+        return serializeMongoPreview(cursor);
+    }
+    async aggregateCursor(database, collection, pipeline, limit) {
         if (!Array.isArray(pipeline))
             throw new Error("MongoDB aggregation pipeline must be an array.");
         const cursor = (await this.connect()).db(database).collection(collection).aggregate(pipeline);
         if (limit > 0)
             cursor.limit(limit);
-        return cursor.toArray();
+        return cursor;
     }
     async importDocuments(database, collection, documents) {
         if (!Array.isArray(documents) || documents.some((document) => !isDocument(document))) {
@@ -220,6 +250,28 @@ export function parseMongoEjson(content, label = "MongoDB JSON") {
     }
     catch (error) {
         throw new Error(`Invalid ${label}: ${error instanceof Error ? error.message : "parse error"}`);
+    }
+}
+async function serializeMongoPreview(cursor) {
+    const maxBytes = 2 * 1024 * 1024;
+    const overflow = () => new Error("MongoDB 预览超过 2 MiB，请减少每页数量，或用 Projection、$project 排除大字段。");
+    const parts = [];
+    let bytes = 2;
+    try {
+        for await (const document of cursor) {
+            // Avoid encoding very large single documents only to discard the result.
+            if (BSON.calculateObjectSize(document) > 8 * 1024 * 1024)
+                throw overflow();
+            const json = stringifyMongoJson(document, false);
+            bytes += Buffer.byteLength(json) + (parts.length ? 1 : 0);
+            if (bytes > maxBytes)
+                throw overflow();
+            parts.push(json);
+        }
+        return `[${parts.join(",")}]`;
+    }
+    finally {
+        await cursor.close();
     }
 }
 export function stringifyMongoJson(value, pretty = true) {

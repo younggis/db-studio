@@ -5,12 +5,13 @@ import { existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MongoDocumentAdapter } from "../../packages/database/dist/mongodb.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const cli = path.join(root, "apps", "cli", "dist", "index.js");
 const envFile = path.join(root, "docker", ".env");
 const databaseRequire = createRequire(path.join(root, "packages", "database", "package.json"));
-const { MongoClient } = databaseRequire("mongodb");
+const { MongoClient, ObjectId } = databaseRequire("mongodb");
 
 function parseEnvFile(file) {
   if (!existsSync(file)) return {};
@@ -38,6 +39,7 @@ const collection = `dbstudio_${runId}`;
 const copyCollection = `${collection}_copy`;
 const geoCollection = `${collection}_geo`;
 const pointCollection = `${collection}_point`;
+const previewCollection = `${collection}_preview`;
 const geometryField = "location.geometry";
 const inputFile = path.join(artifactDirectory, `${collection}.json`);
 const exportFile = path.join(artifactDirectory, `${collection}-export.json`);
@@ -45,8 +47,9 @@ const geoInputFile = path.join(artifactDirectory, `${geoCollection}.geojson`);
 const geoOutputFile = path.join(artifactDirectory, `${geoCollection}-export.geojson`);
 const pointInputFile = path.join(artifactDirectory, `${pointCollection}.geojson`);
 const pointOutputFile = path.join(artifactDirectory, `${pointCollection}-export.geojson`);
-const collectionNames = [collection, copyCollection, geoCollection, pointCollection];
-const artifactPaths = [inputFile, exportFile, geoInputFile, geoOutputFile, pointInputFile, pointOutputFile];
+const largeOutputFile = path.join(artifactDirectory, `${previewCollection}-export.ndjson`);
+const collectionNames = [collection, copyCollection, geoCollection, pointCollection, previewCollection];
+const artifactPaths = [inputFile, exportFile, geoInputFile, geoOutputFile, pointInputFile, pointOutputFile, largeOutputFile];
 assert.ok(artifactPaths.every((artifact) => !existsSync(artifact)), "Refusing to overwrite a pre-existing MongoDB smoke artifact.");
 
 function invoke(args, parseJson = false) {
@@ -162,6 +165,44 @@ try {
   }
   assert.equal(invalidFilterRejected, true, "Malformed filters should fail with a nonzero exit code.");
 
+  const previewAdapter = new MongoDocumentAdapter({ uri, database });
+  try {
+    const payload = "大".repeat(300_000);
+    await previewAdapter.importDocuments(database, previewCollection, [id1, id2, id3].map((_id, rank) => ({
+      _id: new ObjectId(_id), rank, payload,
+    })));
+    const overflow = /预览超过 2 MiB/;
+    await assert.rejects(previewAdapter.findDocumentsPreview(database, previewCollection), overflow);
+    await assert.rejects(previewAdapter.aggregateDocumentsPreview(database, previewCollection, [], 3), overflow);
+    const page = await previewAdapter.findDocumentsPreview(database, previewCollection, {
+      projection: { payload: 0 }, sort: { rank: 1 }, skip: 1, limit: 1,
+    });
+    assert.deepEqual(JSON.parse(page), [{ _id: { $oid: id2 }, rank: 1 }]);
+    const aggregate = await previewAdapter.aggregateDocumentsPreview(
+      database, previewCollection, [{ $group: { _id: null, count: { $sum: 1 } } }], 1,
+    );
+    assert.deepEqual(JSON.parse(aggregate), [{ _id: null, count: 3 }]);
+    assert.equal(await previewAdapter.findDocumentsPreview(database, previewCollection, { skip: 3 }), "[]");
+    assert.equal((await previewAdapter.findDocuments(database, previewCollection)).length, 3);
+
+    const largeExport = invoke([
+      "mongo", "export", "--collection", previewCollection, "--output", largeOutputFile, "--format", "ndjson",
+    ], true);
+    assert.equal(largeExport.documentCount, 3);
+    const largeRows = readFileSync(largeOutputFile, "utf8").trimEnd().split("\n").map((line) => JSON.parse(line));
+    assert.deepEqual(largeRows.map((row) => row._id.$oid).sort(), [id1, id2, id3]);
+    assert.ok(largeRows.every((row) => row.payload === payload));
+
+    await previewAdapter.importDocuments(database, previewCollection, [{ rank: 3, geometry: { type: "Point" } }]);
+    const savedGeoJson = readFileSync(geoOutputFile, "utf8");
+    assert.throws(() => invoke([
+      "mongo", "geo-export", "--collection", previewCollection, "--output", geoOutputFile,
+    ]), /is not a GeoJSON Geometry/);
+    assert.equal(readFileSync(geoOutputFile, "utf8"), savedGeoJson, "A failed export replaced an existing file.");
+  } finally {
+    await previewAdapter.close();
+  }
+
   report = {
     results: [{
       engine: "mongodb",
@@ -175,7 +216,9 @@ try {
       geoJsonFeatureRoundTrip: { imported: 3, exported: geoExport.featureCount, spatialQueryMatches: spatialResults.length, twoDSphereIndexListed: true },
       standaloneGeometryRoundTrip: { imported: geometryImported.insertedCount, spatialQueryMatches: geometryMatched.length, exported: pointRoundTrip.features.length },
       invalidFilterRejected: true,
-      testCollections: [collection, copyCollection, geoCollection, pointCollection],
+      interactivePreview: { utf8ByteCap: true, ejsonPaging: true, fullAggregation: true },
+      streamedExport: { documents: 3, existingFilePreservedOnFailure: true },
+      testCollections: collectionNames,
     }],
   };
 } finally {

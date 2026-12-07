@@ -1,8 +1,8 @@
 // Reconstructed from vendor chunk TableDataEditorModal-DFx3XkPz.js.
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Space, Spin, Tag, Tooltip, Typography, message } from "antd";
 import { RefreshCw } from "lucide-react";
-import type { ColumnInfo, DatabaseEngine, TableInfo, TableRowChange } from "@db-studio/shared";
+import { isSpatialPreviewValue, type ColumnInfo, type DatabaseEngine, type QueryResult, type TableInfo, type TableRowChange } from "@db-studio/shared";
 import LazyDataTable from "./LazyDataTable";
 import {
   buildTablePreviewSql,
@@ -38,6 +38,7 @@ function describeError(error: unknown): string {
 
 function displayValue(value: unknown): string {
   if (value === null || value === undefined) return "";
+  if (isSpatialPreviewValue(value)) return value.wktExcerpt;
   if (value instanceof Date) return value.toISOString().replace(/Z$/, "");
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
@@ -46,7 +47,10 @@ function displayValue(value: unknown): string {
 function renderCell(value: unknown) {
   if (value === null || value === undefined) return <Tag>NULL</Tag>;
   if (typeof value === "boolean") return <Tag color={value ? "green" : "default"}>{String(value)}</Tag>;
-  return <span className={typeof value === "number" ? "numeric-value" : ""}>{displayValue(value)}</span>;
+  const text = displayValue(value);
+  return <span className={typeof value === "number" ? "numeric-value" : ""}>
+    {text.length > 256 ? `${text.slice(0, 256)}…` : text}
+  </span>;
 }
 
 export default function TableDataEditorModal({ connectionId, engine, table, onClose }: TableDataEditorModalProps) {
@@ -55,68 +59,71 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
   const [commitFailed, setCommitFailed] = useState(false);
   const [columns, setColumns] = useState<ColumnInfo[]>([]);
   const [rows, setRows] = useState<Record<string, unknown>[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [fetching, setFetching] = useState(false);
+  const [fetching, setFetching] = useState(true);
   const [error, setError] = useState<unknown>();
-  const [revision, setRevision] = useState(0);
+  const [preview, setPreview] = useState<QueryResult["preview"]>();
+  const loadRevision = useRef(0);
 
-  async function loadColumns(): Promise<boolean> {
-    setFetching(true);
-    try {
-      const next = await window.dbStudio.database.columns(connectionId, table.name, table.schema);
-      setColumns(next);
-      setError(undefined);
-      setRevision((value) => value + 1);
-      return true;
-    } catch (cause) {
-      setError(cause);
-      return false;
-    } finally {
-      setFetching(false);
-      setLoading(false);
-    }
+  function queryRows() {
+    return window.dbStudio.database.query(
+      connectionId, buildTablePreviewSql(engine, table.schema, table.name), [], undefined, { preview: true },
+    );
   }
 
-  async function loadRows(): Promise<boolean> {
+  async function reload(includeColumns: boolean): Promise<boolean> {
+    const request = ++loadRevision.current;
     setFetching(true);
     try {
-      const result = await window.dbStudio.database.query(connectionId, buildTablePreviewSql(engine, table.schema, table.name));
-      setRows(result.rows as Record<string, unknown>[]);
+      const [result, metadata] = await Promise.all([
+        queryRows(),
+        includeColumns ? window.dbStudio.database.columns(connectionId, table.name, table.schema) : undefined,
+      ]);
+      if (request !== loadRevision.current) return false;
+      if (metadata) setColumns(metadata);
+      setRows(result.rows);
+      setDraft(result.rows);
+      setPreview(result.preview);
       setError(undefined);
-      setRevision((value) => value + 1);
       return true;
     } catch (cause) {
-      setError(cause);
+      if (request === loadRevision.current) setError(cause);
       return false;
     } finally {
-      setFetching(false);
-      setLoading(false);
+      if (request === loadRevision.current) setFetching(false);
     }
   }
 
   useEffect(() => {
-    setLoading(true);
-    void Promise.all([loadColumns(), loadRows()]);
+    setRows([]);
+    setDraft([]);
+    setColumns([]);
+    setPreview(undefined);
+    setError(undefined);
+    setCommitFailed(false);
+    void reload(true);
+    return () => { loadRevision.current++; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connectionId, engine, table.schema, table.name]);
 
-  useEffect(() => {
-    setDraft(rows.map((row) => ({ ...row })));
-    setCommitFailed(false);
-  }, [revision]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const primaryKeys = columns.filter((column) => column.primaryKey);
+  const primaryKeys = useMemo(() => columns.filter((column) => column.primaryKey), [columns]);
   const editable = table.type === "table" && primaryKeys.length > 0 && primaryKeys.every(isSupportedPrimaryKey);
   const visibleRows = draft.length === rows.length ? draft : rows;
+  const omittedFields = useMemo(() => new Map(preview?.omittedFields), [preview]);
+  const unlocatableRows = useMemo(() => new Set(rows.flatMap((row, index) =>
+    primaryKeys.some((key) => row[key.name] == null || omittedFields.get(index)?.includes(key.name)) ? [index] : [],
+  )), [rows, primaryKeys, omittedFields]);
 
   const pending = useMemo(() => {
-    if (draft.length !== rows.length || !columns.length) return [];
+    if (draft === rows || draft.length !== rows.length || !columns.length) return [];
     return rows.flatMap((original, rowIndex) => {
       const edited = draft[rowIndex];
-      const changedColumns = changedEditableColumns(columns, original, edited);
+      if (original === edited || unlocatableRows.has(rowIndex)) return [];
+      const omitted = omittedFields.get(rowIndex);
+      const changedColumns = changedEditableColumns(columns, original, edited)
+        .filter((column) => !omitted?.includes(column.name));
       return changedColumns.length ? [{ rowIndex, original, edited, changedColumns }] : [];
     });
-  }, [columns, draft, rows]);
+  }, [columns, draft, rows, omittedFields, unlocatableRows]);
 
   const tableRows = visibleRows.map((row, rowIndex) => ({ ...row, key: rowIndex, rowIndex }));
 
@@ -134,7 +141,8 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
       const rowIndex = record.rowIndex;
       const row = visibleRows[rowIndex] ?? record;
       const value = Object.hasOwn(row, column.name) ? row[column.name] : _value;
-      if (!editable || !isEditableColumn(column)) return renderCell(value);
+      if (!editable || !isEditableColumn(column) || unlocatableRows.has(rowIndex)
+        || omittedFields.get(rowIndex)?.includes(column.name)) return renderCell(value);
       return (
         <Input
           size="small"
@@ -163,7 +171,9 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
 
   function collectChanges(): RowChangeWithContext[] {
     return pending.flatMap((item) => {
-      const rowChange = buildTableRowChange(columns, item.original, item.edited);
+      const edited = { ...item.original };
+      for (const column of item.changedColumns) edited[column.name] = item.edited[column.name];
+      const rowChange = buildTableRowChange(columns, item.original, edited);
       return rowChange ? [{ ...item, rowChange }] : [];
     });
   }
@@ -177,7 +187,7 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
         changes: changes.map((item) => item.rowChange),
       });
       const affected = result.reduce((sum, item) => sum + item.rowCount, 0);
-      if (await loadRows()) {
+      if (await reload(false)) {
         setCommitFailed(false);
         message.success(`已在一个事务中保存 ${changes.length} 行；数据库报告影响 ${affected} 行。`);
       } else {
@@ -221,22 +231,21 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
   }
 
   function requestRefresh() {
-    const reload = async () => {
-      const [columnsOk, rowsOk] = await Promise.all([loadColumns(), loadRows()]);
-      if (columnsOk && rowsOk) setCommitFailed(false);
+    const refresh = async () => {
+      if (await reload(true)) setCommitFailed(false);
     };
-    if (!pending.length) { void reload(); return; }
+    if (!pending.length) { void refresh(); return; }
     Modal.confirm({
       title: "放弃草稿并重新读取？",
       content: "此操作会丢弃当前未保存的修改，并从数据库重新读取字段和数据。",
       okText: "重新读取",
       okButtonProps: { danger: true },
       cancelText: "继续编辑",
-      onOk: () => { void reload(); },
+      onOk: () => { void refresh(); },
     });
   }
 
-  const isLoading = loading || fetching;
+  const isLoading = fetching;
   const readError = error;
 
   return (
@@ -254,7 +263,7 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
             {commitFailed ? " · 上次提交失败，请刷新核对或修正草稿" : ""}
           </Text>
           <Space>
-            <Button disabled={!pending.length || saving} onClick={() => { setDraft(rows.map((row) => ({ ...row }))); setCommitFailed(false); }}>还原修改</Button>
+            <Button disabled={!pending.length || saving} onClick={() => { setDraft(rows); setCommitFailed(false); }}>还原修改</Button>
             <Button type="primary" disabled={!editable || !pending.length} loading={saving} onClick={requestSave}>保存修改</Button>
           </Space>
         </div>
@@ -272,6 +281,8 @@ export default function TableDataEditorModal({ connectionId, engine, table, onCl
           >刷新</Button>
         </Tooltip>
       </div>
+      {preview && <Alert showIcon type="info"
+        message={`预览已省略 ${preview.omittedRows} 行及 ${preview.omittedCells} 个大字段。省略字段和主键未完整读取的行只读。`} />}
       {table.type === "view"
         ? <Alert showIcon type="info" message="视图以只读方式打开。" />
         : columns.length > 0 && primaryKeys.length === 0

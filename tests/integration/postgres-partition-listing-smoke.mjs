@@ -2,9 +2,7 @@
 //
 // Two kinds of child tables are covered:
 //   - PostgreSQL 10+ declarative partitions (relispartition = true)
-//   - inheritance children, which is how Citus creates one shard per node
-//     (relispartition stays false, the child is only visible through
-//     pg_inherits)
+//   - traditional inheritance children recorded in pg_inherits
 //
 // The listing must hide both kinds, report the child count on the parent,
 // and expose the children through listTablePartitions on demand. The exact
@@ -24,14 +22,16 @@ const dockerEnv = existsSync(path.join(root, "docker", ".env"))
     .map((line) => line.match(/^\s*([^#=]+)=(.*)$/)).filter(Boolean)
     .map((match) => [match[1].trim(), match[2].trim().replace(/^(['"])(.*)\1$/, "$2")]))
   : {};
+const testEnv = { ...dockerEnv, ...process.env };
 
 const schema = `dbstudio_partcheck_${randomBytes(4).toString("hex")}`;
+const childSchema = `${schema}_child`;
 const adapter = new PostgresAdapter({
   host: "127.0.0.1",
-  port: Number(dockerEnv.DBSTUDIO_POSTGIS_PORT || 25432),
-  database: dockerEnv.DBSTUDIO_PG_DATABASE || "dbstudio_test",
-  user: dockerEnv.DBSTUDIO_PG_USER || "dbstudio",
-  password: dockerEnv.DBSTUDIO_PG_PASSWORD || "",
+  port: Number(testEnv.DBSTUDIO_POSTGIS_PORT || 25432),
+  database: testEnv.DBSTUDIO_PG_DATABASE || "dbstudio_test",
+  user: testEnv.DBSTUDIO_PG_USER || "dbstudio",
+  password: testEnv.DBSTUDIO_PG_PASSWORD || "",
 });
 
 const checks = [];
@@ -42,6 +42,7 @@ function check(name, condition, detail) {
 
 try {
   await adapter.query(`CREATE SCHEMA ${schema}`);
+  await adapter.query(`CREATE SCHEMA ${childSchema}`);
 
   // Declarative partitioning.
   await adapter.query(`CREATE TABLE ${schema}.orders (id int, region text) PARTITION BY RANGE (id)`);
@@ -49,7 +50,9 @@ try {
     await adapter.query(`CREATE TABLE ${schema}.orders_${low} PARTITION OF ${schema}.orders FOR VALUES FROM (${low}) TO (${high})`);
   }
 
-  // Inheritance children, the Citus shard shape.
+  await adapter.query(`CREATE TABLE ${childSchema}.orders_30 PARTITION OF ${schema}.orders FOR VALUES FROM (30) TO (40)`);
+
+  // Traditional inheritance shares the same catalog relationship.
   await adapter.query(`CREATE TABLE ${schema}.citus_parent (id int)`);
   await adapter.query(`CREATE TABLE ${schema}.citus_child_1 (id int) INHERITS (${schema}.citus_parent)`);
   await adapter.query(`CREATE TABLE ${schema}.citus_child_2 (id int) INHERITS (${schema}.citus_parent)`);
@@ -60,7 +63,8 @@ try {
   const listed = await adapter.listTables(schema);
   const names = listed.map((table) => table.name).sort();
   check("listing excludes declarative partition children", !names.includes("orders_0"), names.join(","));
-  check("listing excludes inheritance children (Citus shards)", !names.includes("citus_child_1"), names.join(","));
+  check("listing excludes inheritance children", !names.includes("citus_child_1"), names.join(","));
+  check("cross-schema partitions are hidden from the top-level listing", (await adapter.listTables(childSchema)).length === 0);
   check(
     "listing keeps only logical objects",
     JSON.stringify(names) === JSON.stringify(["citus_parent", "orders", "plain_table", "plain_view"]),
@@ -68,12 +72,13 @@ try {
   );
 
   const orders = listed.find((table) => table.name === "orders");
-  check("declarative parent reports child count", orders?.partitionCount === 3, String(orders?.partitionCount));
+  check("declarative parent reports children from both schemas", orders?.partitionCount === 4, String(orders?.partitionCount));
   const parent = listed.find((table) => table.name === "citus_parent");
   check("inheritance parent reports child count", parent?.partitionCount === 2, String(parent?.partitionCount));
 
   const partitions = await adapter.listTablePartitions("orders", schema);
-  check("listTablePartitions returns the declarative children", partitions.length === 3, partitions.map((p) => p.name).join(","));
+  check("listTablePartitions returns the declarative children", partitions.length === 4, partitions.map((p) => p.name).join(","));
+  check("listTablePartitions preserves the child schema", partitions.some((p) => p.schema === childSchema && p.name === "orders_30"));
   const shards = await adapter.listTablePartitions("citus_parent", schema);
   check("listTablePartitions returns the inheritance children", shards.length === 2, shards.map((p) => p.name).join(","));
 
@@ -98,8 +103,9 @@ try {
   const defaulted = await adapter.listTables(schema);
   check("listTables applies the default ceiling", defaulted.length === 4, String(defaulted.length));
 
-  console.log(JSON.stringify({ ok: true, checks }, null, 2));
+  console.log(JSON.stringify({ ok: true, serverVersion: (await adapter.testConnection()).serverVersion, checks }, null, 2));
 } finally {
+  await adapter.query(`DROP SCHEMA IF EXISTS ${childSchema} CASCADE`).catch(() => undefined);
   await adapter.query(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => undefined);
   await adapter.close();
 }

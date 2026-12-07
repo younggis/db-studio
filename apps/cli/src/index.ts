@@ -253,19 +253,17 @@ export function createProgram(): Command {
     .option("--output <path>", "Write FeatureCollection to this file; otherwise write to stdout")
     .action(async (options: { connection: string; database?: string; collection: string; field: string; filter?: string; limit: number; output?: string }) => {
       assertMongoConnection(options.connection);
-      const geoJson = await MongoDocumentService.fromEnvironment().exportGeoJson(
-        options.database,
-        options.collection,
-        { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit },
-        options.field,
-      );
-      const content = `${stringifyMongoJson(geoJson)}\n`;
+      const service = MongoDocumentService.fromEnvironment();
+      const find = { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit };
       if (options.output) {
-        await writeFile(options.output, content, "utf8");
-        writeJson({ exported: true, output: options.output, featureCount: (geoJson.features as unknown[]).length });
-      } else {
-        process.stdout.write(content);
+        const featureCount = await service.exportToFile(
+          options.database, options.collection, options.output, find, { format: "geojson", geometryField: options.field },
+        );
+        writeJson({ exported: true, output: options.output, featureCount });
+        return;
       }
+      const geoJson = await service.exportGeoJson(options.database, options.collection, find, options.field);
+      process.stdout.write(`${stringifyMongoJson(geoJson)}\n`);
     });
   mongo
     .command("import")
@@ -297,20 +295,20 @@ export function createProgram(): Command {
       format: "json" | "ndjson"; limit: number;
     }) => {
       assertMongoConnection(options.connection);
-      const documents = await MongoDocumentService.fromEnvironment().exportDocuments(
-        options.database,
-        options.collection,
-        { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit },
-      );
+      const service = MongoDocumentService.fromEnvironment();
+      const find = { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit };
+      if (options.output) {
+        const documentCount = await service.exportToFile(
+          options.database, options.collection, options.output, find, { format: options.format },
+        );
+        writeJson({ exported: true, output: options.output, documentCount });
+        return;
+      }
+      const documents = await service.exportDocuments(options.database, options.collection, find);
       const content = options.format === "json"
         ? `${stringifyMongoJson(documents)}\n`
         : `${documents.map((document) => stringifyMongoJson(document, false)).join("\n")}\n`;
-      if (options.output) {
-        await writeFile(options.output, content, "utf8");
-        writeJson({ exported: true, output: options.output, documentCount: documents.length });
-      } else {
-        process.stdout.write(content);
-      }
+      process.stdout.write(content);
     });
 
   const tables = program.command("tables").description("Browse relational objects");

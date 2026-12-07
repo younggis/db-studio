@@ -181,6 +181,7 @@ export interface SqlAssistResult {
   referencedObjects?: string[];
   assumptions?: string[];
   warnings?: string[];
+  toolTrace?: string[];
 }
 
 export interface SqlValidationResult {

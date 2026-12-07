@@ -1,5 +1,6 @@
 import sql from "mssql";
 import type { config as MssqlConfig, ConnectionPool, IResult } from "mssql";
+import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
 import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
@@ -89,6 +90,43 @@ export class SqlServerAdapter implements DatabaseAdapter {
       abortHandler = () => { request.cancel(); };
       signal?.addEventListener("abort", abortHandler, { once: true });
       throwIfQueryAborted(signal);
+      if (options.preview || options.rowCollector) {
+        const preview = new QueryPreview();
+        let columns: string[] = [];
+        let recordsetCount = 0;
+        let firstRowCount = 0;
+        let streamError: unknown;
+        request.stream = true;
+        // mssql reports stream errors as events and may resolve query().
+        request.on("error", (error) => { streamError ??= error; });
+        request.on("recordset", (metadata) => {
+          if (++recordsetCount === 1) {
+            const fields = metadata as Record<string, { index: number; name: string }>;
+            columns = Object.values(fields).sort((left, right) => left.index - right.index)
+              .map((column) => column.name);
+          }
+        });
+        request.on("row", (row) => {
+          if (recordsetCount !== 1 || streamError) return;
+          firstRowCount++;
+          try {
+            if (options.rowCollector) options.rowCollector.add(row);
+            else preview.add(row);
+          } catch (error) {
+            streamError = error;
+          }
+        });
+        const result = await request.query(statement);
+        if (streamError) throw streamError;
+        throwIfQueryAborted(signal);
+        const output = queryResult(result, statement, { startTime, endTime: new Date(), status });
+        const rowCount = firstRowCount || output.rowCount;
+        const metrics = output.metrics && {
+          ...output.metrics, rowCount, affectedRows: firstRowCount ? undefined : output.metrics.affectedRows,
+        };
+        return { ...output, columns, rows: preview.rows, rowCount, metrics,
+          ...(preview.omissions ? { preview: preview.omissions } : {}) };
+      }
       const result = await request.query(statement);
       const endTime = new Date();
 
@@ -125,6 +163,7 @@ export class SqlServerAdapter implements DatabaseAdapter {
     const onAbort = () => request.cancel();
     options.signal?.addEventListener("abort", onAbort, { once: true });
     const completion = request.query(statement);
+    void completion.catch(() => undefined);
     const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
     let rows: Record<string, unknown>[] = [];
     let yielded = false;

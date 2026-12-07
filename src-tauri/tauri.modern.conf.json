@@ -1,0 +1,13 @@
+{
+  "productName": "DB Studio",
+  "identifier": "com.dbstudio.desktop",
+  "bundle": {
+    "shortDescription": "Database management and vector GIS workbench",
+    "targets": ["nsis", "msi"],
+    "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper"
+      }
+    }
+  }
+}

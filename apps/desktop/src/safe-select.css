@@ -1,0 +1,203 @@
+/* Portal-free, animation-free Select & AutoComplete styles (Server 2012 R2 / WebView2 109 safe). */
+.safe-select {
+  position: relative;
+  display: inline-flex;
+  align-items: stretch;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+  font-size: var(--wb-font-size, 12px);
+}
+
+.safe-select-trigger {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--wb-control-h, 26px);
+  padding: 2px 8px;
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: var(--wb-radius, 4px);
+  background: var(--wb-surface, #ffffff);
+  color: var(--wb-text, #202b38);
+  font: inherit;
+  line-height: 20px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 120ms ease;
+}
+
+.safe-select-sm .safe-select-trigger {
+  min-height: 24px;
+  padding: 1px 6px;
+  font-size: 12px;
+}
+
+.safe-select-trigger:hover:not(:disabled) {
+  border-color: var(--wb-brand, #1677ff);
+}
+
+.safe-select-open .safe-select-trigger,
+.safe-select-trigger:focus-visible {
+  outline: none;
+  border-color: var(--wb-brand, #1677ff);
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.14);
+}
+
+.safe-select-trigger:disabled {
+  background: var(--wb-toolbar, #f3f4f6);
+  color: var(--wb-muted, #64748b);
+  cursor: not-allowed;
+}
+
+.safe-select-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.safe-select-placeholder {
+  color: var(--wb-muted, #8c98a9);
+}
+
+.safe-select-clear {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--wb-muted, #8c98a9);
+  border-radius: 50%;
+  padding: 1px;
+}
+
+.safe-select-clear:hover {
+  color: var(--wb-text, #202b38);
+  background: var(--wb-hover, #f0f4f8);
+}
+
+.safe-select-arrow {
+  flex: 0 0 auto;
+  color: var(--wb-muted, #64748b);
+  transition: transform 120ms ease;
+}
+
+.safe-select-open .safe-select-arrow {
+  transform: rotate(180deg);
+}
+
+.safe-select-input {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--wb-control-h, 26px);
+  padding: 2px 8px;
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: var(--wb-radius, 4px);
+  background: var(--wb-surface, #ffffff);
+  color: var(--wb-text, #202b38);
+  font: inherit;
+  line-height: 20px;
+}
+
+.safe-select-input:hover:not(:disabled) {
+  border-color: var(--wb-brand, #1677ff);
+}
+
+.safe-select-input:focus {
+  outline: none;
+  border-color: var(--wb-brand, #1677ff);
+  box-shadow: 0 0 0 2px rgba(22, 119, 255, 0.14);
+}
+
+.safe-select-dropdown {
+  position: fixed !important;
+  margin: 0 !important;
+  transform: none !important;
+  background: var(--wb-surface, #ffffff);
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: 6px;
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.14);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.safe-select-search {
+  padding: 2px 2px 6px;
+  border-bottom: 1px solid var(--wb-border, #e5e9f0);
+  margin-bottom: 4px;
+}
+
+.safe-select-search-input {
+  width: 100%;
+  height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: 4px;
+  font: inherit;
+  color: var(--wb-text, #202b38);
+  background: var(--wb-surface, #ffffff);
+}
+
+.safe-select-search-input:focus {
+  outline: none;
+  border-color: var(--wb-brand, #1677ff);
+}
+
+.safe-select-list {
+  overflow-y: auto;
+  max-height: 224px;
+}
+
+.safe-select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  color: var(--wb-text, #202b38);
+  cursor: pointer;
+  user-select: none;
+}
+
+.safe-select-option:hover,
+.safe-select-option-active {
+  background: var(--wb-hover, #f0f4f8);
+}
+
+.safe-select-option-selected {
+  background: var(--wb-selected, #e9f1ff);
+  color: var(--wb-brand, #1677ff);
+  font-weight: 500;
+}
+
+.safe-select-option-disabled {
+  color: var(--wb-muted, #94a3b8);
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.safe-select-option-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.safe-select-check {
+  flex: 0 0 auto;
+  color: var(--wb-brand, #1677ff);
+}
+
+.safe-select-empty {
+  padding: 12px 8px;
+  text-align: center;
+  color: var(--wb-muted, #8c98a9);
+}

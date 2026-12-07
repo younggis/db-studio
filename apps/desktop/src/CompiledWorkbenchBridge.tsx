@@ -58,7 +58,19 @@ function Bridge() {
     };
 
     apply();
-    const observer = new MutationObserver(apply);
+    // `apply` walks the whole document and reads a layout box, so running it
+    // synchronously for every class mutation makes a busy page (large object
+    // tree, animated popups) stutter. Coalesce a mutation batch into one frame.
+    let scheduled = false;
+    const schedule = () => {
+      if (disposed || scheduled) return;
+      scheduled = true;
+      requestAnimationFrame(() => {
+        scheduled = false;
+        apply();
+      });
+    };
+    const observer = new MutationObserver(schedule);
     observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
     void refreshConnectionEngines();
     window.addEventListener("db-studio:profiles-changed", refreshConnectionEngines);

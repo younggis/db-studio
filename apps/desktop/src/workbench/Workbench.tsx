@@ -2,7 +2,7 @@
 // Every page must use these components + the wb-* tokens from workbench-theme.css
 // so sizing, borders, typography and states stay identical across the product.
 import type { Key, MouseEventHandler, ReactNode, Ref } from "react";
-import { ConfigProvider, Table, Tabs, Tooltip, Tree } from "antd";
+import { ConfigProvider, Table, Tabs, Tree } from "antd";
 import { ChevronRight } from "lucide-react";
 import type { TableProps } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
@@ -31,9 +31,10 @@ export function WbToolButton({
   loading?: boolean;
   ariaLabel?: string;
 }) {
-  const button = (
+  return (
     <button
       type="button"
+      title={tooltip}
       aria-label={ariaLabel}
       className={`wb-tool-btn${active ? " is-active" : ""}${danger ? " is-danger" : ""} ${className}`.trim()}
       onClick={onClick}
@@ -44,7 +45,6 @@ export function WbToolButton({
       {label && <span>{label}</span>}
     </button>
   );
-  return tooltip ? <Tooltip title={tooltip}>{button}</Tooltip> : button;
 }
 
 /* ---------------- Data table ---------------- */
@@ -71,7 +71,7 @@ export function WbDataTable<RecordType extends object>(props: TableProps<RecordT
 export function WbTreeSidebar({
   treeData, expandedKeys, onExpand, selectedKeys, onSelect, loading, title, actions, height = 600,
   className, headClassName, searchClassName, hostClassName, hostRef, searchValue, onSearchChange,
-  searchPlaceholder, searchSuffix, searchInputRef, loadData, titleRender,
+  searchPlaceholder, searchSuffix, searchInputRef, loadData, titleRender, footer,
 }: {
   treeData: DataNode[];
   expandedKeys?: Key[];
@@ -94,6 +94,7 @@ export function WbTreeSidebar({
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   loadData?: (node: DataNode) => Promise<void>;
   titleRender?: (node: DataNode) => ReactNode;
+  footer?: ReactNode;
 }) {
   return (
     <aside className={`wb-sidebar ${className ?? ""}`.trim()}>
@@ -129,6 +130,7 @@ export function WbTreeSidebar({
           </ConfigProvider>
         )}
       </div>
+      {footer}
     </aside>
   );
 }

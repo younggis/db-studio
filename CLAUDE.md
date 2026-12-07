@@ -18,11 +18,13 @@ This is a pnpm monorepo with TypeScript packages:
 - **`packages/database`**: Database adapters using `pg`, `mysql2`, `mssql`, `oracledb`, `mongodb`, and Node's built-in `node:sqlite`. The adapter interface now accepts `{ signal?: AbortSignal }` on `query()` and exposes `listFunctions()` / `getTableIndexes()`.
 - **`packages/gis`**: GDAL/OGR subprocess boundary for vector file inspection, conversion, validation, and PostGIS import/export. New subpath `@db-studio/gis/preview` (`src/preview.ts`) holds preview ceilings and simplification tolerance.
 - **`packages/ai`**: AI SQL assistant with OpenAI-compatible chat, embedding, and DashScope rerank integration.
-- **`packages/core`**: Electron-independent orchestration layer that coordinates database, GIS, and AI operations. `CoreService.query` forwards cancellation options; `OperationRegistry` now tracks `"database-query"` alongside GIS/AI/transfer operations.
-- **`apps/desktop`**: Electron + React desktop application with IPC handlers in `electron/` and UI in `src/`. The compiled vendor shell is preserved and page replacements mount as body-level overlays.
+- **`packages/core`**: Shell-independent orchestration layer that coordinates database, GIS, and AI operations. `CoreService.query` forwards cancellation options; `OperationRegistry` now tracks `"database-query"` alongside GIS/AI/transfer operations.
+- **`apps/desktop`**: React renderer (Vite) plus the Tauri CLI scripts. The compiled vendor shell is preserved and page replacements mount as body-level overlays.
+- **`apps/tauri-sidecar`**: Node host process behind the Rust shell. It carries the desktop service layer (`src/host/`), the IPC framing, and the two sidecar variants (modern / Windows Server 2012 R2).
+- **`src-tauri`**: Rust shell: window, menu, WebView2 runtime resolution, native dialogs, and the sidecar pipe.
 - **`apps/cli`**: Commander-based independent CLI that uses Core services directly.
 
-Business logic belongs in packages; Electron is not a dependency of Core. Both CLI and desktop call the same Core services.
+Business logic belongs in packages; neither Tauri nor Core is a dependency of the business packages. The CLI and the desktop sidecar call the same Core services.
 
 ## Commands
 
@@ -43,15 +45,15 @@ pnpm run typecheck
 # Run all unit tests
 pnpm run test
 
-# Start desktop app in development mode
+# Start the desktop shell in development mode (Tauri)
 pnpm --filter @db-studio/desktop run dev
 
-# Run desktop E2E (attaches to Electron over CDP; see AGENTS.md)
+# Run desktop E2E (launches the Tauri executable over CDP; see AGENTS.md)
 pnpm --filter @db-studio/desktop run test:e2e
 
-# Build Windows MSI installer with bundled GDAL runtime
-pnpm --filter @db-studio/desktop run build
-pnpm --filter @db-studio/desktop run dist:win:static-gdal-geos-msi-polygon-hitfix-20261127
+# Package a channel: installers + portable archive in release-tauri/<channel>/
+pnpm run package:modern
+pnpm run package:legacy
 ```
 
 CI (`.github/workflows/ci.yml`) runs `pnpm install --frozen-lockfile` → `pnpm typecheck` → `pnpm build` → `pnpm test` on `windows-latest`. Integration tests are a separate Docker job that `needs: verify`.
@@ -71,9 +73,9 @@ pnpm --filter @db-studio/desktop exec vitest run --dir src src/query-builder.tes
 pnpm --filter @db-studio/shared exec vitest run --dir src src/format.test.ts -t "some test name"
 ```
 
-`pnpm --filter <pkg> run test` runs the whole package. The desktop `test` script rebuilds the preload bundle first (`build:preload`) because `electron/preload.cjs` is esbuild-bundled, not compiled by `tsc`.
+`pnpm --filter <pkg> run test` runs the whole package. The desktop `test` script runs the pure-function Vitest suite for the renderer.
 
-Desktop unit tests are **pure-function tests only** — no React rendering, no jsdom, no testing-library. Any test that needs a DOM or a real Electron window belongs in `apps/desktop/e2e/`.
+Desktop unit tests are **pure-function tests only** — no React rendering, no jsdom, no testing-library. Any test that needs a DOM or a real window belongs in `apps/desktop/e2e/`.
 
 ### Running the CLI
 
@@ -144,9 +146,9 @@ This produces a confusing `TS2305: Module '"@db-studio/shared"' has no exported 
 - **Database operations**: Adapters in `packages/database` handle vendor-specific SQL and driver quirks. All SQL uses parameterized queries (bind parameters) to prevent injection.
 - **GIS operations**: `packages/gis` spawns GDAL/OGR as a subprocess. Feature data streams through the OGR process without accumulating in Node.js memory. PostGIS transfers use OGR's PostgreSQL driver separately from the SQL adapter.
 - **Core orchestration**: `packages/core` constructs adapters at operation boundaries and closes them in `finally` blocks. It accepts `AbortSignal` for cancellation and progress callbacks.
-- **Entry points**: CLI and Electron IPC handlers both call Core services; Electron is never imported by Core or business packages.
+- **Entry points**: CLI and the Tauri sidecar both call Core services; no shell code is imported by Core or business packages.
 - **Cancellation registry**: `OperationRegistry` tracks cancellable operations by id, sender, and connection. `OperationType` includes `"gis-import"`, `"gis-export"`, `"ai-chat"`, `"ai-schema-index"`, `"ai-mongo"`, `"table-transfer"`, and now `"database-query"`. The desktop main process keeps a separate `activeDatabaseQueries` registry for SQL queries.
-- **IPC validation**: `packages/shared/src/ipc-contracts.ts` defines `ipcArgSchemas` and `validateIpcArgs`; the preload `invoke()` wrapper validates before `ipcRenderer.invoke`. New validated channels include `database:query` (optional 4th `operationId`, 1–128 chars), `database:query:cancel`, `database:functions`, `database:foreign-keys`, `database:table-indexes`.
+- **IPC validation**: `packages/shared/src/ipc-contracts.ts` defines `ipcArgSchemas` and `validateIpcArgs`; the sidecar side validates before dispatching to a handler. New validated channels include `database:query` (optional 4th `operationId`, 1–128 chars), `database:query:cancel`, `database:functions`, `database:foreign-keys`, `database:table-indexes`.
 
 ### Database Adapters
 
@@ -193,7 +195,7 @@ Database scopes: `database:open-scope` allows opening a named database on an exi
 
 GIS operations report progress via callbacks and clean up on cancellation or failure. Self-describing/folder vector formats (`.gpkg`, `.sqlite`, `.gdb`, `.fgb`, `.parquet`, `.gml`, `.gpx`, `.dxf`, …) report UTF-8 as format metadata so preview is not blocked; MapInfo TAB with `!charset Neutral` infers GBK/CP936 from its `.dat` companion. The desktop import panel exposes a QGIS-style encoding picker with the detected encoding shown.
 
-Native file dialogs remember the last chosen directory in `userData/file-dialogs.json` via `electron/file-dialog-store.ts`; all dialogs in `electron/main.ts` use `dialogDefaultPath()`/`rememberDialogSelection()`, and dropped files update the same directory through `files:remember-path`. `files:open-vector` is **file-only** (`openFile`); `files:open-vector-directory` is the separate folder picker used for `.gdb`.
+Native file dialogs remember the last chosen directory in the Tauri app config directory (`file-dialogs.json`, `apps/tauri-sidecar/src/host/file-dialog-store.ts`); the sidecar's dialog bridge uses the same remembered path, and dropped files update it through `files:remember-path`. `files:open-vector` is **file-only** (`openFile`); `files:open-vector-directory` is the separate folder picker used for `.gdb`.
 
 ### AI SQL Assistant
 
@@ -206,14 +208,15 @@ The AI assistant generates SQL drafts that are **never automatically executed**.
 - **PostGIS mode**: Loads PostGIS metadata (`geometry_columns`, function signatures) and enforces CRS/unit validation for measurement operations
 - **MongoDB assistant**: Separate Find/Aggregate helper; rejects `$where`, `$function`, `$out`, `$merge`, and other write stages
 
-Encrypted settings use Windows DPAPI (desktop) or Electron `safeStorage` (other platforms). Schema embeddings and rerank are optional enhancements; fallback to keyword matching when unavailable.
+Encrypted settings use Windows DPAPI. Schema embeddings and rerank are optional enhancements; fallback to keyword matching when unavailable.
 
-### Tauri Migration
+### Desktop shell (Tauri)
 
-The desktop is being moved from Electron to Rust + Tauri. The migration is
-incremental: the Electron code stays until every IPC channel has been ported,
-and each channel is a separate unit verified against the recorded behaviour of
-the original with rust-anything.
+The Rust shell owns the window and native integrations. The sidecar runs the
+desktop service layer in `apps/tauri-sidecar/src/host/desktop-services.ts` and
+receives its platform adapters (IPC registration, native dialogs, secure
+storage) from `apps/tauri-sidecar/src/server.ts`. Core remains independent of
+the shell.
 
 **Layout:**
 - `src-tauri/` — the Rust shell: window, IPC surface, and the seam the
@@ -231,34 +234,90 @@ the original with rust-anything.
   `window.__TAURI__` object has no `invoke` in Tauri 2 — it moved under
   `__TAURI__.core` — and the properties on `__TAURI_INTERNALS__` are defined
   with `defineProperty`, so `Object.keys` does not list them.
-- The IPC command is **synchronous**. An async command holding the sidecar
-  state across an await point crashed the webview.
-- Tauri sets `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` on its own for a
-  `fixedRuntime` bundle, unconditionally and without checking that the
-  directory exists, which stops the loader from finding the installed
-  runtime. The shell resolves the runtime directory itself instead.
-- The Rust runtime supports Windows Server 2012 R2 (the produced binary
-  declares subsystem version 6.0). The renderer does not, because WebView2
-  has no release for it — see "Windows Server 2012 R2" below.
+- The pipe correlates replies by request ID. Tauri waits on a blocking
+  worker without holding the pipe lock so cancellation, GIS progress and
+  native dialog responses can travel while a request is pending.
+- `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` has to be published **before Tauri
+  creates its runtime**: `tauri-runtime-wry` decides whether a WebView2
+  runtime exists with `wry::webview_version()` while constructing the
+  runtime, which is before the setup hook. The `--config` overlay used by
+  this repo is applied by the bundler but does not reach the embedded
+  runtime config (`app.config().bundle.windows.webview_install_mode` reports
+  `false`), so Tauri's own fixed-runtime path never fires. `main()` therefore
+  calls `app_lib::configure_webview2_runtime()` before `run()`. The legacy
+  bundle therefore uses `webviewInstallMode: skip` and ships the runtime as a
+  plain resource; declaring `fixedRuntime` would make Tauri overwrite the
+  variable with a `\\?\`-prefixed path after `main()` set it. The shell then
+  self-checks with `wry::webview_version()` and, if that fails, registers the
+  bundled runtime for the current user under
+  `HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-…}` before retrying.
+  Server 2012 R2 answers `ERROR_NOT_SUPPORTED` (0x80070032) from that query
+  even for a runtime that loads fine, so `src-tauri/vendor/wry` is a patched
+  wry (applied through `[patch.crates-io]`) whose version lookup falls back to
+  the runtime's own `.version` / `WEBVIEW2-VERSION.txt`. Do not bump wry
+  without carrying that patch forward.
+  It writes `%LOCALAPPDATA%\db-studio-webview2.log` with the resolved path and
+  the self-check result so a machine that only shows the runtime dialog can
+  still be diagnosed. Setting
+  the variable in the setup hook alone is too late — on Windows 11 the system
+  runtime hides the mistake, on Server 2012 R2 it produces "Could not find
+  the WebView2 Runtime".
+- On Windows, the sidecar falls back to the DPAPI stores the previous shell
+  wrote (connections, history, AI settings) when its own store is absent, so
+  an existing installation keeps its data. Writes go to the Tauri app config
+  directory. Other platforms still need a Tauri credential store.
 
-**Windows Server 2012 R2:** WebView2 supports Server 2016 and newer only, so
-the Windows bundle carries a fixed WebView2 runtime from the 109 series, the
-last one that runs on the R2 kernel. `scripts/fetch-webview2-runtime.mjs`
-fetches it and checks its SHA-256. That runtime receives no further security
-updates, the same exposure the Electron 22 legacy build already carries
-through Chromium 108. The Electron 22 legacy build stays the supported path
-for that operating system until a target machine has been verified.
+**Build and package:** `pnpm run package:modern` and `pnpm run package:legacy`
+build one channel each and write the NSIS installer, the MSI and a portable
+zip to `release-tauri/<channel>/`, with a `manifest.json` recording sizes and
+SHA-256. `pnpm --filter @db-studio/desktop run tauri:build:app` is the faster
+app-only build used by E2E. The build embeds `src-tauri/frontend-dist`,
+including Monaco at `/monaco/vs`, and ships a separate Node sidecar. A
+development checkout needs Node 22.13+ on PATH; a packaged modern build does
+too unless a runtime is staged. Use
+`node tests/integration/tauri-portable-layout-smoke.mjs` on Windows with
+`DBSTUDIO_TAURI_TARGET` pointing at the Cargo target directory.
+
+**Two Windows channels.** `tauri.legacy.conf.json` and `tauri.modern.conf.json`
+overlay the base config; `tauri.windows.conf.json` carries only what both
+need (the GDAL runtime). The legacy channel has its own product name and
+identifier so both can be installed side by side, pins the WebView2 109
+runtime fetched with `scripts/fetch-webview2-runtime.mjs` (or staged from the
+`WebView2.Runtime.X64` NuGet mirror when Microsoft stops listing 109), and
+runs `pnpm run build:tauri-assets:legacy` to produce its own sidecar. That
+sidecar targets Node 18, aliases `node:sqlite` to
+`apps/tauri-sidecar/sqlite-legacy.mjs` (a `better-sqlite3` shim) and carries
+`node.exe` inside `dist/bundle`; stage the runtime with
+`pnpm --filter @db-studio/desktop run tauri:node`. Node 20+ does not start on
+the R2 kernel, so that runtime is mandatory for the legacy bundle, and
+`sidecar.rs` prefers the bundled `sidecar/node.exe` over the `node` on PATH.
+
+Both channels map the **same** `apps/tauri-sidecar/dist/bundle` directory to
+`sidecar`. Never add a second resource mapping into that target: the MSI
+generator then installs every sidecar file twice and WiX fails with ICE30.
+The variant is selected by the `build:tauri-assets[:legacy]` script, not by
+the directory.
+
+**Windows Server 2012 R2:** Both channels share the renderer and icons, so
+UI changes reach both. The legacy channel must be verified on R2 as a whole:
+the pinned WebView2 109 runtime, the bundled Node 18 runtime, the Rust
+executable and the GDAL/UCRT DLLs together. The PE subsystem version alone
+cannot establish that the packaged app starts.
 
 ### Desktop Composition and IPC Architecture
 
-Main process (`apps/desktop/electron/main.ts`):
-- Registers IPC handlers for database, GIS, and AI operations
-- Manages encrypted connection store, query history, and AI settings
-- Spawns Core service operations with cancellation support
-- Uses `OperationRegistry` to track cancellable operations, including new SQL query cancellation (`database:query` with `operationId`, `database:query:cancel`)
-- SSH tunnel management via `SshTunnelManager`
-- Scopes alternate databases through `databaseScopes`; duplicates connections through `connections:duplicate`
-- New metadata handlers: `database:functions`, `database:foreign-keys`, `database:table-indexes`
+Shell (`src-tauri/src/`):
+- `lib.rs` creates the frameless window, publishes the WebView2 runtime before Tauri's runtime check, spawns the sidecar in `setup`, and forwards menu events.
+- `menu.rs` builds the File/Edit/View/Window menus and pops them where the renderer asks.
+- `sidecar.rs` owns the JSON-lines pipe: request ids, replies, progress events, native dialog requests, and cancellation.
+- `commands.rs` holds the channels that already run in Rust (`app_info`, TLS mode resolution).
+- `tauri-bridge.js` is injected before the page loads and rebuilds `window.dbStudio` from the same channel names the renderer already calls.
+
+Sidecar (`apps/tauri-sidecar/src/`):
+- `server.ts` reads one JSON request per line, validates it with `ipcArgSchemas`, dispatches to the handler registered by `host/desktop-services.ts`, and writes replies and events back.
+- `host/` is the desktop service layer: connection store, query history, AI settings, GIS/transfer/backup handlers, SSH tunnels, file dialogs. It receives its platform adapters (IPC registration, native dialogs, secure storage) from `server.ts`.
+- Two build variants: modern (Node 22+, built-in `node:sqlite`) and legacy (Node 18, `better-sqlite3` shim). `build.mjs` selects one with `--legacy`.
+
 
 Renderer (`apps/desktop/src/`):
 - React 19 + Zustand for state management, Ant Design 6, TanStack Query, Monaco Editor, and a lightweight SVG preview for GIS (no MapLibre dependency)
@@ -269,10 +328,10 @@ Renderer (`apps/desktop/src/`):
 - Spatial results use an offline canvas viewer (`SpatialResultPanel`) with browser-side WKB parsing (`wkb-browser.ts`), geometry-class sampling (`SPATIAL_PREVIEW_VERTEX_BUDGET = 200_000` total / 16,000 per feature), and `PanelErrorBoundary`. No Node `Buffer` in the renderer.
 - Object tree groups (`tree-navicat.ts`) present Tables/Views/Functions and Fields/Indexes/Foreign Keys; functions come from `database.functions`.
 
-Preload script (`apps/desktop/electron/preload.cjs`):
-- Bundled with esbuild (not tsc) as CommonJS
-- Exposes typed IPC bridge via `contextBridge`; validates most channels with `validateIpcArgs`
-- New methods: `connections.duplicate`, `database.openScope`, `database.functions`, `database.foreignKeys`, `database.indexes`, `database.cancelQuery`, 4-arg `database.query`, `files.pathForFile` (`webUtils.getPathForFile`)
+Bridge and packaging:
+- `src-tauri/tauri-bridge.js` exposes `window.dbStudio` before the first renderer statement runs; the channel names must stay in sync with the sidecar's registered handlers.
+- `scripts/build-tauri-assets.mjs` builds the renderer plus the sidecar variant; `scripts/package-tauri.mjs` adds the installers and the portable archive. Outputs land in `release-tauri/<channel>/` with a `manifest.json` (file names, sizes, SHA-256).
+
 
 ## Code Conventions
 
@@ -288,7 +347,7 @@ Preload script (`apps/desktop/electron/preload.cjs`):
 
 - Use ES modules (`.ts`/`.js`, not `.cts`/`.mts`)
 - Import with explicit `.js` extensions in TypeScript source
-- Preload script is the only CommonJS file (`.cjs`) due to Electron requirements
+- No CommonJS sources remain: the renderer talks to the Rust shell through the injected `tauri-bridge.js`.
 
 ### Error Handling
 
@@ -302,7 +361,7 @@ Preload script (`apps/desktop/electron/preload.cjs`):
 - Unit tests: Vitest, colocated with source as `*.test.ts`. Coverage includes `gis-preview-map.test.ts`, `wkb-browser.test.ts`, `postgis-processing.test.ts`, `query-builder.test.ts`, `spatial-ddl.test.ts`, `spatial-preview-sampling.test.ts`, `DatabaseObjectTree.partition.test.ts`, and `table-data-edit.test.ts`.
 - Integration tests: Standalone `.mjs` scripts in `tests/integration/`; runner is `tests/integration/run-all.mjs`
 - Integration tests require real database containers (see `docker/README.md`)
-- Desktop E2E: Playwright over CDP; see `AGENTS.md` and `apps/desktop/e2e/core-journeys.spec.ts` for exact selectors and token values
+- Desktop E2E: Playwright over CDP against the Tauri executable; see `AGENTS.md` and `apps/desktop/e2e/core-journeys.spec.ts` for exact selectors and token values
 - Use temporary/prefixed resources and always clean up in `finally`
 
 ## Key Files
@@ -361,7 +420,7 @@ MODEL_EMBEDDING_MODEL=embedding-model
 MODEL_RERANK_MODEL=rerank-model
 ```
 
-Desktop app stores encrypted credentials and AI settings in app user data directory; does not read environment variables for credentials. Desktop E2E can override the Electron runtime with `DBSTUDIO_E2E_ELECTRON` (defaults to `.cache/electron-rea-dev-runtime-20261117/electron.exe`, which is gitignored — it must exist locally or the E2E suite aborts in `beforeAll`).
+Desktop app stores encrypted credentials and AI settings in its app config directory; it does not read environment variables for credentials. Desktop E2E builds and launches `src-tauri/target/release/db-studio-desktop.exe` (`DBSTUDIO_E2E_APP` overrides it, `DBSTUDIO_E2E_CDP_PORT` picks the CDP port) and aborts in `beforeAll` when the executable is missing.
 
 ## Common Patterns
 
@@ -370,7 +429,7 @@ Desktop app stores encrypted credentials and AI settings in app user data direct
 1. Add capability declaration to adapter interface in `packages/shared` if needed
 2. Implement in database adapter (`packages/database/src/<engine>.ts`)
 3. Add Core service method (`packages/core/src/index.ts`)
-4. Add IPC channel + preload method, and extend `ipcArgSchemas` in `packages/shared/src/ipc-contracts.ts`
+4. Add the IPC channel: a handler in `apps/tauri-sidecar/src/host/desktop-services.ts`, a method in `src-tauri/tauri-bridge.js`, and the schema in `packages/shared/src/ipc-contracts.ts`
 5. Add CLI command (`apps/cli/src/index.ts`)
 6. Add renderer UI (`apps/desktop/src/`)
 7. Write unit tests in adapter and Core
@@ -405,13 +464,13 @@ Desktop app stores encrypted credentials and AI settings in app user data direct
 
 ## Windows-Specific Notes
 
-- Desktop builds target Windows with MSI installer (electron-builder)
+- Desktop builds target Windows through Tauri: `pnpm run package:modern` and `pnpm run package:legacy` produce NSIS, MSI and a portable zip per channel
 - GDAL runtime in `apps/desktop/resources/gdal/` is Windows-only
 - Encrypted storage uses Windows DPAPI (current user scope)
 - Build scripts assume PowerShell environment
 - File paths use forward slashes in code; Node.js normalizes automatically
-- `apps/desktop/build/msi-windows-version.cjs` rewrites the generated WiX project to gate on the real Windows build number (MSI reports 8.1-compatibility values on newer systems); `apps/desktop/build/installer.nsh` grants the AppContainer SID read access to the install dir for the Electron sandbox
-- Many dated `electron-builder.*.cjs` MSI configs exist; most are thin output-directory wrappers that are not wired into `package.json` scripts (116 configs on disk, ~35 wired). They form an inheritance chain ending at `msi-sandbox-access-hook.cjs`. Do not assume a config is "wired in" just because it exists.
+- The legacy channel pins WebView2 109 under `src-tauri/webview2-runtime` and Node 18 under `src-tauri/node-runtime`; both are staged by the `tauri:webview2` / `tauri:node` scripts and ignored by git
+- `scripts/package-tauri.mjs` collects the installers and the portable layout from `src-tauri/target/release`; `release-tauri/` is generated output
 
 ## Git Branch Strategy
 
@@ -423,4 +482,4 @@ Recent commits show iterative MSI installer builds and UI refinements. When maki
 - Run `pnpm typecheck` and `pnpm build` before committing
 - Integration tests require database containers; run relevant tests for affected adapters
 
-Note that `packages/*/dist` and `apps/desktop/dist` are **tracked in git** in this repo (the compiled shell is preserved deliberately), so `pnpm build` usually produces a large diff. Review it before committing.
+Note that `packages/*/dist` are **tracked in git** in this repo (the compiled vendor shell under `apps/desktop/src/vendor` is preserved deliberately), so `pnpm build` usually produces a large diff. Review it before committing.

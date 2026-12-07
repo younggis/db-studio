@@ -1,6 +1,6 @@
 //! Tauri IPC commands.
 //!
-//! Each command mirrors one channel of the Electron preload bridge. The
+//! Each command mirrors one channel of the renderer bridge. The
 //! bodies start in Rust only when their behavior is small and testable;
 //! larger units stay on the Node side until rust-anything records and gates
 //! their port.
@@ -59,7 +59,7 @@ impl TlsMode {
 ///
 /// Profiles saved before the TLS mode existed carry only the boolean `ssl`
 /// flag: `ssl: true` meant "encrypt, do not verify", which is exactly the
-/// `require` mode. This is the same mapping the Electron main process
+/// `require` mode. This is the same mapping the previous shell
 /// applies, kept byte-for-byte in sync so a profile resolves identically in
 /// both shells.
 #[tauri::command]

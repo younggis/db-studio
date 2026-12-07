@@ -17,7 +17,11 @@ export declare class SqliteAdapter {
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
-    listTables(schema?: string): Promise<TableInfo[]>;
+    listTables(schema?: string, options?: {
+        limit?: number;
+    }): Promise<TableInfo[]>;
+    findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
+    listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
     listFunctions(_schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;

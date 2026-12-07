@@ -1,28 +1,25 @@
 //! DB Studio Tauri backend.
 //!
-//! The desktop ships as an Electron app today. This crate is the shell of the
-//! replacement: the same renderer runs inside a Tauri webview, and the main
-//! process responsibilities move here one unit at a time, each verified
-//! against the recorded behavior of the original through rust-anything before
-//! the corresponding preload channel is switched over.
+//! This crate is the desktop shell: the renderer runs inside a Tauri webview,
+//! and native responsibilities (window, menus, WebView2 runtime, dialogs) live
+//! here. Business logic runs in the Node sidecar, reached over a line-delimited
+//! JSON pipe; the renderer sees the same `window.dbStudio` bridge it always had.
 //!
-//! The split for now:
-//!
-//!   - The shell owns the window, the encrypted connection store and the
-//!     IPC surface.
-//!   - The Node sidecar (`apps/tauri-sidecar`) still runs the business
-//!     logic from `@db-studio/core`. The shell forwards IPC calls to it
-//!     over a pipe, so the renderer sees the same `window.dbStudio` bridge
-//!     it sees today.
+//!   - The shell owns the window, the menus, the encrypted connection store and
+//!     the IPC surface.
+//!   - The Node sidecar (`apps/tauri-sidecar`) runs the business logic from
+//!     `@db-studio/core` and answers over the pipe.
 //!
 //! Each IPC channel is one porting unit. A channel moves into this crate
 //! when its recorded cases match the original.
 
 pub mod commands;
+pub mod menu;
 pub mod sidecar;
+mod desktop_dialog;
 
 use sidecar::Sidecar;
-use tauri::Manager;
+use tauri::{AppHandle, Manager, Runtime};
 
 /// The renderer bridge, injected before the page's own scripts run.
 ///
@@ -33,6 +30,7 @@ const BRIDGE_SCRIPT: &str = include_str!("../tauri-bridge.js");
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // The sidecar lives next to the application resources, so it is
             // found the same way in a bundle and in a repository checkout.
@@ -55,32 +53,71 @@ pub fn run() {
             // runs on that kernel is 109.
             #[cfg(target_os = "windows")]
             {
-                // Only point WebView2 at a directory that actually holds the
-                // runtime. The directory exists in the repository with just
-                // a README, and pointing the loader at that would stop it
-                // from finding the installed runtime at all.
-                let candidates = [
-                    resource_dir.join("webview2-runtime"),
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("webview2-runtime"),
-                ];
-                for candidate in candidates {
-                    if let Some(found) = find_webview2_runtime(&candidate) {
-                        // SAFETY: single-threaded start-up, before the webview
-                        // is created.
-                        unsafe {
-                            std::env::set_var(
-                                "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
-                                &found,
-                            );
+                // main() already pointed the loader at the bundled runtime,
+                // because Tauri decides whether a runtime exists before the
+                // setup hook runs. This block is the checkout fallback: the
+                // runtime then lives in the crate directory, not next to the
+                // executable.
+                if std::env::var_os("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").is_none() {
+                    // Only a checkout has the runtime in the crate directory. A
+                    // release binary must never look at the build machine's
+                    // source tree: on that machine it would silently pin an
+                    // installed app to the 109 runtime.
+                    #[cfg(debug_assertions)]
+                    let candidates = [
+                        resource_dir.join("webview2-runtime"),
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("webview2-runtime"),
+                    ];
+                    #[cfg(not(debug_assertions))]
+                    let candidates = [resource_dir.join("webview2-runtime")];
+                    for candidate in candidates {
+                        if let Some(found) = find_webview2_runtime(&candidate) {
+                            // SAFETY: single-threaded start-up, before the
+                            // webview is created.
+                            unsafe {
+                                std::env::set_var(
+                                    "WEBVIEW2_BROWSER_EXECUTABLE_FOLDER",
+                                    &found,
+                                );
+                            }
+                            break;
                         }
-                        break;
                     }
                 }
+                record_webview2_state(&app.handle().clone(), &resource_dir);
             }
             // Fail fast: an application whose backend is missing would show
             // an empty workbench and every call would reject, which is far
             // harder to diagnose than a startup error.
-            let sidecar = match Sidecar::spawn(sidecar::sidecar_command(&resource_dir)) {
+            let mut command = sidecar::sidecar_command(&resource_dir);
+            let gdal = resource_dir.join("gdal");
+            if gdal.is_dir() {
+                command.env("DBSTUDIO_TAURI_GDAL_ROOT", gdal);
+            }
+            let config_dir = app.path().app_config_dir()?;
+            let config_override = std::env::var_os("DBSTUDIO_TAURI_CONFIG_DIR");
+            if config_override.is_none() {
+                command.env("DBSTUDIO_TAURI_CONFIG_DIR", config_dir);
+                #[cfg(target_os = "windows")]
+                if let Some(app_data) = std::env::var_os("APPDATA") {
+                    // The legacy channel reads the data directory the previous
+                    // shell's R2 build used, and the modern channel reads that
+                    // shell's current profile, so an existing installation keeps
+                    // its connections after switching shells.
+                    let folder = if app.config().identifier.ends_with(".legacy") {
+                        "DB Studio Legacy"
+                    } else {
+                        "@db-studio/desktop"
+                    };
+                    command.env(
+                        "DBSTUDIO_TAURI_LEGACY_CONNECTIONS",
+                        std::path::PathBuf::from(app_data)
+                            .join(folder)
+                            .join("connections.enc"),
+                    );
+                }
+            }
+            let sidecar = match Sidecar::spawn(command, app.handle().clone()) {
                 Ok(sidecar) => sidecar,
                 Err(message) => {
                     eprintln!("{message}");
@@ -106,6 +143,18 @@ pub fn run() {
             // runs after the global object exists but before the document is
             // parsed, which is the only point `window.dbStudio` can be in
             // place before the renderer's first statement reads it.
+            //
+            // The size and title match the previous shell so the window looks
+            // the same as before on first launch.
+            // The title comes from the bundle's product name, which is what
+            // distinguishes the modern and the Windows Server 2012 R2 builds;
+            // the Cargo package name is the same for both and would leak
+            // `db-studio-desktop` into the title bar.
+            let title = app
+                .config()
+                .product_name
+                .clone()
+                .unwrap_or_else(|| app.package_info().name.clone());
             tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
@@ -115,20 +164,140 @@ pub fn run() {
                 // check against.
                 tauri::WebviewUrl::App("index.html".into()),
             )
-                .title("DB Studio")
-                .inner_size(1600.0, 1000.0)
-                .min_inner_size(1024.0, 700.0)
+                .title(title)
+                .inner_size(1500.0, 960.0)
+                .min_inner_size(1120.0, 720.0)
+                // The renderer draws the 32px menu strip and this crate
+                // supplies the native menus behind it, so the system title bar
+                // has to go. Keeping the shadow preserves the resize border,
+                // snap and the Windows 11 frame.
+                .decorations(false)
+                .shadow(true)
                 .initialization_script(BRIDGE_SCRIPT)
                 .build()?;
             Ok(())
         })
+        .on_menu_event(menu::handle_event)
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::tls_mode_for_profile,
+            menu::window_menu_popup,
             sidecar::invoke_ipc,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while building tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app.state::<Sidecar>().close();
+            }
+        });
+}
+
+/// Publishes the bundled WebView2 runtime before Tauri creates its runtime.
+///
+/// `tauri-runtime-wry` decides whether a WebView2 runtime exists with
+/// `wry::webview_version()` while it constructs the runtime, which happens
+/// before the setup hook and before `App::build` applies the config's
+/// fixed-runtime path. On a machine that has a WebView2 runtime installed the
+/// check passes anyway, but Windows Server 2012 R2 has none, so the variable
+/// has to be in place here or the app reports "Could not find the WebView2
+/// Runtime".
+pub fn configure_webview2_runtime() {
+    #[cfg(target_os = "windows")]
+    {
+        clear_webview2_log();
+        let mut lines = Vec::new();
+        lines.push(format!("app version: {}", env!("CARGO_PKG_VERSION")));
+        let mut runtime: Option<std::path::PathBuf> = None;
+        match std::env::current_exe().ok() {
+            Some(exe) => {
+                lines.push(format!("executable: {}", exe.display()));
+                if let Some(directory) = exe.parent() {
+                    for name in ["webview2-runtime", "WebView2Runtime"] {
+                        if let Some(path) = find_webview2_runtime(&directory.join(name)) {
+                            runtime = Some(path);
+                            break;
+                        }
+                    }
+                }
+                match &runtime {
+                    Some(path) => {
+                        lines.push(format!("bundled runtime: {}", path.display()));
+                        // SAFETY: process start-up, before any thread reads it.
+                        unsafe {
+                            std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", path);
+                        }
+                    }
+                    None => lines.push("bundled runtime: missing next to the executable".into()),
+                }
+            }
+            None => lines.push("executable: unknown".into()),
+        }
+        lines.push(format!(
+            "env before shell: {}",
+            std::env::var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").unwrap_or_else(|_| "<unset>".into())
+        ));
+        // Ask the loader the same question the shell asks, and record the
+        // answer: this is the call whose failure produces the runtime dialog.
+        match wry::webview_version() {
+            Ok(version) => lines.push(format!("webview_version: {version}")),
+            Err(error) => {
+                lines.push(format!("webview_version error: {error:?}"));
+                // Last resort: publish the bundled runtime the way a per-user
+                // WebView2 installation does, then ask again.
+                if let Some(path) = &runtime {
+                    if register_webview2_runtime(path) {
+                        lines.push("registered the bundled runtime for this user".into());
+                        match wry::webview_version() {
+                            Ok(version) => lines.push(format!(
+                                "webview_version after registration: {version}"
+                            )),
+                            Err(error) => {
+                                lines.push(format!("webview_version still failing: {error:?}"))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        write_webview2_log(&lines);
+    }
+}
+
+/// Records what the shell ended up with, for a machine that only shows the
+/// runtime dialog and cannot be inspected interactively.
+#[cfg(target_os = "windows")]
+fn record_webview2_state<R: Runtime>(app: &AppHandle<R>, resource_dir: &std::path::Path) {
+    let fixed = matches!(
+        app.config().bundle.windows.webview_install_mode,
+        tauri::utils::config::WebviewInstallMode::FixedRuntime { .. }
+    );
+    let lines = [
+        format!("resource dir: {}", resource_dir.display()),
+        format!("fixed runtime mode: {fixed}"),
+        format!(
+            "env at setup: {}",
+            std::env::var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").unwrap_or_else(|_| "<unset>".into())
+        ),
+    ];
+    write_webview2_log(&lines);
+}
+
+#[cfg(target_os = "windows")]
+fn clear_webview2_log() {
+    if let Some(base) = std::env::var_os("LOCALAPPDATA") {
+        let _ = std::fs::remove_file(std::path::PathBuf::from(base).join("db-studio-webview2.log"));
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn write_webview2_log(lines: &[String]) {
+    use std::io::Write;
+    let Some(base) = std::env::var_os("LOCALAPPDATA") else { return };
+    let file = std::path::PathBuf::from(base).join("db-studio-webview2.log");
+    if let Ok(mut handle) = std::fs::OpenOptions::new().create(true).append(true).open(file) {
+        let _ = writeln!(handle, "{}", lines.join("\n"));
+    }
 }
 
 /// Finds the directory a fixed WebView2 runtime was expanded into.
@@ -149,4 +318,35 @@ fn find_webview2_runtime(root: &std::path::Path) -> Option<std::path::PathBuf> {
         }
     }
     None
+}
+
+/// Publishes a bundled runtime the way a per-user WebView2 installation does.
+///
+/// The loader reads the installed runtime from `EdgeUpdate\Clients` when
+/// `WEBVIEW2_BROWSER_EXECUTABLE_FOLDER` does not lead to a usable runtime.
+/// Writing the per-user entry is what the Evergreen installer does for a
+/// current-user install, and it needs no administrator rights.
+#[cfg(target_os = "windows")]
+fn register_webview2_runtime(folder: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let version = std::fs::read_to_string(folder.join(".version"))
+        .map(|value| value.trim().to_string())
+        .ok()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "109.0.1518.78".to_string());
+    let key = r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
+    let mut ok = true;
+    for (name, value) in [
+        ("location", folder.display().to_string()),
+        ("pv", version),
+        ("name", "Microsoft Edge WebView2 Runtime".to_string()),
+    ] {
+        let status = std::process::Command::new("reg.exe")
+            .args(["add", key, "/v", name, "/t", "REG_SZ", "/d", &value, "/f"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        ok &= matches!(status, Ok(status) if status.success());
+    }
+    ok
 }

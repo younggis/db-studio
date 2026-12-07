@@ -9,7 +9,7 @@
 // already requests `{ limit: 2000 }`. `PICKER_TABLE_LIMIT` is used by the
 // narrower pickers, where a truncated list is still useful as long as the
 // user is told that the list was cut short.
-export const OBJECT_BROWSER_TABLE_LIMIT = 2_000;
+export const OBJECT_BROWSER_TABLE_LIMIT = 10_000;
 
 /** Ceiling for focused pickers (transfer target, sync source/target, …). */
-export const PICKER_TABLE_LIMIT = 5_000;
+export const PICKER_TABLE_LIMIT = 10_000;

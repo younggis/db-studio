@@ -14,13 +14,40 @@ DB Studio 是面向数据库查询和 GIS 矢量数据 ETL 的 Windows 桌面工
 
 ## Windows 桌面版
 
-运行 [DB Studio Setup 0.1.0.exe](apps/desktop/release-static-gdal-liblzma-5.8.4/DB%20Studio%20Setup%200.1.0.exe) 并按安装向导操作。桌面安装包包含 GIS 运行时；连接数据库时仍需提供可访问的数据库服务。数据库测试容器只供开发集成测试使用。
+桌面端使用 Rust + Tauri 构建，渲染层与 CLI 共用同一份 TypeScript Core 代码。标准版支持 Windows 10/11 与 Windows Server 2016 或更新版本；Windows Server 2012 R2 x64 使用独立的兼容通道（随包 WebView2 109 与 Node 18，无需目标机安装运行时）。
 
-当前安装包尚未代码签名，Windows 可能显示下载或发布者提示。2026-11-06 重建的静态 GDAL NSIS 包已包含查询历史、SQL 格式化、数据库对象搜索、表格事务编辑与 AI IPC 生命周期修复，自动化测试和打包通过；这次未完成安装版 GUI 交互验收，Windows 窗口捕获返回 `GetCursorPos failed: 拒绝访问 (0x80070005)`。干净 Windows 验收尚未完成。GDAL 传递依赖许可证与完整源码义务尚未解决，外部分发前请先完成审查。
+Oracle 默认使用 Thin 模式连接 Oracle Database 12.1 或更新版本。连接 Oracle Database 11.2 时，在运行 DB Studio 的机器上安装与系统兼容的 64 位 Oracle Client 19c，把用户环境变量 `DBSTUDIO_ORACLE_CLIENT_DIR` 设为包含 `oci.dll` 的目录，然后重启 DB Studio。该设置为进程内所有 Oracle 连接启用 Thick 模式，其他数据库驱动独立运行。
+
+```powershell
+pnpm install
+pnpm run package:modern    # 标准版 → release-tauri/modern/
+pnpm run package:legacy    # Server 2012 R2 → release-tauri/legacy/
+```
+
+每条命令同时产出 NSIS 安装包、MSI 安装包和免安装 zip，并把 SHA-256 记录在 `manifest.json`：
+
+```text
+release-tauri/<channel>/
+  DB-Studio-<版本>-<channel>-x64-setup.exe
+  DB-Studio-<版本>-<channel>-x64.msi
+  DB-Studio-<版本>-<channel>-x64-portable.zip
+  manifest.json
+```
+
+首次打包兼容通道前需要准备随包运行时（各下载一次，之后复用缓存）：
+
+```powershell
+pnpm --filter @db-studio/desktop run tauri:webview2
+pnpm --filter @db-studio/desktop run tauri:node
+```
+
+桌面安装包包含 GIS 运行时；连接数据库时仍需提供可访问的数据库服务。数据库测试容器只供开发集成测试使用。
+
+当前安装包尚未代码签名，Windows 可能显示下载或发布者提示；GDAL 传递依赖许可证与完整源码义务尚未解决，外部分发前请先完成审查。
 
 ## CLI
 
-CLI 不启动 Electron。开发环境中可用 pnpm 直接运行：
+CLI 不启动桌面外壳。开发环境中可用 pnpm 直接运行：
 
 ```powershell
 pnpm install

@@ -12,8 +12,7 @@
 // operator can pin an expected digest of their own on top of that.
 //
 // The runtime receives no further security updates, which is the same
-// exposure the Electron 22 legacy build already carries through its
-// Chromium 108 runtime.
+// exposure the previous R2 build carried through its Chromium 108 runtime.
 //
 // Usage:
 //   node scripts/fetch-webview2-runtime.mjs

@@ -87,7 +87,40 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
   caret-color: var(--wb-text);
 }
 .wb-sql-editor textarea:focus { border-color: var(--wb-brand); }
-.wb-results { flex: 1 1 auto; min-height: 0; height: auto; overflow: auto; }
+.wb-results {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wb-results-table-host {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.wb-results-table-host > .wb-table-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+  overflow: auto;
+}
+.wb-results-table-host .ant-table-content {
+  overflow: visible !important;
+}
+.wb-results-table-host .ant-table-content > table {
+  width: max-content !important;
+  min-width: 100% !important;
+  table-layout: fixed;
+}
+.wb-results-table-host .ant-table-thead > tr > th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
 .wb-selection-bar {
   position: sticky; bottom: 0; display: flex; align-items: center; gap: 12px;
   padding: 4px 8px; background: var(--wb-bg-selected);
@@ -97,6 +130,17 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
 .wb-selection-hint { color: var(--wb-text-muted); }
 .wb-selection-bar button { margin-left: auto; border: 0; background: none; color: var(--wb-brand); cursor: pointer; padding: 0; font-size: inherit; }
 .wb-results-head { padding: 3px 8px; font-size: var(--wb-font-size-sm); color: var(--wb-text-muted); border-bottom: 1px solid var(--wb-border); }
+.geometry-cell-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  background: var(--wb-bg-surface);
+  color: inherit;
+  border: 1px solid var(--wb-border);
+  border-radius: 4px;
+  cursor: pointer;
+}
 .query-builder-modal .query-builder-form { display: grid; gap: 8px; }
 .query-builder-modal .query-builder-form > label, .query-builder-order label {
   color: var(--wb-text-secondary); font-size: var(--wb-font-size-sm); font-weight: 600;

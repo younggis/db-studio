@@ -20,7 +20,7 @@ describe("buildSelectQuery", () => {
     expect(buildSelectQuery({ engine: "sqlserver", schema: "dbo", table: "users", columns: ["id"], limit: 8 }))
       .toContain("SELECT TOP (8) [id]");
     expect(buildSelectQuery({ engine: "oracle", schema: "APP", table: "users", columns: ["id"], limit: 8 }))
-      .toContain("FETCH FIRST 8 ROWS ONLY");
+      .toContain("WHERE ROWNUM <= 8");
   });
 
   it("requires a table, at least one field, and a safe positive limit", () => {

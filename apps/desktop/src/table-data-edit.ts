@@ -180,7 +180,7 @@ export function buildTablePreviewSql(
   const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
   const qualifiedTable = quoteQualifiedTable(engine, schema, table);
   if (engine === "sqlserver") return `SELECT TOP (${safeLimit}) *\nFROM ${qualifiedTable};`;
-  if (engine === "oracle") return `SELECT *\nFROM ${qualifiedTable}\nFETCH FIRST ${safeLimit} ROWS ONLY;`;
+  if (engine === "oracle") return `SELECT *\nFROM ${qualifiedTable}\nWHERE ROWNUM <= ${safeLimit};`;
   return `SELECT *\nFROM ${qualifiedTable}\nLIMIT ${safeLimit};`;
 }
 

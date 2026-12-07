@@ -108,7 +108,7 @@ export function groupForeignKeyRows(rows: ForeignKeyMetadataRow[]): TableForeign
  * thousands of catalog rows; returning all of them stalls the object browser and
  * the IPC boundary.
  */
-export const MAX_TABLE_LIST_LIMIT = 5_000;
+export const MAX_TABLE_LIST_LIMIT = 10_000;
 
 /**
  * Normalize a requested listing limit.
@@ -186,6 +186,8 @@ export interface DatabaseAdapter {
 
 export interface QueryExecutionOptions {
   signal?: AbortSignal;
+  preview?: boolean;
+  rowCollector?: { add(row: Record<string, unknown>): void; reset(): void; fields?: readonly string[] };
 }
 
 export function throwIfQueryAborted(signal?: AbortSignal): void {
@@ -317,11 +319,14 @@ export function buildTableTransferPageQuery(
     });
     where = ` WHERE ${alternatives.join(" OR ")}`;
   }
-  const orderBy = primaryKeys.map(quote).join(", ");
+  const orderBy = primaryKeys.map((key) =>
+    engine === "sqlserver" && exactNumericColumns.includes(key)
+      ? `${quote(table)}.${quote(key)}`
+      : quote(key),
+  ).join(", ");
   const limitParameter = placeholder(limit);
-  const pagination = engine === "sqlserver" || engine === "oracle"
-    ? ` OFFSET 0 ROWS FETCH NEXT ${limitParameter} ROWS ONLY`
-    : ` LIMIT ${limitParameter}`;
+  const top = engine === "sqlserver" ? ` TOP (${limitParameter})` : "";
+  const qualifiedTable = `${quote(schema)}.${quote(table)}`;
   const oracleSourceAlias = engine === "oracle" ? "dbstudio_source" : undefined;
   const spatialSridAliases: Record<string, string> = {};
   const spatialGtypeAliases: Record<string, string> = {};
@@ -385,8 +390,12 @@ export function buildTableTransferPageQuery(
       ? `CONVERT(varchar(100), ${quote(column)}) AS ${quote(column)}`
       : quote(column);
   });
+  const ordered = `SELECT${top} ${selection.join(", ")} FROM ${qualifiedTable}${oracleSourceAlias ? ` ${oracleSourceAlias}` : ""}${where} ORDER BY ${orderBy}`;
+  const sql = engine === "oracle"
+    ? `SELECT * FROM (${ordered}) WHERE ROWNUM <= ${limitParameter} ORDER BY ${orderBy}`
+    : engine === "sqlserver" ? ordered : `${ordered} LIMIT ${limitParameter}`;
   return {
-    sql: `SELECT ${selection.join(", ")} FROM ${quote(schema)}.${quote(table)}${oracleSourceAlias ? ` ${oracleSourceAlias}` : ""}${where} ORDER BY ${orderBy}${pagination}`,
+    sql,
     parameters,
     ...(Object.keys(spatialSridAliases).length ? { spatialSridAliases } : {}),
     ...(Object.keys(spatialGtypeAliases).length ? { spatialGtypeAliases } : {}),

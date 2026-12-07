@@ -20,8 +20,12 @@
 // behavior is the contract, not the location: a handler moves to the Rust
 // shell only after the recorded cases match.
 import { createInterface } from "node:readline";
+import { randomUUID } from "node:crypto";
 import { CoreService, MongoDocumentService } from "@db-studio/core";
+import { connectionProfileSchema, ipcArgSchemas } from "@db-studio/shared/ipc-contracts";
+import { ConnectionProfiles, publicProfile } from "./connection-profiles.js";
 const connections = new Map();
+const profiles = new ConnectionProfiles(process.env.DBSTUDIO_TAURI_CONFIG_DIR, process.env.DBSTUDIO_TAURI_LEGACY_CONNECTIONS);
 function openConnection(settings) {
     const engine = settings.engine;
     if (engine === "mongodb") {
@@ -107,21 +111,75 @@ function openConnection(settings) {
     }
     throw new Error(`不支持的数据库类型：${engine}`);
 }
+function fromProfile(profile) {
+    if (profile.ssh?.enabled || profile.tlsClientCertificate) {
+        throw new Error("当前 Tauri 版本尚未接入 SSH 隧道或 TLS 客户端证书连接。");
+    }
+    return openConnection(profile);
+}
+function normalizeProfile(input, existing, draft = false) {
+    const parsed = draft ? ipcArgSchemas["connections:test-draft"].parse([input])[0] : connectionProfileSchema.parse(input);
+    if (!parsed.engine)
+        throw new Error("请选择数据库类型。");
+    const old = existing.find((item) => item.id === parsed.id && item.engine === parsed.engine);
+    const profile = {
+        ...parsed,
+        engine: parsed.engine,
+        id: parsed.id || randomUUID(),
+        name: draft ? (parsed.name?.trim() || "测试连接") : requireString(parsed.name?.trim(), "连接名称"),
+        password: parsed.password || old?.password,
+        uri: parsed.uri?.trim() || old?.uri,
+        ssh: parsed.ssh ?? old?.ssh,
+        tlsClientCertificate: parsed.tlsClientCertificate ?? old?.tlsClientCertificate,
+    };
+    if (profile.engine === "sqlite") {
+        profile.path = requireString(profile.path?.trim(), "SQLite 数据库文件路径");
+    }
+    else if (profile.engine === "mongodb") {
+        let valid = false;
+        try {
+            const uri = new URL(profile.uri ?? "");
+            valid = ["mongodb:", "mongodb+srv:"].includes(uri.protocol) && Boolean(uri.hostname);
+        }
+        catch { /* invalid URI */ }
+        if (!valid)
+            throw new Error("请输入有效的 MongoDB URI。");
+    }
+    else {
+        profile.host = requireString(profile.host?.trim(), "主机");
+        profile.user = requireString(profile.user?.trim(), "用户名");
+        if (profile.port === undefined)
+            throw new Error("端口无效。");
+        if (profile.engine === "postgres" || profile.engine === "oracle") {
+            profile.database = requireString(profile.database?.trim(), "数据库或服务名");
+        }
+        if ((profile.engine === "sqlserver" || profile.engine === "oracle") && !profile.password) {
+            throw new Error("连接密码不能为空。");
+        }
+    }
+    return profile;
+}
 /**
  * Returns the service for a connection, opening it from its settings when
  * the shell has not done so yet.
  */
-function serviceFor(connectionId) {
+async function serviceFor(connectionId) {
     const opened = connections.get(connectionId);
     if (opened)
         return opened;
+    const profile = (await profiles.list()).find((item) => item.id === connectionId);
+    if (profile) {
+        const service = fromProfile(profile);
+        connections.set(connectionId, service);
+        return service;
+    }
     throw new Error(`连接 ${connectionId} 未在服务进程中打开。`);
 }
-function coreFor(connectionId) {
-    return serviceFor(connectionId).core;
-}
-function mongoFor(connectionId) {
-    return serviceFor(connectionId).core;
+async function coreFor(connectionId) {
+    const service = await serviceFor(connectionId);
+    if (service.engine === "mongodb")
+        throw new Error("MongoDB 连接不支持 SQL 查询。");
+    return service.core;
 }
 function requireString(value, label) {
     if (typeof value !== "string" || !value.trim())
@@ -147,6 +205,51 @@ export async function handleIpc(request) {
             return { pong: true };
         }
         // ---- connections -------------------------------------------------------
+        case "connections:list":
+            return (await profiles.list()).map(publicProfile);
+        case "connections:save": {
+            const id = await profiles.change((items) => {
+                const profile = normalizeProfile(first, items);
+                const index = items.findIndex((item) => item.id === profile.id);
+                if (index === -1)
+                    items.push(profile);
+                else
+                    items[index] = profile;
+                return profile.id;
+            });
+            connections.delete(id);
+            return true;
+        }
+        case "connections:duplicate": {
+            const id = requireString(first, "连接标识");
+            return profiles.change((items) => {
+                const source = items.find((item) => item.id === id);
+                if (!source)
+                    throw new Error("连接不存在或已被删除。");
+                const base = `${source.name.slice(0, 240)} 副本`;
+                const names = new Set(items.map((item) => item.name));
+                let name = base;
+                for (let index = 2; names.has(name); index++)
+                    name = `${base} ${index}`;
+                const copy = { ...source, id: randomUUID(), name };
+                items.push(copy);
+                return publicProfile(copy);
+            });
+        }
+        case "connections:remove": {
+            const id = requireString(first, "连接标识");
+            await profiles.change((items) => {
+                const index = items.findIndex((item) => item.id === id);
+                if (index !== -1)
+                    items.splice(index, 1);
+            });
+            connections.delete(id);
+            return true;
+        }
+        case "connections:test":
+            return (await serviceFor(requireString(first, "连接标识"))).core.testConnection();
+        case "connections:test-draft":
+            return fromProfile(normalizeProfile(first, await profiles.list(), true)).core.testConnection();
         case "connections:open": {
             // The Rust shell owns the encrypted connection store; it decrypts a
             // profile and asks the sidecar to open it.
@@ -164,50 +267,52 @@ export async function handleIpc(request) {
             return { id };
         }
         // ---- database metadata -------------------------------------------------
+        case "database:databases":
+            return (await coreFor(requireString(first, "连接标识"))).listDatabases();
         case "database:schemas": {
             const id = requireString(first, "连接标识");
-            return coreFor(id).listSchemas();
+            return (await coreFor(id)).listSchemas();
         }
         case "database:tables": {
             const id = requireString(first, "连接标识");
             const schema = typeof second === "string" ? second : undefined;
             const options = third && typeof third === "object" ? third : undefined;
-            return coreFor(id).listTables(schema, options);
+            return (await coreFor(id)).listTables(schema, options);
         }
         case "database:columns": {
             const id = requireString(first, "连接标识");
             const table = requireString(second, "表名");
             const schema = typeof third === "string" ? third : undefined;
-            return coreFor(id).getTableColumns(table, schema);
+            return (await coreFor(id)).getTableColumns(table, schema);
         }
         case "database:functions": {
             const id = requireString(first, "连接标识");
             const schema = typeof second === "string" ? second : undefined;
-            return coreFor(id).listFunctions(schema);
+            return (await coreFor(id)).listFunctions(schema);
         }
         case "database:foreign-keys": {
             const id = requireString(first, "连接标识");
             const table = requireString(second, "表名");
             const schema = typeof third === "string" ? third : undefined;
-            return coreFor(id).getTableForeignKeys(table, schema);
+            return (await coreFor(id)).getTableForeignKeys(table, schema);
         }
         case "database:table-indexes": {
             const id = requireString(first, "连接标识");
             const table = requireString(second, "表名");
             const schema = typeof third === "string" ? third : undefined;
-            return coreFor(id).getTableIndexes(table, schema);
+            return (await coreFor(id)).getTableIndexes(table, schema);
         }
         case "database:table-partitions": {
             const id = requireString(first, "连接标识");
             const table = requireString(second, "表名");
             const schema = typeof third === "string" ? third : undefined;
-            return coreFor(id).listTablePartitions(table, schema);
+            return (await coreFor(id)).listTablePartitions(table, schema);
         }
         case "database:query": {
             const id = requireString(first, "连接标识");
             const sql = requireString(second, "SQL");
             const parameters = Array.isArray(third) ? third : [];
-            return coreFor(id).query(sql, parameters);
+            return (await coreFor(id)).query(sql, parameters);
         }
         default:
             return undefined;

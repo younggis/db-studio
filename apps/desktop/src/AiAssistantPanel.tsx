@@ -75,6 +75,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
   const [indexStatus, setIndexStatus] = useState<{ kind: "success" | "error" | "info"; text: string }>();
   const [clearingIndex, setClearingIndex] = useState(false);
   const [streamedChars, setStreamedChars] = useState(0);
+  const [streamStatus, setStreamStatus] = useState("");
   const [result, setResult] = useState<SqlAssistantResponse>();
   const [originalSql, setOriginalSql] = useState("");
   const [diffOpen, setDiffOpen] = useState(false);
@@ -137,8 +138,13 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
     }).finally(() => setSettingsBusy(false));
   }, [props.open, props.settingsRevision, props.initialTask]);
 
-  useEffect(() => window.dbStudio.ai.onDelta(({ requestId, delta }) => {
-    if (queryGuard.isActive(requestId)) setStreamedChars((value) => value + delta.length);
+  useEffect(() => window.dbStudio.ai.onDelta((payload: { requestId: string; delta: string; status?: string }) => {
+    if (!queryGuard.isActive(payload.requestId)) return;
+    if (payload.status) setStreamStatus(payload.status);
+    if (payload.delta) {
+      setStreamStatus("");
+      setStreamedChars((value) => value + payload.delta.length);
+    }
   }), [queryGuard]);
 
   useEffect(() => {
@@ -193,7 +199,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
     cancelQuery();
     const id = crypto.randomUUID();
     queryGuard.start(id, scope);
-    setPending(true); setStreamedChars(0); setResult(undefined);
+    setPending(true); setStreamedChars(0); setStreamStatus(""); setResult(undefined);
     const sql = effectiveSql;
     setOriginalSql(sql);
     try {
@@ -347,7 +353,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
           <div className="ai-schema-consent">
             <Checkbox checked={includeSchema} disabled={pending || indexBusy} onChange={(event) => { setIndexStatus(undefined); setIncludeSchema(event.target.checked); }}>允许将当前匹配的表结构（所选 Schema）发送到所选模型</Checkbox>
             <div>
-              Chat 最多读取 8 张匹配表的表名、字段、类型与注释关系；不读取业务行。
+              Chat 默认通过只读 Tool Calling 按需搜索表并仅读取相关字段（最多 8 张表，宽表自动筛选核心列），无需预建向量库；不读取业务行。
               {settings?.embedding?.enabled && "开启 Embedding 时，所有选中表结构会发送至 Embedding 服务。"}
               {settings?.rerank?.enabled && "开启 Rerank 时，前 1,000 个字符、最多 12 条、每条 1,200 字符的 Schema 摘要会发送至 Rerank 服务。"}
               请确认后勾选。
@@ -367,8 +373,8 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
             )}
             {includeSchema && allTables.length > 0 && (
               <div className="ai-schema-scope">
-                <label>相关表（推荐选择，可多选）</label>
-                <Select mode="multiple" value={selectedTables} onChange={(values) => { setIndexStatus(undefined); setSelectedTables(values); }} disabled={pending || indexBusy} placeholder="选择相关表；留空时自动选择所选 Schema 前 8 张表" className="ai-table-select" maxTagCount="responsive" options={allTables.map((table) => ({ value: schemaTableKey(table.schema, table.name), label: `${table.schema}.${table.name}${table.type === "view" ? "（视图）" : ""}` }))} />
+                <label>指定相关表（可选，留空则由 AI 自动按需搜索）</label>
+                <Select mode="multiple" value={selectedTables} onChange={(values) => { setIndexStatus(undefined); setSelectedTables(values); }} disabled={pending || indexBusy} placeholder="留空时由 AI 通过 Tool Calling 自动按需搜索表和字段" className="ai-table-select" maxTagCount="responsive" options={allTables.map((table) => ({ value: schemaTableKey(table.schema, table.name), label: `${table.schema}.${table.name}${table.type === "view" ? "（视图）" : ""}` }))} />
               </div>
             )}
             {includeSchema && selectedTables.length > 0 && settings?.embedding?.enabled && (
@@ -396,7 +402,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
             {pending && <Button icon={<X size={14} />} onClick={() => cancelQuery()}>取消</Button>}
             {task === "repair" && props.failure?.connectionId === props.connectionId && <Button type="link" onClick={() => void run("repair")}>重新生成</Button>}
           </div>
-          {pending && <div className="ai-stream-state"><Progress percent={100} showInfo={false} status="active" /><span>{`正在接收结构化结果 · ${streamedChars.toLocaleString()} 字符`}</span></div>}
+          {pending && <div className="ai-stream-state"><Progress percent={100} showInfo={false} status="active" /><span>{streamStatus || `正在接收结构化结果 · ${streamedChars.toLocaleString()} 字符`}</span></div>}
 
           {result ? (
             <Fragment>
@@ -406,6 +412,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
                 {result.result.evidenceBasis === "static-review" && <Tag color="gold">静态 SQL 审核 · 未获取执行计划</Tag>}
                 {result.result.evidenceBasis === "user-supplied-plan" && <Tag color="blue">使用用户提供的执行计划</Tag>}
                 <p>{result.result.explanation}</p>
+                {!!result.result.toolTrace?.length && <div className="ai-result-list"><b>按需探查记录</b>{result.result.toolTrace.map((item, index) => <span key={index}>· {item}</span>)}</div>}
                 {!!result.result.assumptions?.length && <div className="ai-result-list"><b>假设</b>{result.result.assumptions.map((item, index) => <span key={index}>· {item}</span>)}</div>}
                 {warnings.length > 0 && <Alert type={validation?.valid === false ? "error" : "warning"} showIcon className="ai-result-warning" message={validation?.valid === false ? "需要先解决以下问题再执行" : "结果提示"} description={<ul>{warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>} />}
                 {resultSql && <pre className="ai-sql-preview">{resultSql}</pre>}

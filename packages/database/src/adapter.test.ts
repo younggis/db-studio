@@ -74,7 +74,7 @@ describe("buildTableTransferPageQuery spatial projections", () => {
       spatialWkbColumns: ["shape"],
     });
     expect(query).toEqual({
-      sql: `SELECT [id], CASE WHEN [shape] IS NULL THEN NULL ELSE CONVERT(varchar(max), [shape].AsBinaryZM(), 2) + ':' + CONVERT(varchar(10), [shape].STSrid) END AS [shape] FROM [dbo].[source] ORDER BY [id] OFFSET 0 ROWS FETCH NEXT @p1 ROWS ONLY`,
+      sql: `SELECT TOP (@p1) [id], CASE WHEN [shape] IS NULL THEN NULL ELSE CONVERT(varchar(max), [shape].AsBinaryZM(), 2) + ':' + CONVERT(varchar(10), [shape].STSrid) END AS [shape] FROM [dbo].[source] ORDER BY [id]`,
       parameters: [25],
     });
   });
@@ -104,7 +104,7 @@ describe("buildTableTransferPageQuery spatial projections", () => {
       spatialWkbColumns: ["shape"],
     });
     expect(query).toEqual({
-      sql: `SELECT "id", CASE WHEN dbstudio_source."shape" IS NULL THEN NULL WHEN TRUNC(dbstudio_source."shape".SDO_GTYPE / 1000) = 2 THEN MDSYS.SDO_UTIL.TO_WKBGEOMETRY(dbstudio_source."shape") ELSE MDSYS.SDO_UTIL.TO_WKBGEOMETRY(MDSYS.SDO_CS.MAKE_2D(dbstudio_source."shape")) END AS "shape", CASE WHEN dbstudio_source."shape" IS NULL THEN NULL ELSE dbstudio_source."shape".SDO_SRID END AS "__dbstudio_spatial_srid_2", CASE WHEN dbstudio_source."shape" IS NULL THEN NULL ELSE dbstudio_source."shape".SDO_GTYPE END AS "__dbstudio_spatial_gtype_1", CASE WHEN dbstudio_source."shape" IS NULL OR TRUNC(dbstudio_source."shape".SDO_GTYPE / 1000) = 2 THEN NULL ELSE (SELECT JSON_ARRAYAGG(JSON_OBJECT('x' VALUE vertex.x, 'y' VALUE vertex.y, 'z' VALUE vertex.z, 'w' VALUE vertex.w) ORDER BY vertex.id RETURNING CLOB) FROM TABLE(MDSYS.SDO_UTIL.GETVERTICES(dbstudio_source."shape")) vertex) END AS "__dbstudio_spatial_vertices_1", "__dbstudio_spatial_srid_1" FROM "SYSTEM"."source" dbstudio_source ORDER BY "id" OFFSET 0 ROWS FETCH NEXT :1 ROWS ONLY`,
+      sql: `SELECT * FROM (SELECT "id", CASE WHEN dbstudio_source."shape" IS NULL THEN NULL WHEN TRUNC(dbstudio_source."shape".SDO_GTYPE / 1000) = 2 THEN MDSYS.SDO_UTIL.TO_WKBGEOMETRY(dbstudio_source."shape") ELSE MDSYS.SDO_UTIL.TO_WKBGEOMETRY(MDSYS.SDO_CS.MAKE_2D(dbstudio_source."shape")) END AS "shape", CASE WHEN dbstudio_source."shape" IS NULL THEN NULL ELSE dbstudio_source."shape".SDO_SRID END AS "__dbstudio_spatial_srid_2", CASE WHEN dbstudio_source."shape" IS NULL THEN NULL ELSE dbstudio_source."shape".SDO_GTYPE END AS "__dbstudio_spatial_gtype_1", CASE WHEN dbstudio_source."shape" IS NULL OR TRUNC(dbstudio_source."shape".SDO_GTYPE / 1000) = 2 THEN NULL ELSE (SELECT JSON_ARRAYAGG(JSON_OBJECT('x' VALUE vertex.x, 'y' VALUE vertex.y, 'z' VALUE vertex.z, 'w' VALUE vertex.w) ORDER BY vertex.id RETURNING CLOB) FROM TABLE(MDSYS.SDO_UTIL.GETVERTICES(dbstudio_source."shape")) vertex) END AS "__dbstudio_spatial_vertices_1", "__dbstudio_spatial_srid_1" FROM "SYSTEM"."source" dbstudio_source ORDER BY "id") WHERE ROWNUM <= :1 ORDER BY "id"`,
       parameters: [25],
       spatialSridAliases: { shape: "__dbstudio_spatial_srid_2" },
       spatialGtypeAliases: { shape: "__dbstudio_spatial_gtype_1" },

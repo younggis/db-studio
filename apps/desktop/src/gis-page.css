@@ -158,12 +158,12 @@ body.gis-page-active .workspace-head { justify-content: space-between !important
 .gis-exchange .gis-map-preview-svg.is-disabled { cursor: not-allowed; opacity: .62; }
 .gis-exchange .gx-map-feature { fill: var(--ds-brand); stroke: #fff; stroke-width: 1.8; vector-effect: non-scaling-stroke; }
 .gis-exchange .gx-map-feature.line { fill: none; stroke: var(--ds-brand); stroke-width: 2.2; }
-.gis-exchange .gx-map-feature.polygon { fill: color-mix(in srgb, var(--ds-brand) 17%, transparent); stroke: var(--ds-brand); stroke-width: 1.8; }
+.gis-exchange .gx-map-feature.polygon { fill: var(--ds-brand-soft); fill: color-mix(in srgb, var(--ds-brand) 17%, transparent); stroke: var(--ds-brand); stroke-width: 1.8; }
 .gis-exchange .gx-map-feature.selected { fill: #f2a93b; stroke: #9b5e08; stroke-width: 2.8; }
 .gis-exchange .gx-map-feature.line.selected,
 .gis-exchange .gx-map-feature.polygon.selected { fill: color-mix(in srgb, #f2a93b 24%, transparent); stroke: #c47a12; }
-.gis-exchange .gis-map-selected-extent { fill: color-mix(in srgb, var(--ds-brand) 9%, transparent); stroke: var(--ds-brand); stroke-width: 1.5; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; pointer-events: none; }
-.gis-exchange .gis-map-drag-extent { fill: color-mix(in srgb, var(--ds-brand) 10%, transparent); stroke: var(--ds-brand); stroke-width: 1.25; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; pointer-events: none; }
+.gis-exchange .gis-map-selected-extent { fill: transparent; fill: color-mix(in srgb, var(--ds-brand) 9%, transparent); stroke: var(--ds-brand); stroke-width: 1.5; stroke-dasharray: 6 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+.gis-exchange .gis-map-drag-extent { fill: transparent; fill: color-mix(in srgb, var(--ds-brand) 10%, transparent); stroke: var(--ds-brand); stroke-width: 1.25; stroke-dasharray: 4 3; vector-effect: non-scaling-stroke; pointer-events: none; }
 .gis-exchange .gx-map-hidden-label { fill: var(--ds-ink-3); font-size: 13px; }
 .gis-exchange .gis-map-preview-empty { display: grid; min-height: 260px; place-items: center; color: var(--ds-ink-3); background: var(--ds-surface-2); font-size: 11px; }
 .gis-exchange .gis-map-preview-note { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 12px; padding: 0 10px; color: var(--ds-ink-3); border-top: 1px solid var(--ds-line); font-size: 9px; }

@@ -1,5 +1,6 @@
-import { createConnection } from "mysql2/promise";
+import type { Connection as MySqlConnection } from "mysql2/promise";
 import { createConnection as createRawConnection } from "mysql2";
+import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
 import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
 
@@ -74,7 +75,8 @@ export function mariaDbConfigFromEnvironment(
 }
 
 export class MySqlAdapter implements DatabaseAdapter {
-  private connectionPromise?: ReturnType<typeof createConnection>;
+  private connectionPromise?: Promise<MySqlConnection>;
+  private rawConnection?: ReturnType<typeof createRawConnection>;
 
   constructor(protected readonly config: MySqlConnectionConfig) {}
 
@@ -103,9 +105,23 @@ export class MySqlAdapter implements DatabaseAdapter {
 
     try {
       throwIfQueryAborted(signal);
+      if (options.preview || options.rowCollector) {
+        const result = await this.collectPreparedQuery(sql, parameters, options);
+        const endTime = new Date();
+        return {
+          ...result,
+          metrics: {
+            startTime, endTime, duration: endTime.getTime() - startTime.getTime(),
+            rowCount: result.rowCount,
+            affectedRows: result.columns.length ? undefined : result.rowCount,
+            status,
+          },
+        };
+      }
       const connection = await this.getConnection();
       abortHandler = () => {
         this.connectionPromise = undefined;
+        this.rawConnection = undefined;
         connection.destroy();
       };
       signal?.addEventListener("abort", abortHandler, { once: true });
@@ -169,10 +185,73 @@ export class MySqlAdapter implements DatabaseAdapter {
     }
   }
 
+  private async collectPreparedQuery(sql: string, parameters: unknown[], options: QueryExecutionOptions): Promise<QueryResult> {
+    await this.getConnection();
+    const connection = this.rawConnection;
+    if (!connection) throw new Error("MySQL connection is unavailable.");
+    throwIfQueryAborted(options.signal);
+    const preview = new QueryPreview();
+    let columns: string[] = [];
+    let sawFields = false;
+    let rowCount = 0;
+    let affectedRows = 0;
+    let onAbort: (() => void) | undefined;
+    let onError: ((error: unknown) => void) | undefined;
+    try {
+      await new Promise<void>((resolve, reject) => {
+        onAbort = () => {
+          this.rawConnection = undefined;
+          this.connectionPromise = undefined;
+          reject(new Error("SQL query was cancelled."));
+          connection.destroy();
+        };
+        options.signal?.addEventListener("abort", onAbort, { once: true });
+        onError = reject;
+        connection.on("error", onError);
+        try {
+          throwIfQueryAborted(options.signal);
+          // Callback-free execute uses the same prepared-statement protocol
+          // as ordinary queries, without accumulating each decoded row.
+          const command = connection.execute(sql, normalizeParameters(parameters));
+          command.on("fields", (fields, index: number | undefined) => {
+            if (!sawFields && (index ?? 0) === 0 && Array.isArray(fields)) {
+              sawFields = true;
+              columns = fields.map((field) => field.name);
+            }
+          });
+          let collectorError: unknown;
+          command.on("result", (value, index) => {
+            if (index !== undefined && index !== 0) return;
+            if (index === undefined && !sawFields && typeof value.affectedRows === "number") {
+              affectedRows = value.affectedRows;
+            }
+            if (!sawFields || index === undefined || collectorError) return;
+            rowCount++;
+            try {
+              if (options.rowCollector) options.rowCollector.add(value as Record<string, unknown>);
+              else preview.add(value as Record<string, unknown>);
+            } catch (error) { collectorError = error; }
+          });
+          command.on("error", reject);
+          command.on("end", () => collectorError ? reject(collectorError) : resolve());
+        } catch (error) { reject(error); }
+      });
+      throwIfQueryAborted(options.signal);
+      return {
+        columns, rows: preview.rows, rowCount: sawFields ? rowCount : affectedRows,
+        command: sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase(),
+        ...(preview.omissions ? { preview: preview.omissions } : {}),
+      };
+    } finally {
+      if (onAbort) options.signal?.removeEventListener("abort", onAbort);
+      if (onError) connection.removeListener("error", onError);
+    }
+  }
+
   async *queryStream(sql: string, parameters: unknown[] = [], options: QueryStreamOptions = {}): AsyncGenerator<QueryResultBatch> {
     const batchSize = queryStreamBatchSize(options);
     throwIfQueryStreamAborted(options.signal);
-    const rawConnection = createRawConnection(this.config);
+    const rawConnection = createRawConnection(this.connectionOptions());
     await new Promise<void>((resolve, reject) => {
       rawConnection.connect((error) => error ? reject(error) : resolve());
     });
@@ -579,11 +658,23 @@ export class MySqlAdapter implements DatabaseAdapter {
     if (!this.connectionPromise) return;
     const connection = await this.connectionPromise.catch(() => undefined);
     this.connectionPromise = undefined;
+    this.rawConnection = undefined;
     if (connection) await connection.end();
   }
 
-  private getConnection(): ReturnType<typeof createConnection> {
-    this.connectionPromise ??= createConnection({ ...this.config, ...mysqlSslOption(this.config) });
+  private connectionOptions() {
+    const { tlsMode, tlsCaCertificates, ...options } = this.config;
+    return { ...options, ...mysqlSslOption(this.config) };
+  }
+
+  private getConnection(): Promise<MySqlConnection> {
+    if (!this.connectionPromise) {
+      const raw = createRawConnection(this.connectionOptions());
+      this.rawConnection = raw;
+      this.connectionPromise = new Promise((resolve, reject) => {
+        raw.connect((error) => error ? reject(error) : resolve(raw.promise()));
+      });
+    }
     return this.connectionPromise;
   }
 }

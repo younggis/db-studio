@@ -19,6 +19,21 @@ export declare const connectionProfileSchema: z.ZodObject<{
     uri: z.ZodOptional<z.ZodString>;
     path: z.ZodOptional<z.ZodString>;
     ssl: z.ZodOptional<z.ZodBoolean>;
+    tlsMode: z.ZodOptional<z.ZodEnum<{
+        disable: "disable";
+        require: "require";
+        "verify-ca": "verify-ca";
+        "verify-full": "verify-full";
+    }>>;
+    tlsCaCertificates: z.ZodOptional<z.ZodArray<z.ZodObject<{
+        pem: z.ZodString;
+        label: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>>>;
+    tlsClientCertificate: z.ZodOptional<z.ZodObject<{
+        cert: z.ZodString;
+        key: z.ZodString;
+        passphrase: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>>;
     encrypt: z.ZodOptional<z.ZodBoolean>;
     trustServerCertificate: z.ZodOptional<z.ZodBoolean>;
     ssh: z.ZodOptional<z.ZodObject<{
@@ -65,6 +80,21 @@ export declare const ipcArgSchemas: {
         uri: z.ZodOptional<z.ZodString>;
         path: z.ZodOptional<z.ZodString>;
         ssl: z.ZodOptional<z.ZodBoolean>;
+        tlsMode: z.ZodOptional<z.ZodEnum<{
+            disable: "disable";
+            require: "require";
+            "verify-ca": "verify-ca";
+            "verify-full": "verify-full";
+        }>>;
+        tlsCaCertificates: z.ZodOptional<z.ZodArray<z.ZodObject<{
+            pem: z.ZodString;
+            label: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>>;
+        tlsClientCertificate: z.ZodOptional<z.ZodObject<{
+            cert: z.ZodString;
+            key: z.ZodString;
+            passphrase: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>;
         encrypt: z.ZodOptional<z.ZodBoolean>;
         trustServerCertificate: z.ZodOptional<z.ZodBoolean>;
         ssh: z.ZodOptional<z.ZodObject<{
@@ -103,6 +133,21 @@ export declare const ipcArgSchemas: {
         uri: z.ZodOptional<z.ZodOptional<z.ZodString>>;
         path: z.ZodOptional<z.ZodOptional<z.ZodString>>;
         ssl: z.ZodOptional<z.ZodOptional<z.ZodBoolean>>;
+        tlsMode: z.ZodOptional<z.ZodOptional<z.ZodEnum<{
+            disable: "disable";
+            require: "require";
+            "verify-ca": "verify-ca";
+            "verify-full": "verify-full";
+        }>>>;
+        tlsCaCertificates: z.ZodOptional<z.ZodOptional<z.ZodArray<z.ZodObject<{
+            pem: z.ZodString;
+            label: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>>>;
+        tlsClientCertificate: z.ZodOptional<z.ZodOptional<z.ZodObject<{
+            cert: z.ZodString;
+            key: z.ZodString;
+            passphrase: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>>>;
         encrypt: z.ZodOptional<z.ZodOptional<z.ZodBoolean>>;
         trustServerCertificate: z.ZodOptional<z.ZodOptional<z.ZodBoolean>>;
         ssh: z.ZodOptional<z.ZodOptional<z.ZodObject<{
@@ -122,7 +167,10 @@ export declare const ipcArgSchemas: {
         name: z.ZodOptional<z.ZodString>;
     }, z.core.$strict>], null>;
     readonly "connections:list": z.ZodTuple<[], null>;
-    readonly "database:query": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodOptional<z.ZodString>], null>;
+    readonly "database:query": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodObject<{
+        preview: z.ZodLiteral<true>;
+    }, z.core.$strict>>], null>;
+    readonly "database:query:export": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodString], null>;
     readonly "database:query:cancel": z.ZodTuple<[z.ZodString], null>;
     readonly "database:tables": z.ZodTuple<[z.ZodString, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodObject<{
         limit: z.ZodNumber;
@@ -131,6 +179,7 @@ export declare const ipcArgSchemas: {
     readonly "database:columns": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodString>], null>;
     readonly "database:foreign-keys": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodString>], null>;
     readonly "database:table-indexes": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodString>], null>;
+    readonly "database:table-partitions": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodString>], null>;
     readonly "database:update-rows": z.ZodTuple<[z.ZodString, z.ZodObject<{
         schema: z.ZodString;
         table: z.ZodString;
@@ -206,6 +255,7 @@ export declare const ipcArgSchemas: {
     readonly "mongo:delete-document": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodString, z.ZodString], null>;
     readonly "mongo:replace-document": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodString, z.ZodString, z.ZodString], null>;
     readonly "bi:list": z.ZodTuple<[], null>;
+    readonly "bi:chart": z.ZodTuple<[z.ZodString], null>;
     readonly "bi:save": z.ZodTuple<[z.ZodRecord<z.ZodString, z.ZodUnknown>], null>;
     readonly "bi:remove": z.ZodTuple<[z.ZodString], null>;
     readonly "automation:list": z.ZodTuple<[], null>;

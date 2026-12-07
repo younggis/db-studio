@@ -1,5 +1,5 @@
-import { createRequire } from "node:module";
-const { Parser } = createRequire(import.meta.url)("node-sql-parser");
+import sqlParser from "node-sql-parser";
+const { Parser } = sqlParser;
 const parserDialect = {
     postgres: "Postgresql",
     mysql: "MySQL",

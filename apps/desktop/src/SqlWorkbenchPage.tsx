@@ -2,7 +2,7 @@
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Checkbox, Dropdown, Input, Modal, Select, Tabs, message } from "antd";
+import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
 import {
   Braces, Database, Download, History, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2,
@@ -16,6 +16,7 @@ import {
   formatSelectionWithHeaders,
   calculateSelectionStats,
   isSelectionTooLarge,
+  isSpatialPreviewValue,
 } from "@db-studio/shared";
 import {
   WbWorkbench, WbToolbar, WbToolbarGroup, WbToolButton,
@@ -25,7 +26,6 @@ import AiAssistantPanel from "./AiAssistantPanel";
 import QueryHistoryDrawer from "./QueryHistoryDrawer";
 import DatabaseObjectTree from "./DatabaseObjectTree";
 import TableDataEditorModal from "./TableDataEditorModal";
-import GeometryCell from "./GeometryCell";
 import QueryMetricsBar from "./QueryMetricsBar";
 import CopyContextMenu from "./CopyContextMenu";
 import SpatialResultPanel from "./SpatialResultPanel";
@@ -46,6 +46,12 @@ const EMPTY_NAMES: string[] = [];
 const EMPTY_TABLES: TableInfo[] = [];
 const EMPTY_FUNCTIONS: DatabaseFunctionInfo[] = [];
 const QUERY_CANCELLABLE_ENGINES = new Set<DatabaseEngine>(["postgres", "mysql", "mariadb", "sqlserver", "oracle"]);
+
+// Persist SQL workbench tabs in memory across page switches (SQL <-> Mongo <-> GIS)
+// while keeping the overlay unmounted when inactive so CSS/E2E selectors stay intact.
+let persistedQueryTabs: QueryTab[] | null = null;
+let persistedActiveQueryId = "q1";
+let persistedNextQueryId = 2;
 
 function functionNodeKey(connectionId: string, fn: DatabaseFunctionInfo): string {
   return `fn:${[connectionId, fn.schema, fn.packageName ?? "", fn.name, fn.signature].map(encodeURIComponent).join(":")}`;
@@ -98,14 +104,19 @@ export default function SqlWorkbenchPage() {
   const [designer, setDesigner] = useState<{ connectionId: string; schema: string; table?: string; scopedConnection?: Connection }>();
   const [backup, setBackup] = useState<{ connectionId: string; name: string; schema?: string; tab: "backup" | "restore" }>();
   // Multiple query windows: only the active window's state is surfaced below.
-  const [queryTabs, setQueryTabs] = useState<QueryTab[]>([
+  const [queryTabs, setQueryTabs] = useState<QueryTab[]>(() => persistedQueryTabs ?? [
     {
       id: "q1", title: "查询 1", sql: "SELECT 1 AS value",
       connectionId: "", schema: "", busy: false, columns: [],
     },
   ]);
-  const [activeQueryId, setActiveQueryId] = useState("q1");
-  const nextQueryId = useRef(2);
+  const [activeQueryId, setActiveQueryId] = useState(() => persistedActiveQueryId);
+  const nextQueryId = useRef(persistedNextQueryId);
+  useEffect(() => {
+    persistedQueryTabs = queryTabs;
+    persistedActiveQueryId = activeQueryId;
+    persistedNextQueryId = nextQueryId.current;
+  }, [queryTabs, activeQueryId]);
   const cancellationRequests = useRef(new Set<string>());
   const activeQuery = queryTabs.find((tab) => tab.id === activeQueryId) ?? queryTabs[0];
   const sql = activeQuery?.sql ?? "";
@@ -142,6 +153,24 @@ export default function SqlWorkbenchPage() {
   const [objectSearchOpen, setObjectSearchOpen] = useState(false);
   const [objectSearchSchema, setObjectSearchSchema] = useState<string>();
   const [contextMenuCell, setContextMenuCell] = useState<{ row: number; col: number } | null>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const resultMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!contextMenuPos) return;
+    const close = (event: MouseEvent) => {
+      if (!resultMenuRef.current?.contains(event.target as Node)) setContextMenuPos(null);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setContextMenuPos(null);
+    };
+    document.addEventListener("mousedown", close, true);
+    document.addEventListener("keydown", onKey, true);
+    return () => {
+      document.removeEventListener("mousedown", close, true);
+      document.removeEventListener("keydown", onKey, true);
+    };
+  }, [contextMenuPos]);
   const sqlRef = useRef<HTMLTextAreaElement>(null);
 
   // Editor and results are stacked vertically, with a draggable splitter.
@@ -159,7 +188,7 @@ export default function SqlWorkbenchPage() {
   }, [editorShare]);
 
   // A drag that ends outside the window (or is cancelled) must not leave the
-  // body cursor or the dragging state behind — Chromium/Electron otherwise
+  // body cursor or the dragging state behind — Chromium otherwise
   // keeps showing no pointer over the editor until the window is recreated.
   const clearSplitCursor = useCallback(() => {
     if (document.body.style.cursor === "row-resize") document.body.style.cursor = "";
@@ -261,6 +290,7 @@ export default function SqlWorkbenchPage() {
 
   // Keyboard shortcut: Ctrl+C to copy (registered after handleCopy is declared)
   // This placeholder is overwritten by the real useEffect below the copy handlers
+  const refreshConnectionsRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     let request = 0;
     const refresh = () => {
@@ -274,6 +304,7 @@ export default function SqlWorkbenchPage() {
           tab.connectionId ? tab : { ...tab, connectionId: first }));
       }).catch(() => undefined);
     };
+    refreshConnectionsRef.current = refresh;
     refresh();
     window.addEventListener("db-studio:profiles-changed", refresh);
     return () => { request++; window.removeEventListener("db-studio:profiles-changed", refresh); };
@@ -329,17 +360,37 @@ export default function SqlWorkbenchPage() {
   const lastSelectedCard = useRef<string | undefined>(undefined);
   const hasSeenSelectedCard = useRef(false);
   const userSelectedCard = useRef<string | undefined>(undefined);
+  const lastDomCardSignature = useRef<string>("");
   useEffect(() => {
+    const knownIds = new Set(connections.map((item) => item.id));
     const markUserSelection = (event: MouseEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
       const card = target.closest<HTMLElement>(".connection-card");
       const id = card?.dataset.connectionId;
-      if (id && connections.some((item) => item.id === id && item.engine !== "mongodb")) userSelectedCard.current = id;
+      if (!id) return;
+      userSelectedCard.current = id;
+      if (!knownIds.has(id)) {
+        refreshConnectionsRef.current();
+      }
     };
     const sync = () => {
+      const domCards = Array.from(document.querySelectorAll<HTMLElement>(".connection-card[data-connection-id]"));
+      const domIds = domCards.map((el) => el.dataset.connectionId ?? "").filter(Boolean);
+      const signature = domIds.join("|");
+      if (signature !== lastDomCardSignature.current) {
+        lastDomCardSignature.current = signature;
+        if (domIds.some((cid) => !knownIds.has(cid)) || domIds.length !== connections.length) {
+          refreshConnectionsRef.current();
+        }
+      }
       const id = document.querySelector<HTMLElement>(".connection-card.selected")?.dataset.connectionId;
-      if (!id || !connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
+      if (!id) return;
+      if (!knownIds.has(id)) {
+        refreshConnectionsRef.current();
+        return;
+      }
+      if (!connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
       if (id === lastSelectedCard.current) return;
       lastSelectedCard.current = id;
       const initialSelection = !hasSeenSelectedCard.current;
@@ -358,7 +409,7 @@ export default function SqlWorkbenchPage() {
     };
     document.addEventListener("click", markUserSelection, true);
     const observer = new MutationObserver(sync);
-    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "data-connection-id"], childList: true });
     sync();
     return () => {
       observer.disconnect();
@@ -442,7 +493,7 @@ export default function SqlWorkbenchPage() {
           children: name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
             const tablesLoaded = tableMetadata?.id === connectionId && tableMetadata.schema === name;
             const functionsLoaded = functionMetadata?.id === connectionId && functionMetadata.schema === name;
-            const objects = name === schema && tablesLoaded && functionsLoaded ? [
+            const objects = name === schema ? [
               ...tables.map((table) => ({
                 key: `${connectionId}:${table.schema || schema}.${table.name}`,
                 title: table.name,
@@ -464,9 +515,8 @@ export default function SqlWorkbenchPage() {
               key: `${schemaPrefix}${name}`,
               title: name,
               icon: <Database size={13} />,
-              // Expanding a schema loads tables, views and functions together.
               isLeaf: name === schema && tablesLoaded && functionsLoaded && objects.length === 0,
-              children: name === schema && tablesLoaded && functionsLoaded ? objects : undefined,
+              children: objects.length ? objects : undefined,
             };
           }) : cached?.items.map((item) => ({
             key: `obj:${cached.id}:${item}`,
@@ -490,7 +540,7 @@ export default function SqlWorkbenchPage() {
     } catch (cause) { message.error(String(cause)); }
   }
 
-  async function runQuery(sqlText = sql, queryId = activeQueryId) {
+  async function runQuery(sqlText = sql, queryId = activeQueryId, exportResult = false) {
     if (!connectionId || !sqlText.trim()) return;
     if (queryTabs.some((tab) => tab.id === queryId && tab.busy)) return;
     // The query belongs to the window where it was started, even if the user
@@ -507,9 +557,30 @@ export default function SqlWorkbenchPage() {
         ? { ...tab, ...patch, busy: false, operationId: undefined, canCancel: false }
         : { ...tab, busy: false, operationId: undefined, canCancel: false };
     }));
+    const startedAt = Date.now();
+    const executedAt = new Date(startedAt).toISOString();
+    let outcome: "success" | "error" = "error";
+    let rowCount: number | undefined;
+    let command: string | undefined;
     try {
-      const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId);
-      finish({ result: data });
+      if (exportResult) {
+        const saved = await window.dbStudio.database.exportQuery(connectionId, sqlText, [], operationId);
+        finish({});
+        if (saved) {
+          outcome = "success";
+          rowCount = saved.rowCount;
+          command = "EXPORT";
+          message.success(`已导出 ${saved.rowCount} 行至 ${saved.path}`);
+        } else {
+          return;
+        }
+      } else {
+        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId);
+        outcome = "success";
+        rowCount = data.rowCount;
+        command = data.command;
+        finish({ result: data });
+      }
     } catch (cause) {
       finish({
         error: cancellationRequests.current.has(operationId)
@@ -517,17 +588,32 @@ export default function SqlWorkbenchPage() {
           : cause instanceof Error ? cause.message : String(cause),
       });
     } finally {
+      const wasCancelled = cancellationRequests.current.has(operationId);
       cancellationRequests.current.delete(operationId);
+      if (activeConnection && !wasCancelled) {
+        void window.dbStudio.queryHistory.record({
+          id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          connectionId: profileId || connectionId,
+          connectionName: activeConnection.name,
+          engine: activeConnection.engine,
+          sql: sqlText,
+          executedAt,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          outcome,
+          ...(rowCount === undefined ? {} : { rowCount }),
+          ...(command ? { command } : {}),
+        }).catch(() => undefined);
+      }
     }
   }
 
-  function runEditorQuery() {
+  function runEditorQuery(exportResult = false) {
     const editor = sqlRef.current;
     if (editor && editor.selectionStart !== editor.selectionEnd) {
-      void runQuery(editor.value.slice(editor.selectionStart, editor.selectionEnd));
+      void runQuery(editor.value.slice(editor.selectionStart, editor.selectionEnd), activeQueryId, exportResult);
       return;
     }
-    void runQuery();
+    void runQuery(sql, activeQueryId, exportResult);
   }
 
   function cancelQuery(queryId = activeQueryId) {
@@ -555,7 +641,13 @@ export default function SqlWorkbenchPage() {
   }
 
   function refreshMetadata() {
+    refreshConnectionsRef.current();
     if (!connectionId) return;
+    if (profileId && canSwitchDatabase) refreshCatalog(profileId);
+    setDatabaseSchemas({});
+    setSchemaMetadata(undefined);
+    setTableMetadata(undefined);
+    setFunctionMetadata(undefined);
     setMetadataRevision((previous) => previous + 1);
   }
 
@@ -674,7 +766,7 @@ export default function SqlWorkbenchPage() {
       operationId,
       canCancel: QUERY_CANCELLABLE_ENGINES.has(detail.engine as DatabaseEngine),
     });
-    void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId).then((data) => {
+    void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId, { preview: true }).then((data) => {
       patchQuery(queryId, { result: data, busy: false, operationId: undefined, canCancel: false });
       message.success(`已读取 ${detail.table} · ${data.rowCount} 行。`);
     }).catch((cause) => {
@@ -1353,7 +1445,7 @@ export default function SqlWorkbenchPage() {
             key: "view-definition", label: "查看视图定义…",
             onClick: () => {
               const { sql, parameters } = buildViewDefinitionQuery(engine, tableSchema, table.name);
-              void window.dbStudio.database.query(connectionId, sql, parameters).then((output) => {
+              void window.dbStudio.database.query(connectionId, sql, parameters, undefined, { preview: true }).then((output) => {
                 const definition = output.rows[0]?.definition;
                 if (typeof definition !== "string" || !definition.trim()) {
                   message.warning("无法读取视图定义，请检查视图是否存在及当前账号的权限。");
@@ -1566,9 +1658,9 @@ export default function SqlWorkbenchPage() {
         ),
         dataIndex: name,
         key: name,
-        ellipsis: !isGeometry,
-        width: isGeometry ? 200 : 160,
-        onCell: (_record: any, rowIndex?: number) => ({
+        ellipsis: true,
+        width: isGeometry ? 220 : 160,
+        onCell: ({ key: rowIndex }: { key: number }) => ({
           onClick: (e: React.MouseEvent) => {
             if (rowIndex !== undefined) handleCellClick(rowIndex, index, e.ctrlKey || e.metaKey, e.shiftKey);
           },
@@ -1585,8 +1677,12 @@ export default function SqlWorkbenchPage() {
             e.preventDefault();
             if (rowIndex !== undefined) {
               setContextMenuCell({ row: rowIndex, col: index });
+              setContextMenuPos({
+                x: Math.min(e.clientX, window.innerWidth - 220),
+                y: Math.min(e.clientY, window.innerHeight - 260),
+              });
               // Ensure at least the right-clicked cell is selected
-              if (rowIndex !== undefined && !isSelected(rowIndex, index)) {
+              if (!isSelected(rowIndex, index)) {
                 handleCellClick(rowIndex, index, false, false);
               }
             }
@@ -1602,22 +1698,34 @@ export default function SqlWorkbenchPage() {
             userSelect: 'none' as const,
           },
         }),
-        render: (value: unknown, _record: any, rowIndex: number) => {
-          if (isGeometry && columnMeta) {
-            return (
-              <GeometryCell
-                value={value as Buffer | string | null}
-                column={columnMeta}
-                rowIndex={rowIndex}
-                onOpenFullMap={(geometry, col) => {
-                  message.info(`几何类型: ${geometry.geometry.type}, SRID: ${geometry.properties?.srid ?? 'N/A'}`);
-                }}
-              />
-            );
+        render: (value: unknown) => {
+          let text: string;
+          if (value === null) {
+            text = "null";
+          } else if (value === undefined) {
+            text = "";
+          } else if (isSpatialPreviewValue(value)) {
+            text = value.wktExcerpt;
+          } else if (value instanceof Uint8Array) {
+            const limit = Math.min(value.byteLength, 128);
+            let hex = "0x";
+            for (let i = 0; i < limit; i += 1) hex += value[i]!.toString(16).padStart(2, "0");
+            text = value.byteLength > limit ? `${hex}…` : hex;
+          } else if (typeof value === "object" && (value as { type?: string; data?: unknown }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
+            const bytes = (value as { data: number[] }).data;
+            const limit = Math.min(bytes.length, 128);
+            let hex = "0x";
+            for (let i = 0; i < limit; i += 1) hex += (bytes[i]! & 0xff).toString(16).padStart(2, "0");
+            text = bytes.length > limit ? `${hex}…` : hex;
+          } else if (typeof value === "object") {
+            text = JSON.stringify(value);
+          } else {
+            text = String(value);
           }
+          const display = text.length > 256 ? `${text.slice(0, 256)}…` : text;
           return (
-            <span className={typeof value === "number" ? "numeric-value" : "mongo-cell"} title={String(value ?? "")}>
-              {typeof value === "object" ? JSON.stringify(value) : String(value ?? "")}
+            <span className={typeof value === "number" ? "numeric-value" : "mongo-cell"} title={display}>
+              {display}
             </span>
           );
         },
@@ -1650,10 +1758,11 @@ export default function SqlWorkbenchPage() {
             <WbToolButton icon={<Plus size={14} />} label="新建查询" tooltip="再开一个 SQL 编辑窗口" onClick={newQuery} />
             {busy && activeQuery?.canCancel
               ? <WbToolButton icon={<Square size={14} />} label="取消查询" tooltip="向数据库请求中止当前查询" onClick={() => cancelQuery(activeQueryId)} />
-              : <WbToolButton icon={<Play size={14} />} label="执行查询" onMouseDown={(event) => event.preventDefault()} onClick={runEditorQuery} loading={busy} />}
+              : <WbToolButton icon={<Play size={14} />} label="执行查询" onMouseDown={(event) => event.preventDefault()} onClick={() => runEditorQuery(false)} loading={busy} />}
             <WbToolButton icon={<Save size={14} />} tooltip="保存 SQL" onClick={() => void window.dbStudio.files.saveSql(null, sql)} />
             <WbToolButton icon={<Braces size={14} />} label="查询构建器" tooltip="按表、字段和过滤条件生成 SELECT 草稿" disabled={!activeConnection || !tables.length || busy} onClick={() => setQueryBuilderOpen(true)} />
-            <WbToolButton icon={<Download size={14} />} tooltip="导出结果" onClick={() => result && void window.dbStudio.files.saveResult("csv", result.rows.map((r) => Object.values(r).join(",")).join("\n"))} />
+            <WbToolButton icon={<Download size={14} />} tooltip={result?.preview ? "导出当前预览" : "导出结果"} onClick={() => result && void window.dbStudio.files.saveResult("csv", result.rows.map((r) => Object.values(r).join(",")).join("\n"))} />
+            <WbToolButton label="执行并导出" tooltip="执行选中的 SQL 或当前编辑内容，将完整结果保存为 NDJSON" disabled={!connectionId || !sql.trim() || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => runEditorQuery(true)} />
             <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（按几何类型抽样，最多 20 万顶点）" disabled={!result} onClick={() => setSpatialOpen(true)} />
             <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => setAiOpen(true)} />
             <WbToolButton icon={<History size={14} />} label="历史" tooltip="最近查询与已收藏 SQL 预设" onClick={() => setHistoryOpen(true)} />
@@ -1778,10 +1887,33 @@ export default function SqlWorkbenchPage() {
             onMouseLeave={handleMouseUp}
           >
             {result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
+            {result?.preview && <div className="wb-results-head" role="status">
+              结果预览已省略 {result.preview.omittedRows} 行及 {result.preview.omittedCells} 个大字段。复制和导出使用当前预览。
+            </div>}
             {error && <div className="wb-error">{error}</div>}
-            <Dropdown
-              trigger={['contextMenu']}
-              dropdownRender={() => (
+            <div className="wb-results-table-host">
+              <WbDataTable
+                rowKey="key"
+                columns={columnsDefs}
+                dataSource={rows}
+                pagination={rows.length > 100 ? { pageSize: 100, showSizeChanger: false, size: "small" } : false}
+                size="small"
+              />
+            </div>
+            {contextMenuPos && (
+              <div
+                ref={resultMenuRef}
+                style={{
+                  position: "fixed",
+                  left: Math.max(4, contextMenuPos.x),
+                  top: Math.max(4, contextMenuPos.y),
+                  zIndex: 2700,
+                  background: "var(--wb-surface, #ffffff)",
+                  border: "1px solid var(--wb-border, #d8dee6)",
+                  borderRadius: 6,
+                  boxShadow: "0 6px 20px rgba(15, 23, 42, 0.16)",
+                }}
+              >
                 <CopyContextMenu
                   hasSelection={selectedCells.size > 0}
                   selectionStats={calculateSelectionStats(
@@ -1789,26 +1921,15 @@ export default function SqlWorkbenchPage() {
                       ? getSelectedData(result.rows, result.columns)
                       : []
                   )}
-                  onCopy={(fmt) => void handleCopy(fmt)}
-                  onCopyWithHeaders={() => void handleCopyWithHeaders()}
-                  onCopyRow={() => void handleCopyRow()}
-                  onCopyColumn={() => void handleCopyColumn()}
-                  onCopyColumnName={() => void handleCopyColumnName()}
+                  onCopy={(fmt) => { setContextMenuPos(null); void handleCopy(fmt); }}
+                  onCopyWithHeaders={() => { setContextMenuPos(null); void handleCopyWithHeaders(); }}
+                  onCopyRow={() => { setContextMenuPos(null); void handleCopyRow(); }}
+                  onCopyColumn={() => { setContextMenuPos(null); void handleCopyColumn(); }}
+                  onCopyColumnName={() => { setContextMenuPos(null); void handleCopyColumnName(); }}
                   contextCell={contextMenuCell ?? undefined}
                 />
-              )}
-            >
-              <div>
-                <WbDataTable
-                  rowKey="key"
-                  columns={columnsDefs}
-                  dataSource={rows}
-                  pagination={false}
-                  size="small"
-                  scroll={{ x: "max-content" }}
-                />
               </div>
-            </Dropdown>
+            )}
             {selectedCells.size > 0 && (
               <div className="wb-selection-bar">
                 <span>已选择 {selectedCells.size} 个单元格</span>
@@ -1819,18 +1940,18 @@ export default function SqlWorkbenchPage() {
           </div>
         </section>
       </div>
-      <AiAssistantPanel
+      {aiOpen && <AiAssistantPanel
         open={aiOpen} connectionId={connectionId} engine={activeConnection?.engine}
         connections={connections} schema={schema} schemas={schemas} sql={sql} selectedSql={sql}
         settingsRevision={0} onClose={() => setAiOpen(false)} onOpenSettings={() => message.info("请在工具栏模型设置中配置")}
         onInsertSql={insertSql}
-      />
-      <QueryHistoryDrawer
+      />}
+      {historyOpen && <QueryHistoryDrawer
         open={historyOpen} sql={sql}
         connection={activeConnection}
         connections={connections}
         onClose={() => setHistoryOpen(false)} onRestore={restoreQuerySource}
-      />
+      />}
       {editingTable && <TableDataEditorModal {...editingTable} onClose={() => setEditingTable(undefined)} />}
       <Suspense fallback={null}>
         {activeConnection && activeConnection.engine !== "mongodb" && <DatabaseObjectSearchModal
@@ -1870,7 +1991,7 @@ export default function SqlWorkbenchPage() {
           })}
         />}
       </Suspense>
-      <PanelErrorBoundary onReset={() => setSpatialOpen(false)}>
+      {spatialOpen && <PanelErrorBoundary onReset={() => setSpatialOpen(false)}>
         <SpatialResultPanel
           open={spatialOpen}
           result={result}
@@ -1878,7 +1999,7 @@ export default function SqlWorkbenchPage() {
           canSaveLayer={activeConnection?.engine === "postgres"}
           onSaveLayer={saveSpatialQueryLayer}
         />
-      </PanelErrorBoundary>
+      </PanelErrorBoundary>}
       {activeConnection && <QueryBuilderModal
         open={queryBuilderOpen}
         connectionId={connectionId}
