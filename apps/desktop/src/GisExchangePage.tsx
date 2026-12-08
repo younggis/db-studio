@@ -7,8 +7,8 @@ import {
   Space, Table, Tag, Typography, message,
 } from "antd";
 import {
-  ArrowDownToLine, ArrowUpFromLine, ChevronDown, Database, FileUp, FolderOpen,
-  Eye, EyeOff, Layers3, Play, RefreshCw,
+  ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, ChevronDown, Database, FileUp, FolderOpen,
+  Eye, EyeOff, Layers3, Play, RefreshCw, Repeat,
 } from "lucide-react";
 import type {
   GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisLayerInfo, GisOperationReport,
@@ -61,7 +61,7 @@ function supportsEncodingOverride(filePath: string): boolean {
   return ENCODING_OVERRIDE_EXTENSIONS.has(filePath.slice(filePath.lastIndexOf(".")).toLowerCase());
 }
 
-type Mode = "import" | "export";
+type Mode = "import" | "export" | "convert" | "migrate";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine; database?: string; user?: string; }
 
@@ -119,6 +119,8 @@ export default function GisExchangePage() {
   const [busy, setBusy] = useState(false);
   const [report, setReport] = useState<GisOperationReport>();
   const [exportReport, setExportReport] = useState<GisOperationReport>();
+  const [exportSuccess, setExportSuccess] = useState<{ path: string; featureCount: number | null }>();
+  const [convertSuccess, setConvertSuccess] = useState<{ path: string; featureCount: number | null }>();
   const [progress, setProgress] = useState(0);
 
   // export state
@@ -134,6 +136,28 @@ export default function GisExchangePage() {
   const [exportDatasetCreationOptions, setExportDatasetCreationOptions] = useState("");
   const [exportLayerCreationOptions, setExportLayerCreationOptions] = useState("");
   const [advanced, setAdvanced] = useState<string[]>([]);
+
+  // vector file-to-file convert state
+  const [convertInputPath, setConvertInputPath] = useState("");
+  const [convertInfo, setConvertInfo] = useState<GisDatasetInfo>();
+  const [convertSourceLayer, setConvertSourceLayer] = useState("");
+  const [convertSourceEncoding, setConvertSourceEncoding] = useState("");
+  const [convertFormat, setConvertFormat] = useState(".gpkg");
+  const [convertOutputPath, setConvertOutputPath] = useState("");
+  const [convertTargetLayerName, setConvertTargetLayerName] = useState("");
+  const [convertTargetCrs, setConvertTargetCrs] = useState("");
+  const [convertTargetEncoding, setConvertTargetEncoding] = useState("");
+  const [convertMakeValid, setConvertMakeValid] = useState(false);
+  const [convertReport, setConvertReport] = useState<GisOperationReport>();
+
+  // cross-database migration state
+  const [migrateSourceConn, setMigrateSourceConn] = useState<string>();
+  const [migrateSourceTables, setMigrateSourceTables] = useState<TableInfo[]>([]);
+  const [migrateSourceTable, setMigrateSourceTable] = useState("");
+  const [migrateTargetConn, setMigrateTargetConn] = useState<string>();
+  const [migrateTargetTable, setMigrateTargetTable] = useState("");
+  const [migratePageSize, setMigratePageSize] = useState("500");
+  const [migrateSummary, setMigrateSummary] = useState<{ sourceRows: number; insertedRows: number; columns: string[] }>();
 
   const opRef = useRef<string | null>(null);
   const fileRequest = useRef(0);
@@ -152,6 +176,8 @@ export default function GisExchangePage() {
       setConnections(choices);
       setImportConn((c) => c ?? choices[0]?.id);
       setExportConn((c) => c ?? choices[0]?.id);
+      setMigrateSourceConn((c) => c ?? choices[0]?.id);
+      setMigrateTargetConn((c) => c ?? choices[1]?.id ?? choices[0]?.id);
     }).catch(() => undefined);
   }, []);
 
@@ -204,11 +230,15 @@ export default function GisExchangePage() {
       message.error(error instanceof Error ? error.message : String(error));
     }
   }
-  async function loadFile(path: string) {
+  async function loadFile(path: string, overrideSourceEncoding?: string, overrideZipEncoding?: string) {
     if (opRef.current) return;
     const isSameFile = path === filePath;
-    const nextSourceEncoding = isSameFile ? sourceEncoding.trim() : "";
-    const nextZipEncoding = isSameFile ? zipFilenameEncoding.trim() : "";
+    const nextSourceEncoding = overrideSourceEncoding !== undefined
+      ? overrideSourceEncoding.trim()
+      : (isSameFile ? sourceEncoding.trim() : "");
+    const nextZipEncoding = overrideZipEncoding !== undefined
+      ? overrideZipEncoding.trim()
+      : (isSameFile ? zipFilenameEncoding.trim() : "");
     const request = ++fileRequest.current;
     invalidateGeometryReport();
     setFilePath(path);
@@ -250,6 +280,18 @@ export default function GisExchangePage() {
     }
   }
   useEffect(() => {
+    if (!filePath || !sourceOptionsPending || opRef.current) return;
+    const trimmed = sourceEncoding.trim();
+    const isKnownPreset = trimmed === "" || ENCODING_OPTIONS.some((opt) => opt.value === trimmed);
+    const delay = isKnownPreset ? 120 : 500;
+    const timer = window.setTimeout(() => {
+      void loadFile(filePath, sourceEncoding, zipFilenameEncoding);
+    }, delay);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filePath, sourceEncoding, zipFilenameEncoding, sourceOptionsPending]);
+
+  useEffect(() => {
     if (!filePath || !layerName) { setPreviewLoading(false); return; }
     let cancelled = false;
     setPreviewLoading(true);
@@ -278,6 +320,106 @@ export default function GisExchangePage() {
     }
   }
   useEffect(() => { if (mode === "export" && exportConn) void loadExportTables(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, exportConn]);
+
+  async function loadMigrateTables() {
+    if (!migrateSourceConn) return;
+    try {
+      const tables = await window.dbStudio.database.tables(migrateSourceConn, undefined, { limit: PICKER_TABLE_LIMIT });
+      setMigrateSourceTables(Array.isArray(tables) ? tables.filter((t) => t.type === "table") : []);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "加载源库表清单失败。");
+    }
+  }
+  useEffect(() => { if (mode === "migrate" && migrateSourceConn) void loadMigrateTables(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, migrateSourceConn]);
+
+  async function inspectConvertFile(path: string, encodingOverride?: string) {
+    setConvertInputPath(path);
+    setConvertInfo(undefined);
+    setConvertSourceLayer("");
+    setConvertReport(undefined);
+    if (!convertOutputPath.trim()) {
+      setConvertOutputPath(outputPathWithExtension(`${path}_converted`, convertFormat));
+    }
+    setBusy(true);
+    try {
+      const dataset = await window.dbStudio.gis.inspect(path, {
+        sourceEncoding: (encodingOverride ?? convertSourceEncoding).trim() || undefined,
+      });
+      setConvertInfo(dataset);
+      setConvertSourceLayer(dataset.layers[0]?.name ?? "");
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "读取待转换矢量文件失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function doConvert() {
+    if (!convertInputPath.trim() || !convertOutputPath.trim()) {
+      message.warning("请选择源矢量文件并填写输出路径。");
+      return;
+    }
+    const op = globalThis.crypto?.randomUUID?.() ?? `gis-convert-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    opRef.current = op;
+    setBusy(true); setProgress(0); setConvertReport(undefined); setConvertSuccess(undefined);
+    const normalizedOutputPath = outputPathWithExtension(convertOutputPath.trim(), convertFormat);
+    setConvertOutputPath(normalizedOutputPath);
+    try {
+      const result = await window.dbStudio.gis.convert(convertInputPath.trim(), normalizedOutputPath, {
+        sourceLayer: convertSourceLayer || undefined,
+        sourceEncoding: convertSourceEncoding.trim() || undefined,
+        targetLayerName: convertTargetLayerName.trim() || undefined,
+        targetCrs: convertTargetCrs.trim() || undefined,
+        targetEncoding: convertTargetEncoding.trim() || undefined,
+        makeValid: convertMakeValid,
+      }, op);
+      if (result?.ok) {
+        setProgress(100);
+        const count = result.dataset?.layers?.[0]?.featureCount ?? null;
+        setConvertSuccess({ path: normalizedOutputPath, featureCount: count });
+        message.success(`转换完成 · ${count ?? "未知"} 个要素`);
+      } else {
+        if (result?.report) setConvertReport(result.report);
+        message.error(result?.error ?? "矢量文件转换失败。");
+      }
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "矢量文件转换失败。");
+    } finally {
+      setBusy(false); opRef.current = null;
+    }
+  }
+
+  async function doMigrate() {
+    if (!migrateSourceConn || !migrateSourceTable || !migrateTargetConn || !migrateTargetTable.trim()) {
+      message.warning("请选择源连接、源表、目标连接和目标表名。");
+      return;
+    }
+    const dotIdx = migrateSourceTable.indexOf(".");
+    const sourceSchema = dotIdx > 0 ? migrateSourceTable.slice(0, dotIdx) : undefined;
+    const sourceTableName = dotIdx > 0 ? migrateSourceTable.slice(dotIdx + 1) : migrateSourceTable;
+    const targetDot = migrateTargetTable.trim().indexOf(".");
+    const targetSchema = targetDot > 0 ? migrateTargetTable.trim().slice(0, targetDot) : undefined;
+    const targetTableName = targetDot > 0 ? migrateTargetTable.trim().slice(targetDot + 1) : migrateTargetTable.trim();
+    const parsedPageSize = Math.max(1, Math.min(10000, Number(migratePageSize) || 500));
+
+    setBusy(true); setMigrateSummary(undefined);
+    try {
+      const summary = await window.dbStudio.database.transferTable(migrateSourceConn, {
+        targetConnectionId: migrateTargetConn,
+        sourceTable: sourceTableName,
+        sourceSchema,
+        targetTable: targetTableName,
+        targetSchema,
+        pageSize: parsedPageSize,
+      });
+      setMigrateSummary(summary);
+      message.success(`迁移完成 · 共写入 ${summary.insertedRows} 行`);
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : "数据库迁移失败。");
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function doImport() {
     if (busy || previewLoading || geometryCheckBusy || !info || !layerName || !importConn || !targetTable.trim()) return;
@@ -343,7 +485,7 @@ export default function GisExchangePage() {
     if (!exportConn || !sourceTable || !outputPath.trim()) { message.warning("请选择源表并填写输出路径。"); return; }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-export-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setProgress(0); setExportReport(undefined);
+    setBusy(true); setProgress(0); setExportReport(undefined); setExportSuccess(undefined);
     const normalizedOutputPath = outputPathWithExtension(outputPath.trim(), exportFormat);
     setOutputPath(normalizedOutputPath);
     try {
@@ -357,7 +499,9 @@ export default function GisExchangePage() {
       }, op);
       if (result?.ok) {
         setProgress(100);
-        message.success(`导出完成 · ${result.dataset?.layers?.[0]?.featureCount ?? "未知"} 个要素`);
+        const count = result.dataset?.layers?.[0]?.featureCount ?? null;
+        setExportSuccess({ path: normalizedOutputPath, featureCount: count });
+        message.success(`导出完成 · ${count ?? "未知"} 个要素`);
       } else {
         if (result?.report) setExportReport(result.report);
         message.error(result?.error ?? "导出失败。");
@@ -385,25 +529,33 @@ export default function GisExchangePage() {
         <WbToolbar>
           <div className="gx-head">
             <div>
-              <Title level={5} className="gx-title">{mode === "import" ? "导入矢量数据" : "导出矢量数据"}</Title>
+              <Title level={5} className="gx-title">
+                {mode === "import" ? "导入矢量数据" : mode === "export" ? "导出矢量数据" : mode === "convert" ? "矢量文件转换" : "数据库之间迁移"}
+              </Title>
               <div className="gx-subtitle">
                 {mode === "import"
                   ? `矢量文件 → 空间数据表${importConnInfo ? ` · 导入到 ${importConnInfo.name}` : ""}`
-                  : `空间数据表 → 矢量文件${exportConnInfo ? ` · 来自 ${exportConnInfo.name}` : ""}`}
+                  : mode === "export"
+                    ? `空间数据表 → 矢量文件${exportConnInfo ? ` · 来自 ${exportConnInfo.name}` : ""}`
+                    : mode === "convert"
+                      ? "本地矢量文件格式互转（SHP / TAB / GeoJSON / GPKG / FileGDB 等 15 种格式）"
+                      : "跨数据库连接批量迁移数据表与空间字段"}
               </div>
             </div>
             <Segmented
               value={mode}
-              onChange={(v) => { setMode(v as Mode); setReport(undefined); }}
+              onChange={(v) => { setMode(v as Mode); setReport(undefined); setExportReport(undefined); setConvertReport(undefined); }}
               options={[
                 { value: "import", label: <span><ArrowDownToLine size={14} /> 导入矢量文件到数据库</span> },
                 { value: "export", label: <span><ArrowUpFromLine size={14} /> 从空间数据库导出</span> },
+                { value: "convert", label: <span><Repeat size={14} /> 矢量文件转换</span> },
+                { value: "migrate", label: <span><ArrowLeftRight size={14} /> 数据库之间迁移</span> },
               ]}
             />
           </div>
         </WbToolbar>
       }
-      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : "导出"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
+      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : mode === "export" ? "导出" : mode === "convert" ? "矢量文件转换" : "数据库之间迁移"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
     >
       {mode === "import" ? (
         <>
@@ -524,7 +676,7 @@ export default function GisExchangePage() {
                 <div className="gx-field"><label>几何列名</label><Input value={geometryColumn} onChange={(event) => setGeometryColumn(event.target.value)} placeholder="geom" /></div>
               </div>
             )}
-            {["mysql", "mariadb", "oracle"].includes(importConnInfo?.engine ?? "") && (
+            {["postgres", "mysql", "mariadb", "oracle"].includes(importConnInfo?.engine ?? "") && (
               <div className="gx-field gx-engine-options"><label>几何列名</label><Input value={geometryColumn} onChange={(event) => setGeometryColumn(event.target.value)} placeholder="geom" /></div>
             )}
             <Collapse ghost className="gx-advanced" style={{ marginTop: 12 }} activeKey={advanced} onChange={(k) => setAdvanced(k as string[])} items={[{
@@ -655,7 +807,7 @@ export default function GisExchangePage() {
           )}
           {report && <Alert showIcon type={report.status === "completed" ? "success" : report.status === "cancelled" ? "warning" : "error"} message={`导入${report.status === "completed" ? "完成" : report.status === "cancelled" ? "已取消" : "失败"}`} description={`成功 ${report.successfulFeatures ?? "未知"} / 失败 ${report.failedFeatures ?? "未知"}`} />}
         </>
-      ) : (
+      ) : mode === "export" ? (
         <>
           <section className="gx-card">
             <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源数据库与表</span></div>
@@ -700,7 +852,197 @@ export default function GisExchangePage() {
               <Button type="primary" className="gx-primary" icon={<ArrowUpFromLine size={15} />} loading={busy} disabled={!sourceTable || !outputPath.trim() || !exportConn} onClick={() => void doExport()}>选择路径并导出</Button>
             </div>
           </section>
+          {exportSuccess && (
+            <Alert
+              showIcon
+              type="success"
+              message="矢量数据导出完成"
+              description={`已成功导出 ${exportSuccess.featureCount ?? "未知"} 个要素至：${exportSuccess.path}`}
+            />
+          )}
           {exportReport && <Alert showIcon type={exportReport.status === "cancelled" ? "warning" : "error"} message="导出失败" description={`成功 ${exportReport.successfulFeatures ?? "未知"} / 失败 ${exportReport.failedFeatures ?? "未知"}`} />}
+        </>
+      ) : mode === "convert" ? (
+        <>
+          <section className="gx-card">
+            <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源矢量文件</span></div>
+            <div className="gx-field"><label>源文件路径</label>
+              <Space.Compact style={{ width: "100%" }}>
+                <Input value={convertInputPath} onChange={(e) => setConvertInputPath(e.target.value)} placeholder="选择待转换的矢量文件或 .gdb 目录" />
+                <Button icon={<FileUp size={13} />} onClick={async () => {
+                  try {
+                    const p = await window.dbStudio.files.openVector();
+                    if (p) await inspectConvertFile(p);
+                  } catch (error) {
+                    message.error(error instanceof Error ? error.message : "选择源文件失败。");
+                  }
+                }}>选择文件</Button>
+                <Button icon={<FolderOpen size={13} />} onClick={async () => {
+                  try {
+                    const dir = await window.dbStudio.files.openVectorDirectory();
+                    if (dir) await inspectConvertFile(dir);
+                  } catch (error) {
+                    message.error(error instanceof Error ? error.message : "选择文件夹失败。");
+                  }
+                }}>.gdb 目录</Button>
+              </Space.Compact>
+            </div>
+            <div className="gx-row">
+              <div className="gx-field"><label>源图层</label>
+                <Select
+                  value={convertSourceLayer || undefined}
+                  onChange={setConvertSourceLayer}
+                  disabled={!convertInfo?.layers?.length}
+                  placeholder="读取文件后自动填充"
+                  options={(convertInfo?.layers ?? []).map((l) => ({ value: l.name, label: `${l.name} · ${l.featureCount ?? "?"} 要素` }))}
+                />
+              </div>
+              <div className="gx-field"><label>源文件编码</label>
+                <AutoComplete
+                  value={convertSourceEncoding}
+                  onChange={(value) => {
+                    const next = value ?? "";
+                    setConvertSourceEncoding(next);
+                    if (convertInputPath && (next === "" || ENCODING_OPTIONS.some((o) => o.value === next))) {
+                      void inspectConvertFile(convertInputPath, next);
+                    }
+                  }}
+                  options={ENCODING_OPTIONS}
+                  placeholder={convertInfo?.encoding?.detectedEncoding ? `自动识别：${convertInfo.encoding.detectedEncoding}` : "自动识别；例如 UTF-8、CP936"}
+                />
+              </div>
+            </div>
+          </section>
+
+          <section className="gx-card">
+            <div className="gx-step-head"><span className="gx-step-num">2</span><span className="gx-step-title">目标格式与输出</span></div>
+            <div className="gx-field"><label>输出格式</label>
+              <div className="gx-format-pills">
+                {EXPORT_FORMATS.map((f) => (
+                  <span
+                    key={f.value}
+                    className={`gx-format-pill ${convertFormat === f.value ? "active" : ""}`}
+                    onClick={() => {
+                      setConvertFormat(f.value);
+                      setConvertOutputPath((p) => p ? outputPathWithExtension(p, f.value) : p);
+                    }}
+                  >
+                    {f.label}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="gx-field"><label>输出路径</label>
+              <Space.Compact style={{ width: "100%" }}>
+                <Input value={convertOutputPath} onChange={(e) => setConvertOutputPath(e.target.value)} placeholder={`选择路径并保存为 ${convertFormat}`} />
+                <Button icon={<FolderOpen size={13} />} onClick={async () => {
+                  try {
+                    const p = await window.dbStudio.files.saveVector();
+                    if (p) setConvertOutputPath(outputPathWithExtension(p, convertFormat));
+                  } catch (error) {
+                    message.error(error instanceof Error ? error.message : "选择保存路径失败。");
+                  }
+                }}>选择路径</Button>
+              </Space.Compact>
+            </div>
+            <div className="gx-row">
+              <div className="gx-field"><label>输出图层名（可选）</label><Input value={convertTargetLayerName} onChange={(e) => setConvertTargetLayerName(e.target.value)} placeholder="留空使用源图层或文件名" /></div>
+              <div className="gx-field"><label>目标 CRS（可选）</label><AutoComplete value={convertTargetCrs} onChange={setConvertTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空保持原坐标系" /></div>
+            </div>
+            <div className="gx-row">
+              <div className="gx-field"><label>目标文本编码</label>
+                <AutoComplete value={convertTargetEncoding} onChange={(v) => setConvertTargetEncoding(v ?? "")} options={ENCODING_OPTIONS} placeholder="默认 UTF-8；MapInfo/SHP 可选 CP936" />
+              </div>
+              <div className="gx-field" style={{ justifyContent: "flex-end" }}>
+                <label style={{ display: "inline-flex", alignItems: "center", gap: 6, height: 30 }}>
+                  <input type="checkbox" checked={convertMakeValid} onChange={(e) => setConvertMakeValid(e.target.checked)} />
+                  转换前修复无效几何
+                </label>
+              </div>
+            </div>
+            <div style={{ marginTop: 16, textAlign: "right" }}>
+              <Button type="primary" className="gx-primary" icon={<Repeat size={15} />} loading={busy} disabled={!convertInputPath.trim() || !convertOutputPath.trim()} onClick={() => void doConvert()}>开始转换</Button>
+            </div>
+          </section>
+          {convertSuccess && (
+            <Alert
+              showIcon
+              type="success"
+              message="矢量文件转换完成"
+              description={`已成功转换 ${convertSuccess.featureCount ?? "未知"} 个要素至：${convertSuccess.path}`}
+            />
+          )}
+          {convertReport && <Alert showIcon type={convertReport.status === "cancelled" ? "warning" : "error"} message="转换失败" description={`成功 ${convertReport.successfulFeatures ?? "未知"} / 失败 ${convertReport.failedFeatures ?? "未知"}`} />}
+        </>
+      ) : (
+        <>
+          <section className="gx-card">
+            <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源数据库与源表</span></div>
+            <div className="gx-row">
+              <div className="gx-field"><label>源连接</label>
+                <Select
+                  value={migrateSourceConn}
+                  onChange={(v) => { setMigrateSourceConn(v); setMigrateSourceTable(""); setMigrateSummary(undefined); }}
+                  options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))}
+                />
+              </div>
+              <div className="gx-field"><label>源表</label>
+                <Select
+                  value={migrateSourceTable || undefined}
+                  onChange={(value) => {
+                    setMigrateSourceTable(value);
+                    const targetConnInfo = connections.find((c) => c.id === migrateTargetConn);
+                    const tableOnly = value.includes(".") ? value.slice(value.indexOf(".") + 1) : value;
+                    setMigrateTargetTable(suggestTable(tableOnly, targetConnInfo));
+                  }}
+                  options={migrateSourceTables.map((t) => ({ value: `${t.schema}.${t.name}`, label: `${t.schema}.${t.name}` }))}
+                  showSearch
+                  placeholder="选择要迁移的源表"
+                />
+              </div>
+            </div>
+            <Button size="small" icon={<RefreshCw size={13} />} onClick={() => void loadMigrateTables()}>刷新源表清单</Button>
+          </section>
+
+          <section className="gx-card">
+            <div className="gx-step-head"><span className="gx-step-num">2</span><span className="gx-step-title">目标数据库与目标表</span></div>
+            <div className="gx-row">
+              <div className="gx-field"><label>目标连接</label>
+                <Select
+                  value={migrateTargetConn}
+                  onChange={(v) => {
+                    setMigrateTargetConn(v);
+                    if (migrateSourceTable) {
+                      const targetConnInfo = connections.find((c) => c.id === v);
+                      const tableOnly = migrateSourceTable.includes(".") ? migrateSourceTable.slice(migrateSourceTable.indexOf(".") + 1) : migrateSourceTable;
+                      setMigrateTargetTable(suggestTable(tableOnly, targetConnInfo));
+                    }
+                  }}
+                  options={connections.map((c) => ({ value: c.id, label: `${c.name} · ${c.engine}` }))}
+                />
+              </div>
+              <div className="gx-field"><label>目标表（schema.table）</label>
+                <Input value={migrateTargetTable} onChange={(e) => setMigrateTargetTable(e.target.value)} placeholder="例如：public.target_table 或 dbo.target_table" />
+              </div>
+            </div>
+            <div className="gx-row">
+              <div className="gx-field"><label>每批写入行数（pageSize）</label>
+                <Input value={migratePageSize} onChange={(e) => setMigratePageSize(e.target.value)} placeholder="500" />
+              </div>
+              <div className="gx-field" />
+            </div>
+            <div style={{ marginTop: 16, textAlign: "right" }}>
+              <Button type="primary" className="gx-primary" icon={<ArrowLeftRight size={15} />} loading={busy} disabled={!migrateSourceConn || !migrateSourceTable || !migrateTargetConn || !migrateTargetTable.trim()} onClick={() => void doMigrate()}>开始迁移</Button>
+            </div>
+          </section>
+          {migrateSummary && (
+            <Alert
+              showIcon
+              type="success"
+              message="数据库迁移完成"
+              description={`读取 ${migrateSummary.sourceRows} 行，成功写入 ${migrateSummary.insertedRows} 行（共 ${migrateSummary.columns.length} 列）`}
+            />
+          )}
         </>
       )}
     

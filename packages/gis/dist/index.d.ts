@@ -196,6 +196,7 @@ export declare class GdalService {
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;
+        geometryColumn?: string;
     }, operationOptions?: GdalOperationOptions): Promise<GisOperationReport>;
     private scanFeatureDimensions;
     exportFromPostgres(table: string, output: string, connection: GdalPostgresConnection, options?: GisExportOptions, operationOptions?: GdalOperationOptions): Promise<GisDatasetInfo>;

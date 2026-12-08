@@ -2509,6 +2509,36 @@ function registerHandlers() {
             activeGisOperations.finish(operationId, handle);
         }
     });
+    ipcMain.handle("gis:convert", async (event, input, output, options = {}, operationId) => {
+        if (typeof input !== "string" || !input.trim())
+            throw new Error("请选择源矢量文件。");
+        if (typeof output !== "string" || !output.trim())
+            throw new Error("请填写输出路径。");
+        if (typeof operationId !== "string" || operationId.length > 128 || activeGisOperations.has(operationId)) {
+            throw new Error("GIS 操作标识无效或已在运行。");
+        }
+        const handle = activeGisOperations.start({ id: operationId, type: "gis-export", senderId: event.sender.id });
+        const controller = handle.controller;
+        try {
+            const operationOptions = {
+                signal: controller.signal,
+                onProgress: (percent) => {
+                    if (!event.sender.isDestroyed())
+                        event.sender.send("gis:progress", { operationId, percent });
+                },
+            };
+            const dataset = await CoreService.fromEnvironment().convertGisFile(input.trim(), output.trim(), options, operationOptions);
+            return { ok: true, dataset };
+        }
+        catch (error) {
+            if (error instanceof GisOperationError)
+                return { ok: false, error: error.message, report: error.report };
+            throw error;
+        }
+        finally {
+            activeGisOperations.finish(operationId, handle);
+        }
+    });
     ipcMain.handle("files:open-sql", async () => {
         const result = await dialog.showOpenDialog({ defaultPath: dialogDefaultPath(), properties: ["openFile"], filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
         if (result.canceled || !result.filePaths[0])

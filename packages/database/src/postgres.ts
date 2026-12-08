@@ -128,6 +128,7 @@ export class PostgresAdapter implements DatabaseAdapter {
       };
       signal?.addEventListener("abort", abortHandler, { once: true });
       throwIfQueryAborted(signal);
+      const queryStartTime = new Date();
       const result: PgQueryResult & { preview?: QueryResult["preview"] } = options.preview || options.rowCollector
         ? await this.collectQueryRows(client, sql, parameters, options.rowCollector)
         : await client.query(sql, parameters);
@@ -178,9 +179,9 @@ export class PostgresAdapter implements DatabaseAdapter {
         ...(result.preview ? { preview: result.preview } : {}),
         columnMetadata: columnMetadata.some(c => c.geometryType) ? columnMetadata : undefined,
         metrics: {
-          startTime,
+          startTime: queryStartTime,
           endTime,
-          duration: endTime.getTime() - startTime.getTime(),
+          duration: endTime.getTime() - queryStartTime.getTime(),
           rowCount,
           affectedRows: result.command !== 'SELECT' ? rowCount : undefined,
           status: 'success',
@@ -490,35 +491,32 @@ export class PostgresAdapter implements DatabaseAdapter {
       comment: string | null;
     }>(
       `SELECT
-         c.column_name AS name,
+         a.attname AS name,
          CASE
-           WHEN c.data_type = 'USER-DEFINED' AND lower(c.udt_name) IN ('geometry', 'geography') THEN lower(c.udt_name)
-           ELSE c.data_type
+           WHEN lower(t.typname) IN ('geometry', 'geography') THEN lower(t.typname)
+           ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
          END AS data_type,
-         c.is_nullable = 'YES' AS nullable,
-         c.column_default AS default_value,
+         NOT a.attnotnull AS nullable,
+         pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_value,
          EXISTS (
            SELECT 1
-           FROM information_schema.table_constraints AS tc
-           JOIN information_schema.key_column_usage AS kcu
-             ON kcu.constraint_catalog = tc.constraint_catalog
-            AND kcu.constraint_schema = tc.constraint_schema
-            AND kcu.constraint_name = tc.constraint_name
-            AND kcu.table_schema = tc.table_schema
-            AND kcu.table_name = tc.table_name
-           WHERE tc.constraint_type = 'PRIMARY KEY'
-             AND tc.table_schema = c.table_schema
-             AND tc.table_name = c.table_name
-             AND kcu.column_name = c.column_name
+           FROM pg_catalog.pg_constraint AS con
+           WHERE con.conrelid = c.oid
+             AND con.contype = 'p'
+             AND a.attnum = ANY(con.conkey)
          ) AS primary_key,
-         c.ordinal_position AS ordinal_position,
-         col_description(pc.oid, pa.attnum) AS comment
-       FROM information_schema.columns AS c
-       LEFT JOIN pg_catalog.pg_namespace AS pn ON pn.nspname = c.table_schema
-       LEFT JOIN pg_catalog.pg_class AS pc ON pc.relnamespace = pn.oid AND pc.relname = c.table_name
-       LEFT JOIN pg_catalog.pg_attribute AS pa ON pa.attrelid = pc.oid AND pa.attname = c.column_name AND pa.attnum > 0
-       WHERE c.table_schema = $1 AND c.table_name = $2
-       ORDER BY c.ordinal_position`,
+         a.attnum AS ordinal_position,
+         pg_catalog.col_description(c.oid, a.attnum) AS comment
+       FROM pg_catalog.pg_namespace AS n
+       JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid
+       JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+       JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+       LEFT JOIN pg_catalog.pg_attrdef AS ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+       WHERE n.nspname = $1
+         AND c.relname = $2
+         AND a.attnum > 0
+         AND NOT a.attisdropped
+       ORDER BY a.attnum`,
       [schema, table],
     );
     return result.rows.map((row) => ({

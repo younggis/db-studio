@@ -158,17 +158,7 @@ export default function GisPreviewMap({
     if (!svg) return;
     const listener = (event: WheelEvent) => wheelHandlerRef.current(event);
     svg.addEventListener("wheel", listener, { passive: false });
-    const currentZoomLevel = useMemo(() => {
-    const active = viewExtent ?? extent;
-    if (!active || !extent) return 10;
-    const isGeographic = extent.minX >= -185 && extent.maxX <= 185 && extent.minY >= -95 && extent.maxY <= 95;
-    const fullSpan = Math.max(extent.maxX - extent.minX, extent.maxY - extent.minY, 1e-6);
-    const activeSpan = Math.max(active.maxX - active.minX, active.maxY - active.minY, 1e-9);
-    const baseLevel = isGeographic ? Math.max(2, Math.min(18, Math.round(Math.log2(360 / fullSpan)))) : 10;
-    return Math.max(2, Math.min(20, Math.round(baseLevel + Math.log2(fullSpan / activeSpan))));
-  }, [viewExtent, extent]);
-
-  return () => svg.removeEventListener("wheel", listener);
+    return () => svg.removeEventListener("wheel", listener);
   }, [Boolean(view)]);
 
   const selectedTopLeft = selectedExtent && view ? view.toSvg({ x: selectedExtent.minX, y: selectedExtent.maxY }) : undefined;

@@ -3350,6 +3350,7 @@ export class CoreService {
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;
       makeValid?: boolean;
+      geometryColumn?: string;
     } = {},
     operationOptions: GdalOperationOptions = {},
   ): Promise<GisOperationReport> {

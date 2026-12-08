@@ -207,6 +207,7 @@ export declare class CoreService {
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;
+        geometryColumn?: string;
     }, operationOptions?: GdalOperationOptions): Promise<GisOperationReport>;
     importGisToSqlite(input: string, table: string, options?: {
         mode?: "create" | "append" | "overwrite";

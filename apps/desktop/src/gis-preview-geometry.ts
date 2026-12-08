@@ -10,8 +10,8 @@ export interface PreviewProjection {
 
 const WIDTH = 640;
 const HEIGHT = 320;
-const VERTEX_BUDGET = 200_000;
-const FEATURE_VERTEX_BUDGET = 16_000;
+const VERTEX_BUDGET = 2_000_000;
+const FEATURE_VERTEX_BUDGET = 500_000;
 
 function asObject(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)

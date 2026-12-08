@@ -29,6 +29,7 @@ const channel = option("--channel", "modern");
 if (!["modern", "legacy"].includes(channel)) throw new Error(`Unknown channel: ${channel}`);
 const withPortable = args.includes("--with-portable") || args.includes("--portable-only");
 const portableOnly = args.includes("--portable-only");
+const noBump = args.includes("--no-bump") || portableOnly;
 
 const configs = {
   modern: "src-tauri/tauri.modern.conf.json",
@@ -36,8 +37,40 @@ const configs = {
 };
 const release = path.join(root, "src-tauri", "target", "release");
 const output = path.join(root, "release-tauri", channel);
-const tauriConfig = path.join(root, "src-tauri", "tauri.conf.json");
-const version = JSON.parse(fs.readFileSync(tauriConfig, "utf8")).version;
+const tauriConfigPath = path.join(root, "src-tauri", "tauri.conf.json");
+const cargoTomlPath = path.join(root, "src-tauri", "Cargo.toml");
+const desktopPkgPath = path.join(root, "apps", "desktop", "package.json");
+
+function bumpPatchVersion(current) {
+  const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(current.trim());
+  if (!match) throw new Error(`Invalid semver version: ${current}`);
+  return `${match[1]}.${match[2]}.${Number(match[3]) + 1}`;
+}
+
+function syncVersionFiles(nextVersion) {
+  const tauriJson = JSON.parse(fs.readFileSync(tauriConfigPath, "utf8"));
+  tauriJson.version = nextVersion;
+  fs.writeFileSync(tauriConfigPath, `${JSON.stringify(tauriJson, null, 2)}\n`);
+
+  const desktopPkg = JSON.parse(fs.readFileSync(desktopPkgPath, "utf8"));
+  desktopPkg.version = nextVersion;
+  fs.writeFileSync(desktopPkgPath, `${JSON.stringify(desktopPkg, null, 2)}\n`);
+
+  const cargoToml = fs.readFileSync(cargoTomlPath, "utf8");
+  const updatedCargo = cargoToml.replace(
+    /^(\[package\][\s\S]*?^version\s*=\s*")[^"]+(")/m,
+    `$1${nextVersion}$2`,
+  );
+  fs.writeFileSync(cargoTomlPath, updatedCargo);
+}
+
+let version = JSON.parse(fs.readFileSync(tauriConfigPath, "utf8")).version;
+if (!noBump) {
+  const previous = version;
+  version = bumpPatchVersion(previous);
+  syncVersionFiles(version);
+  console.log(`package: bumped version ${previous} -> ${version}`);
+}
 
 function run(command, commandArgs, cwd = root) {
   execFileSync(command, commandArgs, { cwd, stdio: "inherit", env: withRustToolchain() });

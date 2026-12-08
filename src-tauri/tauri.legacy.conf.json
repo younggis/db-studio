@@ -8,7 +8,9 @@
     ],
     "windows": {
       "nsis": {
+        "installMode": "currentUser",
         "installerIcon": "./icons/icon.ico",
+        "installerHooks": "./nsis-upgrade.nsh",
         "compression": "zlib"
       },
       "webviewInstallMode": {

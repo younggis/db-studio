@@ -301,6 +301,7 @@ export default function DatabaseObjectTree({
   );
 
   const openNodeContextMenu = useCallback((event: React.MouseEvent, node: DataNode) => {
+    window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
     const items = getContextMenuItems?.(node);
     if (!items?.length) {
       setContextMenu(undefined);

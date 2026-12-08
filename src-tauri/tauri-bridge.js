@@ -338,6 +338,7 @@
         inspectTable: "gis:inspect-table",
         import: "gis:import",
         export: "gis:export",
+        convert: "gis:convert",
         cancel: "gis:cancel",
       }),
       onProgress: function (listener) {

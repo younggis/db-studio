@@ -2,10 +2,11 @@
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
 import {
-  Braces, Database, Download, History, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2,
+  Braces, Database, Download, History, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2, Wand2,
 } from "lucide-react";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableInfo } from "@db-studio/shared";
 import {
@@ -42,6 +43,8 @@ import SpatialResultPanel from "./SpatialResultPanel";
 import QueryBuilderModal from "./QueryBuilderModal";
 import PostgisProcessingModal from "./PostgisProcessingModal";
 import PanelErrorBoundary from "./PanelErrorBoundary";
+import SqlCodeEditor from "./SqlCodeEditor";
+import { formatSqlDocument } from "./sql-formatting";
 import { copyTextWithFallback } from "./crash-guard";
 import { buildPostgisAddGeometryColumnSql, buildPostgisConstraintSql, buildPostgisSpatialIndexSql, buildPostgisSpatialTableSql, POSTGIS_GEOMETRY_TYPES, type PostgisGeometryType } from "./spatial-ddl";
 import { useTableSelection } from "./hooks/useTableSelection";
@@ -89,6 +92,7 @@ type TablePreviewRequest = {
 type QueryTab = {
   id: string;
   title: string;
+  filePath?: string;
   sql: string;
   connectionId: string;
   databaseScope?: { id: string; name: string };
@@ -157,6 +161,12 @@ export default function SqlWorkbenchPage() {
       tab.id === id ? { ...tab, ...patch } : tab));
   }
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiSettingsRevision, setAiSettingsRevision] = useState(0);
+  useEffect(() => {
+    const onSaved = () => setAiSettingsRevision((revision) => revision + 1);
+    window.addEventListener("db-studio:ai-settings-changed", onSaved);
+    return () => window.removeEventListener("db-studio:ai-settings-changed", onSaved);
+  }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [spatialOpen, setSpatialOpen] = useState(false);
   const [queryBuilderOpen, setQueryBuilderOpen] = useState(false);
@@ -173,17 +183,24 @@ export default function SqlWorkbenchPage() {
 
   useEffect(() => {
     if (!contextMenuPos) return;
+    const hide = () => setContextMenuPos(null);
     const close = (event: MouseEvent) => {
-      if (!resultMenuRef.current?.contains(event.target as Node)) setContextMenuPos(null);
+      if (resultMenuRef.current?.contains(event.target as Node)) return;
+      if (event.button === 2) return;
+      hide();
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setContextMenuPos(null);
+      if (event.key === "Escape") hide();
     };
     document.addEventListener("mousedown", close, true);
     document.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", hide);
+    window.addEventListener("db-studio:close-context-menus", hide);
     return () => {
       document.removeEventListener("mousedown", close, true);
       document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("db-studio:close-context-menus", hide);
     };
   }, [contextMenuPos]);
   const sqlRef = useRef<HTMLTextAreaElement>(null);
@@ -1635,6 +1652,26 @@ export default function SqlWorkbenchPage() {
     sqlRef.current?.focus();
   }
 
+  function formatEditorSql() {
+    if (!sql.trim()) return;
+    const editor = sqlRef.current;
+    const start = editor?.selectionStart ?? 0;
+    const end = editor?.selectionEnd ?? 0;
+    if (editor && end > start) {
+      const selected = sql.slice(start, end);
+      const formatted = formatSqlDocument(selected, activeConnection?.engine);
+      const next = `${sql.slice(0, start)}${formatted}${sql.slice(end)}`;
+      patchActive({ sql: next });
+      window.requestAnimationFrame(() => {
+        editor.focus();
+        editor.selectionStart = start;
+        editor.selectionEnd = start + formatted.length;
+      });
+    } else {
+      patchActive({ sql: formatSqlDocument(sql, activeConnection?.engine) });
+    }
+  }
+
   function restoreQuerySource(source: { sql: string; connectionId?: string }) {
     const savedConnection = source.connectionId
       ? connections.find((item) => item.id === source.connectionId)
@@ -1801,7 +1838,7 @@ export default function SqlWorkbenchPage() {
 
   const columnsDefs = useMemo(() => {
     const metadata = result?.columnMetadata;
-    return (result?.columns ?? []).map((name, index) => {
+    const dataCols = (result?.columns ?? []).map((name, index) => {
       const columnMeta = metadata?.[index];
       const isGeometry = columnMeta?.geometryType !== undefined;
       const defaultWidth = isGeometry ? 220 : 160;
@@ -1817,6 +1854,7 @@ export default function SqlWorkbenchPage() {
             onContextMenu={(e) => {
               e.preventDefault();
               e.stopPropagation();
+              window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
               if (!isColumnSelected(index)) {
                 selectColumn(index);
               }
@@ -1874,6 +1912,8 @@ export default function SqlWorkbenchPage() {
           onMouseUp: handleMouseUp,
           onContextMenu: (e: React.MouseEvent) => {
             e.preventDefault();
+            e.stopPropagation();
+            window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
             if (rowIndex !== undefined) {
               setContextMenuCell({ row: rowIndex, col: index });
               setContextMenuPos({
@@ -1925,7 +1965,34 @@ export default function SqlWorkbenchPage() {
         },
       };
     });
-  }, [result, isSelected, isColumnSelected, columnWidths, resizingColumn, startColumnResize, handleCellClick, handleCellMouseDown, handleCellMouseEnter, handleMouseUp, selectColumn]);
+    if (dataCols.length === 0) return [];
+    const rowNumColumn = {
+      title: (
+        <span
+          className="wb-row-num-head"
+          title="单击全选所有结果单元格"
+          onClick={() => selectAll()}
+        >
+          #
+        </span>
+      ),
+      key: "__wb_row_number__",
+      width: 52,
+      align: "right" as const,
+      onHeaderCell: () => ({
+        className: "wb-row-num-th",
+      }),
+      onCell: ({ key: rowIndex }: { key: number }) => ({
+        className: "wb-row-num-cell",
+        title: `第 ${rowIndex + 1} 行（单击选整行，复制时不包含序号列）`,
+        onClick: (e: React.MouseEvent) => {
+          if (rowIndex !== undefined) selectRow(rowIndex, { ctrlKey: e.ctrlKey || e.metaKey, shiftKey: e.shiftKey });
+        },
+      }),
+      render: (_value: unknown, record: { key: number }) => record.key + 1,
+    };
+    return [rowNumColumn, ...dataCols];
+  }, [result, isSelected, isColumnSelected, columnWidths, resizingColumn, startColumnResize, handleCellClick, handleCellMouseDown, handleCellMouseEnter, handleMouseUp, selectColumn, selectRow, selectAll]);
 
   const rows = useMemo(() => (result?.rows ?? []).map((row, index) => ({ ...row, key: index })), [result]);
   const totalResultTableWidth = useMemo(
@@ -1957,7 +2024,23 @@ export default function SqlWorkbenchPage() {
             {busy && activeQuery?.canCancel
               ? <WbToolButton icon={<Square size={14} />} label="取消查询" tooltip="向数据库请求中止当前查询" onClick={() => cancelQuery(activeQueryId)} />
               : <WbToolButton icon={<Play size={14} />} label="执行查询" onMouseDown={(event) => event.preventDefault()} onClick={() => runEditorQuery(false)} loading={busy} />}
-            <WbToolButton icon={<Save size={14} />} tooltip="保存 SQL" onClick={() => void window.dbStudio.files.saveSql(null, sql)} />
+            <WbToolButton
+              icon={<Save size={14} />}
+              tooltip="保存 SQL"
+              onClick={async () => {
+                try {
+                  const savedPath = await window.dbStudio.files.saveSql(activeQuery?.filePath ?? null, sql);
+                  if (savedPath) {
+                    const fileName = savedPath.split(/[\\/]/).pop() || savedPath;
+                    patchActive({ title: fileName, filePath: savedPath });
+                    message.success(`已保存至 ${savedPath}`);
+                  }
+                } catch (cause) {
+                  message.error(cause instanceof Error ? cause.message : String(cause));
+                }
+              }}
+            />
+            <WbToolButton icon={<Wand2 size={14} />} label="格式化" tooltip="美化 / 格式化 SQL（Ctrl+Shift+F；支持仅格式化选中部分）" disabled={!sql.trim()} onMouseDown={(event) => event.preventDefault()} onClick={formatEditorSql} />
             <WbToolButton icon={<Braces size={14} />} label="查询构建器" tooltip="按表、字段和过滤条件生成 SELECT 草稿" disabled={!activeConnection || !tables.length || busy} onClick={() => setQueryBuilderOpen(true)} />
             <WbToolButton
               icon={<Download size={14} />}
@@ -2057,8 +2140,15 @@ export default function SqlWorkbenchPage() {
                 };
               })}
             />
-            <textarea ref={sqlRef} value={sql} onChange={(e) => patchActive({ sql: e.target.value })} spellCheck={false}
-              placeholder="SELECT * FROM table" aria-label="SQL 编辑器" />
+            <SqlCodeEditor
+              textareaRef={sqlRef}
+              value={sql}
+              onChange={(next) => patchActive({ sql: next })}
+              onRun={() => void runEditorQuery(false)}
+              onFormat={formatEditorSql}
+              placeholder="SELECT * FROM table"
+              ariaLabel="SQL 编辑器"
+            />
           </div>
         </section>
 
@@ -2111,15 +2201,15 @@ export default function SqlWorkbenchPage() {
                 size="small"
               />
             </div>
-            {contextMenuPos && (
+            {contextMenuPos && createPortal(
               <div
                 ref={resultMenuRef}
                 style={{
                   position: "fixed",
                   left: Math.max(4, contextMenuPos.x),
                   top: Math.max(4, contextMenuPos.y),
-                  zIndex: 2700,
-                  background: "var(--wb-surface, #ffffff)",
+                  zIndex: 3200,
+                  background: "var(--wb-bg-surface, #ffffff)",
                   border: "1px solid var(--wb-border, #d8dee6)",
                   borderRadius: 6,
                   boxShadow: "0 6px 20px rgba(15, 23, 42, 0.16)",
@@ -2142,7 +2232,8 @@ export default function SqlWorkbenchPage() {
                   onSelectAll={() => { setContextMenuPos(null); selectAll(); }}
                   contextCell={contextMenuCell ?? undefined}
                 />
-              </div>
+              </div>,
+              document.body,
             )}
             {selectedCells.size > 0 && (
               <div className="wb-selection-bar">
@@ -2163,7 +2254,7 @@ export default function SqlWorkbenchPage() {
       {aiOpen && <AiAssistantPanel
         open={aiOpen} connectionId={connectionId} engine={activeConnection?.engine}
         connections={connections} schema={schema} schemas={schemas} sql={sql} selectedSql={sql}
-        settingsRevision={0} onClose={() => setAiOpen(false)} onOpenSettings={() => message.info("请在工具栏模型设置中配置")}
+        settingsRevision={aiSettingsRevision} onClose={() => setAiOpen(false)} onOpenSettings={() => window.dispatchEvent(new CustomEvent("db-studio:open-ai-settings"))}
         onInsertSql={insertSql}
       />}
       {historyOpen && <QueryHistoryDrawer

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 export interface ContextMenuItem {
   key?: string | number;
@@ -91,41 +92,34 @@ export default function TreeContextMenu({ x, y, items, onClose }: TreeContextMen
     setPosition({ left, top });
   }, [x, y, items]);
 
-  // Close on any press outside, on Escape, and when the window moves.
+  // Close on outside left/middle click, Escape, window blur, or another menu opening.
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
   useEffect(() => {
+    const close = () => onCloseRef.current();
     const handleMouseDown = (event: MouseEvent) => {
       if (rootRef.current?.contains(event.target as Node)) return;
-      // When right-clicking another tree row directly, let its contextmenu handler
-      // replace this menu in-place instead of closing and racing.
-      if (event.button === 2 && (event.target as HTMLElement | null)?.closest?.(".object-tree .ant-tree-treenode")) {
-        return;
-      }
-      onClose();
-    };
-    const handleContextMenu = (event: MouseEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) return;
-      if ((event.target as HTMLElement | null)?.closest?.(".object-tree .ant-tree-treenode")) {
-        return;
-      }
-      onClose();
+      if (event.button === 2) return;
+      close();
     };
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === "Escape") {
         event.preventDefault();
-        onClose();
+        close();
       }
     };
     document.addEventListener("mousedown", handleMouseDown, true);
-    document.addEventListener("contextmenu", handleContextMenu, true);
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("blur", onClose);
+    window.addEventListener("blur", close);
+    window.addEventListener("db-studio:close-context-menus", close);
     return () => {
       document.removeEventListener("mousedown", handleMouseDown, true);
-      document.removeEventListener("contextmenu", handleContextMenu, true);
       document.removeEventListener("keydown", handleKeyDown);
-      window.removeEventListener("blur", onClose);
+      window.removeEventListener("blur", close);
+      window.removeEventListener("db-studio:close-context-menus", close);
     };
-  }, [onClose]);
+  }, []);
 
   function choose(item: ContextMenuItem) {
     if (item.disabled) return;
@@ -133,9 +127,10 @@ export default function TreeContextMenu({ x, y, items, onClose }: TreeContextMen
     onClose();
   }
 
-  return (
+  return createPortal(
     <div ref={rootRef} className="tree-context-anchor" style={{ left: position.left, top: position.top }}>
       <MenuList items={items} onChoose={choose} />
-    </div>
+    </div>,
+    document.body,
   );
 }

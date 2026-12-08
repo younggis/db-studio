@@ -41,7 +41,14 @@ body {
   box-shadow: none !important;
 }
 .sidebar-heading, .tree-label, .wb-sidebar-head { color: var(--wb-text-secondary) !important; }
-.shell .sidebar { background: var(--wb-bg-sidebar) !important; }
+.shell .sidebar {
+  background: var(--wb-bg-sidebar) !important;
+  width: var(--wb-sidebar-w, 258px) !important;
+  flex: 0 0 var(--wb-sidebar-w, 258px) !important;
+  min-width: 180px !important;
+  max-width: 520px !important;
+  overflow: hidden !important;
+}
 .shell .sidebar .object-tree {
   width: 100%;
   min-width: 0;
@@ -53,7 +60,16 @@ body {
 .topbar .phase3-launcher { background: transparent !important; }
 .shell .sidebar .tree-label, .shell .sidebar-heading { background: var(--wb-bg-toolbar); }
 .shell .sidebar-heading { height: 30px; flex: 0 0 30px; padding: 0 8px !important; }
-.shell .sidebar .connection-list { padding: 2px 0 !important; gap: 0 !important; min-height: 0; }
+.shell .sidebar .connection-list {
+  padding: 2px 0 !important;
+  gap: 0 !important;
+  height: var(--wb-conn-list-h, 220px) !important;
+  max-height: calc(100vh - 200px) !important;
+  min-height: 72px !important;
+  flex: 0 0 auto !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+}
 .shell .sidebar .connection-card { flex: 0 0 auto; }
 .shell .sidebar .connection-card { border-color: transparent !important; border-radius: 0 !important; }
 .shell .sidebar .connection-select {
@@ -74,7 +90,7 @@ body {
 .shell .sidebar .connection-select .db-icon svg { width: 13px; height: 13px; }
 .shell .sidebar .connection-name { min-width: 0; gap: 1px; }
 .shell .sidebar .connection-name b { line-height: 1.2; }
-.shell .sidebar .sidebar-bottom { flex: 0 0 auto; padding: 4px 8px; }
+.shell .sidebar .sidebar-bottom { display: none !important; }
 .shell .sidebar .connection-select .db-icon { background: var(--wb-brand-soft); color: var(--wb-brand) !important; }
 .shell .sidebar .connection-name small {
   display: block;

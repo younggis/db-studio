@@ -358,7 +358,7 @@ body :is(.ant-input, .ant-input-affix-wrapper, .ant-input-number, .ant-select, .
 /* --- tree context menu --- */
 .tree-context-anchor {
   position: fixed;
-  z-index: 1200;
+  z-index: 3200;
 }
 
 .tree-context-menu {
