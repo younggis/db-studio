@@ -8,6 +8,14 @@ coverage/
 *.log
 *.obj
 
+项目任务.md
+项目任务二.md
+项目任务三.md
+docs/
+
+CLAUDE.md
+AGENTS.md
+
 # Build/installer outputs are large, regenerable binaries.
 apps/desktop/release/
 apps/desktop/release-*/
