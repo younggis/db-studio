@@ -1,8 +1,37 @@
 import oracledb from "oracledb";
+import { OMIT_QUERY_VALUE, QueryPreview } from "./query-preview.js";
 import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+/**
+ * Build the Oracle connect string for the requested TLS mode.
+ *
+ * The thin driver selects TLS through the `tcps` protocol and matches the
+ * server certificate through `SSL_SERVER_DN_MATCH`. Switching the protocol
+ * in an existing connect string has to replace the `tcp` scheme rather than
+ * append a second one, otherwise the driver sees a malformed descriptor.
+ *
+ * Limitation: the thin driver validates the certificate chain only against
+ * an Oracle wallet (`walletLocation`). Without a wallet it cannot verify the
+ * chain at all, so `verify-ca` cannot be honoured here and behaves like
+ * `require`. `verify-full` still enforces the host name check, which is the
+ * part the thin driver can do on its own.
+ */
+export function oracleConnectStringWithTls(config) {
+    const mode = config.tlsMode ?? "disable";
+    if (mode === "disable")
+        return config.connectString;
+    // A connect string may already carry query parameters; keep them.
+    const [descriptor, query = ""] = config.connectString.split("?");
+    const secureDescriptor = descriptor.startsWith("//")
+        ? `tcps:${descriptor}`
+        : descriptor.replace(/^tcp:/i, "tcps:");
+    const parameters = new URLSearchParams(query);
+    parameters.set("SSL_SERVER_DN_MATCH", mode === "verify-full" ? "true" : "false");
+    const serialized = parameters.toString();
+    return serialized ? `${secureDescriptor}?${serialized}` : secureDescriptor;
+}
 export function oracleConfigFromEnvironment(env = process.env) {
     const user = env.ORACLE_USER?.trim();
     if (!user)
@@ -163,16 +192,14 @@ export class OracleAdapter {
         this.config = config;
     }
     async testConnection() {
-        const result = await (await this.connect()).execute(`SELECT SYS_CONTEXT('USERENV', 'DB_NAME') AS "database",
-              (SELECT version FROM product_component_version
-               WHERE product LIKE 'Oracle%Database%' AND ROWNUM = 1) AS "server_version"
-       FROM dual`, [], { outFormat: oracledb.OUT_FORMAT_OBJECT });
+        const connection = await this.connect();
+        const result = await connection.execute(`SELECT SYS_CONTEXT('USERENV', 'DB_NAME') AS "database" FROM dual`, [], { outFormat: oracledb.OUT_FORMAT_OBJECT });
         const row = result.rows?.[0];
         if (!row)
             throw new Error("Oracle Database returned no connection details.");
         return {
             database: String(row.database ?? ""),
-            serverVersion: String(row.server_version ?? ""),
+            serverVersion: connection.oracleServerVersionString,
         };
     }
     async query(sql, parameters = [], options = {}) {
@@ -198,21 +225,79 @@ export class OracleAdapter {
             const executeOptions = options.fetchTypeHandler
                 ? { fetchTypeHandler: options.fetchTypeHandler }
                 : {};
+            const collect = options.preview || options.rowCollector;
+            const fetchRows = 32;
             const result = await connection.execute(statement, parameters, {
                 outFormat: oracledb.OUT_FORMAT_OBJECT,
                 autoCommit: true,
                 ...executeOptions,
+                ...(collect ? { resultSet: true, fetchArraySize: fetchRows, prefetchRows: fetchRows } : {}),
             });
+            const preview = new QueryPreview();
+            let streamedRows = 0;
+            let columns = result.metaData?.map((column) => column.name);
+            const resultSet = result.resultSet;
+            if (resultSet) {
+                try {
+                    const metadata = resultSet.metaData;
+                    columns = metadata.map((column) => column.name);
+                    const lobNames = metadata.filter((column) => column.dbType === oracledb.DB_TYPE_CLOB
+                        || column.dbType === oracledb.DB_TYPE_NCLOB || column.dbType === oracledb.DB_TYPE_BLOB)
+                        .map((column) => column.name);
+                    const collectorFields = options.rowCollector?.fields;
+                    const fields = collectorFields ? new Set(collectorFields) : undefined;
+                    while (true) {
+                        throwIfQueryAborted(signal);
+                        const batch = await resultSet.getRows(fetchRows);
+                        if (!batch.length)
+                            break;
+                        try {
+                            for (const row of batch) {
+                                for (const name of lobNames) {
+                                    const value = row[name];
+                                    if (typeof value?.getData !== "function")
+                                        continue;
+                                    const needed = options.rowCollector ? (!fields || fields.has(name)) : preview.acceptingRows;
+                                    if (needed && options.rowCollector && value.length > 10_000) {
+                                        throw new Error("图表字段中的 Oracle LOB 过大，请在查询中提取所需值。");
+                                    }
+                                    row[name] = needed && value.length <= 10_000 ? await value.getData() : OMIT_QUERY_VALUE;
+                                    value.destroy();
+                                }
+                                if (options.rowCollector)
+                                    options.rowCollector.add(row);
+                                else
+                                    preview.add(row);
+                                streamedRows++;
+                            }
+                        }
+                        finally {
+                            // If fetching or computing a chart fails, release unread locators.
+                            for (const row of batch) {
+                                for (const name of lobNames) {
+                                    const value = row[name];
+                                    if (typeof value?.getData === "function")
+                                        value.destroy();
+                                }
+                            }
+                        }
+                    }
+                }
+                finally {
+                    await resultSet.close();
+                }
+            }
             const endTime = new Date();
-            const rows = (result.rows ?? []);
-            const rowCount = result.rowsAffected ?? rows.length;
+            const rows = resultSet ? preview.rows : (result.rows ?? []);
+            const rowCount = result.rowsAffected ?? (resultSet ? streamedRows : rows.length);
             const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
             const affectedRows = result.rowsAffected !== undefined && rows.length === 0 ? result.rowsAffected : undefined;
             return {
-                columns: result.metaData?.map((column) => column.name) ?? Object.keys(rows[0] ?? {}),
+                columns: columns ?? Object.keys(rows[0] ?? {}),
                 rows,
                 rowCount,
                 command,
+                ...(preview.omissions ? { preview: preview.omissions } : {}),
                 metrics: {
                     startTime,
                     endTime,
@@ -249,49 +334,63 @@ export class OracleAdapter {
         const statement = removeTrailingSemicolon(sql);
         if (!statement)
             throw new Error("SQL statement cannot be empty.");
-        const result = await (await this.connect()).execute(statement, parameters, {
-            outFormat: oracledb.OUT_FORMAT_OBJECT,
-            resultSet: true,
-            fetchArraySize: batchSize,
-            autoCommit: true,
-            ...(options.fetchTypeHandler ? { fetchTypeHandler: options.fetchTypeHandler } : {}),
-        });
-        const resultSet = result.resultSet;
-        if (!resultSet) {
-            yield* batchBufferedQueryResult({
-                columns: result.metaData?.map((column) => column.name) ?? [],
-                rows: (result.rows ?? []),
-                rowCount: result.rowsAffected ?? result.rows?.length ?? 0,
-                command: statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase(),
-            }, options);
-            return;
-        }
-        const metadata = result.metaData ?? [];
-        const columns = metadata.map((column) => column.name);
-        const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
-        let yielded = false;
+        const connection = await this.connect();
+        const cancel = () => {
+            try {
+                void Promise.resolve(connection.break()).catch(() => undefined);
+            }
+            catch { /* The driver reports cancellation. */ }
+        };
+        options.signal?.addEventListener("abort", cancel, { once: true });
         try {
-            while (true) {
-                throwIfQueryStreamAborted(options.signal);
-                const rows = await resultSet.getRows(batchSize);
-                if (rows.length === 0) {
-                    if (!yielded)
-                        yield { columns, rows: [], rowCount: 0, command };
-                    break;
+            throwIfQueryStreamAborted(options.signal);
+            const result = await connection.execute(statement, parameters, {
+                outFormat: oracledb.OUT_FORMAT_OBJECT,
+                resultSet: true,
+                fetchArraySize: batchSize,
+                autoCommit: true,
+                ...(options.fetchTypeHandler ? { fetchTypeHandler: options.fetchTypeHandler } : {}),
+            });
+            const resultSet = result.resultSet;
+            if (!resultSet) {
+                yield* batchBufferedQueryResult({
+                    columns: result.metaData?.map((column) => column.name) ?? [],
+                    rows: (result.rows ?? []),
+                    rowCount: result.rowsAffected ?? result.rows?.length ?? 0,
+                    command: statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase(),
+                }, options);
+                return;
+            }
+            const metadata = result.metaData ?? [];
+            const columns = metadata.map((column) => column.name);
+            const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
+            let yielded = false;
+            try {
+                while (true) {
+                    throwIfQueryStreamAborted(options.signal);
+                    const rows = await resultSet.getRows(batchSize);
+                    if (rows.length === 0) {
+                        if (!yielded)
+                            yield { columns, rows: [], rowCount: 0, command };
+                        break;
+                    }
+                    yielded = true;
+                    yield {
+                        columns,
+                        rows: rows.map((row) => streamOracleLobCells(row, metadata, true)),
+                        rowCount: rows.length,
+                        command,
+                    };
+                    if (rows.length < batchSize)
+                        break;
                 }
-                yielded = true;
-                yield {
-                    columns,
-                    rows: rows.map((row) => streamOracleLobCells(row, metadata, true)),
-                    rowCount: rows.length,
-                    command,
-                };
-                if (rows.length < batchSize)
-                    break;
+            }
+            finally {
+                await resultSet.close();
             }
         }
         finally {
-            await resultSet.close();
+            options.signal?.removeEventListener("abort", cancel);
         }
     }
     async updateRows(statements) {
@@ -333,19 +432,55 @@ export class OracleAdapter {
         const result = await this.query(`SELECT username AS "name" FROM all_users ORDER BY username`);
         return result.rows.map((row) => String(row.name));
     }
-    async listTables(schema = this.defaultSchema()) {
+    async listTables(schema = this.defaultSchema(), options = {}) {
         const owner = schema.toUpperCase();
-        const result = await this.query(`SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
+        // Bound the catalog read: a schema with thousands of tables (including
+        // partitioned and nested-table children) would otherwise stall the object
+        // browser and the IPC boundary. ROWNUM is used instead of FETCH FIRST so
+        // the query keeps working on pre-12c Oracle.
+        const limit = normalizeTableListLimit(options.limit);
+        const inner = `SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
        FROM all_tables WHERE owner = :1
        UNION ALL
        SELECT owner AS "schema", view_name AS "name", 'view' AS "type"
        FROM all_views WHERE owner = :1
-       ORDER BY "name"`, [owner, owner]);
+       ORDER BY "name"`;
+        // oracledb binds by position: a name repeated in the SQL consumes one
+        // bind value per occurrence, so the inner query needs two entries for the
+        // two ":1" references. The ROWNUM guard adds a third placeholder, and it
+        // must only be bound when that variant is actually used.
+        const result = await this.query(limit > 0 ? `SELECT * FROM (${inner}) WHERE ROWNUM <= :3` : inner, limit > 0 ? [owner, owner, limit] : [owner, owner]);
         return result.rows.map((row) => ({
             schema: String(row.schema),
             name: String(row.name),
             type: String(row.type) === "view" ? "view" : "table",
         }));
+    }
+    async findTable(table, schema = this.defaultSchema()) {
+        // Exact single-object lookup, unaffected by the listTables ceiling.
+        const owner = schema.toUpperCase();
+        const name = table.toUpperCase();
+        const result = await this.query(`SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
+       FROM all_tables WHERE owner = :1 AND table_name = :2
+       UNION ALL
+       SELECT owner AS "schema", view_name AS "name", 'view' AS "type"
+       FROM all_views WHERE owner = :1 AND view_name = :2`, [owner, name, owner, name]);
+        const row = result.rows[0];
+        if (!row)
+            return undefined;
+        return {
+            schema: String(row.schema),
+            name: String(row.name),
+            type: String(row.type) === "view" ? "view" : "table",
+        };
+    }
+    async listTablePartitions(table, schema = this.defaultSchema()) {
+        // Oracle stores partition definitions in the parent's ALL_PARTITIONS
+        // view rather than as separate catalog tables, so there is nothing to
+        // list as child objects.
+        void table;
+        void schema;
+        return [];
     }
     async listFunctions(schema = this.defaultSchema()) {
         const owner = schema.toUpperCase();
@@ -670,16 +805,37 @@ export class OracleAdapter {
             await connection.close();
     }
     connect() {
+        // The driver chooses Thin or Thick once per process. Use an explicit
+        // deployment setting so connection order cannot change the driver mode.
+        const clientDirectory = process.env.DBSTUDIO_ORACLE_CLIENT_DIR?.trim();
+        if (clientDirectory && oracledb.thin) {
+            try {
+                oracledb.initOracleClient({ libDir: clientDirectory });
+            }
+            catch (error) {
+                throw new Error(`无法加载 Oracle Client 19c 或更新版本，请检查 DBSTUDIO_ORACLE_CLIENT_DIR 和客户端依赖。 ${String(error)}`, { cause: error });
+            }
+        }
+        let connectString = oracleConnectStringWithTls(this.config);
+        const connectTimeout = this.config.connectTimeout ?? 10;
+        // Thick mode gets its timeout from Oracle Net. Preserve explicitly
+        // configured timeouts and leave TNS aliases/descriptors to Oracle Net.
+        if (!oracledb.thin && /^(?:(?:tcp|tcps):)?\/\//i.test(connectString) && !/[?&]connect_timeout=/i.test(connectString)) {
+            connectString += `${connectString.includes("?") ? "&" : "?"}connect_timeout=${connectTimeout}`;
+        }
         this.connection ??= oracledb.getConnection({
             user: this.config.user,
             password: this.config.password,
-            connectString: this.config.connectString,
-            connectTimeout: this.config.connectTimeout ?? 10,
+            connectString,
+            ...(oracledb.thin ? { connectTimeout } : {}),
         }).then((connection) => {
             connection.callTimeout = this.config.callTimeout ?? 30_000;
             return connection;
         }).catch((error) => {
             this.connection = undefined;
+            if (error instanceof Error && /NJS-116|NJS-138/.test(error.message)) {
+                throw new Error(`${error.message}\n此实例的版本或认证方式需要 Oracle Client。请设置 DBSTUDIO_ORACLE_CLIENT_DIR 指向兼容的 64 位客户端并重启 DB Studio。连接 Oracle Database 11.2 请使用 Oracle Client 19c。`, { cause: error });
+            }
             throw error;
         });
         return this.connection;

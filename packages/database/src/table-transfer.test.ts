@@ -21,11 +21,18 @@ describe("buildTableTransferPageQuery", () => {
     expect(result.parameters).toEqual([25]);
   });
 
-  it.each(["sqlserver", "oracle"] as const)("uses OFFSET/FETCH paging for %s", (engine) => {
-    const result = buildTableTransferPageQuery(engine, "data", "items", ["id"], ["id"], undefined, 25);
+  it("uses TOP for SQL Server versions before OFFSET/FETCH", () => {
+    expect(buildTableTransferPageQuery("sqlserver", "dbo", "items", ["id"], ["id"], undefined, 25)).toEqual({
+      sql: "SELECT TOP (@p1) [id] FROM [dbo].[items] ORDER BY [id]",
+      parameters: [25],
+    });
+  });
 
-    expect(result.sql).toMatch(/ORDER BY .* OFFSET 0 ROWS FETCH NEXT .* ROWS ONLY$/);
-    expect(result.parameters).toEqual([25]);
+  it("applies Oracle's ROWNUM limit after sorting the next keyset page", () => {
+    expect(buildTableTransferPageQuery("oracle", "APP", "items", ["id"], ["id"], [10], 25)).toEqual({
+      sql: 'SELECT * FROM (SELECT "id" FROM "APP"."items" dbstudio_source WHERE ("id" > :1) ORDER BY "id") WHERE ROWNUM <= :2 ORDER BY "id"',
+      parameters: [10, 25],
+    });
   });
 
   it("projects selected SQL Server exact numerics as text without changing keyset ordering", () => {
@@ -36,7 +43,7 @@ describe("buildTableTransferPageQuery", () => {
 
     expect(result.sql).toContain("CONVERT(varchar(100), [id]) AS [id]");
     expect(result.sql).toContain("CONVERT(varchar(100), [amount]) AS [amount]");
-    expect(result.sql).toContain("WHERE ([id] > @p1) ORDER BY [id] OFFSET 0 ROWS FETCH NEXT @p2 ROWS ONLY");
+    expect(result.sql).toContain("WHERE ([id] > @p1) ORDER BY [large values].[id]");
     expect(result.parameters).toEqual(["42", 25]);
   });
 

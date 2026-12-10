@@ -1,11 +1,11 @@
 // BI workspace: design a chart from SQL results and save widgets to a dashboard.
-import { useEffect, useState } from "react";
-import { Button, Drawer, Input, Select, Space, Tabs, Typography, message } from "antd";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Button, Drawer, Input, Select, Space, Tabs, Typography, message } from "antd";
 import { BarChart3, Play, RefreshCw, Save, Trash2 } from "lucide-react";
-import type { DatabaseEngine } from "@db-studio/shared";
+import type { DatabaseEngine, QueryResult } from "@db-studio/shared";
+import { prepareChartData, type Aggregation, type ChartData, type ChartType } from "@db-studio/shared/chart-data";
 import MiniChart from "./MiniChart";
 import { WbTabContainer, WbToolButton } from "./workbench/Workbench";
-import { prepareChartData, type Aggregation, type ChartType, type ChartData } from "./chart-data";
 
 const { Text } = Typography;
 
@@ -13,6 +13,7 @@ type Widget = {
   id: string; title: string; type: string; connectionId: string; sql: string;
   xField: string; yFields: string[]; aggregation: string; createdAt: string;
 };
+const EMPTY_CHART: ChartData = { labels: [], series: [] };
 
 const CHART_TYPES: Array<{ value: ChartType; label: string }> = [
   { value: "bar", label: "柱状" }, { value: "line", label: "折线" },
@@ -25,6 +26,7 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
   const [sql, setSql] = useState("SELECT 1 AS category, 2 AS value");
   const [columns, setColumns] = useState<string[]>([]);
   const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [preview, setPreview] = useState<QueryResult["preview"]>();
   const [xField, setXField] = useState("");
   const [yFields, setYFields] = useState<string[]>([]);
   const [chartType, setChartType] = useState<ChartType>("bar");
@@ -34,6 +36,9 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
   const [activeTab, setActiveTab] = useState<"design" | "dashboard">("design");
   const [widgets, setWidgets] = useState<Widget[]>([]);
   const [dashboardData, setDashboardData] = useState<Record<string, ChartData>>({});
+  const [dashboardErrors, setDashboardErrors] = useState<Record<string, string>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const dashboardRevision = useRef(0);
 
   useEffect(() => {
     if (!open) return;
@@ -43,8 +48,13 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
       setConnections(sqlConns);
       setConnectionId((current) => current || sqlConns[0]?.id || "");
     }).catch(() => undefined);
-    void refreshDashboard();
   }, [open]);
+
+  useEffect(() => {
+    if (!open || activeTab !== "dashboard") return;
+    void refreshDashboard();
+    return () => { dashboardRevision.current++; };
+  }, [open, activeTab]);
 
   async function runQuery() {
     const activeConnection = connectionId || connections[0]?.id;
@@ -52,9 +62,10 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
     if (!connectionId) setConnectionId(activeConnection);
     setBusy(true);
     try {
-      const result = await window.dbStudio.database.query(activeConnection, sql);
+      const result = await window.dbStudio.database.query(activeConnection, sql, [], undefined, { preview: true });
       const nextX = result.columns.includes(xField) ? xField : result.columns[0] ?? "";
       setRows(result.rows);
+      setPreview(result.preview);
       setColumns(result.columns);
       setXField(nextX);
       setYFields((current) => {
@@ -67,7 +78,17 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
     finally { setBusy(false); }
   }
 
-  const chartData = prepareChartData(rows, xField, yFields, aggregation);
+  const { chartData, chartError } = useMemo(() => {
+    const omittedRows = new Set(preview?.omittedFields?.filter(([, fields]) =>
+      fields.includes(xField) || (aggregation !== "count" && yFields.some((field) => fields.includes(field))),
+    ).map(([index]) => index));
+    try {
+      const source = omittedRows.size ? rows.filter((_, index) => !omittedRows.has(index)) : rows;
+      return { chartData: prepareChartData(source, xField, yFields, aggregation) };
+    } catch (error) {
+      return { chartData: EMPTY_CHART, chartError: String(error) };
+    }
+  }, [rows, xField, yFields, aggregation, preview]);
 
   async function saveWidget() {
     if (!title.trim() || !yFields.length) { message.warning("请填写标题并至少选择一个数值字段。"); return; }
@@ -84,18 +105,27 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
   }
 
   async function refreshDashboard() {
+    const revision = ++dashboardRevision.current;
+    setRefreshing(true);
+    setDashboardErrors({});
     try {
       const list = await window.dbStudio.bi.list();
+      if (revision !== dashboardRevision.current) return;
       setWidgets(list);
-      const next: Record<string, ChartData> = {};
       for (const widget of list) {
+        if (revision !== dashboardRevision.current) return;
         try {
-          const result = await window.dbStudio.database.query(widget.connectionId, widget.sql);
-          next[widget.id] = prepareChartData(result.rows, widget.xField, widget.yFields, widget.aggregation as Aggregation);
-        } catch { next[widget.id] = { labels: [], series: [] }; }
+          const data = await window.dbStudio.bi.chart(widget.id);
+          if (revision === dashboardRevision.current) setDashboardData((current) => ({ ...current, [widget.id]: data }));
+        } catch (error) {
+          if (revision === dashboardRevision.current) setDashboardErrors((current) => ({ ...current, [widget.id]: String(error) }));
+        }
       }
-      setDashboardData(next);
-    } catch { /* panel may not be open yet */ }
+    } catch (error) {
+      if (revision === dashboardRevision.current) message.error(String(error));
+    } finally {
+      if (revision === dashboardRevision.current) setRefreshing(false);
+    }
   }
 
   async function removeWidget(id: string) {
@@ -163,7 +193,11 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
 
                 <section className="bi-card bi-preview">
                   <header className="bi-card-head"><span>预览</span><small>{chartData.labels.length} 个数据点</small></header>
-                  <div className="bi-card-body"><MiniChart type={chartType} data={chartData} height={280} /></div>
+                  <div className="bi-card-body">
+                    {chartError && <Alert type="error" message={chartError} />}
+                    {preview && <Alert type="info" message="设计预览省略了部分数据，保存后的仪表盘使用完整查询结果统计。" />}
+                    <MiniChart type={chartType} data={chartData} height={280} />
+                  </div>
                 </section>
 
                 <div className="bi-save-bar">
@@ -180,7 +214,7 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
             children: (
               <div className="bi-dashboard">
                 <div className="bi-dashboard-bar">
-                  <WbToolButton icon={<RefreshCw size={14} />} loading={busy}
+                  <WbToolButton icon={<RefreshCw size={14} />} loading={refreshing}
                     onClick={() => void refreshDashboard()} label="刷新全部" />
                   <Text type="secondary">共 {widgets.length} 个图表</Text>
                 </div>
@@ -195,8 +229,9 @@ export default function BiPanel({ open, onClose }: { open: boolean; onClose: () 
                             onClick={() => void removeWidget(widget.id)} />
                         </Space>
                       </header>
-                      <MiniChart type={widget.type as ChartType}
-                        data={dashboardData[widget.id] ?? { labels: [], series: [] }} height={220} />
+                      {dashboardErrors[widget.id]
+                        ? <Alert type="error" message={dashboardErrors[widget.id]} />
+                        : <MiniChart type={widget.type as ChartType} data={dashboardData[widget.id] ?? EMPTY_CHART} height={220} />}
                       <footer className="bi-widget-meta">{widget.xField} · {widget.yFields.join("、")}</footer>
                     </section>
                   ))}

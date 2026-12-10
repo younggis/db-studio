@@ -1,10 +1,43 @@
-import { Pool } from "pg";
+import { Pool, Query } from "pg";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { QueryPreview } from "./query-preview.js";
+/**
+ * Map a TLS mode onto the `ssl` option that `pg` understands.
+ *
+ * `pg` maps `ssl: true` onto `rejectUnauthorized: true`, which rejects a
+ * self-signed server certificate. That is exactly the case a managed Citus
+ * deployment presents, so `require` has to spell out
+ * `rejectUnauthorized: false` instead.
+ */
+export function postgresSslOption(tlsMode, caCertificates) {
+    if (!tlsMode || tlsMode === "disable")
+        return undefined;
+    const ca = caCertificates?.map((certificate) => certificate.pem).filter(Boolean);
+    if (tlsMode === "require") {
+        // Encrypted, but the server certificate is not verified. This protects
+        // against passive eavesdropping only.
+        return { rejectUnauthorized: false, ...(ca?.length ? { ca } : {}) };
+    }
+    if (tlsMode === "verify-ca") {
+        // The chain is verified against the supplied authorities, but the host
+        // name in the certificate is not checked.
+        return { rejectUnauthorized: true, ...(ca?.length ? { ca } : {}) };
+    }
+    // verify-full: pg checks the host name when a connection string is used;
+    // with explicit host/port it relies on `checkServerIdentity` defaults.
+    return { rejectUnauthorized: true, ...(ca?.length ? { ca } : {}) };
+}
 export function postgresConfigFromEnvironment(env = process.env) {
     const connectionString = env.DBSTUDIO_DATABASE_URL || env.DATABASE_URL;
+    const sslMode = (env.PGSSLMODE ?? "").trim().toLowerCase();
+    const tlsMode = sslMode === "disable" ? "disable"
+        : sslMode === "verify-ca" ? "verify-ca"
+            : sslMode === "verify-full" ? "verify-full"
+                : sslMode === "require" ? "require"
+                    : undefined;
     if (connectionString) {
-        return { connectionString, connectionTimeoutMillis: 5_000 };
+        return { connectionString, connectionTimeoutMillis: 5_000, ...(tlsMode ? { tlsMode } : {}) };
     }
     if (!env.PGDATABASE || !env.PGUSER) {
         throw new Error("Configure PostgreSQL with DATABASE_URL or PGDATABASE and PGUSER (PGHOST and PGPORT are optional).");
@@ -19,7 +52,7 @@ export function postgresConfigFromEnvironment(env = process.env) {
         database: env.PGDATABASE,
         user: env.PGUSER,
         password: env.PGPASSWORD || undefined,
-        ssl: env.PGSSLMODE === "require" ? true : undefined,
+        ...(tlsMode ? { tlsMode } : {}),
         connectionTimeoutMillis: 5_000,
     };
 }
@@ -29,7 +62,16 @@ export class PostgresAdapter {
     constructor(config) {
         // Keep one extra session available for pg_cancel_backend while a query is
         // occupying its checked-out client.
-        this.pool = new Pool({ ...config, max: Math.max(config.max ?? 4, 2), idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000 });
+        const ssl = postgresSslOption(config.tlsMode, config.tlsCaCertificates);
+        this.pool = new Pool({
+            ...config,
+            ...(ssl ? { ssl } : {}),
+            max: Math.max(config.max ?? 4, 2),
+            idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000,
+        });
+        // A remote server may close an idle pooled connection between requests.
+        // pg removes that client before emitting the error.
+        this.pool.on("error", () => undefined);
     }
     async testConnection() {
         const result = await this.pool.query("SELECT current_database() AS database, current_setting('server_version') AS server_version");
@@ -58,7 +100,10 @@ export class PostgresAdapter {
             };
             signal?.addEventListener("abort", abortHandler, { once: true });
             throwIfQueryAborted(signal);
-            const result = await client.query(sql, parameters);
+            const queryStartTime = new Date();
+            const result = options.preview || options.rowCollector
+                ? await this.collectQueryRows(client, sql, parameters, options.rowCollector)
+                : await client.query(sql, parameters);
             const endTime = new Date();
             const rowCount = result.rowCount ?? result.rows.length;
             // Extract column names
@@ -97,11 +142,12 @@ export class PostgresAdapter {
                 rows: result.rows,
                 rowCount,
                 command: result.command,
+                ...(result.preview ? { preview: result.preview } : {}),
                 columnMetadata: columnMetadata.some(c => c.geometryType) ? columnMetadata : undefined,
                 metrics: {
-                    startTime,
+                    startTime: queryStartTime,
                     endTime,
-                    duration: endTime.getTime() - startTime.getTime(),
+                    duration: endTime.getTime() - queryStartTime.getTime(),
                     rowCount,
                     affectedRows: result.command !== 'SELECT' ? rowCount : undefined,
                     status: 'success',
@@ -130,6 +176,48 @@ export class PostgresAdapter {
             client?.release();
         }
     }
+    collectQueryRows(client, sql, parameters, collector) {
+        return new Promise((resolve, reject) => {
+            let activeResult;
+            let preview = new QueryPreview();
+            let collectorError;
+            const query = new Query({ text: sql, values: parameters });
+            // With a row listener and no callback, pg emits each row without also
+            // keeping a copy of the complete result in memory.
+            query.on("row", (row, result) => {
+                if (activeResult !== result) {
+                    activeResult = result;
+                    preview = new QueryPreview();
+                    collector?.reset();
+                    collectorError = undefined;
+                }
+                if (collectorError)
+                    return;
+                try {
+                    if (collector)
+                        collector.add(row);
+                    else
+                        preview.add(row);
+                }
+                catch (error) {
+                    // Drain the response before returning the client to its pool.
+                    collectorError = error;
+                }
+            });
+            query.once("end", (output) => {
+                const result = Array.isArray(output) ? output[output.length - 1] : output;
+                if (activeResult !== result)
+                    collector?.reset();
+                else if (collectorError) {
+                    reject(collectorError);
+                    return;
+                }
+                resolve(activeResult === result ? { ...result, rows: preview.rows, preview: preview.omissions } : result);
+            });
+            query.once("error", reject);
+            client.query(query);
+        });
+    }
     async *queryStream(sql, parameters = [], options = {}) {
         const batchSize = queryStreamBatchSize(options);
         throwIfQueryStreamAborted(options.signal);
@@ -138,11 +226,31 @@ export class PostgresAdapter {
         const quotedCursor = `"${cursor}"`;
         let transactionStarted = false;
         let cursorDeclared = false;
+        let cancel;
+        let abortHandler;
         try {
+            if (options.signal) {
+                const backend = await client.query("SELECT pg_backend_pid() AS pid");
+                const pid = backend.rows[0]?.pid;
+                abortHandler = () => {
+                    cancel = this.pool.query("SELECT pg_cancel_backend($1)", [pid]).catch(() => undefined);
+                };
+                options.signal.addEventListener("abort", abortHandler, { once: true });
+            }
+            throwIfQueryStreamAborted(options.signal);
             await client.query("BEGIN");
             transactionStarted = true;
-            await client.query(`DECLARE ${quotedCursor} NO SCROLL CURSOR FOR ${sql}`, parameters);
+            throwIfQueryStreamAborted(options.signal);
+            // The extended protocol rejects multiple statements before executing
+            // any of them, even when the exported SELECT has no bind parameters.
+            const declaration = {
+                text: `DECLARE ${quotedCursor} NO SCROLL CURSOR FOR ${sql}`,
+                values: parameters,
+                queryMode: "extended",
+            };
+            await client.query(declaration);
             cursorDeclared = true;
+            throwIfQueryStreamAborted(options.signal);
             const header = await client.query(`FETCH FORWARD 0 FROM ${quotedCursor}`);
             const columns = header.fields.map((field) => field.name);
             let yielded = false;
@@ -160,15 +268,18 @@ export class PostgresAdapter {
                 if (rows.length < batchSize)
                     break;
             }
+            throwIfQueryStreamAborted(options.signal);
             await client.query(`CLOSE ${quotedCursor}`);
             await client.query("COMMIT");
             transactionStarted = false;
         }
         catch (error) {
+            if (cancel)
+                await cancel;
             if (transactionStarted)
                 await client.query("ROLLBACK").catch(() => undefined);
             transactionStarted = false;
-            if (cursorDeclared || options.signal?.aborted)
+            if (cursorDeclared || options.signal?.aborted || options.allowBufferedFallback === false)
                 throw error;
             // A cursor can only wrap a row-producing SELECT. Preserve ordinary CLI
             // query semantics for statements (such as DML or SHOW) that cannot be
@@ -176,6 +287,10 @@ export class PostgresAdapter {
             yield* batchBufferedQueryResult(await this.query(sql, parameters), options);
         }
         finally {
+            if (abortHandler)
+                options.signal?.removeEventListener("abort", abortHandler);
+            if (cancel)
+                await cancel;
             if (transactionStarted)
                 await client.query("ROLLBACK").catch(() => undefined);
             client.release();
@@ -222,27 +337,77 @@ export class PostgresAdapter {
     async listTables(schema = "public", options = {}) {
         // Keep the catalog query bounded: schemas with heavily partitioned tables
         // can expose thousands of BASE TABLE rows and stall the object browser.
-        const limit = Math.min(Math.max(Math.floor(options.limit ?? 0), 0), 5_000);
-        const result = await this.pool.query(`SELECT t.table_schema AS schema, t.table_name AS name, t.table_type,
-         obj_description(c.oid, 'pg_class') AS comment,
-         CASE WHEN i.inhparent IS NOT NULL
-              THEN pn.nspname || '.' || pc.relname ELSE NULL END AS parent_name
-       FROM information_schema.tables AS t
-       LEFT JOIN pg_catalog.pg_namespace AS n ON n.nspname = t.table_schema
-       LEFT JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid AND c.relname = t.table_name
-       LEFT JOIN pg_catalog.pg_inherits AS i ON i.inhrelid = c.oid
-       LEFT JOIN pg_catalog.pg_class AS pc ON pc.oid = i.inhparent
-       LEFT JOIN pg_catalog.pg_namespace AS pn ON pn.oid = pc.relnamespace
-       WHERE t.table_schema = $1 AND t.table_type IN ('BASE TABLE', 'VIEW')
-       ORDER BY COALESCE(pn.nspname || '.' || pc.relname, t.table_name), t.table_name
-       ${limit > 0 ? `LIMIT ${limit}` : ""}`, [schema]);
+        const limit = normalizeTableListLimit(options.limit);
+        const result = await this.pool.query(`SELECT $1::text AS schema, visible.relname AS name,
+         CASE WHEN visible.relkind = 'v' THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type,
+         obj_description(visible.oid, 'pg_class') AS comment,
+         part.partition_count
+       FROM (
+         SELECT c.oid, c.relname, c.relkind
+         FROM pg_catalog.pg_namespace AS n
+         JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid
+         WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v')
+           AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)
+           AND CASE WHEN NOT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_inherits AS inh WHERE inh.inhrelid = c.oid
+           ) THEN (
+             pg_catalog.pg_has_role(c.relowner, 'USAGE')
+             OR pg_catalog.has_table_privilege(c.oid, 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')
+             OR pg_catalog.has_any_column_privilege(c.oid, 'SELECT, INSERT, UPDATE, REFERENCES')
+           ) ELSE false END
+         ORDER BY c.relname
+         LIMIT $2
+       ) AS visible
+       LEFT JOIN (
+         SELECT inh.inhparent, COUNT(*)::int AS partition_count
+         FROM pg_catalog.pg_inherits AS inh
+         GROUP BY inh.inhparent
+       ) AS part ON part.inhparent = visible.oid
+       ORDER BY visible.relname`, [schema, limit || null]);
         return result.rows.map((row) => ({
             schema: row.schema,
             name: row.name,
             type: row.table_type === "VIEW" ? "view" : "table",
             comment: row.comment,
+            ...(row.partition_count ? { partitionCount: row.partition_count } : {}),
+        }));
+    }
+    async listTablePartitions(table, schema = "public") {
+        // Partition children are excluded from listTables so a Citus cluster (one
+        // child row per shard) or a heavily partitioned schema does not flood the
+        // object browser. They are fetched on demand instead.
+        const result = await this.pool.query(`SELECT child_ns.nspname AS schema, child.relname AS name, parent_ns.nspname || '.' || parent.relname AS parent_name
+       FROM pg_catalog.pg_inherits AS inh
+       JOIN pg_catalog.pg_class AS child ON child.oid = inh.inhrelid
+       JOIN pg_catalog.pg_class AS parent ON parent.oid = inh.inhparent
+       JOIN pg_catalog.pg_namespace AS child_ns ON child_ns.oid = child.relnamespace
+       JOIN pg_catalog.pg_namespace AS parent_ns ON parent_ns.oid = parent.relnamespace
+       WHERE parent_ns.nspname = $1 AND parent.relname = $2
+       ORDER BY child.relname`, [schema, table]);
+        return result.rows.map((row) => ({
+            schema: row.schema,
+            name: row.name,
+            type: "table",
             parentName: row.parent_name,
         }));
+    }
+    async findTable(table, schema = "public") {
+        // Exact single-object lookup. Must not be derived from a truncated
+        // listTables result: on a schema with more tables than the listing
+        // ceiling, a truncated list would drop the table being checked and
+        // wrongly report it as missing.
+        const result = await this.pool.query(`SELECT t.table_schema AS schema, t.table_name AS name, t.table_type
+       FROM information_schema.tables AS t
+       WHERE t.table_schema = $1 AND t.table_name = $2
+         AND t.table_type IN ('BASE TABLE', 'VIEW')`, [schema, table]);
+        const row = result.rows[0];
+        if (!row)
+            return undefined;
+        return {
+            schema: row.schema,
+            name: row.name,
+            type: row.table_type === "VIEW" ? "view" : "table",
+        };
     }
     async listFunctions(schema = "public") {
         const result = await this.pool.query(`SELECT p.proname AS name,
@@ -250,7 +415,7 @@ export class PostgresAdapter {
               pg_get_function_result(p.oid) AS return_type
        FROM pg_catalog.pg_proc AS p
        JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-       WHERE n.nspname = $1 AND p.prokind IN ('f', 'w', 'a')
+       WHERE n.nspname = $1 AND pg_get_function_result(p.oid) IS NOT NULL
        ORDER BY p.proname, signature`, [schema]);
         return result.rows.map((row) => ({
             schema,
@@ -261,35 +426,32 @@ export class PostgresAdapter {
     }
     async getTableColumns(table, schema = "public") {
         const result = await this.pool.query(`SELECT
-         c.column_name AS name,
+         a.attname AS name,
          CASE
-           WHEN c.data_type = 'USER-DEFINED' AND lower(c.udt_name) IN ('geometry', 'geography') THEN lower(c.udt_name)
-           ELSE c.data_type
+           WHEN lower(t.typname) IN ('geometry', 'geography') THEN lower(t.typname)
+           ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
          END AS data_type,
-         c.is_nullable = 'YES' AS nullable,
-         c.column_default AS default_value,
+         NOT a.attnotnull AS nullable,
+         pg_catalog.pg_get_expr(ad.adbin, ad.adrelid) AS default_value,
          EXISTS (
            SELECT 1
-           FROM information_schema.table_constraints AS tc
-           JOIN information_schema.key_column_usage AS kcu
-             ON kcu.constraint_catalog = tc.constraint_catalog
-            AND kcu.constraint_schema = tc.constraint_schema
-            AND kcu.constraint_name = tc.constraint_name
-            AND kcu.table_schema = tc.table_schema
-            AND kcu.table_name = tc.table_name
-           WHERE tc.constraint_type = 'PRIMARY KEY'
-             AND tc.table_schema = c.table_schema
-             AND tc.table_name = c.table_name
-             AND kcu.column_name = c.column_name
+           FROM pg_catalog.pg_constraint AS con
+           WHERE con.conrelid = c.oid
+             AND con.contype = 'p'
+             AND a.attnum = ANY(con.conkey)
          ) AS primary_key,
-         c.ordinal_position AS ordinal_position,
-         col_description(pc.oid, pa.attnum) AS comment
-       FROM information_schema.columns AS c
-       LEFT JOIN pg_catalog.pg_namespace AS pn ON pn.nspname = c.table_schema
-       LEFT JOIN pg_catalog.pg_class AS pc ON pc.relnamespace = pn.oid AND pc.relname = c.table_name
-       LEFT JOIN pg_catalog.pg_attribute AS pa ON pa.attrelid = pc.oid AND pa.attname = c.column_name AND pa.attnum > 0
-       WHERE c.table_schema = $1 AND c.table_name = $2
-       ORDER BY c.ordinal_position`, [schema, table]);
+         a.attnum AS ordinal_position,
+         pg_catalog.col_description(c.oid, a.attnum) AS comment
+       FROM pg_catalog.pg_namespace AS n
+       JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid
+       JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid
+       JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
+       LEFT JOIN pg_catalog.pg_attrdef AS ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
+       WHERE n.nspname = $1
+         AND c.relname = $2
+         AND a.attnum > 0
+         AND NOT a.attisdropped
+       ORDER BY a.attnum`, [schema, table]);
         return result.rows.map((row) => ({
             name: row.name,
             dataType: row.data_type,

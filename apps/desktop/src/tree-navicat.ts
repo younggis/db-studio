@@ -6,6 +6,7 @@ import { groupTablesByParent } from "./tree-partition";
 interface PartitionedDataNode extends DataNode {
   parentName?: string | null;
   objectType?: "table" | "view" | "function";
+  partitionCount?: number;
 }
 
 function tableNode(table: DataNode, extraChildren: DataNode[] = []): DataNode {
@@ -62,12 +63,19 @@ export function navicatTransform(nodes: DataNode[]): DataNode[] {
         }));
         const tables = groupTablesByParent(tagged).map((group) => {
           const partitionNodes = group.partitions.map((child) => tableNode(child.node));
-          const extra = partitionNodes.length ? [{
+          // Partition children are excluded from the catalog listing and are
+          // fetched on demand, so the group is created from the reported count
+          // and left without inline children when nothing was pre-fetched.
+          const partitionCount = partitionNodes.length
+            || (group.node as PartitionedDataNode).partitionCount
+            || 0;
+          const extra = partitionCount ? [{
             key: `${group.key}:partitions`,
-            title: `分区 (${partitionNodes.length})`,
+            title: `分区 (${partitionCount})`,
             icon: null,
             className: "tree-chevron-only",
-            children: partitionNodes,
+            isLeaf: false,
+            children: partitionNodes.length ? partitionNodes : undefined,
           }] : [];
           return tableNode(group.node, extra);
         });

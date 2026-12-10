@@ -1,0 +1,23 @@
+{
+  "name": "@db-studio/tauri-sidecar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/bundle/index.js",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node build.mjs",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node build.mjs && node ../../tests/integration/tauri-sidecar-ipc-smoke.mjs",
+    "sidecar": "tsx src/index.ts",
+    "build:bundle": "node build.mjs",
+    "build:legacy": "tsc -p tsconfig.json && node build.mjs --legacy"
+  },
+  "dependencies": {
+    "@db-studio/ai": "workspace:*",
+    "@db-studio/core": "workspace:*",
+    "@db-studio/shared": "workspace:*"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}

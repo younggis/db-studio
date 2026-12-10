@@ -260,3 +260,39 @@ export function parseWkbBrowser(value: unknown, options: { maxVertices?: number 
     return undefined;
   }
 }
+
+/** Detect valid WKB / EWKB empty geometries (e.g. POLYGON EMPTY: 0103000020E610000000000000). */
+export function isEmptyWkbBrowser(value: unknown): boolean {
+  let bytes: Uint8Array | undefined;
+  if (typeof value === "string") {
+    const text = value.trim().replace(/^0x/i, "");
+    if (!/^[0-9a-fA-F]+$/.test(text) || text.length < 18 || text.length % 2 !== 0) return false;
+    bytes = new Uint8Array(text.length / 2);
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Number.parseInt(text.slice(index * 2, index * 2 + 2), 16);
+    }
+  } else {
+    bytes = toBytes(value);
+  }
+  if (!bytes || bytes.byteLength < 9) return false;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const endian = view.getUint8(0);
+  if (endian !== 0 && endian !== 1) return false;
+  const little = endian === 1;
+  const rawType = view.getUint32(1, little);
+  const hasSrid = (rawType & 0x20000000) !== 0;
+  let type = rawType & 0x1fffffff;
+  if (type >= 3000 && type < 4000) type -= 3000;
+  else if (type >= 2000 && type < 3000) type -= 2000;
+  else if (type >= 1000 && type < 2000) type -= 1000;
+  const bodyOffset = hasSrid ? 9 : 5;
+  if (type === 1) {
+    if (bytes.byteLength < bodyOffset + 16) return false;
+    return Number.isNaN(view.getFloat64(bodyOffset, little)) && Number.isNaN(view.getFloat64(bodyOffset + 8, little));
+  }
+  if (type >= 2 && type <= 7) {
+    if (bytes.byteLength < bodyOffset + 4) return false;
+    return view.getUint32(bodyOffset, little) === 0;
+  }
+  return false;
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseTabularData, queryResultToCsv } from "./format.js";
+import { normalizeTextDelimiter, parseTabularData, queryResultToCsv } from "./format.js";
 
 describe("queryResultToCsv", () => {
   it("quotes commas, quotes and line breaks while preserving Unicode", () => {
@@ -45,5 +45,41 @@ describe("queryResultToCsv", () => {
     expect(() => parseTabularData('id,name\n1,"open', "csv")).toThrow("unterminated");
     expect(() => parseTabularData('[{"id":1},{"name":"missing id"}]', "json"))
       .toThrow("exactly the columns");
+  });
+
+  it("supports custom delimiters for WKT polygons containing commas", () => {
+    const result = {
+      columns: ["id", "name", "wkt"],
+      rows: [
+        { id: "1", name: "乐山", wkt: "MULTIPOLYGON(((103.49 28.55,103.48 28.55,103.49 28.56,103.49 28.55)))" },
+        { id: "2", name: "含|竖线", wkt: "POLYGON((104.1 30.5, 104.2 30.6, 104.1 30.5))" },
+      ],
+      rowCount: 2,
+    };
+
+    const tsv = queryResultToCsv(result, { delimiter: "\t", nullValue: "\\N" });
+    expect(tsv).toContain("1\t乐山\tMULTIPOLYGON(((103.49 28.55,103.48 28.55,103.49 28.56,103.49 28.55)))");
+    expect(parseTabularData(tsv, "csv", { delimiter: "\t" })).toEqual({
+      columns: result.columns,
+      rows: result.rows,
+    });
+
+    const piped = queryResultToCsv(result, { delimiter: "|", nullValue: "\\N" });
+    expect(piped).toContain('2|"含|竖线"|POLYGON((104.1 30.5, 104.2 30.6, 104.1 30.5))');
+    expect(parseTabularData(piped, "csv", { delimiter: "|" })).toEqual({
+      columns: result.columns,
+      rows: result.rows,
+    });
+
+    const multiChar = queryResultToCsv(result, { delimiter: "||", nullValue: "\\N", includeHeader: true });
+    expect(parseTabularData(multiChar, "csv", { delimiter: "||" })).toEqual({
+      columns: result.columns,
+      rows: result.rows,
+    });
+
+    expect(normalizeTextDelimiter("\\t")).toBe("\t");
+    expect(() => normalizeTextDelimiter("")).toThrow();
+    expect(() => normalizeTextDelimiter('"')).toThrow();
+    expect(() => normalizeTextDelimiter("\n")).toThrow();
   });
 });

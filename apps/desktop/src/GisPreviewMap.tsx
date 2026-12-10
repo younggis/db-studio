@@ -1,7 +1,18 @@
 // Lightweight GIS map canvas with navigation, identify, and import-range tools.
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Button } from "antd";
-import { Crosshair, Hand, Maximize2, Minus, Plus, SquareDashedMousePointer } from "lucide-react";
+import { Button, Select } from "antd";
+import { Crosshair, Hand, Minus, Plus, Scan, SquareDashedMousePointer } from "lucide-react";
+import {
+  BASEMAPS_CHANGED_EVENT,
+  computeVisibleXyzTiles,
+  detectMapCrsKind,
+  loadActiveBasemapId,
+  loadBasemaps,
+  lonLatToMercator,
+  mercatorToLonLat,
+  saveActiveBasemapId,
+  type BasemapLayerConfig,
+} from "./basemap-store";
 import {
   boundsOfPreviewShapes,
   buildPreviewShapes,
@@ -53,9 +64,58 @@ export default function GisPreviewMap({
   const [tool, setTool] = useState<MapTool>("filter");
   const [viewExtent, setViewExtent] = useState<PreviewExtent | null>(null);
   const [cursorCoordinate, setCursorCoordinate] = useState<PreviewPoint | null>(null);
+  const [basemaps, setBasemaps] = useState<BasemapLayerConfig[]>(() => loadBasemaps().filter((b) => b.enabled));
+  const [activeBasemapId, setActiveBasemapId] = useState<string>(() => loadActiveBasemapId());
+
+  useEffect(() => {
+    const sync = () => setBasemaps(loadBasemaps().filter((b) => b.enabled));
+    sync();
+    window.addEventListener(BASEMAPS_CHANGED_EVENT, sync);
+    return () => window.removeEventListener(BASEMAPS_CHANGED_EVENT, sync);
+  }, []);
+
+  const activeBasemap = useMemo(
+    () => basemaps.find((b) => b.id === activeBasemapId),
+    [basemaps, activeBasemapId],
+  );
   const { shapes, truncated } = useMemo(() => buildPreviewShapes(features), [features]);
   const extent = useMemo(() => boundsOfPreviewShapes(shapes), [shapes]);
+  const crsKind = useMemo(() => detectMapCrsKind({ crsText: coordinateReference, bounds: extent }), [coordinateReference, extent]);
   const view = useMemo(() => extent ? createPreviewProjection(viewExtent ?? extent) : undefined, [extent, viewExtent]);
+
+  const basemapTiles = useMemo(() => {
+    if (!activeBasemap || !view || (crsKind !== "4326" && crsKind !== "3857")) return [];
+    const nwWorld = view.toWorld({ x: 0, y: 0 });
+    const seWorld = view.toWorld({ x: WIDTH, y: HEIGHT });
+    const minX = Math.min(nwWorld.x, seWorld.x);
+    const maxX = Math.max(nwWorld.x, seWorld.x);
+    const minY = Math.min(nwWorld.y, seWorld.y);
+    const maxY = Math.max(nwWorld.y, seWorld.y);
+    const mercExtent = crsKind === "4326"
+      ? (() => {
+        const sw = lonLatToMercator(minX, minY);
+        const ne = lonLatToMercator(maxX, maxY);
+        return { minX: sw.x, minY: sw.y, maxX: ne.x, maxY: ne.y };
+      })()
+      : { minX, minY, maxX, maxY };
+    const tiles = computeVisibleXyzTiles(activeBasemap, mercExtent, WIDTH, HEIGHT, 48);
+    return tiles.map((tile) => {
+      const nw = crsKind === "4326"
+        ? (() => { const ll = mercatorToLonLat(tile.minMx, tile.maxMy); return view.toSvg({ x: ll.lon, y: ll.lat }); })()
+        : view.toSvg({ x: tile.minMx, y: tile.maxMy });
+      const se = crsKind === "4326"
+        ? (() => { const ll = mercatorToLonLat(tile.maxMx, tile.minMy); return view.toSvg({ x: ll.lon, y: ll.lat }); })()
+        : view.toSvg({ x: tile.maxMx, y: tile.minMy });
+      return {
+        key: tile.key,
+        url: tile.url,
+        x: nw.x,
+        y: nw.y,
+        width: Math.max(0.5, se.x - nw.x + 0.5),
+        height: Math.max(0.5, se.y - nw.y + 0.5),
+      };
+    });
+  }, [activeBasemap, view, crsKind]);
   const pathShapes = useMemo(() => shapes.filter((shape) => shape.kind !== "point"), [shapes]);
   const pointPaths = useMemo(() => {
     if (!view) return { regular: "", selected: "" };
@@ -150,7 +210,8 @@ export default function GisPreviewMap({
   wheelHandlerRef.current = (event) => {
     if (disabled || !visible || !view || !extent) return;
     event.preventDefault();
-    zoom(event.deltaY < 0 ? 0.82 : 1.22, svgPoint(event));
+    // Standard web-map zoom step: 1 level (2x) per wheel notch anchored at cursor.
+    zoom(event.deltaY < 0 ? 0.5 : 2, svgPoint(event));
   };
   useEffect(() => {
     const svg = svgRef.current;
@@ -167,6 +228,16 @@ export default function GisPreviewMap({
     ? "拖动框选导入范围 · 仅对导入操作生效"
     : tool === "pan" ? "拖动平移 · 滚轮缩放" : "点击要素识别属性 · 仅检查预览样本";
 
+  const currentZoomLevel = useMemo(() => {
+    const active = viewExtent ?? extent;
+    if (!active || !extent) return 10;
+    const isGeographic = extent.minX >= -185 && extent.maxX <= 185 && extent.minY >= -95 && extent.maxY <= 95;
+    const fullSpan = Math.max(extent.maxX - extent.minX, extent.maxY - extent.minY, 1e-6);
+    const activeSpan = Math.max(active.maxX - active.minX, active.maxY - active.minY, 1e-9);
+    const baseLevel = isGeographic ? Math.max(2, Math.min(18, Math.round(Math.log2(360 / fullSpan)))) : 10;
+    return Math.max(2, Math.min(20, Math.round(baseLevel + Math.log2(fullSpan / activeSpan))));
+  }, [viewExtent, extent]);
+
   return (
     <div className="gis-map-preview" data-testid="gis-map-preview">
       <div className="gis-map-preview-heading">
@@ -178,10 +249,27 @@ export default function GisPreviewMap({
         <Button size="small" type="text" className={tool === "pan" ? "gx-map-tool active" : "gx-map-tool"} aria-label="平移地图" aria-pressed={tool === "pan"} title="平移地图" disabled={disabled || !extent || !visible} onClick={() => setTool("pan")} icon={<Hand size={14} />} />
         <Button size="small" type="text" className={tool === "identify" ? "gx-map-tool active" : "gx-map-tool"} aria-label="识别要素" aria-pressed={tool === "identify"} title="识别要素" disabled={disabled || !extent || !visible} onClick={() => setTool("identify")} icon={<Crosshair size={14} />} />
         <span className="gx-map-toolbar-divider" />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="放大地图" title="放大" disabled={disabled || !extent} onClick={() => zoom(0.72)} icon={<Plus size={14} />} />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="缩小地图" title="缩小" disabled={disabled || !extent} onClick={() => zoom(1.38)} icon={<Minus size={14} />} />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="缩放至图层" title="缩放至图层" disabled={disabled || !extent} onClick={() => setViewExtent(extent ?? null)} icon={<Maximize2 size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="放大地图" title="放大一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => zoom(0.5)} icon={<Plus size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="缩小地图" title="缩小一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => zoom(2)} icon={<Minus size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="缩放至图层" title="缩放至图层" disabled={disabled || !extent} onClick={() => setViewExtent(extent ?? null)} icon={<Scan size={14} />} />
+        {extent && <span style={{ fontSize: 11, color: "var(--wb-text-muted)", padding: "0 4px" }} title="当前缩放级别（Z2–Z20，每级 2 倍）">Z{currentZoomLevel}</span>}
         <span className="gx-map-toolbar-spacer" />
+        {basemaps.length > 0 && (
+          <Select
+            size="small"
+            aria-label="底图叠加"
+            value={activeBasemap?.id ?? ""}
+            onChange={(value: string) => {
+              setActiveBasemapId(value);
+              saveActiveBasemapId(value);
+            }}
+            style={{ width: 132 }}
+            options={[
+              { value: "", label: "无底图" },
+              ...basemaps.map((b) => ({ value: b.id, label: b.name })),
+            ]}
+          />
+        )}
         {selectedExtent && <span className="gx-map-filter-badge">空间范围已启用</span>}
       </div>
       {view
@@ -198,11 +286,27 @@ export default function GisPreviewMap({
             onPointerLeave={() => setCursorCoordinate(null)}
           >
             <rect x="0" y="0" width={WIDTH} height={HEIGHT} rx="8" fill="var(--wb-bg-subtle)" />
-            <path
-              d={`M 0 ${HEIGHT / 4} H ${WIDTH} M 0 ${HEIGHT / 2} H ${WIDTH} M 0 ${HEIGHT * 3 / 4} H ${WIDTH} M ${WIDTH / 4} 0 V ${HEIGHT} M ${WIDTH / 2} 0 V ${HEIGHT} M ${WIDTH * 3 / 4} 0 V ${HEIGHT}`}
-              stroke="var(--wb-border)"
-              strokeWidth="1"
-            />
+            {basemapTiles.length > 0 ? (
+              <g opacity={activeBasemap?.opacity ?? 1} pointerEvents="none">
+                {basemapTiles.map((tile) => (
+                  <image
+                    key={tile.key}
+                    href={tile.url}
+                    x={tile.x}
+                    y={tile.y}
+                    width={tile.width}
+                    height={tile.height}
+                    preserveAspectRatio="none"
+                  />
+                ))}
+              </g>
+            ) : (
+              <path
+                d={`M 0 ${HEIGHT / 4} H ${WIDTH} M 0 ${HEIGHT / 2} H ${WIDTH} M 0 ${HEIGHT * 3 / 4} H ${WIDTH} M ${WIDTH / 4} 0 V ${HEIGHT} M ${WIDTH / 2} 0 V ${HEIGHT} M ${WIDTH * 3 / 4} 0 V ${HEIGHT}`}
+                stroke="var(--wb-border)"
+                strokeWidth="1"
+              />
+            )}
             {visible && pointPaths.regular && <path className="gx-map-feature point" d={pointPaths.regular} />}
             {visible && pointPaths.selected && <path className="gx-map-feature selected point" d={pointPaths.selected} />}
             {visible && pathShapes.map((shape, shapeIndex) => {

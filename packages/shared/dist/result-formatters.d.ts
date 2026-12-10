@@ -1,13 +1,4 @@
 /**
- * Query result formatters for copy/export operations
- *
- * Supports multiple output formats:
- * - Plain text (tab-delimited)
- * - CSV
- * - JSON
- * - SQL INSERT statements
- */
-/**
  * Format selection as plain text (tab-delimited)
  */
 export declare function formatSelectionAsPlainText(selectedData: Array<Array<unknown>>, delimiter?: string): string;

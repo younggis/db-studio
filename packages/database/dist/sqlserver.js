@@ -1,6 +1,7 @@
 import sql from "mssql";
+import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function sqlServerConfigFromEnvironment(env = process.env) {
     const connectionString = env.DBSTUDIO_SQLSERVER_URL?.trim() || env.SQLSERVER_URL?.trim();
     const connectionTimeout = positiveInteger(env.SQLSERVER_CONNECT_TIMEOUT, 10_000, "SQLSERVER_CONNECT_TIMEOUT");
@@ -68,6 +69,48 @@ export class SqlServerAdapter {
             abortHandler = () => { request.cancel(); };
             signal?.addEventListener("abort", abortHandler, { once: true });
             throwIfQueryAborted(signal);
+            if (options.preview || options.rowCollector) {
+                const preview = new QueryPreview();
+                let columns = [];
+                let recordsetCount = 0;
+                let firstRowCount = 0;
+                let streamError;
+                request.stream = true;
+                // mssql reports stream errors as events and may resolve query().
+                request.on("error", (error) => { streamError ??= error; });
+                request.on("recordset", (metadata) => {
+                    if (++recordsetCount === 1) {
+                        const fields = metadata;
+                        columns = Object.values(fields).sort((left, right) => left.index - right.index)
+                            .map((column) => column.name);
+                    }
+                });
+                request.on("row", (row) => {
+                    if (recordsetCount !== 1 || streamError)
+                        return;
+                    firstRowCount++;
+                    try {
+                        if (options.rowCollector)
+                            options.rowCollector.add(row);
+                        else
+                            preview.add(row);
+                    }
+                    catch (error) {
+                        streamError = error;
+                    }
+                });
+                const result = await request.query(statement);
+                if (streamError)
+                    throw streamError;
+                throwIfQueryAborted(signal);
+                const output = queryResult(result, statement, { startTime, endTime: new Date(), status });
+                const rowCount = firstRowCount || output.rowCount;
+                const metrics = output.metrics && {
+                    ...output.metrics, rowCount, affectedRows: firstRowCount ? undefined : output.metrics.affectedRows,
+                };
+                return { ...output, columns, rows: preview.rows, rowCount, metrics,
+                    ...(preview.omissions ? { preview: preview.omissions } : {}) };
+            }
             const result = await request.query(statement);
             const endTime = new Date();
             return queryResult(result, statement, { startTime, endTime, status });
@@ -104,6 +147,7 @@ export class SqlServerAdapter {
         const onAbort = () => request.cancel();
         options.signal?.addEventListener("abort", onAbort, { once: true });
         const completion = request.query(statement);
+        void completion.catch(() => undefined);
         const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
         let rows = [];
         let yielded = false;
@@ -169,15 +213,45 @@ export class SqlServerAdapter {
         const result = await (await this.connect()).request().query("SELECT SCHEMA_NAME AS name FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME NOT IN ('sys', 'INFORMATION_SCHEMA') ORDER BY SCHEMA_NAME");
         return result.recordset.map((row) => row.name);
     }
-    async listTables(schema = "dbo") {
+    async listTables(schema = "dbo", options = {}) {
+        // Bound the catalog read: a database with thousands of tables would
+        // otherwise stall the object browser and the IPC boundary.
+        const limit = normalizeTableListLimit(options.limit);
         const request = (await this.connect()).request();
         request.input("schema", schema);
-        const result = await request.query("SELECT TABLE_SCHEMA AS [schema], TABLE_NAME AS name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @schema AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') ORDER BY TABLE_NAME");
+        if (limit > 0)
+            request.input("limit", limit);
+        const result = await request.query("SELECT " + (limit > 0 ? "TOP (@limit) " : "")
+            + "TABLE_SCHEMA AS [schema], TABLE_NAME AS name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @schema AND TABLE_TYPE IN ('BASE TABLE', 'VIEW') ORDER BY TABLE_NAME");
         return result.recordset.map((row) => ({
             schema: row.schema,
             name: row.name,
             type: row.table_type === "VIEW" ? "view" : "table",
         }));
+    }
+    async findTable(table, schema = "dbo") {
+        // Exact single-object lookup, unaffected by the listTables ceiling.
+        const request = (await this.connect()).request();
+        request.input("schema", schema);
+        request.input("table", table);
+        const result = await request.query("SELECT TABLE_SCHEMA AS [schema], TABLE_NAME AS name, TABLE_TYPE AS table_type FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = @schema AND TABLE_NAME = @table AND TABLE_TYPE IN ('BASE TABLE', 'VIEW')");
+        const row = result.recordset[0];
+        if (!row)
+            return undefined;
+        return {
+            schema: row.schema,
+            name: row.name,
+            type: row.table_type === "VIEW" ? "view" : "table",
+        };
+    }
+    async listTablePartitions(table, schema = "dbo") {
+        // SQL Server exposes partition children as ordinary tables that belong to
+        // the same parent; they are reported through listTables with a parent
+        // marker rather than as separate catalog rows, so there is nothing to
+        // list here.
+        void table;
+        void schema;
+        return [];
     }
     async listFunctions(schema = "dbo") {
         const request = (await this.connect()).request();

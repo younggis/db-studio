@@ -16,6 +16,11 @@ export interface UseTableSelectionOptions {
   onSelectionChange?: (selectedCells: Set<string>) => void;
 }
 
+export interface SelectionModifierOptions {
+  ctrlKey?: boolean;
+  shiftKey?: boolean;
+}
+
 export interface UseTableSelectionReturn {
   selectedCells: Set<string>;
   selectionMode: 'single' | 'multi' | 'range';
@@ -26,22 +31,24 @@ export interface UseTableSelectionReturn {
   handleMouseUp: () => void;
   clearSelection: () => void;
   selectAll: () => void;
-  selectRow: (row: number) => void;
-  selectColumn: (col: number) => void;
+  selectRow: (row: number, modifiers?: SelectionModifierOptions) => void;
+  selectColumn: (col: number, modifiers?: SelectionModifierOptions) => void;
   isSelected: (row: number, col: number) => boolean;
+  isColumnSelected: (col: number) => boolean;
+  getSelectedColumnIndices: () => number[];
   getSelectedData: <T extends Record<string, unknown>>(rows: T[], columns: string[]) => Array<Array<unknown>>;
 }
 
 /**
- * Hook for managing table cell selection state
+ * Hook for managing Navicat-style table cell/row/column selection state.
  *
  * Supports:
  * - Single cell selection (click)
  * - Multi-cell selection (Ctrl+Click)
  * - Range selection (Shift+Click)
  * - Drag selection (mouse down + drag)
- * - Row/column selection
- * - Select all
+ * - Single, multi (Ctrl+Click), and range (Shift+Click) column & row selection
+ * - Select all (Ctrl+A)
  */
 export function useTableSelection({
   rowCount,
@@ -53,24 +60,20 @@ export function useTableSelection({
   const [anchorCell, setAnchorCell] = useState<CellPosition | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const dragStartRef = useRef<CellPosition | null>(null);
+  const anchorColRef = useRef<number | null>(null);
+  const anchorRowRef = useRef<number | null>(null);
 
-  // Helper function to generate cell key
-  const cellKey = useCallback((row: number, col: number): string => {
-    return `${row},${col}`;
-  }, []);
+  const cellKey = useCallback((row: number, col: number): string => `${row},${col}`, []);
 
-  // Parse cell key back to position
   const parseCellKey = useCallback((key: string): CellPosition => {
     const [row, col] = key.split(',').map(Number);
     return { row, col };
   }, []);
 
-  // Notify parent of selection change
   useEffect(() => {
     onSelectionChange?.(selectedCells);
   }, [selectedCells, onSelectionChange]);
 
-  // Handle cell click (with keyboard modifiers)
   const handleCellClick = useCallback((
     row: number,
     col: number,
@@ -78,7 +81,6 @@ export function useTableSelection({
     shiftKey: boolean
   ) => {
     if (shiftKey && anchorCell) {
-      // Range selection: select all cells between anchor and current
       const newSelection = new Set<string>();
       const minRow = Math.min(anchorCell.row, row);
       const maxRow = Math.max(anchorCell.row, row);
@@ -94,7 +96,6 @@ export function useTableSelection({
       setSelectedCells(newSelection);
       setSelectionMode('range');
     } else if (ctrlKey) {
-      // Multi-selection: toggle cell
       const key = cellKey(row, col);
       const newSelection = new Set(selectedCells);
 
@@ -107,28 +108,30 @@ export function useTableSelection({
       setSelectedCells(newSelection);
       setSelectionMode('multi');
       setAnchorCell({ row, col });
+      anchorColRef.current = col;
+      anchorRowRef.current = row;
     } else {
-      // Single selection: select only this cell
       setSelectedCells(new Set([cellKey(row, col)]));
       setSelectionMode('single');
       setAnchorCell({ row, col });
+      anchorColRef.current = col;
+      anchorRowRef.current = row;
     }
   }, [anchorCell, selectedCells, cellKey]);
 
-  // Handle mouse down (start drag selection)
   const handleCellMouseDown = useCallback((row: number, col: number) => {
     setIsDragging(true);
     dragStartRef.current = { row, col };
     setAnchorCell({ row, col });
+    anchorColRef.current = col;
+    anchorRowRef.current = row;
     setSelectedCells(new Set([cellKey(row, col)]));
     setSelectionMode('range');
   }, [cellKey]);
 
-  // Handle mouse enter (during drag)
   const handleCellMouseEnter = useCallback((row: number, col: number) => {
     if (!isDragging || !dragStartRef.current) return;
 
-    // Expand selection from drag start to current cell
     const newSelection = new Set<string>();
     const minRow = Math.min(dragStartRef.current.row, row);
     const maxRow = Math.max(dragStartRef.current.row, row);
@@ -144,14 +147,11 @@ export function useTableSelection({
     setSelectedCells(newSelection);
   }, [isDragging, cellKey]);
 
-  // Handle mouse up (end drag)
   const handleMouseUp = useCallback(() => {
     setIsDragging(false);
     dragStartRef.current = null;
   }, []);
 
-  // A mouse-up outside the window must still end the drag; otherwise the next
-  // hover is treated as a continued selection instead of a normal pointer move.
   useEffect(() => {
     if (!isDragging) return;
     window.addEventListener("pointerup", handleMouseUp);
@@ -164,14 +164,14 @@ export function useTableSelection({
     };
   }, [isDragging, handleMouseUp]);
 
-  // Clear all selection
   const clearSelection = useCallback(() => {
     setSelectedCells(new Set());
     setAnchorCell(null);
+    anchorColRef.current = null;
+    anchorRowRef.current = null;
     setSelectionMode('single');
   }, []);
 
-  // Select all cells
   const selectAll = useCallback(() => {
     const allCells = new Set<string>();
     for (let r = 0; r < rowCount; r++) {
@@ -183,70 +183,138 @@ export function useTableSelection({
     setSelectionMode('range');
   }, [rowCount, colCount, cellKey]);
 
-  // Select entire row
-  const selectRow = useCallback((row: number) => {
+  const selectRow = useCallback((row: number, modifiers?: SelectionModifierOptions) => {
+    const ctrlKey = Boolean(modifiers?.ctrlKey);
+    const shiftKey = Boolean(modifiers?.shiftKey);
+    if (shiftKey && anchorRowRef.current !== null) {
+      const next = new Set<string>();
+      const minRow = Math.min(anchorRowRef.current, row);
+      const maxRow = Math.max(anchorRowRef.current, row);
+      for (let r = minRow; r <= maxRow; r++) {
+        for (let c = 0; c < colCount; c++) next.add(cellKey(r, c));
+      }
+      setSelectedCells(next);
+      setSelectionMode('range');
+      return;
+    }
+    if (ctrlKey) {
+      setSelectedCells((prev) => {
+        const next = new Set(prev);
+        let allPresent = colCount > 0;
+        for (let c = 0; c < colCount; c++) {
+          if (!next.has(cellKey(row, c))) { allPresent = false; break; }
+        }
+        for (let c = 0; c < colCount; c++) {
+          const k = cellKey(row, c);
+          if (allPresent) next.delete(k);
+          else next.add(k);
+        }
+        return next;
+      });
+      anchorRowRef.current = row;
+      setSelectionMode('multi');
+      return;
+    }
     const rowCells = new Set<string>();
     for (let c = 0; c < colCount; c++) {
       rowCells.add(cellKey(row, c));
     }
+    anchorRowRef.current = row;
+    setAnchorCell({ row, col: 0 });
     setSelectedCells(rowCells);
     setSelectionMode('range');
   }, [colCount, cellKey]);
 
-  // Select entire column
-  const selectColumn = useCallback((col: number) => {
+  const selectColumn = useCallback((col: number, modifiers?: SelectionModifierOptions) => {
+    const ctrlKey = Boolean(modifiers?.ctrlKey);
+    const shiftKey = Boolean(modifiers?.shiftKey);
+    if (shiftKey && anchorColRef.current !== null) {
+      const next = new Set<string>();
+      const minCol = Math.min(anchorColRef.current, col);
+      const maxCol = Math.max(anchorColRef.current, col);
+      for (let r = 0; r < rowCount; r++) {
+        for (let c = minCol; c <= maxCol; c++) next.add(cellKey(r, c));
+      }
+      setSelectedCells(next);
+      setSelectionMode('range');
+      return;
+    }
+    if (ctrlKey) {
+      setSelectedCells((prev) => {
+        const next = new Set(prev);
+        let allPresent = rowCount > 0;
+        for (let r = 0; r < rowCount; r++) {
+          if (!next.has(cellKey(r, col))) { allPresent = false; break; }
+        }
+        for (let r = 0; r < rowCount; r++) {
+          const k = cellKey(r, col);
+          if (allPresent) next.delete(k);
+          else next.add(k);
+        }
+        return next;
+      });
+      anchorColRef.current = col;
+      setSelectionMode('multi');
+      return;
+    }
     const colCells = new Set<string>();
     for (let r = 0; r < rowCount; r++) {
       colCells.add(cellKey(r, col));
     }
+    anchorColRef.current = col;
+    setAnchorCell({ row: 0, col });
     setSelectedCells(colCells);
     setSelectionMode('range');
   }, [rowCount, cellKey]);
 
-  // Check if a cell is selected
   const isSelected = useCallback((row: number, col: number): boolean => {
     return selectedCells.has(cellKey(row, col));
   }, [selectedCells, cellKey]);
 
-  // Get selected data as 2D array
+  const isColumnSelected = useCallback((col: number): boolean => {
+    if (rowCount === 0 || selectedCells.size < rowCount) return false;
+    for (let r = 0; r < rowCount; r++) {
+      if (!selectedCells.has(cellKey(r, col))) return false;
+    }
+    return true;
+  }, [rowCount, selectedCells, cellKey]);
+
+  const getSelectedColumnIndices = useCallback((): number[] => {
+    const cols = new Set<number>();
+    for (const key of selectedCells) {
+      const { col } = parseCellKey(key);
+      if (Number.isInteger(col)) cols.add(col);
+    }
+    return Array.from(cols).sort((a, b) => a - b);
+  }, [selectedCells, parseCellKey]);
+
+  // Build compact 2D array over only the actually selected row & column indices,
+  // so Ctrl+Clicking non-adjacent columns copies only those columns cleanly.
   const getSelectedData = useCallback(<T extends Record<string, unknown>>(
     rows: T[],
     columns: string[]
   ): Array<Array<unknown>> => {
     if (selectedCells.size === 0) return [];
 
-    // Convert selected cells to array and sort by position
-    const sortedCells = Array.from(selectedCells)
-      .map(parseCellKey)
-      .sort((a, b) => {
-        if (a.row !== b.row) return a.row - b.row;
-        return a.col - b.col;
-      });
-
-    // Find bounding box
-    const minRow = Math.min(...sortedCells.map(c => c.row));
-    const maxRow = Math.max(...sortedCells.map(c => c.row));
-    const minCol = Math.min(...sortedCells.map(c => c.col));
-    const maxCol = Math.max(...sortedCells.map(c => c.col));
-
-    // Build 2D array with selected data
-    const result: Array<Array<unknown>> = [];
-
-    for (let r = minRow; r <= maxRow; r++) {
-      const rowData: Array<unknown> = [];
-      for (let c = minCol; c <= maxCol; c++) {
-        if (selectedCells.has(cellKey(r, c))) {
-          const columnName = columns[c];
-          rowData.push(rows[r]?.[columnName] ?? null);
-        } else {
-          // Fill gaps with null for rectangular selection
-          rowData.push(null);
-        }
-      }
-      result.push(rowData);
+    const rowIndexSet = new Set<number>();
+    const colIndexSet = new Set<number>();
+    for (const key of selectedCells) {
+      const { row, col } = parseCellKey(key);
+      if (Number.isInteger(row) && row >= 0 && row < rows.length) rowIndexSet.add(row);
+      if (Number.isInteger(col) && col >= 0 && col < columns.length) colIndexSet.add(col);
     }
 
-    return result;
+    const rowIndices = Array.from(rowIndexSet).sort((a, b) => a - b);
+    const colIndices = Array.from(colIndexSet).sort((a, b) => a - b);
+    if (rowIndices.length === 0 || colIndices.length === 0) return [];
+
+    return rowIndices.map((r) =>
+      colIndices.map((c) => {
+        if (!selectedCells.has(cellKey(r, c))) return null;
+        const columnName = columns[c]!;
+        return rows[r]?.[columnName] ?? null;
+      }),
+    );
   }, [selectedCells, parseCellKey, cellKey]);
 
   return {
@@ -262,6 +330,8 @@ export function useTableSelection({
     selectRow,
     selectColumn,
     isSelected,
+    isColumnSelected,
+    getSelectedColumnIndices,
     getSelectedData,
   };
 }

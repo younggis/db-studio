@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { Alert, Button, Drawer, Radio, Select, Space, Table, Tag, Typography, message } from "antd";
 import { Play, RefreshCw } from "lucide-react";
 import type { DatabaseEngine } from "@db-studio/shared";
+import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text } = Typography;
 
@@ -69,7 +70,7 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
   useEffect(() => {
     if (!sourceId || !sourceSchema) return;
     let cancelled = false;
-    window.dbStudio.database.tables(sourceId, sourceSchema).then((tables) => {
+    window.dbStudio.database.tables(sourceId, sourceSchema, { limit: PICKER_TABLE_LIMIT }).then((tables) => {
       if (cancelled) return;
       setSourceTables(tables.filter((table) => table.type === "table").map((table) => table.name));
       setSourceTable("");
@@ -80,7 +81,7 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
   useEffect(() => {
     if (!targetId || !targetSchema) return;
     let cancelled = false;
-    window.dbStudio.database.tables(targetId, targetSchema).then((tables) => {
+    window.dbStudio.database.tables(targetId, targetSchema, { limit: PICKER_TABLE_LIMIT }).then((tables) => {
       if (cancelled) return;
       setTargetTables(tables.filter((table) => table.type === "table").map((table) => table.name));
       setTargetTable("");

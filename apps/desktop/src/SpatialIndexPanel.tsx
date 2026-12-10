@@ -5,6 +5,7 @@ import { Alert, Button, Drawer, Input, Select, Space, Table, Tag, Typography, me
 import { Database } from "lucide-react";
 import { diagnoseSpatialIndex, type SpatialIndexDiagnostic } from "@db-studio/core/spatial-index-diagnostic";
 import type { ColumnInfo, DatabaseEngine, TableInfo } from "@db-studio/shared";
+import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text } = Typography;
 
@@ -29,7 +30,7 @@ export default function SpatialIndexPanel({ open, onClose, connectionId, engine,
     if (!connectionId || !schema) return;
     setBusy(true);
     try {
-      setTables(await window.dbStudio.database.tables(connectionId, schema));
+      setTables(await window.dbStudio.database.tables(connectionId, schema, { limit: PICKER_TABLE_LIMIT }));
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : "读取表清单失败。");
     } finally { setBusy(false); }

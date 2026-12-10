@@ -5,9 +5,40 @@ export { oracleSdo2dWkbToDimensionalWkb } from "./oracle-gis-wkb.js";
 export { decodeGeoPackageGeometry, encodeGeoPackageGeometry, importColumnTypeFromSqliteDeclaration } from "./geopackage.js";
 export { decodeSpatiaLiteGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob } from "./spatialite.js";
 export { parseWkbToGeojson, batchParseWkb, getWkbGeometryType } from "./wkb-geojson.js";
+export { createChartAccumulator, prepareChartData, type Aggregation, type ChartData, type ChartType } from "./chart-data.js";
 export type { GeoJSONGeometry, WkbParseResult, WkbParseOptions } from "./wkb-geojson.js";
 
 export type DatabaseEngine = (typeof databaseEngines)[number];
+
+/**
+ * TLS mode for a connection.
+ *
+ * - `disable`  no TLS (plaintext)
+ * - `require`  TLS, but the server certificate is not verified
+ * - `verify-ca` TLS, the certificate chain is verified against the system
+ *              trust store, but the host name is not checked
+ * - `verify-full` TLS with full certificate and host name verification
+ *
+ * `require` matches PostgreSQL's `sslmode=require`: it protects the
+ * connection against passive eavesdropping but not against an active
+ * man-in-the-middle. It is the mode to use for a cluster that presents a
+ * self-signed certificate, such as a managed Citus deployment.
+ *
+ * Engine support differs: PostgreSQL and MySQL honour all four modes. The
+ * Oracle thin driver can only validate the chain against an Oracle wallet,
+ * so without a wallet `verify-ca` degrades to `require`.
+ */
+export type TlsMode = "disable" | "require" | "verify-ca" | "verify-full";
+
+export const tlsModes: readonly TlsMode[] = ["disable", "require", "verify-ca", "verify-full"];
+
+/** Certificate authorities the user supplied for `verify-ca` / `verify-full`. */
+export interface TlsCaCertificate {
+  /** PEM encoded certificate authority. */
+  pem: string;
+  /** Optional label shown in the UI so several CAs can be told apart. */
+  label?: string;
+}
 
 export interface DatabaseCapabilities {
   sql: boolean;
@@ -62,6 +93,8 @@ export interface QueryResult {
   metrics?: QueryExecutionMetrics;
   /** Extended column metadata with geometry information */
   columnMetadata?: QueryResultColumn[];
+  /** Present when the desktop grid leaves rows or large values out of its preview. */
+  preview?: { omittedRows: number; omittedCells: number; omittedFields?: [rowIndex: number, fields: string[]][] };
 }
 
 export interface QueryResultBatch {
@@ -93,6 +126,8 @@ export function isQueryStreamCell(value: unknown): value is QueryStreamCell {
 export interface QueryStreamOptions {
   /** Maximum rows retained by the adapter before yielding to its consumer. */
   batchSize?: number;
+  /** Whether an adapter may retry with a buffered query when a cursor is unavailable. */
+  allowBufferedFallback?: boolean;
   signal?: AbortSignal;
 }
 
@@ -113,6 +148,14 @@ export interface TableInfo {
   comment?: string | null;
   /** Parent table name when this table is a partition child. */
   parentName?: string | null;
+  /**
+   * Number of child partitions when this table is a partitioned parent.
+   *
+   * Partition children are excluded from the main listing and fetched lazily,
+   * so the count lets the object browser show "分区 (N)" without pulling every
+   * child row across the IPC boundary.
+   */
+  partitionCount?: number;
 }
 
 export interface DatabaseFunctionInfo {
@@ -211,6 +254,25 @@ export function isSpatialTransferValue(value: unknown): value is SpatialTransfer
     && candidate.wkb instanceof Uint8Array
     && (candidate.srid === null || Number.isSafeInteger(candidate.srid));
 }
+
+export {
+  createSpatialPreviewValue,
+  isSpatialPreviewValue,
+  looksLikeWkt,
+  parseWkbDataView,
+  parseWktGeometry,
+} from "./spatial-preview.js";
+export type { ParsedSpatialGeometry, SpatialPreviewValue } from "./spatial-preview.js";
+export {
+  createMvtPreviewValue,
+  extractMvtBytes,
+  extractTileZxyFromSql,
+  isMvtPreviewValue,
+  mvtCoordToMercator,
+  parseMvtTile,
+  projectMvtGeometry,
+} from "./mvt.js";
+export type { MvtDecodedFeature, MvtDecodedLayer, MvtDecodedTile, MvtPreviewValue } from "./mvt.js";
 
 export interface ConnectionSummary {
   name: string;

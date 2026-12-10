@@ -4,6 +4,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Modal, Select, Space, Spin, Typography, message } from "antd";
 import type { ColumnInfo, TableInfo } from "@db-studio/shared";
+import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text } = Typography;
 
@@ -103,7 +104,7 @@ export default function TableTransferModal({
 
   const tablesQuery = useResource(
     open && targetId && effectiveSchema ? JSON.stringify([targetId, effectiveSchema]) : undefined,
-    () => window.dbStudio.database.tables(targetId!, effectiveSchema!),
+    () => window.dbStudio.database.tables(targetId!, effectiveSchema!, { limit: PICKER_TABLE_LIMIT }),
   );
   const tableOptions = (tablesQuery.data ?? [])
     .filter((item) => item.type === "table" && (targetId !== sourceConnectionId

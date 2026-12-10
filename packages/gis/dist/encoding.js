@@ -471,21 +471,58 @@ function decodesStrictly(bytes, encoding) {
         return false;
     }
 }
+const COMMON_CJK_CHARS = new Set("的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严龙飞川村镇乡街桥湖公园风景名胜坝州藏羌彝"
+    + "臺臺灣縣區鎮鄉號國東門長開關萬廣華龍飛車馬風雲電點線圖體學機發經實無義動點產種進著過這為時來們與關條結問建軍變總級統處給導壓濟術聯權證單場車務萬達積議聲報類離確張節話傳許廣記研織裝眾書復須際驗斷礦備辦響歷構稱準維劃標寫親院查養置層專廠識適圓調滿縣照參紅細聽鐵價嚴橋園景勝");
 function decodedTextScore(bytes, encoding) {
     const text = new TextDecoder(textDecoderLabel(encoding)).decode(bytes);
     let score = 0;
+    let consecutiveAccented = 0;
     for (const character of text) {
         const code = character.codePointAt(0);
         if (code === 0xfffd) {
-            score -= 3;
+            score -= 8;
+            consecutiveAccented = 0;
             continue;
         }
-        const isCjk = (code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3040 && code <= 0x30ff) || (code >= 0xac00 && code <= 0xd7a3);
-        const isOtherScript = (code >= 0x0370 && code <= 0x04ff) || (code >= 0x00c0 && code <= 0x024f);
-        if (isCjk || isOtherScript)
+        const isCjk = (code >= 0x4e00 && code <= 0x9fff)
+            || (code >= 0x3400 && code <= 0x4dbf)
+            || (code >= 0x3040 && code <= 0x30ff)
+            || (code >= 0xac00 && code <= 0xd7a3)
+            || (code >= 0x3000 && code <= 0x303f)
+            || (code >= 0xff01 && code <= 0xff60);
+        const isLatinExtended = code >= 0x00c0 && code <= 0x024f;
+        const isOtherScript = code >= 0x0370 && code <= 0x04ff;
+        if (isCjk) {
+            // CJK characters consume 2-3 bytes per code point; reward common CJK
+            // characters heavily so real GBK/Big5/UTF-8 text decisively outscores
+            // obscure cross-decoded CJK mojibake or single-byte Latin mojibake.
+            score += COMMON_CJK_CHARS.has(character) ? 9 : 4;
+            consecutiveAccented = 0;
+        }
+        else if (isLatinExtended) {
+            consecutiveAccented += 1;
+            // Back-to-back accented Latin letters (e.g. "ËÄ") are a strong mojibake signal.
+            score += consecutiveAccented >= 2 ? -2 : 1;
+        }
+        else if (isOtherScript) {
             score += 2;
-        else if (/[A-Za-z0-9 .,:;_\\/()\-]/.test(character))
+            consecutiveAccented = 0;
+        }
+        else if (/[A-Za-z0-9 .,:;_\\/()\-]/.test(character)) {
             score += 1;
+            consecutiveAccented = 0;
+        }
+        else if (code >= 0x0080 && code <= 0x00bf) {
+            // Latin-1 symbols/modifiers (´ ¨ µ ¤ § etc.) frequently appear when GBK is misread as Latin.
+            score -= 2;
+            consecutiveAccented = 0;
+        }
+        else {
+            consecutiveAccented = 0;
+        }
+    }
+    if (encoding === "UTF-8" && decodesStrictly(bytes, "UTF-8")) {
+        score += 10;
     }
     return score;
 }
@@ -533,10 +570,17 @@ async function detectMapInfoNeutralEncoding(filePath, header) {
     const nextConfidenceOf = (encoding) => candidates.find((candidate) => candidate.encoding !== encoding)?.confidence ?? 0;
     const leading = candidates[0];
     let selected = leading;
-    if (leading.confidence < 0.75 || leading.confidence - nextConfidenceOf(leading.encoding) < 0.25) {
+    if (!leading || leading.confidence < 0.75 || leading.confidence - nextConfidenceOf(leading.encoding) < 0.25) {
         // Binary record headers inside the .DAT sample make strict decoding
-        // unreliable. Prefer the candidate that decodes to the most real text.
-        const scored = candidates
+        // unreliable, and chardet frequently omits CP936/UTF-8 on short CJK runs.
+        // Seed common MapInfo CJK/UTF-8 encodings and pick the highest-scoring decode.
+        const pool = [...candidates];
+        for (const fallbackEncoding of ["UTF-8", "CP936", "CP950", "CP932", "CP949"]) {
+            if (!pool.some((item) => item.encoding === fallbackEncoding)) {
+                pool.push({ encoding: fallbackEncoding, confidence: 0.5 });
+            }
+        }
+        const scored = pool
             .map((candidate) => ({ ...candidate, score: decodedTextScore(sample, candidate.encoding) }))
             .sort((left, right) => right.score - left.score);
         selected = scored[0];

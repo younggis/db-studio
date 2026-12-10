@@ -27,6 +27,24 @@ function privateAddress(address) {
     const host = address.toLowerCase().split("%")[0];
     return host === "::" || host === "::1" || /^(fc|fd|fe[89ab]|ff)/.test(host);
 }
+function isIntranetLiteralIp(hostname) {
+    const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+    const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped)
+        return isIntranetLiteralIp(mapped[1]);
+    if (isIP(host) === 4) {
+        const [a, b] = host.split(".").map(Number);
+        return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+    }
+    if (isIP(host) === 6) {
+        const bare = host.split("%")[0];
+        return /^(?:fc|fd)/.test(bare);
+    }
+    return false;
+}
+function normalizeBearerToken(apiKey) {
+    return apiKey.trim().replace(/^Bearer\s+/i, "").trim();
+}
 function loopback(hostname) {
     const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
     return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "::1";
@@ -50,10 +68,12 @@ async function resolveModelBaseUrl(value) {
     if (!["https:", "http:"].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) {
         throw new AiProviderError("Base URL 只能使用无凭据、无查询参数的 HTTP(S) 地址。", "configuration");
     }
-    if (url.protocol === "http:" && !loopback(url.hostname)) {
-        throw new AiProviderError("远程模型服务必须使用 HTTPS；HTTP 仅允许本机模型服务。", "configuration");
-    }
     const hostname = url.hostname.replace(/^\[|\]$/g, "");
+    const localHost = loopback(url.hostname);
+    const intranetLiteral = isIntranetLiteralIp(hostname);
+    if (url.protocol === "http:" && !localHost && !intranetLiteral) {
+        throw new AiProviderError("公网远程模型服务必须使用 HTTPS；HTTP 仅允许本机或局域网内网 IP 模型服务。", "configuration");
+    }
     let addresses;
     const literalFamily = isIP(hostname);
     try {
@@ -64,10 +84,9 @@ async function resolveModelBaseUrl(value) {
     catch {
         throw new AiProviderError("无法解析模型服务主机名。", "network");
     }
-    const localHost = loopback(url.hostname);
-    if (!addresses.length || addresses.some((entry) => localHost
+    if (!addresses.length || (!intranetLiteral && addresses.some((entry) => localHost
         ? !loopbackAddress(entry.address)
-        : privateAddress(entry.address))) {
+        : privateAddress(entry.address)))) {
         throw new AiProviderError(localHost
             ? "本机模型地址必须解析到回环网络。"
             : "远程模型地址不能指向本机或私有网络。", "configuration");
@@ -99,6 +118,11 @@ function isUnsupportedJsonObjectMode(status, body) {
     return status === 400
         && /\b(?:response_format|json_object)\b/i.test(body)
         && /(?:not supported|unsupported|unrecognized|unknown parameter|invalid parameter)/i.test(body);
+}
+function isUnsupportedToolsResponse(status, body) {
+    return (status === 400 || status === 422)
+        && /\b(?:tools|tool_choice|function_call|function calling)\b/i.test(body)
+        && /(?:not supported|unsupported|unrecognized|unknown parameter|invalid parameter|does not support)/i.test(body);
 }
 async function readLimitedResponseText(response, maxBytes) {
     const reader = response.body?.getReader();
@@ -186,13 +210,14 @@ function pinnedLookup(addresses) {
     return resolver;
 }
 function postModelRequest(url, addresses, body, apiKey, signal) {
+    const token = normalizeBearerToken(apiKey);
     return new Promise((resolve, reject) => {
         const requestOptions = {
             method: "POST",
             headers: {
                 "content-type": "application/json",
                 "content-length": Buffer.byteLength(body),
-                ...(apiKey ? { authorization: "Bearer " + apiKey } : {}),
+                ...(token ? { authorization: "Bearer " + token } : {}),
             },
             signal,
             lookup: pinnedLookup(addresses),
@@ -206,18 +231,13 @@ function postModelRequest(url, addresses, body, apiKey, signal) {
                 reject(new Error("模型服务返回了无效 HTTP 状态码。"));
                 return;
             }
-            const headers = new Headers();
-            for (const [name, value] of Object.entries(incoming.headers)) {
-                if (value === undefined)
-                    continue;
-                for (const item of Array.isArray(value) ? value : [value])
-                    headers.append(name, item);
-            }
-            const responseBody = [204, 205, 304].includes(status)
-                ? null
-                : Readable.toWeb(incoming);
             try {
-                resolve(new Response(responseBody, { status, statusText: incoming.statusMessage, headers }));
+                const body = [204, 205, 304].includes(status)
+                    ? null
+                    : Readable.toWeb(incoming);
+                if (!body)
+                    incoming.resume();
+                resolve({ status, ok: status >= 200 && status < 300, body });
             }
             catch (error) {
                 incoming.destroy();
@@ -480,5 +500,82 @@ export async function testRerankModel(config, signal) {
     const result = await rerank(config, "database schema", ["database tables and columns", "weather forecast"], signal);
     if (!result.length || result[0].index !== 0)
         throw new AiProviderError("Rerank 已连接，但测试响应排序不符合预期。", "response");
+}
+export async function createToolChatCompletion(config, messages, tools, options = {}) {
+    if (!config.model.trim())
+        throw new AiProviderError("模型 ID 不能为空。", "configuration");
+    if (config.apiKey.length > 4096)
+        throw new AiProviderError("API Key 长度超过限制。", "configuration");
+    const resolvedBase = await resolveModelBaseUrl(config.baseURL);
+    const base = resolvedBase.url;
+    const requestBody = {
+        model: config.model.trim(),
+        messages,
+        tools,
+        tool_choice: "auto",
+        temperature: Math.min(2, Math.max(0, config.temperature ?? 0.2)),
+        max_tokens: Math.min(4_096, Math.max(256, config.maxOutputTokens ?? 2_048)),
+        stream: false,
+    };
+    if (options.disableThinking) {
+        const host = new URL(base).hostname.toLowerCase();
+        const isDashScope = host === "dashscope.aliyuncs.com" || host.endsWith(".maas.aliyuncs.com");
+        const isQwenThinkingModel = /^qwen3(?:\.\d+)?-/i.test(config.model.trim());
+        if (isDashScope && isQwenThinkingModel)
+            requestBody.enable_thinking = false;
+    }
+    const body = JSON.stringify(requestBody);
+    const timeout = requestTimeout(config.timeoutMs ?? 60_000, options.signal);
+    try {
+        let response;
+        try {
+            response = await postModelRequest(endpoint(base, "chat/completions"), resolvedBase.addresses, body, config.apiKey, timeout.signal);
+        }
+        catch (error) {
+            if (options.signal?.aborted)
+                throw new AiProviderError("模型请求已取消。", "cancelled");
+            if (timeout.timedOut())
+                throw new AiProviderError("模型请求超时。", "timeout");
+            throw new AiProviderError("无法连接模型服务：" + (error instanceof Error ? error.message.slice(0, 180) : "网络错误"), "network");
+        }
+        if (!response.ok) {
+            let text;
+            let truncated;
+            try {
+                ({ text, truncated } = await readLimitedResponseText(response, MAX_PROVIDER_ERROR_RESPONSE_BYTES));
+            }
+            catch (error) {
+                rethrowRequestFailure(error, options.signal, timeout);
+            }
+            if (isUnsupportedToolsResponse(response.status, text)) {
+                throw new AiProviderError("当前模型不支持 Tool Calling，已自动回退。", "unsupported_tools");
+            }
+            const detail = providerError(response.status, text, config.apiKey);
+            throw new AiProviderError(truncated ? detail + "（错误正文超过 16 KiB，已截断）" : detail, "provider");
+        }
+        let result;
+        try {
+            result = await readProviderJson(response);
+        }
+        catch (error) {
+            rethrowRequestFailure(error, options.signal, timeout);
+        }
+        const msg = result.choices?.[0]?.message;
+        const content = textContent(msg?.content);
+        const toolCalls = (msg?.tool_calls ?? [])
+            .filter((tc) => Boolean(tc && typeof tc.id === "string" && tc.function && typeof tc.function.name === "string"))
+            .map((tc) => ({
+            id: tc.id,
+            type: "function",
+            function: {
+                name: tc.function.name,
+                arguments: typeof tc.function.arguments === "string" ? tc.function.arguments : JSON.stringify(tc.function.arguments ?? {}),
+            },
+        }));
+        return { content, toolCalls };
+    }
+    finally {
+        timeout.dispose();
+    }
 }
 //# sourceMappingURL=provider.js.map

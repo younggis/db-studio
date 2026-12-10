@@ -1,5 +1,5 @@
 // Lightweight dependency-free SVG charts for the BI panel.
-import type { ChartData, ChartType } from "./chart-data";
+import type { ChartData, ChartType } from "@db-studio/shared/chart-data";
 
 interface MiniChartProps {
   type: ChartType;

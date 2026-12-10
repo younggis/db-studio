@@ -1,4 +1,5 @@
 export { PostgresAdapter, postgresConfigFromEnvironment } from "./postgres.js";
+export type { QueryExecutionOptions } from "./adapter.js";
 export type { PostgresConnectionConfig } from "./postgres.js";
 export { SqliteAdapter, sqliteConfigFromEnvironment } from "./sqlite.js";
 export type { SqliteConnectionConfig } from "./sqlite.js";

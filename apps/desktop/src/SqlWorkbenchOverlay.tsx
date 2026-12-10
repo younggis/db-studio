@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import SqlWorkbenchPage from "./SqlWorkbenchPage";
+import PanelErrorBoundary from "./PanelErrorBoundary";
 
 function Overlay() {
   const [active, setActive] = useState(false);
@@ -26,14 +27,17 @@ function Overlay() {
         if (header) resize.observe(header);
       }
       measure();
-      const otherPage = document.body.classList.contains("gis-page-active")
-        || document.body.classList.contains("mongo-page-active");
+      const isGisActive = document.body.classList.contains("gis-page-active");
+      const isMongoActive = document.body.classList.contains("mongo-page-active");
+      const otherPage = isGisActive || isMongoActive;
       const sqlButton = Array.from(header?.querySelectorAll("button") ?? [])
         .find((b) => (b.textContent ?? "").includes("SQL"));
       const isSqlActive = !!sqlButton && sqlButton.className.includes("primary");
-      const shouldShow = !otherPage && isSqlActive;
-      setActive(shouldShow);
-      document.body.classList.toggle("sql-wb-active", shouldShow);
+      const shouldShowSql = !otherPage && isSqlActive;
+      const shouldShowTreeOnly = isGisActive && !isMongoActive;
+      setActive(shouldShowSql || shouldShowTreeOnly);
+      document.body.classList.toggle("sql-wb-active", shouldShowSql);
+      document.body.classList.toggle("sql-tree-overlay-active", shouldShowTreeOnly);
     };
     evaluate();
     const observer = new MutationObserver(evaluate);
@@ -47,12 +51,20 @@ function Overlay() {
   }, []);
 
   if (!active) return null;
-  return <SqlWorkbenchPage />;
+  return (
+    <PanelErrorBoundary context="SQL 工作台">
+      <SqlWorkbenchPage />
+    </PanelErrorBoundary>
+  );
 }
 
 export function mountSqlWorkbenchOverlay(): void {
   const host = document.createElement("div");
   host.id = "sql-wb-overlay-root";
   document.body.appendChild(host);
-  ReactDOM.createRoot(host).render(<Overlay />);
+  ReactDOM.createRoot(host).render(
+    <PanelErrorBoundary context="SQL 工作台容器">
+      <Overlay />
+    </PanelErrorBoundary>,
+  );
 }

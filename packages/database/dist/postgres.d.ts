@@ -1,9 +1,22 @@
 import { type PoolConfig } from "pg";
-import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
+import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
 import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
 export interface PostgresConnectionConfig extends Omit<PoolConfig, "password"> {
     password?: string;
+    /** TLS mode; `require` tolerates a self-signed server certificate. */
+    tlsMode?: TlsMode;
+    /** PEM encoded certificate authorities for `verify-ca` / `verify-full`. */
+    tlsCaCertificates?: TlsCaCertificate[];
 }
+/**
+ * Map a TLS mode onto the `ssl` option that `pg` understands.
+ *
+ * `pg` maps `ssl: true` onto `rejectUnauthorized: true`, which rejects a
+ * self-signed server certificate. That is exactly the case a managed Citus
+ * deployment presents, so `require` has to spell out
+ * `rejectUnauthorized: false` instead.
+ */
+export declare function postgresSslOption(tlsMode: TlsMode | undefined, caCertificates: TlsCaCertificate[] | undefined): PoolConfig["ssl"];
 export declare function postgresConfigFromEnvironment(env?: NodeJS.ProcessEnv): PostgresConnectionConfig;
 export declare class PostgresAdapter implements DatabaseAdapter {
     private readonly pool;
@@ -14,6 +27,7 @@ export declare class PostgresAdapter implements DatabaseAdapter {
         serverVersion: string;
     }>;
     query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
+    private collectQueryRows;
     queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
@@ -21,6 +35,8 @@ export declare class PostgresAdapter implements DatabaseAdapter {
     listTables(schema?: string, options?: {
         limit?: number;
     }): Promise<TableInfo[]>;
+    listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
+    findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
     listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;

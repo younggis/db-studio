@@ -8,10 +8,22 @@ coverage/
 *.log
 *.obj
 
+项目任务.md
+项目任务二.md
+项目任务三.md
+docs/
+
+CLAUDE.md
+AGENTS.md
+
 # Build/installer outputs are large, regenerable binaries.
 apps/desktop/release/
 apps/desktop/release-*/
 apps/desktop/build/
+
+# Rust build output. The Tauri target directory is large and regenerable.
+src-tauri/target/
+src-tauri/gen/
 
 # Desktop UI source is currently missing; keep compiled artifacts
 # (apps/desktop/dist, packages/*/dist, apps/cli/dist) in version control
@@ -19,3 +31,19 @@ apps/desktop/build/
 
 test-results/
 playwright-report/
+
+# The fixed WebView2 runtime is fetched from Microsoft at build time; the
+# directory itself is kept so the build can check it.
+src-tauri/webview2-runtime/*
+!src-tauri/webview2-runtime/README.md
+
+# Generated sidecar bundle (includes better-sqlite3 and the Node 18 runtime).
+apps/tauri-sidecar/dist/bundle/
+
+# Desktop renderer build output (the Tauri package embeds src-tauri/frontend-dist).
+apps/desktop/dist/
+# Packaged Tauri output (installers and portable archives).
+release-tauri/
+
+apps/tauri-sidecar/dist/bundle-legacy/
+.acl-recovery/

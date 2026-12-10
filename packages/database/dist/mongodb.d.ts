@@ -24,7 +24,10 @@ export interface MongoIndexMetadata {
 export type MongoGeoRelation = "within" | "intersects";
 export declare function buildMongoGeoFilter(field: string, geometry: unknown, relation?: MongoGeoRelation): MongoDocument;
 export declare function geoJsonToMongoDocuments(value: unknown, geometryField?: string): MongoDocument[];
-export declare function mongoDocumentsToGeoJson(documents: MongoDocument[], geometryField?: string): MongoDocument;
+export declare function mongoDocumentsToGeoJson(documents: MongoDocument[], geometryField?: string): {
+    type: "FeatureCollection";
+    features: MongoDocument[];
+};
 export declare function mongoConfigFromEnvironment(env?: NodeJS.ProcessEnv): MongoConnectionConfig;
 export declare class MongoDocumentAdapter {
     private readonly config;
@@ -40,9 +43,14 @@ export declare class MongoDocumentAdapter {
     listIndexes(database: string, collection: string): Promise<MongoIndexMetadata[]>;
     createTwoDSphereIndex(database: string, collection: string, field?: string): Promise<string>;
     findDocuments(database: string, collection: string, options?: MongoFindOptions): Promise<MongoDocument[]>;
+    findDocumentsPreview(database: string, collection: string, options?: MongoFindOptions): Promise<string>;
+    iterateDocuments(database: string, collection: string, options: MongoFindOptions): AsyncGenerator<MongoDocument>;
+    private findCursor;
     deleteDocument(database: string, collection: string, filterJson: string): Promise<number>;
     replaceDocument(database: string, collection: string, filterJson: string, replacementJson: string): Promise<number>;
     aggregateDocuments(database: string, collection: string, pipeline: MongoDocument[], limit?: number): Promise<MongoDocument[]>;
+    aggregateDocumentsPreview(database: string, collection: string, pipeline: MongoDocument[], limit: number): Promise<string>;
+    private aggregateCursor;
     importDocuments(database: string, collection: string, documents: MongoDocument[]): Promise<number>;
     importGeoJson(database: string, collection: string, content: string, geometryField?: string): Promise<number>;
     exportDocuments(database: string, collection: string, options?: MongoFindOptions): Promise<MongoDocument[]>;

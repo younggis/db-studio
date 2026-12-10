@@ -1,5 +1,5 @@
 import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
-import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange } from "@db-studio/shared";
+import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange, TlsCaCertificate, TlsMode } from "@db-studio/shared";
 import type { QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
 
@@ -16,6 +16,9 @@ export interface ConnectionProfile {
   encrypt?: boolean;
   trustServerCertificate?: boolean;
   ssl?: boolean;
+  tlsMode?: TlsMode;
+  tlsCaCertificates?: TlsCaCertificate[];
+  tlsClientCertificate?: { cert: string; key: string; passphrase?: string };
   path?: string;
   ssh?: SshConnectionDraft;
 }
@@ -111,12 +114,29 @@ export interface DbStudioApi {
     columns(id: string, table: string, schema?: string): Promise<ColumnInfo[]>;
     foreignKeys(id: string, table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
     indexes(id: string, table: string, schema?: string): Promise<TableIndexInfo[]>;
-    query(id: string, sql: string, parameters?: unknown[], operationId?: string): Promise<QueryResult>;
+    partitions(id: string, table: string, schema?: string): Promise<TableInfo[]>;
+    query(id: string, sql: string, parameters?: unknown[], operationId?: string, options?: { preview: true }): Promise<QueryResult>;
+    exportQuery(id: string, sql: string, parameters: unknown[], operationId: string): Promise<{ path: string; rowCount: number } | null>;
     cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;
-    exportTable(id: string, table: string, schema?: string): Promise<{ path: string; format: "csv" | "json" | "xlsx"; rowCount: number; columnCount: number } | null>;
-    importTable(id: string, table: string, schema?: string): Promise<{ path: string; insertedRows: number; columns: string[] } | null>;
-    importTableToNewTable(id: string, table: string, schema?: string): Promise<{ path: string; table: string; insertedRows: number; columns: string[]; inferredTypes: Record<string, string> } | null>;
+    exportTable(
+      id: string,
+      table: string,
+      schema?: string,
+      options?: { delimiter?: string; includeHeader?: boolean },
+    ): Promise<{ path: string; format: "csv" | "tsv" | "txt" | "json" | "xlsx"; rowCount: number; columnCount: number } | null>;
+    importTable(
+      id: string,
+      table: string,
+      schema?: string,
+      options?: { delimiter?: string },
+    ): Promise<{ path: string; insertedRows: number; columns: string[] } | null>;
+    importTableToNewTable(
+      id: string,
+      table: string,
+      schema?: string,
+      options?: { delimiter?: string },
+    ): Promise<{ path: string; table: string; insertedRows: number; columns: string[]; inferredTypes: Record<string, string> } | null>;
     transferTable(id: string, input: {
       targetConnectionId: string;
       sourceTable: string;
@@ -158,6 +178,7 @@ export interface DbStudioApi {
   };
   bi: {
     list(): Promise<Array<{ id: string; title: string; type: string; connectionId: string; sql: string; xField: string; yFields: string[]; aggregation: string; createdAt: string }>>;
+    chart(id: string): Promise<import("@db-studio/shared").ChartData>;
     save(input: Record<string, unknown>): Promise<Array<{ id: string; title: string; type: string; connectionId: string; sql: string; xField: string; yFields: string[]; aggregation: string; createdAt: string }>>;
     remove(id: string): Promise<Array<{ id: string; title: string; type: string; connectionId: string; sql: string; xField: string; yFields: string[]; aggregation: string; createdAt: string }>>;
   };
@@ -209,15 +230,17 @@ export interface DbStudioApi {
     inspectTable(id: string, table: string): Promise<GisLayerInfo>;
     import(id: string, file: string, table: string, options: GisInputOptions & { mode?: "create" | "append" | "overwrite"; sourceLayer?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; replaceIncompleteUtf8Tails?: boolean; geometryColumn?: string; createSpatialIndex?: boolean; initializeSpatialite?: boolean; spatialColumnType?: "geometry" | "geography" }, operationId: string): Promise<{ ok: true; report: GisOperationReport } | { ok: false; error: string; report: GisOperationReport }>;
     export(id: string, table: string, output: string, options: { targetLayerName?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report: GisOperationReport }>;
+    convert(input: string, output: string, options: GisInputOptions & { sourceLayer?: string; targetLayerName?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report: GisOperationReport }>;
     cancel(operationId: string): void;
     onProgress(listener: (event: { operationId: string; percent: number }) => void): () => void;
   };
   files: {
+    onDrop?(listener: (event: { paths: string[]; position: { x: number; y: number } }) => void): () => void;
     pathForFile(file: File): string;
     rememberPath(filePath: string): Promise<void>;
     openSql(): Promise<{ path: string; content: string } | null>;
     saveSql(initial: string | null, content: string): Promise<string | null>;
-    saveResult(format: "csv" | "json", content: string): Promise<string | null>;
+    saveResult(format: "csv" | "tsv" | "txt" | "json", content: string): Promise<string | null>;
     openVector(): Promise<string | null>;
     openVectorDirectory(): Promise<string | null>;
     saveVector(): Promise<string | null>;

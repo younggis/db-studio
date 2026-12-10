@@ -19,6 +19,22 @@ export const connectionProfileSchema = z.object({
     uri: z.string().max(4096).optional(),
     path: z.string().max(2048).optional(),
     ssl: z.boolean().optional(),
+    /**
+     * TLS mode. Replaces the boolean `ssl` for new profiles; `ssl` is kept so
+     * profiles saved before the TLS mode existed keep working.
+     */
+    tlsMode: z.enum(["disable", "require", "verify-ca", "verify-full"]).optional(),
+    /** PEM encoded certificate authorities used by `verify-ca` / `verify-full`. */
+    tlsCaCertificates: z.array(z.object({
+        pem: z.string().max(64_000),
+        label: z.string().max(256).optional(),
+    }).strict()).max(8).optional(),
+    /** Client certificate and its private key for mutual TLS. */
+    tlsClientCertificate: z.object({
+        cert: z.string().max(64_000),
+        key: z.string().max(64_000),
+        passphrase: z.string().max(4096).optional(),
+    }).strict().optional(),
     encrypt: z.boolean().optional(),
     trustServerCertificate: z.boolean().optional(),
     ssh: z.object({
@@ -47,13 +63,16 @@ export const ipcArgSchemas = {
     "connections:test": z.tuple([identifier]),
     "connections:test-draft": z.tuple([connectionProfileSchema.partial().extend({ name: z.string().optional() })]),
     "connections:list": z.tuple([]),
-    "database:query": z.tuple([identifier, boundedText, parameters, operationId]),
+    "database:query": z.tuple([identifier, boundedText, parameters, operationId,
+        z.object({ preview: z.literal(true) }).strict().optional()]),
+    "database:query:export": z.tuple([identifier, boundedText, parameters, z.string().min(1).max(128)]),
     "database:query:cancel": z.tuple([z.string().min(1).max(128)]),
-    "database:tables": z.tuple([identifier, optionalIdentifier, z.object({ limit: z.number().int().min(0).max(5_000) }).optional()]),
+    "database:tables": z.tuple([identifier, optionalIdentifier, z.object({ limit: z.number().int().min(0).max(10_000) }).optional()]),
     "database:functions": z.tuple([identifier, optionalIdentifier]),
     "database:columns": z.tuple([identifier, identifier, optionalIdentifier]),
     "database:foreign-keys": z.tuple([identifier, identifier, optionalIdentifier]),
     "database:table-indexes": z.tuple([identifier, identifier, optionalIdentifier]),
+    "database:table-partitions": z.tuple([identifier, identifier, optionalIdentifier]),
     "database:update-rows": z.tuple([identifier, z.object({
             schema: identifier,
             table: identifier,
@@ -89,7 +108,7 @@ export const ipcArgSchemas = {
             requestId: identifier,
             connectionId: identifier,
             modelId: optionalIdentifier,
-            task: z.enum(["generate", "repair", "explain", "explain-plan", "optimize", "gis"]),
+            task: z.enum(["generate", "repair", "explain", "explain-plan", "optimize", "gis", "ask"]),
             request: z.string().max(20_000),
             schema: optionalIdentifier,
             schemas: z.array(identifier).max(32).optional(),
@@ -105,6 +124,7 @@ export const ipcArgSchemas = {
     "mongo:delete-document": z.tuple([identifier, identifier, identifier, z.string().min(1).max(20_000)]),
     "mongo:replace-document": z.tuple([identifier, identifier, identifier, z.string().min(1).max(20_000), boundedText]),
     "bi:list": z.tuple([]),
+    "bi:chart": z.tuple([identifier]),
     "bi:save": z.tuple([z.record(z.string(), z.unknown())]),
     "bi:remove": z.tuple([identifier]),
     "automation:list": z.tuple([]),

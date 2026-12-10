@@ -2,10 +2,11 @@
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
-import { Checkbox, Dropdown, Input, Modal, Select, Tabs, message } from "antd";
+import { createPortal } from "react-dom";
+import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
 import {
-  Braces, Database, Download, History, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2,
+  Braces, Database, Download, FolderOpen, History, Loader2, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2, Wand2,
 } from "lucide-react";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableInfo } from "@db-studio/shared";
 import {
@@ -15,8 +16,20 @@ import {
   formatSelectionAsInsert,
   formatSelectionWithHeaders,
   calculateSelectionStats,
+  isMvtPreviewValue,
   isSelectionTooLarge,
+  isSpatialPreviewValue,
+  queryResultToCsv,
 } from "@db-studio/shared";
+import {
+  TextDelimiterPicker,
+  UncontrolledDelimiterField,
+  extensionForDelimiter,
+  loadSavedDelimiter,
+  resolveDelimiter,
+  savePreferredDelimiter,
+  type DelimiterValue,
+} from "./TextDelimiterPicker";
 import {
   WbWorkbench, WbToolbar, WbToolbarGroup, WbToolButton,
   WbDataTable, WbStatusBar, WbInspector,
@@ -25,15 +38,18 @@ import AiAssistantPanel from "./AiAssistantPanel";
 import QueryHistoryDrawer from "./QueryHistoryDrawer";
 import DatabaseObjectTree from "./DatabaseObjectTree";
 import TableDataEditorModal from "./TableDataEditorModal";
-import GeometryCell from "./GeometryCell";
 import QueryMetricsBar from "./QueryMetricsBar";
 import CopyContextMenu from "./CopyContextMenu";
 import SpatialResultPanel from "./SpatialResultPanel";
 import QueryBuilderModal from "./QueryBuilderModal";
 import PostgisProcessingModal from "./PostgisProcessingModal";
 import PanelErrorBoundary from "./PanelErrorBoundary";
+import SqlCodeEditor, { type SqlCompletionSuggestion } from "./SqlCodeEditor";
+import { formatSqlDocument } from "./sql-formatting";
+import { copyTextWithFallback } from "./crash-guard";
 import { buildPostgisAddGeometryColumnSql, buildPostgisConstraintSql, buildPostgisSpatialIndexSql, buildPostgisSpatialTableSql, POSTGIS_GEOMETRY_TYPES, type PostgisGeometryType } from "./spatial-ddl";
 import { useTableSelection } from "./hooks/useTableSelection";
+import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 import { buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buildTableGrantSql, buildTableMaintenanceDrafts, buildTablePreviewSql, buildViewDefinitionQuery, quoteIdentifier, quoteQualifiedTable } from "./table-data-edit";
 import type { DataNode } from "antd/es/tree";
 
@@ -45,6 +61,42 @@ const EMPTY_NAMES: string[] = [];
 const EMPTY_TABLES: TableInfo[] = [];
 const EMPTY_FUNCTIONS: DatabaseFunctionInfo[] = [];
 const QUERY_CANCELLABLE_ENGINES = new Set<DatabaseEngine>(["postgres", "mysql", "mariadb", "sqlserver", "oracle"]);
+
+const SQL_TABS_STORAGE_KEY = "db-studio:sql-tabs:v1";
+
+// Persist SQL workbench tabs in memory across page switches (SQL <-> Mongo <-> GIS)
+// and to localStorage across app restarts while keeping the overlay unmounted when inactive.
+let persistedQueryTabs: QueryTab[] | null = null;
+let persistedActiveQueryId = "q1";
+let persistedNextQueryId = 2;
+
+function loadStoredQueryTabs(): { tabs: QueryTab[]; activeId: string; nextId: number } | null {
+  try {
+    const raw = localStorage.getItem(SQL_TABS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { tabs?: Array<Partial<QueryTab>>; activeId?: string };
+    if (!Array.isArray(parsed.tabs) || parsed.tabs.length === 0) return null;
+    const tabs: QueryTab[] = parsed.tabs.slice(0, 20).map((item, idx) => ({
+      id: typeof item.id === "string" && item.id ? item.id : `q${idx + 1}`,
+      title: typeof item.title === "string" && item.title.trim() ? item.title : `查询 ${idx + 1}`,
+      filePath: typeof item.filePath === "string" ? item.filePath : undefined,
+      dirty: Boolean(item.dirty),
+      sql: typeof item.sql === "string" ? item.sql : "",
+      connectionId: typeof item.connectionId === "string" ? item.connectionId : "",
+      schema: typeof item.schema === "string" ? item.schema : "",
+      busy: false,
+      columns: [],
+    }));
+    const activeId = tabs.some((t) => t.id === parsed.activeId) ? parsed.activeId! : tabs[0]!.id;
+    const maxNum = tabs.reduce((max, tab) => {
+      const m = /^q(\d+)$/.exec(tab.id);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, tabs.length);
+    return { tabs, activeId, nextId: maxNum + 1 };
+  } catch {
+    return null;
+  }
+}
 
 function functionNodeKey(connectionId: string, fn: DatabaseFunctionInfo): string {
   return `fn:${[connectionId, fn.schema, fn.packageName ?? "", fn.name, fn.signature].map(encodeURIComponent).join(":")}`;
@@ -71,6 +123,8 @@ type TablePreviewRequest = {
 type QueryTab = {
   id: string;
   title: string;
+  filePath?: string;
+  dirty?: boolean;
   sql: string;
   connectionId: string;
   databaseScope?: { id: string; name: string };
@@ -89,7 +143,7 @@ export default function SqlWorkbenchPage() {
   const [schemaMetadata, setSchemaMetadata] = useState<{ id: string; items: string[]; failed?: boolean }>();
   const [catalog, setCatalog] = useState<{ profileId: string; names: string[] }>();
   const [databaseSchemas, setDatabaseSchemas] = useState<Record<string, { id: string; items: string[] }>>({});
-  const [tableMetadata, setTableMetadata] = useState<{ id: string; schema: string; items: TableInfo[] }>();
+  const [tableMetadata, setTableMetadata] = useState<{ id: string; schema: string; items: TableInfo[]; truncated?: boolean }>();
   const [functionMetadata, setFunctionMetadata] = useState<{ id: string; schema: string; items: DatabaseFunctionInfo[]; failed?: boolean }>();
   const [metadataRevision, setMetadataRevision] = useState(0);
   const [editingTable, setEditingTable] = useState<{ connectionId: string; engine: DatabaseEngine; table: TableInfo }>();
@@ -97,14 +151,52 @@ export default function SqlWorkbenchPage() {
   const [designer, setDesigner] = useState<{ connectionId: string; schema: string; table?: string; scopedConnection?: Connection }>();
   const [backup, setBackup] = useState<{ connectionId: string; name: string; schema?: string; tab: "backup" | "restore" }>();
   // Multiple query windows: only the active window's state is surfaced below.
-  const [queryTabs, setQueryTabs] = useState<QueryTab[]>([
-    {
-      id: "q1", title: "查询 1", sql: "SELECT 1 AS value",
-      connectionId: "", schema: "", busy: false, columns: [],
-    },
-  ]);
-  const [activeQueryId, setActiveQueryId] = useState("q1");
-  const nextQueryId = useRef(2);
+  const initialTabState = useMemo(() => {
+    if (persistedQueryTabs) {
+      return { tabs: persistedQueryTabs, activeId: persistedActiveQueryId, nextId: persistedNextQueryId };
+    }
+    return loadStoredQueryTabs() ?? {
+      tabs: [{
+        id: "q1", title: "查询 1", sql: "SELECT 1 AS value",
+        connectionId: "", schema: "", busy: false, columns: [],
+      }],
+      activeId: "q1",
+      nextId: 2,
+    };
+  }, []);
+  const [queryTabs, setQueryTabs] = useState<QueryTab[]>(() => initialTabState.tabs);
+  const [activeQueryId, setActiveQueryId] = useState(() => initialTabState.activeId);
+  const nextQueryId = useRef(initialTabState.nextId);
+  const [resultFilter, setResultFilter] = useState("");
+  const [inspectingCell, setInspectingCell] = useState<{
+    column: string;
+    rowIndex: number;
+    text: string;
+    isJson: boolean;
+  } | null>(null);
+  useEffect(() => {
+    persistedQueryTabs = queryTabs;
+    persistedActiveQueryId = activeQueryId;
+    persistedNextQueryId = nextQueryId.current;
+    const timer = window.setTimeout(() => {
+      try {
+        const snapshot = {
+          activeId: activeQueryId,
+          tabs: queryTabs.slice(0, 20).map((tab) => ({
+            id: tab.id,
+            title: tab.title,
+            filePath: tab.filePath,
+            dirty: tab.dirty,
+            sql: tab.sql.length <= 200_000 ? tab.sql : tab.sql.slice(0, 200_000),
+            connectionId: tab.connectionId,
+            schema: tab.schema,
+          })),
+        };
+        localStorage.setItem(SQL_TABS_STORAGE_KEY, JSON.stringify(snapshot));
+      } catch { /* ignore storage quota errors */ }
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [queryTabs, activeQueryId]);
   const cancellationRequests = useRef(new Set<string>());
   const activeQuery = queryTabs.find((tab) => tab.id === activeQueryId) ?? queryTabs[0];
   const sql = activeQuery?.sql ?? "";
@@ -134,13 +226,75 @@ export default function SqlWorkbenchPage() {
       tab.id === id ? { ...tab, ...patch } : tab));
   }
   const [aiOpen, setAiOpen] = useState(false);
+  const [aiMounted, setAiMounted] = useState(false);
+  const [aiSettingsRevision, setAiSettingsRevision] = useState(0);
+  useEffect(() => {
+    const onSaved = () => setAiSettingsRevision((revision) => revision + 1);
+    window.addEventListener("db-studio:ai-settings-changed", onSaved);
+    return () => window.removeEventListener("db-studio:ai-settings-changed", onSaved);
+  }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [spatialOpen, setSpatialOpen] = useState(false);
   const [queryBuilderOpen, setQueryBuilderOpen] = useState(false);
   const [spatialProcessingSource, setSpatialProcessingSource] = useState<{ connectionId: string; schema: string; table: string }>();
   const [objectSearchOpen, setObjectSearchOpen] = useState(false);
   const [objectSearchSchema, setObjectSearchSchema] = useState<string>();
+  const [exportResultOpen, setExportResultOpen] = useState(false);
+  const [exportResultFormat, setExportResultFormat] = useState<"text" | "json">("text");
+  const [exportResultDelimiter, setExportResultDelimiter] = useState<DelimiterValue>(() => loadSavedDelimiter());
+  const [exportResultIncludeHeader, setExportResultIncludeHeader] = useState(true);
   const [contextMenuCell, setContextMenuCell] = useState<{ row: number; col: number } | null>(null);
+  const [contextMenuPos, setContextMenuPos] = useState<{ x: number; y: number } | null>(null);
+  const resultMenuRef = useRef<HTMLDivElement>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
+  const tabMenuRef = useRef<HTMLDivElement>(null);
+  const [renamingTab, setRenamingTab] = useState<{ id: string; title: string } | null>(null);
+
+  useEffect(() => {
+    if (!contextMenuPos) return;
+    const hide = () => setContextMenuPos(null);
+    const close = (event: MouseEvent) => {
+      if (resultMenuRef.current?.contains(event.target as Node)) return;
+      if (event.button === 2) return;
+      hide();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") hide();
+    };
+    document.addEventListener("mousedown", close, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", hide);
+    window.addEventListener("db-studio:close-context-menus", hide);
+    return () => {
+      document.removeEventListener("mousedown", close, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("db-studio:close-context-menus", hide);
+    };
+  }, [contextMenuPos]);
+  useEffect(() => {
+    if (!tabContextMenu) return;
+    const hide = () => setTabContextMenu(null);
+    const close = (event: MouseEvent) => {
+      if (tabMenuRef.current?.contains(event.target as Node)) return;
+      if (event.button === 2) return;
+      hide();
+    };
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") hide();
+    };
+    document.addEventListener("mousedown", close, true);
+    document.addEventListener("keydown", onKey, true);
+    window.addEventListener("blur", hide);
+    window.addEventListener("db-studio:close-context-menus", hide);
+    return () => {
+      document.removeEventListener("mousedown", close, true);
+      document.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("blur", hide);
+      window.removeEventListener("db-studio:close-context-menus", hide);
+    };
+  }, [tabContextMenu]);
+
   const sqlRef = useRef<HTMLTextAreaElement>(null);
 
   // Editor and results are stacked vertically, with a draggable splitter.
@@ -158,7 +312,7 @@ export default function SqlWorkbenchPage() {
   }, [editorShare]);
 
   // A drag that ends outside the window (or is cancelled) must not leave the
-  // body cursor or the dragging state behind — Chromium/Electron otherwise
+  // body cursor or the dragging state behind — Chromium otherwise
   // keeps showing no pointer over the editor until the window is recreated.
   const clearSplitCursor = useCallback(() => {
     if (document.body.style.cursor === "row-resize") document.body.style.cursor = "";
@@ -196,14 +350,49 @@ export default function SqlWorkbenchPage() {
     handleCellMouseEnter,
     handleMouseUp,
     clearSelection,
+    selectAll,
     selectRow,
     selectColumn,
     isSelected,
+    isColumnSelected,
+    getSelectedColumnIndices,
     getSelectedData,
   } = useTableSelection({
     rowCount: result?.rows.length ?? 0,
     colCount: result?.columns.length ?? 0,
   });
+
+  // Draggable column widths for the result grid (keyed by column name).
+  const [columnWidths, setColumnWidths] = useState<Record<string, number>>({});
+  const [resizingColumn, setResizingColumn] = useState<string | null>(null);
+  const startColumnResize = useCallback((columnName: string, initialWidth: number, event: React.PointerEvent<HTMLSpanElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const handle = event.currentTarget;
+    const th = handle.closest("th");
+    const measuredWidth = th ? Math.round(th.getBoundingClientRect().width) : initialWidth;
+    const startWidth = measuredWidth > 0 ? measuredWidth : initialWidth;
+    const startX = event.clientX;
+    handle.setPointerCapture?.(event.pointerId);
+    setResizingColumn(columnName);
+    document.body.style.cursor = "col-resize";
+    const onMove = (moveEvent: PointerEvent) => {
+      const nextWidth = Math.max(60, Math.min(4000, Math.round(startWidth + (moveEvent.clientX - startX))));
+      setColumnWidths((current) => (current[columnName] === nextWidth ? current : { ...current, [columnName]: nextWidth }));
+    };
+    const onUp = () => {
+      setResizingColumn(null);
+      if (document.body.style.cursor === "col-resize") document.body.style.cursor = "";
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("blur", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("blur", onUp);
+  }, []);
 
   function resetSelectionState() {
     clearSelection();
@@ -214,7 +403,7 @@ export default function SqlWorkbenchPage() {
     openQuery();
   }
 
-  function openQuery(draft: Partial<Pick<QueryTab, "title" | "sql" | "connectionId" | "schema" | "databaseScope">> = {}) {
+  function openQuery(draft: Partial<Pick<QueryTab, "title" | "filePath" | "sql" | "connectionId" | "schema" | "databaseScope">> = {}) {
     const id = `q${nextQueryId.current++}`;
     const current = queryTabs.find((tab) => tab.id === activeQueryId);
     setQueryTabs((tabs) => [...tabs, {
@@ -230,6 +419,11 @@ export default function SqlWorkbenchPage() {
     }]);
     setActiveQueryId(id);
     resetSelectionState();
+    if (document.body.classList.contains("gis-page-active")) {
+      const sqlButton = Array.from(document.querySelectorAll<HTMLButtonElement>("#root .workspace-head button"))
+        .find((button) => (button.textContent ?? "").includes("SQL"));
+      sqlButton?.click();
+    }
     return id;
   }
 
@@ -252,6 +446,72 @@ export default function SqlWorkbenchPage() {
     resetSelectionState();
   }
 
+  function renameQueryTab(id: string, nextTitle: string) {
+    const trimmed = nextTitle.trim();
+    if (!trimmed) return;
+    setQueryTabs((tabs) => tabs.map((tab) => (tab.id === id ? { ...tab, title: trimmed } : tab)));
+  }
+
+  function duplicateQueryTab(id: string) {
+    const source = queryTabs.find((tab) => tab.id === id);
+    if (!source) return;
+    openQuery({
+      title: `${source.title} (副本)`,
+      sql: source.sql,
+      connectionId: source.connectionId,
+      databaseScope: source.databaseScope,
+      schema: source.schema,
+    });
+  }
+
+  function closeOtherQueries(keepId: string) {
+    const target = queryTabs.find((tab) => tab.id === keepId);
+    if (!target) return;
+    for (const tab of queryTabs) {
+      if (tab.id !== keepId && tab.operationId && tab.canCancel) cancelQuery(tab.id);
+    }
+    setQueryTabs([target]);
+    if (activeQueryId !== keepId) {
+      setActiveQueryId(keepId);
+      resetSelectionState();
+    }
+  }
+
+  function closeRightQueries(anchorId: string) {
+    const index = queryTabs.findIndex((tab) => tab.id === anchorId);
+    if (index < 0 || index >= queryTabs.length - 1) return;
+    const removed = queryTabs.slice(index + 1);
+    for (const tab of removed) {
+      if (tab.operationId && tab.canCancel) cancelQuery(tab.id);
+    }
+    const next = queryTabs.slice(0, index + 1);
+    setQueryTabs(next);
+    if (removed.some((tab) => tab.id === activeQueryId)) {
+      setActiveQueryId(anchorId);
+      resetSelectionState();
+    }
+  }
+
+  function closeAllQueries() {
+    for (const tab of queryTabs) {
+      if (tab.operationId && tab.canCancel) cancelQuery(tab.id);
+    }
+    const current = queryTabs.find((tab) => tab.id === activeQueryId);
+    const freshId = `q${nextQueryId.current++}`;
+    setQueryTabs([{
+      id: freshId,
+      title: "查询 1",
+      sql: "",
+      connectionId: current?.connectionId ?? "",
+      schema: current?.schema ?? "",
+      databaseScope: current?.databaseScope,
+      busy: false,
+      columns: [],
+    }]);
+    setActiveQueryId(freshId);
+    resetSelectionState();
+  }
+
   function switchQuery(id: string) {
     if (id === activeQueryId) return;
     setActiveQueryId(id);
@@ -260,6 +520,7 @@ export default function SqlWorkbenchPage() {
 
   // Keyboard shortcut: Ctrl+C to copy (registered after handleCopy is declared)
   // This placeholder is overwritten by the real useEffect below the copy handlers
+  const refreshConnectionsRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     let request = 0;
     const refresh = () => {
@@ -273,6 +534,7 @@ export default function SqlWorkbenchPage() {
           tab.connectionId ? tab : { ...tab, connectionId: first }));
       }).catch(() => undefined);
     };
+    refreshConnectionsRef.current = refresh;
     refresh();
     window.addEventListener("db-studio:profiles-changed", refresh);
     return () => { request++; window.removeEventListener("db-studio:profiles-changed", refresh); };
@@ -298,8 +560,15 @@ export default function SqlWorkbenchPage() {
   useEffect(() => {
     if (!connectionId || !schema || !activeConnection || activeConnection.engine === "mongodb") return;
     let cancelled = false;
-    void window.dbStudio.database.tables(connectionId, schema).then((items) => {
-      if (!cancelled) setTableMetadata({ id: connectionId, schema, items });
+    void window.dbStudio.database.tables(connectionId, schema, { limit: OBJECT_BROWSER_TABLE_LIMIT }).then((items) => {
+      if (!cancelled) setTableMetadata({
+        id: connectionId,
+        schema,
+        items,
+        // A full page means the catalog listing hit the ceiling and the
+        // browser is showing only part of the schema.
+        truncated: items.length >= OBJECT_BROWSER_TABLE_LIMIT,
+      });
     }).catch(() => { if (!cancelled) setTableMetadata({ id: connectionId, schema, items: [] }); });
     return () => { cancelled = true; };
   }, [connectionId, schema, metadataRevision, activeConnection]);
@@ -321,17 +590,37 @@ export default function SqlWorkbenchPage() {
   const lastSelectedCard = useRef<string | undefined>(undefined);
   const hasSeenSelectedCard = useRef(false);
   const userSelectedCard = useRef<string | undefined>(undefined);
+  const lastDomCardSignature = useRef<string>("");
   useEffect(() => {
+    const knownIds = new Set(connections.map((item) => item.id));
     const markUserSelection = (event: MouseEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
       const card = target.closest<HTMLElement>(".connection-card");
       const id = card?.dataset.connectionId;
-      if (id && connections.some((item) => item.id === id && item.engine !== "mongodb")) userSelectedCard.current = id;
+      if (!id) return;
+      userSelectedCard.current = id;
+      if (!knownIds.has(id)) {
+        refreshConnectionsRef.current();
+      }
     };
     const sync = () => {
+      const domCards = Array.from(document.querySelectorAll<HTMLElement>(".connection-card[data-connection-id]"));
+      const domIds = domCards.map((el) => el.dataset.connectionId ?? "").filter(Boolean);
+      const signature = domIds.join("|");
+      if (signature !== lastDomCardSignature.current) {
+        lastDomCardSignature.current = signature;
+        if (domIds.some((cid) => !knownIds.has(cid)) || domIds.length !== connections.length) {
+          refreshConnectionsRef.current();
+        }
+      }
       const id = document.querySelector<HTMLElement>(".connection-card.selected")?.dataset.connectionId;
-      if (!id || !connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
+      if (!id) return;
+      if (!knownIds.has(id)) {
+        refreshConnectionsRef.current();
+        return;
+      }
+      if (!connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
       if (id === lastSelectedCard.current) return;
       lastSelectedCard.current = id;
       const initialSelection = !hasSeenSelectedCard.current;
@@ -350,7 +639,7 @@ export default function SqlWorkbenchPage() {
     };
     document.addEventListener("click", markUserSelection, true);
     const observer = new MutationObserver(sync);
-    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
+    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "data-connection-id"], childList: true });
     sync();
     return () => {
       observer.disconnect();
@@ -434,13 +723,14 @@ export default function SqlWorkbenchPage() {
           children: name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
             const tablesLoaded = tableMetadata?.id === connectionId && tableMetadata.schema === name;
             const functionsLoaded = functionMetadata?.id === connectionId && functionMetadata.schema === name;
-            const objects = name === schema && tablesLoaded && functionsLoaded ? [
+            const objects = name === schema ? [
               ...tables.map((table) => ({
                 key: `${connectionId}:${table.schema || schema}.${table.name}`,
                 title: table.name,
                 icon: <Table2 size={13} />,
                 objectType: table.type,
                 parentName: table.parentName,
+                partitionCount: table.partitionCount,
               })),
               ...functions.map((fn) => ({
                 key: functionNodeKey(connectionId, fn),
@@ -455,9 +745,8 @@ export default function SqlWorkbenchPage() {
               key: `${schemaPrefix}${name}`,
               title: name,
               icon: <Database size={13} />,
-              // Expanding a schema loads tables, views and functions together.
               isLeaf: name === schema && tablesLoaded && functionsLoaded && objects.length === 0,
-              children: name === schema && tablesLoaded && functionsLoaded ? objects : undefined,
+              children: objects.length ? objects : undefined,
             };
           }) : cached?.items.map((item) => ({
             key: `obj:${cached.id}:${item}`,
@@ -481,7 +770,7 @@ export default function SqlWorkbenchPage() {
     } catch (cause) { message.error(String(cause)); }
   }
 
-  async function runQuery(sqlText = sql, queryId = activeQueryId) {
+  async function runQuery(sqlText = sql, queryId = activeQueryId, exportResult = false) {
     if (!connectionId || !sqlText.trim()) return;
     if (queryTabs.some((tab) => tab.id === queryId && tab.busy)) return;
     // The query belongs to the window where it was started, even if the user
@@ -498,9 +787,30 @@ export default function SqlWorkbenchPage() {
         ? { ...tab, ...patch, busy: false, operationId: undefined, canCancel: false }
         : { ...tab, busy: false, operationId: undefined, canCancel: false };
     }));
+    const startedAt = Date.now();
+    const executedAt = new Date(startedAt).toISOString();
+    let outcome: "success" | "error" = "error";
+    let rowCount: number | undefined;
+    let command: string | undefined;
     try {
-      const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId);
-      finish({ result: data });
+      if (exportResult) {
+        const saved = await window.dbStudio.database.exportQuery(connectionId, sqlText, [], operationId);
+        finish({});
+        if (saved) {
+          outcome = "success";
+          rowCount = saved.rowCount;
+          command = "EXPORT";
+          message.success(`已导出 ${saved.rowCount} 行至 ${saved.path}`);
+        } else {
+          return;
+        }
+      } else {
+        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId);
+        outcome = "success";
+        rowCount = data.rowCount;
+        command = data.command;
+        finish({ result: data });
+      }
     } catch (cause) {
       finish({
         error: cancellationRequests.current.has(operationId)
@@ -508,17 +818,32 @@ export default function SqlWorkbenchPage() {
           : cause instanceof Error ? cause.message : String(cause),
       });
     } finally {
+      const wasCancelled = cancellationRequests.current.has(operationId);
       cancellationRequests.current.delete(operationId);
+      if (activeConnection && !wasCancelled) {
+        void window.dbStudio.queryHistory.record({
+          id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          connectionId: profileId || connectionId,
+          connectionName: activeConnection.name,
+          engine: activeConnection.engine,
+          sql: sqlText,
+          executedAt,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          outcome,
+          ...(rowCount === undefined ? {} : { rowCount }),
+          ...(command ? { command } : {}),
+        }).catch(() => undefined);
+      }
     }
   }
 
-  function runEditorQuery() {
+  function runEditorQuery(exportResult = false) {
     const editor = sqlRef.current;
     if (editor && editor.selectionStart !== editor.selectionEnd) {
-      void runQuery(editor.value.slice(editor.selectionStart, editor.selectionEnd));
+      void runQuery(editor.value.slice(editor.selectionStart, editor.selectionEnd), activeQueryId, exportResult);
       return;
     }
-    void runQuery();
+    void runQuery(sql, activeQueryId, exportResult);
   }
 
   function cancelQuery(queryId = activeQueryId) {
@@ -546,7 +871,13 @@ export default function SqlWorkbenchPage() {
   }
 
   function refreshMetadata() {
+    refreshConnectionsRef.current();
     if (!connectionId) return;
+    if (profileId && canSwitchDatabase) refreshCatalog(profileId);
+    setDatabaseSchemas({});
+    setSchemaMetadata(undefined);
+    setTableMetadata(undefined);
+    setFunctionMetadata(undefined);
     setMetadataRevision((previous) => previous + 1);
   }
 
@@ -665,7 +996,7 @@ export default function SqlWorkbenchPage() {
       operationId,
       canCancel: QUERY_CANCELLABLE_ENGINES.has(detail.engine as DatabaseEngine),
     });
-    void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId).then((data) => {
+    void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId, { preview: true }).then((data) => {
       patchQuery(queryId, { result: data, busy: false, operationId: undefined, canCancel: false });
       message.success(`已读取 ${detail.table} · ${data.rowCount} 行。`);
     }).catch((cause) => {
@@ -977,15 +1308,36 @@ export default function SqlWorkbenchPage() {
       key: "import-new-table", label: "从文件导入为新表…",
       onClick: () => {
         let name = "imported_data";
+        let delimiterSelection = loadSavedDelimiter();
         Modal.confirm({
           title: `导入到 ${targetSchema}`,
-          content: <Input aria-label="新表名称" defaultValue={name} onChange={(event) => { name = event.target.value; }} />,
+          width: 460,
+          content: (
+            <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ fontSize: 12, fontWeight: 500, color: "#334155" }}>新表名称</div>
+                <Input aria-label="新表名称" defaultValue={name} onChange={(event) => { name = event.target.value; }} />
+              </div>
+              <UncontrolledDelimiterField
+                initialValue={delimiterSelection}
+                onChange={(next) => { delimiterSelection = next; }}
+                hint="适用于 .csv / .tsv / .txt 文本文件；含 WKT 字段建议使用制表符 (Tab) 或竖线 (|)。JSON / Excel 自动忽略此项。"
+              />
+            </div>
+          ),
           okText: "选择文件并导入",
           cancelText: "取消",
           onOk: async () => {
             if (!name.trim()) throw new Error("请输入新表名称");
+            const delimiter = resolveDelimiter(delimiterSelection);
+            savePreferredDelimiter(delimiter);
             try {
-              const imported = await window.dbStudio.database.importTableToNewTable(connectionId, name.trim(), targetSchema);
+              const imported = await window.dbStudio.database.importTableToNewTable(
+                connectionId,
+                name.trim(),
+                targetSchema,
+                { delimiter },
+              );
               if (imported) {
                 message.success(`已导入 ${imported.insertedRows} 行到 ${imported.table}`);
                 refreshMetadata();
@@ -1300,14 +1652,32 @@ export default function SqlWorkbenchPage() {
           {
             key: "import", label: "导入数据…",
             onClick: () => {
+              let delimiterSelection = loadSavedDelimiter();
               Modal.confirm({
-                title: `向 ${tableSchema}.${table.name} 追加数据？`,
-                content: "文件列名须与目标表匹配。导入会追加记录。",
+                title: `向 ${tableSchema}.${table.name} 追加数据`,
+                width: 460,
+                content: (
+                  <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
+                    <div style={{ fontSize: 12, color: "#475569" }}>文件列名须与目标表匹配，导入会追加记录。支持 CSV / TSV / TXT / JSON / XLSX。</div>
+                    <UncontrolledDelimiterField
+                      initialValue={delimiterSelection}
+                      onChange={(next) => { delimiterSelection = next; }}
+                      hint="适用于 .csv / .tsv / .txt 文本文件；含 WKT 字段建议使用制表符 (Tab) 或竖线 (|)。"
+                    />
+                  </div>
+                ),
                 okText: "选择文件并导入",
                 cancelText: "取消",
                 onOk: async () => {
+                  const delimiter = resolveDelimiter(delimiterSelection);
+                  savePreferredDelimiter(delimiter);
                   try {
-                    const imported = await window.dbStudio.database.importTable(connectionId, table.name, tableSchema);
+                    const imported = await window.dbStudio.database.importTable(
+                      connectionId,
+                      table.name,
+                      tableSchema,
+                      { delimiter },
+                    );
                     if (imported) message.success(`已追加 ${imported.insertedRows} 行`);
                   } catch (cause) { message.error(String(cause)); }
                 },
@@ -1327,9 +1697,36 @@ export default function SqlWorkbenchPage() {
         {
           key: "export", label: "导出表…",
           onClick: () => {
-            void window.dbStudio.database.exportTable(connectionId, table.name, tableSchema)
-              .then((result) => { if (result) message.success(`已导出 ${result.rowCount} 行`); })
-              .catch((cause) => message.error(String(cause)));
+            let delimiterSelection = loadSavedDelimiter();
+            Modal.confirm({
+              title: `导出 ${tableSchema}.${table.name}`,
+              width: 460,
+              content: (
+                <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
+                  <div style={{ fontSize: 12, color: "#475569" }}>可在保存对话框中选择 .csv / .tsv / .txt / .json / .xlsx 格式。</div>
+                  <UncontrolledDelimiterField
+                    initialValue={delimiterSelection}
+                    onChange={(next) => { delimiterSelection = next; }}
+                    hint="适用于文本导出；表含 WKT 坐标逗号时推荐选择制表符 (Tab) 或竖线 (|)。"
+                  />
+                </div>
+              ),
+              okText: "选择路径并导出",
+              cancelText: "取消",
+              onOk: async () => {
+                const delimiter = resolveDelimiter(delimiterSelection);
+                savePreferredDelimiter(delimiter);
+                try {
+                  const exported = await window.dbStudio.database.exportTable(
+                    connectionId,
+                    table.name,
+                    tableSchema,
+                    { delimiter },
+                  );
+                  if (exported) message.success(`已导出 ${exported.rowCount} 行`);
+                } catch (cause) { message.error(String(cause)); }
+              },
+            });
           },
         },
         {
@@ -1344,7 +1741,7 @@ export default function SqlWorkbenchPage() {
             key: "view-definition", label: "查看视图定义…",
             onClick: () => {
               const { sql, parameters } = buildViewDefinitionQuery(engine, tableSchema, table.name);
-              void window.dbStudio.database.query(connectionId, sql, parameters).then((output) => {
+              void window.dbStudio.database.query(connectionId, sql, parameters, undefined, { preview: true }).then((output) => {
                 const definition = output.rows[0]?.definition;
                 if (typeof definition !== "string" || !definition.trim()) {
                   message.warning("无法读取视图定义，请检查视图是否存在及当前账号的权限。");
@@ -1418,6 +1815,26 @@ export default function SqlWorkbenchPage() {
     sqlRef.current?.focus();
   }
 
+  function formatEditorSql() {
+    if (!sql.trim()) return;
+    const editor = sqlRef.current;
+    const start = editor?.selectionStart ?? 0;
+    const end = editor?.selectionEnd ?? 0;
+    if (editor && end > start) {
+      const selected = sql.slice(start, end);
+      const formatted = formatSqlDocument(selected, activeConnection?.engine);
+      const next = `${sql.slice(0, start)}${formatted}${sql.slice(end)}`;
+      patchActive({ sql: next });
+      window.requestAnimationFrame(() => {
+        editor.focus();
+        editor.selectionStart = start;
+        editor.selectionEnd = start + formatted.length;
+      });
+    } else {
+      patchActive({ sql: formatSqlDocument(sql, activeConnection?.engine) });
+    }
+  }
+
   function restoreQuerySource(source: { sql: string; connectionId?: string }) {
     const savedConnection = source.connectionId
       ? connections.find((item) => item.id === source.connectionId)
@@ -1442,124 +1859,208 @@ export default function SqlWorkbenchPage() {
     }
   }
 
-  // Copy selected cells to clipboard
-  const handleCopy = useCallback(async (format: 'plain' | 'csv' | 'json' | 'insert') => {
+  // Copy selected cells to clipboard (Navicat-style formats)
+  const handleCopy = useCallback(async (format: 'plain' | 'csv' | 'csv-headers' | 'json' | 'insert') => {
     if (!result || selectedCells.size === 0) return;
 
-    const data = getSelectedData(result.rows, result.columns);
-    if (data.length === 0) return;
+    try {
+      const data = getSelectedData(result.rows, result.columns);
+      if (data.length === 0) return;
 
-    const stats = calculateSelectionStats(data);
-    if (isSelectionTooLarge(stats)) {
-      message.warning(`选择内容过大（${stats.cellCount} 个单元格），请缩小选择范围`);
-      return;
+      const stats = calculateSelectionStats(data);
+      if (isSelectionTooLarge(stats)) {
+        message.warning(`选择内容过大（${stats.cellCount} 个单元格），请缩小选择范围`);
+        return;
+      }
+
+      const selectedCols = getSelectedColumnIndices().map((i) => result.columns[i] ?? '');
+      let text = '';
+      switch (format) {
+        case 'plain':       text = formatSelectionAsPlainText(data); break;
+        case 'csv':         text = formatSelectionAsCsv(data, false); break;
+        case 'csv-headers': text = formatSelectionAsCsv(data, true, selectedCols); break;
+        case 'json':        text = formatSelectionAsJson(data, selectedCols); break;
+        case 'insert':      text = formatSelectionAsInsert(data, selectedCols, 'table'); break;
+      }
+
+      await copyTextWithFallback(text);
+      message.success(`已复制 ${stats.rowCount} 行 × ${stats.colCount} 列`);
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
-
-    let text = '';
-    // Find selected columns
-    const selectedColIndices = new Set<number>();
-    for (const key of selectedCells) {
-      const col = parseInt(key.split(',')[1] ?? '0', 10);
-      selectedColIndices.add(col);
-    }
-    const selectedCols = Array.from(selectedColIndices).sort((a, b) => a - b).map(i => result.columns[i] ?? '');
-
-    switch (format) {
-      case 'plain':   text = formatSelectionAsPlainText(data); break;
-      case 'csv':     text = formatSelectionAsCsv(data); break;
-      case 'json':    text = formatSelectionAsJson(data, selectedCols); break;
-      case 'insert':  text = formatSelectionAsInsert(data, selectedCols, 'table'); break;
-    }
-
-    await navigator.clipboard.writeText(text);
-    message.success(`已复制 ${stats.rowCount} 行 × ${stats.colCount} 列`);
-  }, [result, selectedCells, getSelectedData]);
+  }, [result, selectedCells, getSelectedData, getSelectedColumnIndices]);
 
   const handleCopyWithHeaders = useCallback(async () => {
     if (!result || selectedCells.size === 0) return;
-    const data = getSelectedData(result.rows, result.columns);
-    const selectedColIndices = new Set<number>();
-    for (const key of selectedCells) {
-      const col = parseInt(key.split(',')[1] ?? '0', 10);
-      selectedColIndices.add(col);
+    try {
+      const data = getSelectedData(result.rows, result.columns);
+      if (data.length === 0) return;
+      const stats = calculateSelectionStats(data);
+      if (isSelectionTooLarge(stats)) {
+        message.warning(`选择内容过大（${stats.cellCount} 个单元格），请缩小选择范围`);
+        return;
+      }
+      const selectedCols = getSelectedColumnIndices().map((i) => result.columns[i] ?? '');
+      const text = formatSelectionWithHeaders(data, selectedCols);
+      await copyTextWithFallback(text);
+      message.success(`已复制表头和数据（${stats.rowCount} 行 × ${stats.colCount} 列）`);
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
     }
-    const selectedCols = Array.from(selectedColIndices).sort((a, b) => a - b).map(i => result.columns[i] ?? '');
-    const text = formatSelectionWithHeaders(data, selectedCols);
-    await navigator.clipboard.writeText(text);
-    message.success('已复制（含列名）');
-  }, [result, selectedCells, getSelectedData]);
+  }, [result, selectedCells, getSelectedData, getSelectedColumnIndices]);
 
-  const handleCopyRow = useCallback(async () => {
-    if (!result || !contextMenuCell) return;
-    const row = result.rows[contextMenuCell.row];
-    if (!row) return;
-    const values = result.columns.map(col => {
-      const v = row[col];
-      return v === null || v === undefined ? '' : String(v);
-    });
-    await navigator.clipboard.writeText(values.join('\t'));
-    message.success('已复制整行');
+  const handleCopyHeadersOnly = useCallback(async () => {
+    if (!result) return;
+    try {
+      const indices = getSelectedColumnIndices();
+      const cols = indices.length > 0
+        ? indices.map((i) => result.columns[i] ?? '')
+        : result.columns;
+      if (cols.length === 0) return;
+      await copyTextWithFallback(cols.join('\t'));
+      message.success(`已复制 ${cols.length} 个列名`);
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }, [result, getSelectedColumnIndices]);
+
+  const handleCopyCell = useCallback(async () => {
+    if (!result || !contextMenuCell || contextMenuCell.row < 0) return;
+    try {
+      const colName = result.columns[contextMenuCell.col];
+      const row = result.rows[contextMenuCell.row];
+      if (!colName || !row) return;
+      const text = formatSelectionAsPlainText([[row[colName]]]);
+      await copyTextWithFallback(text);
+      message.success('已复制当前单元格');
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }, [result, contextMenuCell]);
 
-  const handleCopyColumn = useCallback(async () => {
+  const handleCopyRow = useCallback(async () => {
+    if (!result || !contextMenuCell || contextMenuCell.row < 0) return;
+    try {
+      const row = result.rows[contextMenuCell.row];
+      if (!row) return;
+      const text = formatSelectionAsPlainText([result.columns.map((col) => row[col])]);
+      await copyTextWithFallback(text);
+      message.success('已复制整行');
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
+  }, [result, contextMenuCell]);
+
+  const handleCopyColumn = useCallback(async (withHeader: boolean) => {
     if (!result || !contextMenuCell) return;
-    const colName = result.columns[contextMenuCell.col];
-    if (!colName) return;
-    const values = result.rows.map(row => {
-      const v = row[colName];
-      return v === null || v === undefined ? '' : String(v);
-    });
-    await navigator.clipboard.writeText(values.join('\n'));
-    message.success(`已复制 "${colName}" 列 (${values.length} 行)`);
+    try {
+      const colName = result.columns[contextMenuCell.col];
+      if (!colName) return;
+      const data = result.rows.map((row) => [row[colName]]);
+      const text = withHeader
+        ? formatSelectionWithHeaders(data, [colName])
+        : formatSelectionAsPlainText(data);
+      await copyTextWithFallback(text);
+      message.success(`已复制 "${colName}" 列${withHeader ? '（含表头）' : ''} (${data.length} 行)`);
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }, [result, contextMenuCell]);
 
   const handleCopyColumnName = useCallback(async () => {
     if (!result || !contextMenuCell) return;
-    const colName = result.columns[contextMenuCell.col];
-    if (!colName) return;
-    await navigator.clipboard.writeText(colName);
-    message.success(`已复制列名 "${colName}"`);
+    try {
+      const colName = result.columns[contextMenuCell.col];
+      if (!colName) return;
+      await copyTextWithFallback(colName);
+      message.success(`已复制列名 "${colName}"`);
+    } catch (cause) {
+      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
+    }
   }, [result, contextMenuCell]);
 
-  // Ctrl+C copies the selected result cells as long as focus is not in a text field.
+  // Keyboard shortcuts for result selection: Ctrl+C, Ctrl+Shift+C, Ctrl+A.
   useEffect(() => {
     function onKeyDown(e: KeyboardEvent) {
-      if (!(e.ctrlKey || e.metaKey) || e.key !== 'c' || selectedCells.size === 0) return;
+      if (!(e.ctrlKey || e.metaKey)) return;
       const active = document.activeElement;
-      if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) return;
-      e.preventDefault();
-      void handleCopy('plain');
+      if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement || (active as HTMLElement | null)?.isContentEditable) return;
+      const key = e.key.toLowerCase();
+      if (key === 'c' && selectedCells.size > 0) {
+        e.preventDefault();
+        if (e.shiftKey) void handleCopyWithHeaders();
+        else void handleCopy('plain');
+      } else if (key === 'a' && result && result.rows.length > 0) {
+        e.preventDefault();
+        selectAll();
+      }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectedCells, handleCopy]);
+  }, [selectedCells, result, handleCopy, handleCopyWithHeaders, selectAll]);
 
   const columnsDefs = useMemo(() => {
     const metadata = result?.columnMetadata;
-    return (result?.columns ?? []).map((name, index) => {
+    const dataCols = (result?.columns ?? []).map((name, index) => {
       const columnMeta = metadata?.[index];
       const isGeometry = columnMeta?.geometryType !== undefined;
+      const defaultWidth = isGeometry ? 220 : 160;
+      const width = columnWidths[name] ?? defaultWidth;
+      const colSelected = isColumnSelected(index);
 
       return {
         title: (
-          <span
-            className="result-column"
-            style={{ cursor: 'pointer', userSelect: 'none' }}
-            onClick={() => selectColumn(index)}
+          <div
+            className="wb-col-header-cell"
+            title={`${name}（单击选整列，Ctrl/Shift 多选列，拖动右边缘调列宽）`}
+            onClick={(e) => selectColumn(index, { ctrlKey: e.ctrlKey || e.metaKey, shiftKey: e.shiftKey })}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
+              if (!isColumnSelected(index)) {
+                selectColumn(index);
+              }
+              setContextMenuCell({ row: -1, col: index });
+              setContextMenuPos({
+                x: Math.min(e.clientX, window.innerWidth - 230),
+                y: Math.min(e.clientY, window.innerHeight - 360),
+              });
+            }}
           >
-            {name}
-            {columnMeta?.geometryType && (
-              <span style={{ marginLeft: 4, fontSize: 11, color: '#1890ff' }}>
-                ({columnMeta.geometryType})
-              </span>
-            )}
-          </span>
+            <span className="result-column wb-col-header-text">
+              {name}
+              {columnMeta?.geometryType && (
+                <span style={{ marginLeft: 4, fontSize: 11, color: '#1890ff' }}>
+                  ({columnMeta.geometryType})
+                </span>
+              )}
+            </span>
+            <span
+              className={`wb-col-resize-handle${resizingColumn === name ? " is-resizing" : ""}`}
+              title="拖动调整列宽，双击恢复默认"
+              onClick={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                setColumnWidths((current) => {
+                  if (!(name in current)) return current;
+                  const next = { ...current };
+                  delete next[name];
+                  return next;
+                });
+              }}
+              onPointerDown={(e) => startColumnResize(name, width, e)}
+            />
+          </div>
         ),
         dataIndex: name,
         key: name,
-        ellipsis: !isGeometry,
-        width: isGeometry ? 200 : 160,
-        onCell: (_record: any, rowIndex?: number) => ({
+        ellipsis: true,
+        width,
+        onHeaderCell: () => ({
+          className: colSelected ? "wb-col-selected" : undefined,
+        }),
+        onCell: ({ key: rowIndex }: { key: number }) => ({
           onClick: (e: React.MouseEvent) => {
             if (rowIndex !== undefined) handleCellClick(rowIndex, index, e.ctrlKey || e.metaKey, e.shiftKey);
           },
@@ -1572,51 +2073,187 @@ export default function SqlWorkbenchPage() {
             if (rowIndex !== undefined) handleCellMouseEnter(rowIndex, index);
           },
           onMouseUp: handleMouseUp,
+          onDoubleClick: () => {
+            if (rowIndex !== undefined && result?.rows[rowIndex]) {
+              openCellInspector(rowIndex, name, result.rows[rowIndex]![name]);
+            }
+          },
           onContextMenu: (e: React.MouseEvent) => {
             e.preventDefault();
+            e.stopPropagation();
+            window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
             if (rowIndex !== undefined) {
               setContextMenuCell({ row: rowIndex, col: index });
+              setContextMenuPos({
+                x: Math.min(e.clientX, window.innerWidth - 230),
+                y: Math.min(e.clientY, window.innerHeight - 360),
+              });
               // Ensure at least the right-clicked cell is selected
-              if (rowIndex !== undefined && !isSelected(rowIndex, index)) {
+              if (!isSelected(rowIndex, index)) {
                 handleCellClick(rowIndex, index, false, false);
               }
             }
           },
+          className: rowIndex !== undefined && isSelected(rowIndex, index) ? "wb-cell-selected" : undefined,
           style: {
-            backgroundColor: rowIndex !== undefined && isSelected(rowIndex, index)
-              ? 'rgba(24,144,255,0.12)'
-              : undefined,
-            outline: rowIndex !== undefined && isSelected(rowIndex, index)
-              ? '1px inset rgba(24,144,255,0.5)'
-              : undefined,
             cursor: 'default',
             userSelect: 'none' as const,
           },
         }),
-        render: (value: unknown, _record: any, rowIndex: number) => {
-          if (isGeometry && columnMeta) {
-            return (
-              <GeometryCell
-                value={value as Buffer | string | null}
-                column={columnMeta}
-                rowIndex={rowIndex}
-                onOpenFullMap={(geometry, col) => {
-                  message.info(`几何类型: ${geometry.geometry.type}, SRID: ${geometry.properties?.srid ?? 'N/A'}`);
-                }}
-              />
-            );
+        render: (value: unknown) => {
+          let text: string;
+          if (value === null) {
+            text = "null";
+          } else if (value === undefined) {
+            text = "";
+          } else if (isSpatialPreviewValue(value)) {
+            text = value.wktExcerpt;
+          } else if (isMvtPreviewValue(value)) {
+            text = value.summary;
+          } else if (value instanceof Uint8Array) {
+            const limit = Math.min(value.byteLength, 128);
+            let hex = "0x";
+            for (let i = 0; i < limit; i += 1) hex += value[i]!.toString(16).padStart(2, "0");
+            text = value.byteLength > limit ? `${hex}…` : hex;
+          } else if (typeof value === "object" && (value as { type?: string; data?: unknown }).type === "Buffer" && Array.isArray((value as { data?: unknown }).data)) {
+            const bytes = (value as { data: number[] }).data;
+            const limit = Math.min(bytes.length, 128);
+            let hex = "0x";
+            for (let i = 0; i < limit; i += 1) hex += (bytes[i]! & 0xff).toString(16).padStart(2, "0");
+            text = bytes.length > limit ? `${hex}…` : hex;
+          } else if (typeof value === "object") {
+            text = JSON.stringify(value);
+          } else {
+            text = String(value);
           }
+          const display = text.length > 256 ? `${text.slice(0, 256)}…` : text;
           return (
-            <span className={typeof value === "number" ? "numeric-value" : "mongo-cell"} title={String(value ?? "")}>
-              {typeof value === "object" ? JSON.stringify(value) : String(value ?? "")}
+            <span className={typeof value === "number" ? "numeric-value" : "mongo-cell"} title={display}>
+              {display}
             </span>
           );
         },
       };
     });
-  }, [result, isSelected, handleCellClick, handleCellMouseDown, handleCellMouseEnter, handleMouseUp, selectColumn]);
+    if (dataCols.length === 0) return [];
+    const rowNumColumn = {
+      title: (
+        <span
+          className="wb-row-num-head"
+          title="单击全选所有结果单元格"
+          onClick={() => selectAll()}
+        >
+          #
+        </span>
+      ),
+      key: "__wb_row_number__",
+      width: 52,
+      align: "right" as const,
+      onHeaderCell: () => ({
+        className: "wb-row-num-th",
+      }),
+      onCell: ({ key: rowIndex }: { key: number }) => ({
+        className: "wb-row-num-cell",
+        title: `第 ${rowIndex + 1} 行（单击选整行，复制时不包含序号列）`,
+        onClick: (e: React.MouseEvent) => {
+          if (rowIndex !== undefined) selectRow(rowIndex, { ctrlKey: e.ctrlKey || e.metaKey, shiftKey: e.shiftKey });
+        },
+      }),
+      render: (_value: unknown, record: { key: number }) => record.key + 1,
+    };
+    return [rowNumColumn, ...dataCols];
+  }, [result, isSelected, isColumnSelected, columnWidths, resizingColumn, startColumnResize, handleCellClick, handleCellMouseDown, handleCellMouseEnter, handleMouseUp, selectColumn, selectRow, selectAll]);
+
+  const openCellInspector = useCallback((rowIndex: number, column: string, value: unknown) => {
+    if (value === null || value === undefined) {
+      setInspectingCell({ column, rowIndex: rowIndex + 1, text: "NULL", isJson: false });
+      return;
+    }
+    if (isSpatialPreviewValue(value)) {
+      setInspectingCell({ column, rowIndex: rowIndex + 1, text: value.wktExcerpt || JSON.stringify(value.geometry, null, 2), isJson: false });
+      return;
+    }
+    if (isMvtPreviewValue(value)) {
+      setInspectingCell({
+        column,
+        rowIndex: rowIndex + 1,
+        text: JSON.stringify({ summary: value.summary, layers: value.layers, layerCount: value.layerCount, featureCount: value.featureCount, byteLength: value.byteLength }, null, 2),
+        isJson: true,
+      });
+      return;
+    }
+    if (typeof value === "object") {
+      try {
+        setInspectingCell({ column, rowIndex: rowIndex + 1, text: JSON.stringify(value, null, 2), isJson: true });
+        return;
+      } catch { /* fall through */ }
+    }
+    const rawText = String(value);
+    const trimmed = rawText.trim();
+    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+      try {
+        const parsed = JSON.parse(trimmed);
+        setInspectingCell({ column, rowIndex: rowIndex + 1, text: JSON.stringify(parsed, null, 2), isJson: true });
+        return;
+      } catch { /* not valid json */ }
+    }
+    setInspectingCell({ column, rowIndex: rowIndex + 1, text: rawText, isJson: false });
+  }, []);
+
+  const saveActiveSql = useCallback(async () => {
+    try {
+      const savedPath = await window.dbStudio.files.saveSql(activeQuery?.filePath ?? null, sql);
+      if (savedPath) {
+        const fileName = savedPath.split(/[\\/]/).pop() || savedPath;
+        patchActive({ title: fileName, filePath: savedPath, dirty: false });
+        message.success(`已保存至 ${savedPath}`);
+      }
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [activeQuery?.filePath, sql]);
+
+  const completionItems = useMemo<SqlCompletionSuggestion[]>(() => {
+    const items: SqlCompletionSuggestion[] = [];
+    for (const table of tables) {
+      items.push({ label: table.name, kind: "table", detail: table.type === "view" ? "视图" : (table.schema || schema || "表") });
+    }
+    for (const col of columns) {
+      items.push({ label: col.name, kind: "column", detail: col.dataType });
+    }
+    for (const fn of functions) {
+      items.push({ label: fn.name, kind: "function", detail: fn.schema || "函数" });
+    }
+    return items;
+  }, [tables, columns, functions, schema]);
+
+  useEffect(() => {
+    setResultFilter("");
+  }, [activeQueryId, result]);
 
   const rows = useMemo(() => (result?.rows ?? []).map((row, index) => ({ ...row, key: index })), [result]);
+  const filteredRows = useMemo(() => {
+    const q = resultFilter.trim().toLowerCase();
+    if (!q || !result) return rows;
+    return rows.filter((row) =>
+      result.columns.some((col) => {
+        const val = (row as Record<string, unknown>)[col];
+        if (val === null || val === undefined) return false;
+        const text = isSpatialPreviewValue(val)
+          ? val.wktExcerpt
+          : isMvtPreviewValue(val)
+            ? val.summary
+            : typeof val === "object"
+            ? (() => { try { return JSON.stringify(val); } catch { return ""; } })()
+            : String(val);
+        return text.toLowerCase().includes(q);
+      }),
+    );
+  }, [rows, resultFilter, result]);
+  const totalResultTableWidth = useMemo(
+    () => columnsDefs.reduce((sum, col) => sum + (typeof col.width === "number" ? col.width : 160), 0),
+    [columnsDefs],
+  );
 
   return (
     <WbWorkbench
@@ -1640,13 +2277,82 @@ export default function SqlWorkbenchPage() {
           <span className="toolbar-actions"><WbToolbarGroup>
             <WbToolButton icon={<Plus size={14} />} label="新建查询" tooltip="再开一个 SQL 编辑窗口" onClick={newQuery} />
             {busy && activeQuery?.canCancel
-              ? <WbToolButton icon={<Square size={14} />} label="取消查询" tooltip="向数据库请求中止当前查询" onClick={() => cancelQuery(activeQueryId)} />
-              : <WbToolButton icon={<Play size={14} />} label="执行查询" onMouseDown={(event) => event.preventDefault()} onClick={runEditorQuery} loading={busy} />}
-            <WbToolButton icon={<Save size={14} />} tooltip="保存 SQL" onClick={() => void window.dbStudio.files.saveSql(null, sql)} />
+              ? (
+                <WbToolButton
+                  className="wb-sql-run-btn is-stop"
+                  icon={<Square size={12} fill="currentColor" />}
+                  label="取消查询"
+                  tooltip="向数据库请求中止当前查询"
+                  onClick={() => cancelQuery(activeQueryId)}
+                />
+              )
+              : busy
+                ? (
+                  <WbToolButton
+                    className="wb-sql-run-btn is-running"
+                    icon={<Loader2 size={14} className="wb-sql-run-spin" />}
+                    label="执行查询"
+                    tooltip="查询正在执行中…"
+                    disabled
+                  />
+                )
+                : (
+                  <WbToolButton
+                    className={`wb-sql-run-btn ${connectionId && sql.trim() ? "is-ready" : "is-disabled"}`}
+                    icon={<Play size={14} fill="currentColor" />}
+                    label="执行查询"
+                    tooltip={!connectionId ? "请先选择数据库连接" : !sql.trim() ? "请输入 SQL 语句" : "执行查询（F5 / Ctrl+Enter；选中部分 SQL 时仅执行选中内容）"}
+                    disabled={!connectionId || !sql.trim()}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => runEditorQuery(false)}
+                  />
+                )}
+            <WbToolButton
+              icon={<FolderOpen size={14} />}
+              tooltip="打开 SQL 文件"
+              onClick={async () => {
+                try {
+                  const file = await window.dbStudio.files.openSql();
+                  if (!file) return;
+                  const fileName = file.path.split(/[\\/]/).pop() || "SQL 文件";
+                  const currentIsBlank = !sql.trim() || sql.trim() === "SELECT * FROM table";
+                  if (currentIsBlank && !activeQuery?.result && !activeQuery?.filePath) {
+                    patchActive({ title: fileName, filePath: file.path, sql: file.content, error: undefined });
+                  } else {
+                    openQuery({
+                      connectionId: profileId,
+                      databaseScope: activeQuery?.databaseScope,
+                      schema,
+                      title: fileName,
+                      filePath: file.path,
+                      sql: file.content,
+                    });
+                  }
+                } catch (cause) {
+                  message.error(cause instanceof Error ? cause.message : String(cause));
+                }
+              }}
+            />
+            <WbToolButton
+              icon={<Save size={14} />}
+              tooltip="保存 SQL (Ctrl+S)"
+              onClick={() => void saveActiveSql()}
+            />
+            <WbToolButton icon={<Wand2 size={14} />} label="格式化" tooltip="美化 / 格式化 SQL（Ctrl+Shift+F；支持仅格式化选中部分）" disabled={!sql.trim()} onMouseDown={(event) => event.preventDefault()} onClick={formatEditorSql} />
             <WbToolButton icon={<Braces size={14} />} label="查询构建器" tooltip="按表、字段和过滤条件生成 SELECT 草稿" disabled={!activeConnection || !tables.length || busy} onClick={() => setQueryBuilderOpen(true)} />
-            <WbToolButton icon={<Download size={14} />} tooltip="导出结果" onClick={() => result && void window.dbStudio.files.saveResult("csv", result.rows.map((r) => Object.values(r).join(",")).join("\n"))} />
-            <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（按几何类型抽样，最多 20 万顶点）" disabled={!result} onClick={() => setSpatialOpen(true)} />
-            <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => setAiOpen(true)} />
+            <WbToolButton
+              icon={<Download size={14} />}
+              tooltip={result?.preview ? "导出当前预览（可指定分隔符）" : "导出查询结果（可指定分隔符）"}
+              disabled={!result}
+              onClick={() => {
+                if (!result) return;
+                setExportResultDelimiter(loadSavedDelimiter());
+                setExportResultOpen(true);
+              }}
+            />
+            <WbToolButton label="执行并导出" tooltip="执行选中的 SQL 或当前编辑内容，将完整结果保存为 NDJSON" disabled={!connectionId || !sql.trim() || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => runEditorQuery(true)} />
+            <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（原始几何完整渲染）" disabled={!result} onClick={() => setSpatialOpen(true)} />
+            <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => { setAiMounted(true); setAiOpen(true); }} />
             <WbToolButton icon={<History size={14} />} label="历史" tooltip="最近查询与已收藏 SQL 预设" onClick={() => setHistoryOpen(true)} />
             <WbToolButton icon={<RotateCw size={14} />} tooltip="刷新元数据" onClick={refreshMetadata} />
           </WbToolbarGroup></span>
@@ -1658,6 +2364,9 @@ export default function SqlWorkbenchPage() {
           activeDatabaseKey={databaseKey}
           onExpandDatabase={loadDatabaseSchemas}
           loading={false}
+          truncated={tableMetadata?.id === connectionId && tableMetadata.schema === schema
+            ? tableMetadata.truncated
+            : false}
           onSearch={() => openObjectSearch()}
           onRefresh={refreshMetadata}
           getContextMenuItems={getTreeNodeMenuItems}
@@ -1721,7 +2430,24 @@ export default function SqlWorkbenchPage() {
                   key: tab.id,
                   closable: true,
                   label: (
-                    <span title={`${connectionName ?? "未选择连接"} · ${tab.schema || "未选择 Schema"}`}>
+                    <span
+                      title={`${connectionName ?? "未选择连接"} · ${tab.schema || "未选择 Schema"}（右键更多操作，双击重命名）`}
+                      onDoubleClick={(event) => {
+                        event.stopPropagation();
+                        setRenamingTab({ id: tab.id, title: tab.title });
+                      }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
+                        setTabContextMenu({
+                          tabId: tab.id,
+                          x: Math.min(event.clientX, window.innerWidth - 210),
+                          y: Math.min(event.clientY, window.innerHeight - 280),
+                        });
+                      }}
+                    >
+                      {tab.dirty && <span className="wb-query-tab-dirty" title="未保存修改">•</span>}
                       {tab.title}
                       {connectionName && <small className="wb-query-tab-context">{connectionName}</small>}
                     </span>
@@ -1729,8 +2455,17 @@ export default function SqlWorkbenchPage() {
                 };
               })}
             />
-            <textarea ref={sqlRef} value={sql} onChange={(e) => patchActive({ sql: e.target.value })} spellCheck={false}
-              placeholder="SELECT * FROM table" aria-label="SQL 编辑器" />
+            <SqlCodeEditor
+              textareaRef={sqlRef}
+              value={sql}
+              onChange={(next) => patchActive({ sql: next, dirty: true })}
+              onRun={() => void runEditorQuery(false)}
+              onFormat={formatEditorSql}
+              onSave={() => void saveActiveSql()}
+              completionItems={completionItems}
+              placeholder="SELECT * FROM table"
+              ariaLabel="SQL 编辑器"
+            />
           </div>
         </section>
 
@@ -1759,17 +2494,226 @@ export default function SqlWorkbenchPage() {
         ><span /></div>
 
         <section className="wb-sql-pane wb-sql-pane-results" style={{ flex: `${1 - editorShare} 1 0%` }}>
-          <div className="wb-pane-head"><Table2 size={13} /> 查询结果</div>
+          <div className="wb-pane-head">
+            <Table2 size={13} />
+            <span>查询结果</span>
+            {result && result.rows.length > 0 && (
+              <div className="wb-result-filter-wrap">
+                <input
+                  type="search"
+                  className="wb-result-filter-input"
+                  value={resultFilter}
+                  onChange={(event) => setResultFilter(event.target.value)}
+                  placeholder="快速筛选结果行…"
+                  aria-label="筛选查询结果"
+                />
+                {resultFilter.trim() && (
+                  <span className="wb-result-filter-count">
+                    匹配 {filteredRows.length.toLocaleString()} / {rows.length.toLocaleString()} 行
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
           <div
             className="wb-results"
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseUp}
           >
             {result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
+            {result?.preview && <div className="wb-results-head" role="status">
+              结果预览已省略 {result.preview.omittedRows} 行及 {result.preview.omittedCells} 个大字段。复制和导出使用当前预览。
+            </div>}
             {error && <div className="wb-error">{error}</div>}
-            <Dropdown
-              trigger={['contextMenu']}
-              dropdownRender={() => (
+            <div
+              className="wb-results-table-host"
+              style={totalResultTableWidth > 0 ? { ["--wb-result-table-width" as string]: `${totalResultTableWidth}px` } : undefined}
+            >
+              <WbDataTable
+                rowKey="key"
+                tableLayout="fixed"
+                columns={columnsDefs}
+                dataSource={filteredRows}
+                pagination={filteredRows.length > 100 ? { pageSize: 100, showSizeChanger: false, size: "small" } : false}
+                size="small"
+              />
+            </div>
+            {tabContextMenu && (() => {
+        const targetIndex = queryTabs.findIndex((tab) => tab.id === tabContextMenu.tabId);
+        const targetTab = targetIndex >= 0 ? queryTabs[targetIndex] : undefined;
+        if (!targetTab) return null;
+        const hasOthers = queryTabs.length > 1;
+        const hasRight = targetIndex < queryTabs.length - 1;
+        return createPortal(
+          <div
+            ref={tabMenuRef}
+            className="wb-result-context-menu"
+            role="menu"
+            style={{
+              position: "fixed",
+              left: tabContextMenu.x,
+              top: tabContextMenu.y,
+              zIndex: 3200,
+              border: "1px solid var(--wb-border, #d8dee6)",
+              borderRadius: 6,
+              boxShadow: "0 6px 20px rgba(15, 23, 42, 0.16)",
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              onClick={() => {
+                setTabContextMenu(null);
+                setRenamingTab({ id: targetTab.id, title: targetTab.title });
+              }}
+            >
+              <span className="wb-result-context-label">重命名…</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              onClick={() => {
+                setTabContextMenu(null);
+                newQuery();
+              }}
+            >
+              <span className="wb-result-context-label">新建查询</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              onClick={() => {
+                setTabContextMenu(null);
+                duplicateQueryTab(targetTab.id);
+              }}
+            >
+              <span className="wb-result-context-label">复制标签页</span>
+            </button>
+            <div className="wb-result-context-divider" role="separator" />
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              onClick={() => {
+                setTabContextMenu(null);
+                closeQuery(targetTab.id);
+              }}
+            >
+              <span className="wb-result-context-label">关闭</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              disabled={!hasOthers}
+              onClick={() => {
+                setTabContextMenu(null);
+                closeOtherQueries(targetTab.id);
+              }}
+            >
+              <span className="wb-result-context-label">关闭其他标签页</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              disabled={!hasRight}
+              onClick={() => {
+                setTabContextMenu(null);
+                closeRightQueries(targetTab.id);
+              }}
+            >
+              <span className="wb-result-context-label">关闭右侧标签页</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="wb-result-context-item"
+              onClick={() => {
+                setTabContextMenu(null);
+                closeAllQueries();
+              }}
+            >
+              <span className="wb-result-context-label">关闭所有标签页</span>
+            </button>
+          </div>,
+          document.body,
+        );
+      })()}
+      <Modal
+        open={Boolean(renamingTab)}
+        title="重命名查询标签"
+        okText="确定"
+        cancelText="取消"
+        width={380}
+        destroyOnHidden
+        onCancel={() => setRenamingTab(null)}
+        onOk={() => {
+          if (renamingTab) renameQueryTab(renamingTab.id, renamingTab.title);
+          setRenamingTab(null);
+        }}
+      >
+        <Input
+          autoFocus
+          value={renamingTab?.title ?? ""}
+          placeholder="输入查询标签名称"
+          maxLength={100}
+          onChange={(event) => setRenamingTab((prev) => (prev ? { ...prev, title: event.target.value } : null))}
+          onPressEnter={() => {
+            if (renamingTab) renameQueryTab(renamingTab.id, renamingTab.title);
+            setRenamingTab(null);
+          }}
+        />
+      </Modal>
+      <Modal
+        open={Boolean(inspectingCell)}
+        title={inspectingCell ? `单元格详情 · 第 ${inspectingCell.rowIndex} 行 · ${inspectingCell.column}${inspectingCell.isJson ? " (JSON)" : ""}` : "单元格详情"}
+        width={680}
+        footer={
+          <div style={{ display: "flex", justifyContent: "flex-end", gap: 8 }}>
+            <button
+              type="button"
+              className="ant-btn ant-btn-default"
+              onClick={() => {
+                if (!inspectingCell) return;
+                void copyTextWithFallback(inspectingCell.text).then(
+                  () => message.success("已复制单元格内容"),
+                  () => message.error("复制失败"),
+                );
+              }}
+            >
+              复制内容
+            </button>
+            <button
+              type="button"
+              className="ant-btn ant-btn-primary"
+              onClick={() => setInspectingCell(null)}
+            >
+              关闭
+            </button>
+          </div>
+        }
+        onCancel={() => setInspectingCell(null)}
+      >
+        <pre className="wb-cell-inspector-pre">{inspectingCell?.text ?? ""}</pre>
+      </Modal>
+      {contextMenuPos && createPortal(
+              <div
+                ref={resultMenuRef}
+                style={{
+                  position: "fixed",
+                  left: Math.max(4, contextMenuPos.x),
+                  top: Math.max(4, contextMenuPos.y),
+                  zIndex: 3200,
+                  background: "var(--wb-bg-surface, #ffffff)",
+                  border: "1px solid var(--wb-border, #d8dee6)",
+                  borderRadius: 6,
+                  boxShadow: "0 6px 20px rgba(15, 23, 42, 0.16)",
+                }}
+              >
                 <CopyContextMenu
                   hasSelection={selectedCells.size > 0}
                   selectionStats={calculateSelectionStats(
@@ -1777,48 +2721,61 @@ export default function SqlWorkbenchPage() {
                       ? getSelectedData(result.rows, result.columns)
                       : []
                   )}
-                  onCopy={(fmt) => void handleCopy(fmt)}
-                  onCopyWithHeaders={() => void handleCopyWithHeaders()}
-                  onCopyRow={() => void handleCopyRow()}
-                  onCopyColumn={() => void handleCopyColumn()}
-                  onCopyColumnName={() => void handleCopyColumnName()}
+                  onCopy={(fmt) => { setContextMenuPos(null); void handleCopy(fmt); }}
+                  onCopyWithHeaders={() => { setContextMenuPos(null); void handleCopyWithHeaders(); }}
+                  onCopyHeadersOnly={() => { setContextMenuPos(null); void handleCopyHeadersOnly(); }}
+                  onCopyCell={() => { setContextMenuPos(null); void handleCopyCell(); }}
+                  onCopyRow={() => { setContextMenuPos(null); void handleCopyRow(); }}
+                  onCopyColumn={(withHeader) => { setContextMenuPos(null); void handleCopyColumn(withHeader); }}
+                  onCopyColumnName={() => { setContextMenuPos(null); void handleCopyColumnName(); }}
+                  onSelectAll={() => { setContextMenuPos(null); selectAll(); }}
                   contextCell={contextMenuCell ?? undefined}
                 />
-              )}
-            >
-              <div>
-                <WbDataTable
-                  rowKey="key"
-                  columns={columnsDefs}
-                  dataSource={rows}
-                  pagination={false}
-                  size="small"
-                  scroll={{ x: "max-content" }}
-                />
-              </div>
-            </Dropdown>
+              </div>,
+              document.body,
+            )}
             {selectedCells.size > 0 && (
               <div className="wb-selection-bar">
                 <span>已选择 {selectedCells.size} 个单元格</span>
-                <span className="wb-selection-hint">Ctrl+C 复制 | 右键更多选项</span>
-                <button type="button" onClick={clearSelection}>清除选择</button>
+                <span className="wb-selection-hint">单击表头选整列（Ctrl/Shift 多选）| Ctrl+C 复制 | Ctrl+Shift+C 含表头复制 | 右键更多</span>
+                <span className="wb-selection-actions">
+                  <button type="button" onClick={() => void handleCopy('plain')}>复制数据</button>
+                  <button type="button" onClick={() => void handleCopyWithHeaders()}>复制表头+数据</button>
+                  <button type="button" onClick={() => void handleCopyHeadersOnly()}>仅复制表头</button>
+                  <button type="button" onClick={selectAll}>全选</button>
+                  <button type="button" onClick={clearSelection}>清除选择</button>
+                </span>
               </div>
             )}
           </div>
         </section>
       </div>
-      <AiAssistantPanel
-        open={aiOpen} connectionId={connectionId} engine={activeConnection?.engine}
-        connections={connections} schema={schema} schemas={schemas} sql={sql} selectedSql={sql}
-        settingsRevision={0} onClose={() => setAiOpen(false)} onOpenSettings={() => message.info("请在工具栏模型设置中配置")}
+      {(aiOpen || aiMounted) && <AiAssistantPanel
+        open={aiOpen}
+        connectionId={connectionId}
+        profileId={profileId}
+        connectionName={activeConnection ? `${activeConnection.name}${databaseLabel ? ` / ${databaseLabel}` : ""}` : undefined}
+        engine={activeConnection?.engine}
+        connections={connections.filter((c) => c.engine !== "mongodb")}
+        onConnectionChange={(id) => patchActive({ connectionId: id, databaseScope: undefined, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined })}
+        database={canSwitchDatabase ? databaseLabel : undefined}
+        databases={canSwitchDatabase ? databaseNames : undefined}
+        onDatabaseChange={canSwitchDatabase ? (name) => { void openDatabase(name, false); } : undefined}
+        schema={schema}
+        schemas={schemas}
+        sql={sql}
+        selectedSql={sql}
+        settingsRevision={aiSettingsRevision}
+        onClose={() => setAiOpen(false)}
+        onOpenSettings={() => window.dispatchEvent(new CustomEvent("db-studio:open-ai-settings"))}
         onInsertSql={insertSql}
-      />
-      <QueryHistoryDrawer
+      />}
+      {historyOpen && <QueryHistoryDrawer
         open={historyOpen} sql={sql}
         connection={activeConnection}
         connections={connections}
         onClose={() => setHistoryOpen(false)} onRestore={restoreQuerySource}
-      />
+      />}
       {editingTable && <TableDataEditorModal {...editingTable} onClose={() => setEditingTable(undefined)} />}
       <Suspense fallback={null}>
         {activeConnection && activeConnection.engine !== "mongodb" && <DatabaseObjectSearchModal
@@ -1858,15 +2815,16 @@ export default function SqlWorkbenchPage() {
           })}
         />}
       </Suspense>
-      <PanelErrorBoundary onReset={() => setSpatialOpen(false)}>
+      {spatialOpen && <PanelErrorBoundary onReset={() => setSpatialOpen(false)}>
         <SpatialResultPanel
           open={spatialOpen}
           result={result}
+          sql={sql}
           onClose={() => setSpatialOpen(false)}
           canSaveLayer={activeConnection?.engine === "postgres"}
           onSaveLayer={saveSpatialQueryLayer}
         />
-      </PanelErrorBoundary>
+      </PanelErrorBoundary>}
       {activeConnection && <QueryBuilderModal
         open={queryBuilderOpen}
         connectionId={connectionId}
@@ -1889,6 +2847,91 @@ export default function SqlWorkbenchPage() {
           sql: sqlText,
         })}
       />}
+      <Modal
+        open={exportResultOpen}
+        title={result?.preview ? "导出当前预览结果" : "导出查询结果"}
+        width={460}
+        okText="选择路径并导出"
+        cancelText="取消"
+        onCancel={() => setExportResultOpen(false)}
+        onOk={async () => {
+          if (!result) return;
+          try {
+            if (exportResultFormat === "json") {
+              const content = `${JSON.stringify({ columns: result.columns, rows: result.rows, rowCount: result.rowCount }, null, 2)}\n`;
+              const savedPath = await window.dbStudio.files.saveResult("json", content);
+              if (savedPath) {
+                message.success(`已导出 ${result.rows.length} 行至 ${savedPath}`);
+                setExportResultOpen(false);
+              }
+              return;
+            }
+            const delimiter = resolveDelimiter(exportResultDelimiter);
+            savePreferredDelimiter(delimiter);
+            const ext = extensionForDelimiter(delimiter);
+            const content = `\uFEFF${queryResultToCsv(result, {
+              delimiter,
+              includeHeader: exportResultIncludeHeader,
+            })}\n`;
+            const savedPath = await window.dbStudio.files.saveResult(ext, content);
+            if (savedPath) {
+              message.success(`已导出 ${result.rows.length} 行至 ${savedPath}`);
+              setExportResultOpen(false);
+            }
+          } catch (cause) {
+            message.error(cause instanceof Error ? cause.message : String(cause));
+          }
+        }}
+      >
+        <div style={{ display: "flex", flexDirection: "column", gap: 14, marginTop: 8 }}>
+          <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <div style={{ fontSize: 12, fontWeight: 500, color: "#334155" }}>导出格式</div>
+            <div style={{ display: "flex", gap: 6 }}>
+              {([
+                { value: "text", label: "分隔符文本 (CSV / TSV / TXT)" },
+                { value: "json", label: "JSON" },
+              ] as const).map((item) => {
+                const active = exportResultFormat === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    onClick={() => setExportResultFormat(item.value)}
+                    style={{
+                      height: 26,
+                      padding: "0 10px",
+                      borderRadius: 4,
+                      fontSize: 12,
+                      cursor: "pointer",
+                      border: active ? "1px solid #1677ff" : "1px solid #d8dee6",
+                      background: active ? "#e9f1ff" : "#ffffff",
+                      color: active ? "#0958d9" : "#202b38",
+                      fontWeight: active ? 600 : 400,
+                    }}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          {exportResultFormat === "text" && (
+            <>
+              <TextDelimiterPicker
+                value={exportResultDelimiter}
+                onChange={setExportResultDelimiter}
+                hint="包含 WKT 坐标逗号时推荐选择制表符 (Tab) 或竖线 (|)；若仍使用逗号，含逗号的字段会自动用双引号包裹。"
+              />
+              <Checkbox
+                checked={exportResultIncludeHeader}
+                onChange={(event) => setExportResultIncludeHeader(event.target.checked)}
+              >
+                首行包含列名（表头）
+              </Checkbox>
+            </>
+          )}
+        </div>
+      </Modal>
     </WbWorkbench>
   );
 }

@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
+import { setImmediate } from "node:timers/promises";
+import { QueryPreview } from "./query-preview.js";
 import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 export function sqliteConfigFromEnvironment(env = process.env) {
     const path = env.DBSTUDIO_SQLITE_PATH?.trim();
     if (!path) {
@@ -34,15 +36,39 @@ export class SqliteAdapter {
             const bindings = normalizeParameters(parameters);
             const columns = statement.columns().map((column) => column.name);
             const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
-            const endTime = new Date();
             if (columns.length > 0) {
-                const rows = statement.all(...bindings);
-                const rowCount = rows.length;
+                const { rowCollector } = options;
+                let rows;
+                let rowCount;
+                let preview;
+                if (options.preview || rowCollector) {
+                    const bounded = new QueryPreview();
+                    rowCount = 0;
+                    for (const row of statement.iterate(...bindings)) {
+                        if (rowCollector)
+                            rowCollector.add(row);
+                        else
+                            bounded.add(row);
+                        if (++rowCount % 128 === 0) {
+                            // Return control between batches so Node can service other IPC.
+                            await setImmediate();
+                            throwIfQueryAborted(options.signal);
+                        }
+                    }
+                    rows = bounded.rows;
+                    preview = bounded.omissions;
+                }
+                else {
+                    rows = statement.all(...bindings);
+                    rowCount = rows.length;
+                }
+                const endTime = new Date();
                 return {
                     columns,
                     rows,
                     rowCount,
                     command,
+                    ...(preview ? { preview } : {}),
                     metrics: {
                         startTime,
                         endTime,
@@ -54,6 +80,7 @@ export class SqliteAdapter {
                 };
             }
             const result = statement.run(...bindings);
+            const endTime = new Date();
             const affectedRows = Number(result.changes);
             return {
                 columns: [],
@@ -108,7 +135,7 @@ export class SqliteAdapter {
             yielded = true;
             yield { columns, rows, rowCount: rows.length, command };
             rows = [];
-            await new Promise((resolve) => setImmediate(resolve));
+            await setImmediate();
         }
         throwIfQueryStreamAborted(options.signal);
         if (rows.length > 0 || !yielded)
@@ -151,20 +178,48 @@ export class SqliteAdapter {
         const databases = await this.listDatabases();
         return [...new Set([...databases, "temp"])];
     }
-    async listTables(schema = "main") {
+    async listTables(schema = "main", options = {}) {
         const databaseNames = await this.listDatabases();
         if (schema !== "temp" && !databaseNames.includes(schema)) {
             throw new Error(`SQLite schema '${schema}' is not attached to this connection.`);
         }
         const identifier = `"${schema.replaceAll('"', '""')}"`;
+        // Bound the catalog read so a database with thousands of tables cannot
+        // stall the object browser.
+        const limit = normalizeTableListLimit(options.limit);
         const rows = this.database
-            .prepare(`SELECT name, type FROM ${identifier}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`)
+            .prepare(`SELECT name, type FROM ${identifier}.sqlite_master WHERE type IN ('table', 'view') AND name NOT LIKE 'sqlite_%' ORDER BY name`
+            + (limit > 0 ? ` LIMIT ${limit}` : ""))
             .all();
         return rows.map((row) => ({
             schema,
             name: row.name,
             type: row.type === "view" ? "view" : "table",
         }));
+    }
+    async findTable(table, schema = "main") {
+        // Exact single-object lookup, unaffected by the listTables ceiling.
+        const databaseNames = await this.listDatabases();
+        if (schema !== "temp" && !databaseNames.includes(schema)) {
+            throw new Error(`SQLite schema '${schema}' is not attached to this connection.`);
+        }
+        const identifier = `"${schema.replaceAll('"', '""')}"`;
+        const row = this.database
+            .prepare(`SELECT name, type FROM ${identifier}.sqlite_master WHERE type IN ('table', 'view') AND name = ?`)
+            .get(table);
+        if (!row)
+            return undefined;
+        return {
+            schema,
+            name: row.name,
+            type: row.type === "view" ? "view" : "table",
+        };
+    }
+    async listTablePartitions(table, schema = "main") {
+        // SQLite has no partitioned tables; there is nothing to list.
+        void table;
+        void schema;
+        return [];
     }
     async listFunctions(_schema = "main") {
         // SQLite functions are registered by the current connection and are not

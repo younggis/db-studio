@@ -7,6 +7,8 @@
  * - JSON
  * - SQL INSERT statements
  */
+import { isMvtPreviewValue } from "./mvt.js";
+import { isSpatialPreviewValue } from "./spatial-preview.js";
 /**
  * Format selection as plain text (tab-delimited)
  */
@@ -76,6 +78,24 @@ export function formatSelectionWithHeaders(selectedData, columns, delimiter = '\
     const data = formatSelectionAsPlainText(selectedData, delimiter);
     return `${header}\n${data}`;
 }
+function toUint8Array(value) {
+    if (value instanceof Uint8Array)
+        return value;
+    if (typeof value === "object"
+        && value !== null
+        && value.type === "Buffer"
+        && Array.isArray(value.data)) {
+        return Uint8Array.from(value.data);
+    }
+    return null;
+}
+function bytesToHex(bytes) {
+    let hex = "";
+    for (let i = 0; i < bytes.byteLength; i += 1) {
+        hex += bytes[i].toString(16).padStart(2, "0");
+    }
+    return hex;
+}
 /**
  * Format a single cell value as string
  */
@@ -83,9 +103,15 @@ function formatCellValue(value) {
     if (value === null || value === undefined) {
         return '';
     }
-    if (value instanceof Buffer) {
-        // Format binary data as hex string
-        return `0x${value.toString('hex')}`;
+    if (isSpatialPreviewValue(value)) {
+        return value.wktExcerpt;
+    }
+    if (isMvtPreviewValue(value)) {
+        return value.summary;
+    }
+    const bytes = toUint8Array(value);
+    if (bytes) {
+        return `0x${bytesToHex(bytes)}`;
     }
     if (value instanceof Date) {
         return value.toISOString();
@@ -112,15 +138,21 @@ function formatSqlValue(value) {
     if (value === null || value === undefined) {
         return 'NULL';
     }
+    if (isSpatialPreviewValue(value)) {
+        return `'${value.wktExcerpt.replace(/'/g, "''")}'`;
+    }
+    if (isMvtPreviewValue(value)) {
+        return `'${value.summary.replace(/'/g, "''")}'`;
+    }
     if (typeof value === 'number') {
         return String(value);
     }
     if (typeof value === 'boolean') {
         return value ? 'TRUE' : 'FALSE';
     }
-    if (value instanceof Buffer) {
-        // Binary data as hex literal
-        return `'\\x${value.toString('hex')}'`;
+    const bytes = toUint8Array(value);
+    if (bytes) {
+        return `'\\x${bytesToHex(bytes)}'`;
     }
     if (value instanceof Date) {
         return `'${value.toISOString()}'`;
@@ -152,11 +184,17 @@ export function calculateSelectionStats(selectedData) {
             else if (typeof cell === 'number') {
                 estimatedSize += 8;
             }
-            else if (cell instanceof Buffer) {
-                estimatedSize += cell.length * 2; // hex representation
+            else if (isSpatialPreviewValue(cell)) {
+                estimatedSize += cell.wktExcerpt.length;
             }
             else {
-                estimatedSize += JSON.stringify(cell).length;
+                const bytes = toUint8Array(cell);
+                if (bytes) {
+                    estimatedSize += bytes.byteLength * 2;
+                }
+                else {
+                    estimatedSize += JSON.stringify(cell).length;
+                }
             }
         }
     }

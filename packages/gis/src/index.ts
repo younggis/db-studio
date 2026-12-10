@@ -374,7 +374,6 @@ export class GdalService {
       zipFilenameEncoding: options.zipFilenameEncoding,
     });
     const layer = selectSourceLayer(dataset, options.sourceLayer);
-    const simplifyTolerance = gisPreviewSimplifyTolerance(layer);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(dataset.encoding);
     const warnings = [...(dataset.warnings ?? [])];
     const hasTextFields = layer.fields.some((field) => /string/i.test(field.type));
@@ -397,7 +396,6 @@ export class GdalService {
       const executable = this.requireExecutable("ogr2ogr");
       const args = [
         "-f", "GeoJSON", "/vsistdout/", "-limit", String(limit),
-        ...(simplifyTolerance === undefined ? [] : ["-simplify", String(simplifyTolerance)]),
         ...openOptionArguments(prepared), prepared.path, layer.name,
       ];
       const { stdout } = await executeFile(executable, args, prepared.env, undefined, 64 * 1024 * 1024);
@@ -417,7 +415,7 @@ export class GdalService {
         encoding: dataset.encoding,
         requiresUserChoice: false,
         warnings,
-        geometrySimplified: simplifyTolerance !== undefined,
+        geometrySimplified: false,
       };
     } finally {
       await prepared.cleanup();
@@ -703,6 +701,7 @@ export class GdalService {
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;
       makeValid?: boolean;
+      geometryColumn?: string;
     } = {},
     operationOptions: GdalOperationOptions = {},
   ): Promise<GisOperationReport> {
@@ -776,7 +775,8 @@ export class GdalService {
       );
     }
     if (spatialFilter) args.push("-spat", String(spatialFilter.minX), String(spatialFilter.minY), String(spatialFilter.maxX), String(spatialFilter.maxY));
-    args.push("-nln", tableRef.name, "-lco", "SCHEMA=" + tableRef.schema, "-lco", "LAUNDER=NO");
+    const geometryColumn = options.geometryColumn?.trim() || "geom";
+    args.push("-nln", tableRef.name, "-lco", "SCHEMA=" + tableRef.schema, "-lco", "LAUNDER=NO", "-lco", `GEOMETRY_NAME=${geometryColumn}`);
     appendGeometryValidityOptions(args, options.makeValid);
     // The PostgreSQL OGR driver creates an unspecified geometry layer as XY and silently drops
     // feature Z/M values. Scan generic layers and explicitly select their common/superset dimension.
@@ -2219,7 +2219,8 @@ function appendOutputFormatOptions(
   } else if (extension === ".shp") {
     args.push("-lco", `ENCODING=${toGdalEncodingName(encoding)}`);
   } else if (extension === ".tab" || extension === ".mif" || extension === ".mid") {
-    args.push("-lco", `ENCODING=${encoding}`, "-lco", "STRICT_FIELDS_NAME_LAUNDERING=NO");
+    const mapInfoEncoding = encoding === "GB18030" ? "CP936" : encoding;
+    args.push("-lco", `ENCODING=${mapInfoEncoding}`, "-lco", "STRICT_FIELDS_NAME_LAUNDERING=NO");
   } else if (extension === ".geojson" || extension === ".json") {
     if (encoding !== "UTF-8") throw new Error(`RFC 7946 GeoJSON output uses UTF-8 and cannot use ${encoding}.`);
     args.push("-lco", "RFC7946=YES", "-lco", "COORDINATE_PRECISION=17");

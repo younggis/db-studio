@@ -26,7 +26,11 @@ export declare class SqlServerAdapter implements DatabaseAdapter {
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
-    listTables(schema?: string): Promise<TableInfo[]>;
+    listTables(schema?: string, options?: {
+        limit?: number;
+    }): Promise<TableInfo[]>;
+    findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
+    listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
     listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;

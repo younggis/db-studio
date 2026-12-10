@@ -1,5 +1,5 @@
 import type { DatabaseEngine } from "@db-studio/shared";
-export type SqlAssistantTask = "generate" | "repair" | "explain" | "explain-plan" | "optimize" | "gis";
+export type SqlAssistantTask = "generate" | "repair" | "explain" | "explain-plan" | "optimize" | "gis" | "ask";
 export type MongoAssistantTask = "generate" | "repair" | "explain";
 export type MongoQueryMode = "find" | "aggregate";
 export interface MongoAssistantContext {
@@ -164,6 +164,7 @@ export interface SqlAssistResult {
     referencedObjects?: string[];
     assumptions?: string[];
     warnings?: string[];
+    toolTrace?: string[];
 }
 export interface SqlValidationResult {
     valid: boolean;

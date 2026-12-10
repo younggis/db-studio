@@ -1,17 +1,24 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Key } from "react";
-import { Dropdown, Space, Tooltip } from "antd";
+import { Space } from "antd";
+import TreeContextMenu, { type ContextMenuItem } from "./TreeContextMenu";
 import type { MenuProps } from "antd";
 import type { DataNode } from "antd/es/tree";
-import { ChevronUp, RefreshCw, Search } from "lucide-react";
-import type { TableForeignKeyInfo, TableIndexInfo } from "@db-studio/shared";
+import { ChevronUp, RefreshCw } from "lucide-react";
+import type { TableForeignKeyInfo, TableIndexInfo, TableInfo } from "@db-studio/shared";
 import { navicatTransform } from "./tree-navicat";
+import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 import { WbTreeSidebar, WbToolButton } from "./workbench/Workbench";
 
 interface DatabaseObjectTreeProps {
   data: DataNode[];
   loading: boolean;
   error?: string;
+  /**
+   * Set when the catalog listing was cut short by the object-browser ceiling.
+   * The tree shows a hint instead of silently presenting a partial list.
+   */
+  truncated?: boolean;
   onSearch: () => void;
   onRefresh: () => void;
   onSelect: (keys: Key[]) => void;
@@ -27,7 +34,7 @@ function parseTableRef(key: string): TableRef | undefined {
   const colon = key.indexOf(":");
   if (colon < 0) return undefined;
   const connectionId = key.slice(0, colon);
-  const qualified = key.slice(colon + 1).replace(/:(fields|foreign-keys|indexes)$/, "");
+  const qualified = key.slice(colon + 1).replace(/:(fields|foreign-keys|indexes|partitions)$/, "");
   const dot = qualified.indexOf(".");
   if (dot < 0) return undefined;
   return { connectionId, schema: qualified.slice(0, dot), table: qualified.slice(dot + 1) };
@@ -37,11 +44,13 @@ function isFieldsNode(key: string) { return key.endsWith(":fields"); }
 function isFieldLeaf(key: string) { return key.includes(":fields:"); }
 function isForeignKeysNode(key: string) { return key.endsWith(":foreign-keys"); }
 function isIndexesNode(key: string) { return key.endsWith(":indexes"); }
+function isPartitionsNode(key: string) { return key.endsWith(":partitions"); }
 
 export default function DatabaseObjectTree({
   data,
   loading,
   error,
+  truncated,
   onSearch,
   onRefresh,
   onSelect,
@@ -54,6 +63,8 @@ export default function DatabaseObjectTree({
   const [foreignKeyErrors, setForeignKeyErrors] = useState<Record<string, string>>({});
   const [indexCache, setIndexCache] = useState<Record<string, TableIndexInfo[]>>({});
   const [indexErrors, setIndexErrors] = useState<Record<string, string>>({});
+  const [partitionCache, setPartitionCache] = useState<Record<string, TableInfo[]>>({});
+  const [partitionErrors, setPartitionErrors] = useState<Record<string, string>>({});
   const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
   const [filter, setFilter] = useState("");
   const [contextMenu, setContextMenu] = useState<{
@@ -130,6 +141,8 @@ export default function DatabaseObjectTree({
     setForeignKeyErrors({});
     setIndexCache({});
     setIndexErrors({});
+    setPartitionCache({});
+    setPartitionErrors({});
     onRefresh();
   }, [onRefresh]);
 
@@ -153,10 +166,12 @@ export default function DatabaseObjectTree({
     const isFields = isFieldsNode(key);
     const isForeignKeys = isForeignKeysNode(key);
     const isIndexes = isIndexesNode(key);
-    if (!isFields && !isForeignKeys && !isIndexes) return;
+    const isPartitions = isPartitionsNode(key);
+    if (!isFields && !isForeignKeys && !isIndexes && !isPartitions) return;
     if (isFields && fieldCache[key]) return;
     if (isForeignKeys && foreignKeyCache[key]) return;
     if (isIndexes && indexCache[key]) return;
+    if (isPartitions && partitionCache[key]) return;
     const ref = parseTableRef(key);
     if (!ref) return;
     try {
@@ -174,6 +189,11 @@ export default function DatabaseObjectTree({
       } else if (isForeignKeys) {
         const foreignKeys = await window.dbStudio.database.foreignKeys(ref.connectionId, ref.table, ref.schema);
         setForeignKeyCache((current) => ({ ...current, [key]: foreignKeys }));
+      } else if (isPartitions) {
+        // Partition children are fetched on demand: a Citus cluster has one
+        // child per shard, and pulling them all up front would flood the tree.
+        const partitions = await window.dbStudio.database.partitions(ref.connectionId, ref.table, ref.schema);
+        setPartitionCache((current) => ({ ...current, [key]: partitions }));
       } else {
         const indexes = await window.dbStudio.database.indexes(ref.connectionId, ref.table, ref.schema);
         setIndexCache((current) => ({ ...current, [key]: indexes }));
@@ -184,12 +204,15 @@ export default function DatabaseObjectTree({
       } else if (isForeignKeys) {
         setForeignKeyErrors((current) => ({ ...current, [key]: "读取失败" }));
         setForeignKeyCache((current) => ({ ...current, [key]: [] }));
+      } else if (isPartitions) {
+        setPartitionErrors((current) => ({ ...current, [key]: "读取失败" }));
+        setPartitionCache((current) => ({ ...current, [key]: [] }));
       } else {
         setIndexErrors((current) => ({ ...current, [key]: "读取失败" }));
         setIndexCache((current) => ({ ...current, [key]: [] }));
       }
     }
-  }, [fieldCache, foreignKeyCache, indexCache]);
+  }, [fieldCache, foreignKeyCache, indexCache, partitionCache]);
 
   const withLazyChildren = (nodes: DataNode[]): DataNode[] => nodes.map((node) => {
     const key = String(node.key ?? "");
@@ -246,8 +269,48 @@ export default function DatabaseObjectTree({
         children,
       };
     }
+    if (isPartitionsNode(key) && partitionCache[key]) {
+      const error = partitionErrors[key];
+      const children = error ? [{
+        key: `${key}:error`,
+        title: error,
+        isLeaf: true,
+        selectable: false,
+      }] : partitionCache[key].map((partition, position) => ({
+        key: `${key}:${position}`,
+        title: partition.name,
+        isLeaf: true,
+        selectable: false,
+      }));
+      return {
+        ...node,
+        isLeaf: children.length === 0,
+        selectable: false,
+        children,
+      };
+    }
     return node.children ? { ...node, children: withLazyChildren(node.children) } : node;
   });
+
+  // Memoize lazy-children enrichment so opening/closing the right-click menu
+  // never re-clones a 10,000-node tree or forces Ant Design Tree to re-flatten.
+  const displayTreeData = useMemo(
+    () => withLazyChildren(treeData),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [treeData, fieldCache, foreignKeyCache, foreignKeyErrors, indexCache, indexErrors, partitionCache, partitionErrors],
+  );
+
+  const openNodeContextMenu = useCallback((event: React.MouseEvent, node: DataNode) => {
+    window.dispatchEvent(new CustomEvent("db-studio:close-context-menus"));
+    const items = getContextMenuItems?.(node);
+    if (!items?.length) {
+      setContextMenu(undefined);
+      return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+    setContextMenu({ x: event.clientX, y: event.clientY, items });
+  }, [getContextMenuItems]);
 
   // Look up field metadata for a leaf from its key (`...:fields:<index>`).
   const fieldFor = (key: string): FieldInfo | undefined => {
@@ -270,42 +333,41 @@ export default function DatabaseObjectTree({
       title={<span>对象浏览器</span>}
       actions={
         <Space size={0}>
-          <Tooltip title="折叠全部对象">
-            <WbToolButton ariaLabel="折叠全部对象" icon={<ChevronUp size={13} />} onClick={() => setExpandedKeys([])} />
-          </Tooltip>
-          <Tooltip title="搜索数据库对象（Ctrl/⌘+P）">
-            <WbToolButton ariaLabel="搜索数据库对象" icon={<Search size={13} />} onClick={() => searchRef.current?.focus()} />
-          </Tooltip>
-          <Tooltip title="刷新对象列表">
-            <WbToolButton ariaLabel="刷新对象列表" icon={<RefreshCw size={13} />} onClick={handleRefresh} />
-          </Tooltip>
+          <WbToolButton ariaLabel="折叠全部对象" tooltip="折叠全部对象" icon={<ChevronUp size={13} />} onClick={() => setExpandedKeys([])} />
+          <WbToolButton ariaLabel="刷新对象列表" tooltip="刷新对象列表" icon={<RefreshCw size={13} />} onClick={handleRefresh} />
         </Space>
       }
       searchValue={filter}
       onSearchChange={setFilter}
       searchPlaceholder="过滤对象 / Schema…"
-      searchSuffix={<kbd className="tree-filter-kbd">⌘P</kbd>}
+      searchSuffix={
+        <button
+          type="button"
+          className="tree-filter-kbd"
+          title="全局搜索数据库对象（Ctrl+P）"
+          style={{ cursor: "pointer" }}
+          onClick={onSearch}
+        >
+          ⌘P
+        </button>
+      }
       searchInputRef={searchRef}
       loading={loading}
-      treeData={withLazyChildren(treeData)}
+      treeData={displayTreeData}
       expandedKeys={expandedKeys}
       onExpand={expandNode}
       selectedKeys={[]}
       onSelect={(keys) => onSelect(keys)}
+      onRightClick={({ event, node }) => openNodeContextMenu(event, node)}
       loadData={loadData}
       titleRender={(node) => {
         const key = String(node.key ?? "");
-        const items = getContextMenuItems?.(node);
-        const openContextMenu = (event: React.MouseEvent) => {
-          if (!items?.length) return;
-          event.preventDefault();
-          setContextMenu({ x: event.clientX, y: event.clientY, items });
-        };
+        const handleContextMenu = (event: React.MouseEvent) => openNodeContextMenu(event, node);
         if (isFieldLeaf(key)) {
           const field = fieldFor(key);
           if (field) {
             return (
-              <span className="tree-field" onContextMenu={openContextMenu}>
+              <span className="tree-field" onContextMenu={handleContextMenu}>
                 <span className="tree-field-name">{field.name}</span>
                 <span className="tree-field-type">{field.dataType}</span>
                 {field.primaryKey && <span className="tree-field-pk">PK</span>}
@@ -314,25 +376,27 @@ export default function DatabaseObjectTree({
           }
         }
         const title = typeof node.title === "function" ? node.title(node) : node.title;
-        return items?.length ? (
-          <span className="tree-node-title" onContextMenu={openContextMenu}><span className="tree-node-title-text">{title}</span></span>
-        ) : (
-          <span className="tree-node-title"><span className="tree-node-title-text">{title}</span></span>
+        return (
+          <span className="tree-node-title" onContextMenu={handleContextMenu}>
+            <span className="tree-node-title-text">{title}</span>
+          </span>
         );
       }}
+      footer={truncated ? (
+        <div className="tree-truncated-hint" role="status">
+          对象过多，仅显示前 {OBJECT_BROWSER_TABLE_LIMIT} 项；请使用搜索或按 Schema 浏览。
+        </div>
+      ) : undefined}
     />
-    <Dropdown
-      open={Boolean(contextMenu)}
-      onOpenChange={(open) => { if (!open) setContextMenu(undefined); }}
-      trigger={["click"]}
-      destroyPopupOnHide
-      menu={{ items: contextMenu?.items, onClick: () => setContextMenu(undefined) }}
-    >
-      <span aria-hidden="true" style={{
-        position: "fixed", left: contextMenu?.x, top: contextMenu?.y,
-        width: 1, height: 1, pointerEvents: "none",
-      }} />
-    </Dropdown>
+    {contextMenu ? (
+      <TreeContextMenu
+        x={contextMenu.x}
+        y={contextMenu.y}
+        items={contextMenu.items as ContextMenuItem[]}
+        onClose={() => setContextMenu(undefined)}
+      />
+    ) : null}
+  
     </>
   );
 }

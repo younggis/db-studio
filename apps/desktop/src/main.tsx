@@ -20,11 +20,15 @@ import "./sql-workbench.css";
 import "./navicat-workbench.css";
 import "./bi-panel.css";
 import "./spatial-result.css";
+import "./connection-form.css";
+import "./safe-select.css";
 import "./product-skin.css";
 import "./window-menu.css";
 import "./vendor/index-CLh2VPBN.js";
 import { mountWindowMenu } from "./window-menu";
+import { installGlobalCrashHandlers } from "./crash-guard";
 
+installGlobalCrashHandlers();
 mountWindowMenu();
 
 // Phase3Launcher is loaded lazily after the App chunk has initialised so both

@@ -56,9 +56,13 @@ export default function QueryMetricsBar({ metrics }: QueryMetricsBarProps) {
       <div style={{ width: 1, height: 16, background: '#d9d9d9' }} />
 
       {/* Duration */}
-      <div className="metric-duration" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+      <div
+        className="metric-duration"
+        title="数据库 SQL 实际执行耗时（不含前端表格渲染时间）"
+        style={{ display: 'flex', alignItems: 'center', gap: 4 }}
+      >
         <Clock size={16} style={{ color: '#8c8c8c' }} />
-        <span style={{ fontFamily: 'monospace', fontWeight: 500 }}>{durationFormatted}</span>
+        <span style={{ fontFamily: 'monospace', fontWeight: 500 }}>执行 {durationFormatted}</span>
       </div>
 
       {/* Row count */}

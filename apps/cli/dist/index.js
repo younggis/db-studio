@@ -205,15 +205,15 @@ export function createProgram() {
         .option("--output <path>", "Write FeatureCollection to this file; otherwise write to stdout")
         .action(async (options) => {
         assertMongoConnection(options.connection);
-        const geoJson = await MongoDocumentService.fromEnvironment().exportGeoJson(options.database, options.collection, { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit }, options.field);
-        const content = `${stringifyMongoJson(geoJson)}\n`;
+        const service = MongoDocumentService.fromEnvironment();
+        const find = { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit };
         if (options.output) {
-            await writeFile(options.output, content, "utf8");
-            writeJson({ exported: true, output: options.output, featureCount: geoJson.features.length });
+            const featureCount = await service.exportToFile(options.database, options.collection, options.output, find, { format: "geojson", geometryField: options.field });
+            writeJson({ exported: true, output: options.output, featureCount });
+            return;
         }
-        else {
-            process.stdout.write(content);
-        }
+        const geoJson = await service.exportGeoJson(options.database, options.collection, find, options.field);
+        process.stdout.write(`${stringifyMongoJson(geoJson)}\n`);
     });
     mongo
         .command("import")
@@ -240,17 +240,18 @@ export function createProgram() {
         .option("--limit <count>", "Maximum documents to export", parsePositiveInteger, 1000)
         .action(async (options) => {
         assertMongoConnection(options.connection);
-        const documents = await MongoDocumentService.fromEnvironment().exportDocuments(options.database, options.collection, { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit });
+        const service = MongoDocumentService.fromEnvironment();
+        const find = { filter: options.filter ? parseMongoDocument(options.filter, "filter") : undefined, limit: options.limit };
+        if (options.output) {
+            const documentCount = await service.exportToFile(options.database, options.collection, options.output, find, { format: options.format });
+            writeJson({ exported: true, output: options.output, documentCount });
+            return;
+        }
+        const documents = await service.exportDocuments(options.database, options.collection, find);
         const content = options.format === "json"
             ? `${stringifyMongoJson(documents)}\n`
             : `${documents.map((document) => stringifyMongoJson(document, false)).join("\n")}\n`;
-        if (options.output) {
-            await writeFile(options.output, content, "utf8");
-            writeJson({ exported: true, output: options.output, documentCount: documents.length });
-        }
-        else {
-            process.stdout.write(content);
-        }
+        process.stdout.write(content);
     });
     const tables = program.command("tables").description("Browse relational objects");
     tables
@@ -1047,9 +1048,17 @@ async function cliRerankModelConfig(modelOverride) {
 async function cliSqlContext(connectionName, requestedSchema, request, requestedTables) {
     const context = await cliEmptySqlContext(connectionName, requestedSchema);
     const core = CoreService.fromEnvironment();
-    const available = await core.listTables(context.schema);
-    const requestedKeys = requestedTables.map((name) => name.includes(".") ? name : context.schema + "." + name);
-    const unknown = requestedKeys.filter((key) => !available.some((table) => context.schema + "." + table.name === key));
+    const schema = context.schema ?? "public";
+    const available = await core.listTables(schema);
+    const requestedKeys = requestedTables.map((name) => name.includes(".") ? name : schema + "." + name);
+    // Exact lookups: the catalog listing is bounded, so a requested table that
+    // sorts past the ceiling would otherwise be reported as unknown.
+    const resolved = await Promise.all(requestedKeys.map(async (key) => {
+        const name = key.slice(schema.length + 1);
+        const found = await core.findTable(name, schema);
+        return found ? key : undefined;
+    }));
+    const unknown = requestedKeys.filter((_key, index) => !resolved[index]);
     if (unknown.length)
         throw new Error("Unknown table(s) in the selected schema: " + unknown.join(", "));
     const candidates = available.map((table) => ({

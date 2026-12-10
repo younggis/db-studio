@@ -10,8 +10,8 @@ export interface PreviewProjection {
 
 const WIDTH = 640;
 const HEIGHT = 320;
-const VERTEX_BUDGET = 200_000;
-const FEATURE_VERTEX_BUDGET = 16_000;
+const VERTEX_BUDGET = 2_000_000;
+const FEATURE_VERTEX_BUDGET = 500_000;
 
 function asObject(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -241,8 +241,8 @@ export function identifyPreviewFeature(
 export function zoomPreviewExtent(base: PreviewExtent, full: PreviewExtent, factor: number, anchor?: PreviewPoint): PreviewExtent {
   const fullWidth = full.maxX - full.minX, fullHeight = full.maxY - full.minY;
   const width = base.maxX - base.minX, height = base.maxY - base.minY;
-  const minimumFactor = Math.max(fullWidth / 40 / width, fullHeight / 40 / height);
-  const maximumFactor = Math.min(fullWidth * 24 / width, fullHeight * 24 / height);
+  const minimumFactor = Math.max(fullWidth / 262_144 / width, fullHeight / 262_144 / height);
+  const maximumFactor = Math.min(fullWidth * 64 / width, fullHeight * 64 / height);
   const scaleFactor = Math.max(minimumFactor, Math.min(maximumFactor, factor));
   const center = anchor ?? { x: (base.minX + base.maxX) / 2, y: (base.minY + base.maxY) / 2 };
   return {

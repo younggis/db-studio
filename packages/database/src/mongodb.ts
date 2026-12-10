@@ -69,7 +69,9 @@ export function geoJsonToMongoDocuments(value: unknown, geometryField = "geometr
   });
 }
 
-export function mongoDocumentsToGeoJson(documents: MongoDocument[], geometryField = "geometry"): MongoDocument {
+export function mongoDocumentsToGeoJson(
+  documents: MongoDocument[], geometryField = "geometry",
+): { type: "FeatureCollection"; features: MongoDocument[] } {
   validateMongoFieldPath(geometryField);
   return {
     type: "FeatureCollection",
@@ -170,6 +172,28 @@ export class MongoDocumentAdapter {
     collection: string,
     options: MongoFindOptions = {},
   ): Promise<MongoDocument[]> {
+    return (await this.findCursor(database, collection, options)).toArray() as Promise<MongoDocument[]>;
+  }
+
+  async findDocumentsPreview(database: string, collection: string, options: MongoFindOptions = {}): Promise<string> {
+    const limit = options.limit ?? 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) {
+      throw new Error("每页数量必须在 1 到 1000 之间。");
+    }
+    const cursor = await this.findCursor(database, collection, { ...options, limit });
+    return serializeMongoPreview(cursor);
+  }
+
+  async *iterateDocuments(database: string, collection: string, options: MongoFindOptions): AsyncGenerator<MongoDocument> {
+    const cursor = await this.findCursor(database, collection, options);
+    try {
+      yield* cursor;
+    } finally {
+      await cursor.close();
+    }
+  }
+
+  private async findCursor(database: string, collection: string, options: MongoFindOptions) {
     const cursor = (await this.connect()).db(database).collection<Document>(collection).find(
       (options.filter ?? {}) as Document,
       { projection: options.projection as FindOptions["projection"] },
@@ -177,7 +201,7 @@ export class MongoDocumentAdapter {
     if (options.sort) cursor.sort(options.sort as Sort);
     if (options.skip !== undefined) cursor.skip(options.skip);
     if (options.limit !== undefined) cursor.limit(options.limit);
-    return cursor.toArray() as Promise<MongoDocument[]>;
+    return cursor;
   }
 
   async deleteDocument(database: string, collection: string, filterJson: string): Promise<number> {
@@ -209,10 +233,24 @@ export class MongoDocumentAdapter {
     pipeline: MongoDocument[],
     limit = 100,
   ): Promise<MongoDocument[]> {
+    return (await this.aggregateCursor(database, collection, pipeline, limit)).toArray() as Promise<MongoDocument[]>;
+  }
+
+  async aggregateDocumentsPreview(
+    database: string, collection: string, pipeline: MongoDocument[], limit: number,
+  ): Promise<string> {
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1_000) {
+      throw new Error("每页数量必须在 1 到 1000 之间。");
+    }
+    const cursor = await this.aggregateCursor(database, collection, pipeline, limit);
+    return serializeMongoPreview(cursor);
+  }
+
+  private async aggregateCursor(database: string, collection: string, pipeline: MongoDocument[], limit: number) {
     if (!Array.isArray(pipeline)) throw new Error("MongoDB aggregation pipeline must be an array.");
     const cursor = (await this.connect()).db(database).collection<Document>(collection).aggregate<Document>(pipeline as Document[]);
     if (limit > 0) cursor.limit(limit);
-    return cursor.toArray() as Promise<MongoDocument[]>;
+    return cursor;
   }
 
   async importDocuments(
@@ -283,6 +321,28 @@ export function parseMongoEjson(content: string, label = "MongoDB JSON"): unknow
     return EJSON.parse(content.replace(/^\uFEFF/, ""));
   } catch (error) {
     throw new Error(`Invalid ${label}: ${error instanceof Error ? error.message : "parse error"}`);
+  }
+}
+
+async function serializeMongoPreview(
+  cursor: AsyncIterable<Document> & { close(): Promise<void> },
+): Promise<string> {
+  const maxBytes = 2 * 1024 * 1024;
+  const overflow = () => new Error("MongoDB 预览超过 2 MiB，请减少每页数量，或用 Projection、$project 排除大字段。");
+  const parts: string[] = [];
+  let bytes = 2;
+  try {
+    for await (const document of cursor) {
+      // Avoid encoding very large single documents only to discard the result.
+      if (BSON.calculateObjectSize(document) > 8 * 1024 * 1024) throw overflow();
+      const json = stringifyMongoJson(document, false);
+      bytes += Buffer.byteLength(json) + (parts.length ? 1 : 0);
+      if (bytes > maxBytes) throw overflow();
+      parts.push(json);
+    }
+    return `[${parts.join(",")}]`;
+  } finally {
+    await cursor.close();
   }
 }
 

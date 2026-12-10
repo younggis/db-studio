@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Empty, Input, Modal, Select, Spin, Tag, Typography } from "antd";
 import { ArrowRight, Search } from "lucide-react";
 import type { TableInfo } from "@db-studio/shared";
+import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text } = Typography;
 const ALL_SCHEMAS = "__all_schemas__";
@@ -126,7 +127,7 @@ export default function DatabaseObjectSearchModal({
     setLoadError(undefined);
     fetchTablesInParallel(
       scopedSchemas,
-      (schema) => window.dbStudio.database.tables(connectionId, schema),
+      (schema) => window.dbStudio.database.tables(connectionId, schema, { limit: OBJECT_BROWSER_TABLE_LIMIT }),
       4,
       controller.signal,
     ).then((result) => {

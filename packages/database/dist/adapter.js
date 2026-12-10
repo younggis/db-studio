@@ -65,6 +65,38 @@ export function groupForeignKeyRows(rows) {
     }
     return [...grouped.values()];
 }
+/**
+ * Ceiling for catalog listings. Schemas with heavily partitioned tables (Citus
+ * creates one child row per shard) or simply very many tables can expose tens of
+ * thousands of catalog rows; returning all of them stalls the object browser and
+ * the IPC boundary.
+ */
+export const MAX_TABLE_LIST_LIMIT = 10_000;
+/**
+ * Normalize a requested listing limit.
+ *
+ * `undefined` means "the caller did not ask for a bound" and resolves to the
+ * default ceiling. `0` is kept as an explicit "no limit" escape hatch for
+ * callers that genuinely need the complete list (for example existence
+ * checks). Any other value is clamped into `1..MAX_TABLE_LIST_LIMIT`.
+ */
+export function normalizeTableListLimit(limit) {
+    if (limit === undefined)
+        return MAX_TABLE_LIST_LIMIT;
+    if (!Number.isFinite(limit))
+        return MAX_TABLE_LIST_LIMIT;
+    const floored = Math.floor(limit);
+    if (floored <= 0)
+        return 0;
+    return Math.min(floored, MAX_TABLE_LIST_LIMIT);
+}
+/**
+ * True when the adapter applied the listing limit and therefore may have
+ * omitted rows.
+ */
+export function isTableListTruncated(returned, limit) {
+    return limit > 0 && returned >= limit;
+}
 export function throwIfQueryAborted(signal) {
     if (signal?.aborted)
         throw new Error("SQL query was cancelled.");
@@ -179,11 +211,12 @@ export function buildTableTransferPageQuery(engine, schema, table, columns, prim
         });
         where = ` WHERE ${alternatives.join(" OR ")}`;
     }
-    const orderBy = primaryKeys.map(quote).join(", ");
+    const orderBy = primaryKeys.map((key) => engine === "sqlserver" && exactNumericColumns.includes(key)
+        ? `${quote(table)}.${quote(key)}`
+        : quote(key)).join(", ");
     const limitParameter = placeholder(limit);
-    const pagination = engine === "sqlserver" || engine === "oracle"
-        ? ` OFFSET 0 ROWS FETCH NEXT ${limitParameter} ROWS ONLY`
-        : ` LIMIT ${limitParameter}`;
+    const top = engine === "sqlserver" ? ` TOP (${limitParameter})` : "";
+    const qualifiedTable = `${quote(schema)}.${quote(table)}`;
     const oracleSourceAlias = engine === "oracle" ? "dbstudio_source" : undefined;
     const spatialSridAliases = {};
     const spatialGtypeAliases = {};
@@ -248,8 +281,12 @@ export function buildTableTransferPageQuery(engine, schema, table, columns, prim
             ? `CONVERT(varchar(100), ${quote(column)}) AS ${quote(column)}`
             : quote(column);
     });
+    const ordered = `SELECT${top} ${selection.join(", ")} FROM ${qualifiedTable}${oracleSourceAlias ? ` ${oracleSourceAlias}` : ""}${where} ORDER BY ${orderBy}`;
+    const sql = engine === "oracle"
+        ? `SELECT * FROM (${ordered}) WHERE ROWNUM <= ${limitParameter} ORDER BY ${orderBy}`
+        : engine === "sqlserver" ? ordered : `${ordered} LIMIT ${limitParameter}`;
     return {
-        sql: `SELECT ${selection.join(", ")} FROM ${quote(schema)}.${quote(table)}${oracleSourceAlias ? ` ${oracleSourceAlias}` : ""}${where} ORDER BY ${orderBy}${pagination}`,
+        sql,
         parameters,
         ...(Object.keys(spatialSridAliases).length ? { spatialSridAliases } : {}),
         ...(Object.keys(spatialGtypeAliases).length ? { spatialGtypeAliases } : {}),

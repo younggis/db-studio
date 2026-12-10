@@ -1,4 +1,4 @@
-import { type DatabaseAdapter, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
+import { type DatabaseAdapter, type QueryExecutionOptions, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
 import { type ColumnInfo, type DatabaseEngine, type DatabaseFunctionInfo, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableForeignKeyInfo, type TableIndexInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
 import { GdalService, type GdalOperationOptions, type GdalRuntimeStatus, type GisAttributePreview, type GisCrsOptions, type GisConversionOptions, type GisDatasetInfo, type GisExportOptions, type GisFieldMapping, type GisInputOptions, type GisLayerInfo, type GisOperationReport, type GisSpatialExtent } from "@db-studio/gis";
 export { GisOperationError } from "@db-studio/gis";
@@ -36,6 +36,7 @@ export interface GisSqliteImportReport extends GisOperationReport {
     table: string;
 }
 export { buildMongoGeoFilter, geoJsonToMongoDocuments, mongoDocumentsToGeoJson, parseMongoEjson, stringifyMongoJson } from "@db-studio/database";
+export { writeQueryResultNdjsonStream } from "./query-ndjson.js";
 export * from "./schema-diff.js";
 export * from "./table-designer.js";
 import type { SchemaSnapshot, SchemaStatement } from "./schema-diff.js";
@@ -63,10 +64,9 @@ export declare class CoreService {
         database: string;
         serverVersion: string;
     }>;
-    query(sql: string, parameters?: unknown[], options?: {
-        signal?: AbortSignal;
-    }): Promise<QueryResult>;
+    query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
     queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
+    exportQueryNdjson(destination: string, sql: string, parameters: unknown[], signal?: AbortSignal): Promise<number>;
     updateTableRows(engine: DatabaseEngine, schema: string, table: string, changes: TableRowChange[]): Promise<QueryResult[]>;
     queryPostgres(sql: string, parameters?: unknown[]): Promise<QueryResult>;
     listDatabases(): Promise<string[]>;
@@ -76,6 +76,22 @@ export declare class CoreService {
     listTables(schema?: string, options?: {
         limit?: number;
     }): Promise<TableInfo[]>;
+    /**
+     * Exact lookup of a single table or view.
+     *
+     * Existence checks must use this instead of scanning a possibly truncated
+     * `listTables` result: on a schema with more tables than the listing
+     * ceiling, a truncated list silently drops the table being checked and the
+     * caller would wrongly report it as missing.
+     */
+    findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
+    /**
+     * Child partitions of a partitioned table, fetched on demand.
+     *
+     * Partition children are excluded from `listTables` so a Citus cluster or a
+     * heavily partitioned schema cannot flood the object browser.
+     */
+    listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
     listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
     getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
     getTableForeignKeys(table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
@@ -191,6 +207,7 @@ export declare class CoreService {
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;
+        geometryColumn?: string;
     }, operationOptions?: GdalOperationOptions): Promise<GisOperationReport>;
     importGisToSqlite(input: string, table: string, options?: {
         mode?: "create" | "append" | "overwrite";
@@ -228,14 +245,22 @@ export declare class MongoDocumentService {
     listIndexes(database: string | undefined, collection: string): Promise<MongoIndexMetadata[]>;
     createTwoDSphereIndex(database: string | undefined, collection: string, field?: string): Promise<string>;
     findDocuments(database: string | undefined, collection: string, options?: MongoFindOptions): Promise<MongoDocument[]>;
+    findDocumentsPreview(database: string | undefined, collection: string, options?: MongoFindOptions): Promise<string>;
     deleteDocument(database: string | undefined, collection: string, filterJson: string): Promise<number>;
     replaceDocument(database: string | undefined, collection: string, filterJson: string, replacementJson: string): Promise<number>;
     aggregateDocuments(database: string | undefined, collection: string, pipeline: MongoDocument[], limit?: number): Promise<MongoDocument[]>;
+    aggregateDocumentsPreview(database: string | undefined, collection: string, pipeline: MongoDocument[], limit?: number): Promise<string>;
     importDocuments(database: string | undefined, collection: string, documents: MongoDocument[]): Promise<number>;
     importJson(database: string | undefined, collection: string, content: string): Promise<number>;
     importGeoJson(database: string | undefined, collection: string, content: string, geometryField?: string): Promise<number>;
     exportDocuments(database: string | undefined, collection: string, options?: MongoFindOptions): Promise<MongoDocument[]>;
     exportGeoJson(database: string | undefined, collection: string, options?: MongoFindOptions, geometryField?: string): Promise<MongoDocument>;
+    exportToFile(database: string | undefined, collection: string, destination: string, options: MongoFindOptions, output: {
+        format: "json" | "ndjson";
+    } | {
+        format: "geojson";
+        geometryField: string;
+    }): Promise<number>;
     private requireDatabase;
     private withMongo;
 }

@@ -1,0 +1,1 @@
+{"version":3,"file":"query-ndjson.d.ts","sourceRoot":"","sources":["../src/query-ndjson.ts"],"names":[],"mappings":"AAAA,OAAO,KAAK,EAAE,QAAQ,EAAE,MAAM,aAAa,CAAC;AAC5C,OAAO,EAAqB,KAAK,gBAAgB,EAAwB,MAAM,mBAAmB,CAAC;AAEnG,wBAAsB,4BAA4B,CAChD,OAAO,EAAE,aAAa,CAAC,gBAAgB,CAAC,EACxC,MAAM,EAAE,QAAQ,EAChB,MAAM,CAAC,EAAE,WAAW,GACnB,OAAO,CAAC,MAAM,CAAC,CAUjB"}

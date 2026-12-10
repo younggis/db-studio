@@ -1,10 +1,13 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { mkdtemp, rename, rm } from "node:fs/promises";
+import { createWriteStream, existsSync } from "node:fs";
+import { once } from "node:events";
 import { randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import path from "node:path";
-import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
+import { finished, pipeline } from "node:stream/promises";
+import { writeQueryResultNdjsonStream } from "./query-ndjson.js";
+import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
 import { isQueryStreamCell, parseExcelWorkbook, parseTabularData, queryResultToXlsx } from "@db-studio/shared";
 import { convertTransferValue, spatialTypeOf, supportsSpatialTransfer } from "./table-transfer-conversion.js";
 import { GisOperationError, GdalService, } from "@db-studio/gis";
@@ -201,6 +204,7 @@ function isolatedGdalEnvironment(environment) {
     return Object.fromEntries(allowedKeys.flatMap((key) => inherited[key] === undefined ? [] : [[key, inherited[key]]]));
 }
 export { buildMongoGeoFilter, geoJsonToMongoDocuments, mongoDocumentsToGeoJson, parseMongoEjson, stringifyMongoJson } from "@db-studio/database";
+export { writeQueryResultNdjsonStream } from "./query-ndjson.js";
 export * from "./schema-diff.js";
 export * from "./table-designer.js";
 export class CoreService {
@@ -245,6 +249,7 @@ export class CoreService {
         return new CoreService(() => new PostgresAdapter(postgresConfigFromEnvironment(env)), env, true, "postgres");
     }
     static fromPostgresConfig(config) {
+        const tlsMode = config.tlsMode ?? (config.ssl ? "require" : undefined);
         const environment = {
             ...process.env,
             PGHOST: String(config.host ?? "localhost"),
@@ -252,8 +257,11 @@ export class CoreService {
             PGDATABASE: String(config.database ?? "postgres"),
             PGUSER: String(config.user ?? "postgres"),
             PGPASSWORD: config.password ?? "",
-            PGSSLMODE: config.ssl ? "require" : "",
+            PGSSLMODE: tlsMode ?? "",
         };
+        // The adapter is built from the config directly so the TLS mode and the
+        // supplied certificate authorities survive; the environment above only
+        // carries what the GDAL runtime needs.
         return new CoreService(() => new PostgresAdapter(config), environment, true, "postgres");
     }
     static fromSqliteConfig(config) {
@@ -292,10 +300,31 @@ export class CoreService {
             await adapter.close();
         }
     }
+    async exportQueryNdjson(destination, sql, parameters, signal) {
+        const temporary = path.join(path.dirname(destination), `.dbstudio-${randomUUID()}.tmp`);
+        const output = createWriteStream(temporary, { flags: "wx", encoding: "utf8" });
+        const flushed = finished(output);
+        // Keep early disk errors handled while waiting for the database.
+        void flushed.catch(() => undefined);
+        try {
+            await once(output, "open");
+            signal?.throwIfAborted();
+            const rowCount = await writeQueryResultNdjsonStream(this.queryStream(sql, parameters, { batchSize: 32, allowBufferedFallback: false, signal }), output, signal);
+            output.end();
+            await flushed;
+            signal?.throwIfAborted();
+            await rename(temporary, destination);
+            return rowCount;
+        }
+        finally {
+            output.destroy();
+            await flushed.catch(() => undefined);
+            await rm(temporary, { force: true }).catch(() => undefined);
+        }
+    }
     async updateTableRows(engine, schema, table, changes) {
         return this.withDatabase(async (adapter) => {
-            const tableInfo = (await adapter.listTables(schema))
-                .find((candidate) => candidate.schema === schema && candidate.name === table);
+            const tableInfo = await adapter.findTable(table, schema);
             if (!tableInfo || tableInfo.type !== "table") {
                 throw new Error("Only an existing base table can be edited.");
             }
@@ -323,6 +352,26 @@ export class CoreService {
     }
     async listTables(schema, options) {
         return this.withDatabase((adapter) => adapter.listTables(schema, options));
+    }
+    /**
+     * Exact lookup of a single table or view.
+     *
+     * Existence checks must use this instead of scanning a possibly truncated
+     * `listTables` result: on a schema with more tables than the listing
+     * ceiling, a truncated list silently drops the table being checked and the
+     * caller would wrongly report it as missing.
+     */
+    async findTable(table, schema) {
+        return this.withDatabase((adapter) => adapter.findTable(table, schema));
+    }
+    /**
+     * Child partitions of a partitioned table, fetched on demand.
+     *
+     * Partition children are excluded from `listTables` so a Citus cluster or a
+     * heavily partitioned schema cannot flood the object browser.
+     */
+    async listTablePartitions(table, schema) {
+        return this.withDatabase((adapter) => adapter.listTablePartitions(table, schema));
     }
     async listFunctions(schema) {
         return this.withDatabase((adapter) => adapter.listFunctions(schema));
@@ -412,7 +461,10 @@ export class CoreService {
         if (!engine || engine === "mongodb")
             throw new Error("MongoDB 请使用集合导出工具。");
         return this.withDatabase(async (adapter) => {
-            const tables = (await adapter.listTables(schema, { limit: 5_000 })).filter((table) => table.type === "table");
+            // A backup must cover every table: a truncated listing would silently
+            // omit tables from the produced archive, so this path opts out of the
+            // object-browser listing ceiling.
+            const tables = (await adapter.listTables(schema, { limit: 0 })).filter((table) => table.type === "table");
             const backups = [];
             let rowCount = 0;
             for (const table of tables) {
@@ -461,7 +513,10 @@ export class CoreService {
         if (!engine || engine === "mongodb")
             throw new Error("MongoDB 不支持结构同步。");
         return this.withDatabase(async (adapter) => {
-            const tables = (await adapter.listTables(schema, { limit: 5_000 })).filter((table) => table.type === "table");
+            // A structure snapshot must cover every table: a truncated listing would
+            // silently omit tables from the snapshot, so this path opts out of the
+            // object-browser listing ceiling.
+            const tables = (await adapter.listTables(schema, { limit: 0 })).filter((table) => table.type === "table");
             const snapshotTables = [];
             for (const table of tables) {
                 const [columns, foreignKeys, indexes] = await Promise.all([
@@ -535,9 +590,8 @@ export class CoreService {
             throw new Error("Import data contains empty or duplicate column names.");
         }
         return this.withDatabase(async (adapter) => {
-            const objects = await adapter.listTables(schema);
-            const destination = objects.find((object) => object.name === table && object.type === "table");
-            if (!destination)
+            const destination = await adapter.findTable(table, schema);
+            if (!destination || destination.type !== "table")
                 throw new Error(`Destination table '${table}' was not found or is not a base table.`);
             const availableColumns = await adapter.getTableColumns(table, schema);
             const availableNames = new Set(availableColumns.map((column) => column.name));
@@ -609,13 +663,11 @@ export class CoreService {
         let sourceRows = 0;
         try {
             targetAdapter = destination.createDatabaseAdapter();
-            const sourceObject = (await sourceAdapter.listTables(sourceSchema))
-                .find((item) => item.name === sourceTable && item.type === "table");
-            if (!sourceObject)
+            const sourceObject = await sourceAdapter.findTable(sourceTable, sourceSchema);
+            if (!sourceObject || sourceObject.type !== "table")
                 throw new Error(`Source '${sourceTable}' was not found or is not a base table.`);
-            const targetObject = (await targetAdapter.listTables(targetSchema))
-                .find((item) => item.name === targetTable && item.type === "table");
-            if (!targetObject)
+            const targetObject = await targetAdapter.findTable(targetTable, targetSchema);
+            if (!targetObject || targetObject.type !== "table")
                 throw new Error(`Destination '${targetTable}' was not found or is not a base table.`);
             if (options.mode === "replace") {
                 const quote = (name) => quoteIdentifier(destination.engine ?? "postgres", name);
@@ -944,7 +996,7 @@ export class CoreService {
                 throw new Error("GIS attributes contain duplicate names or collide with the destination geometry column.");
             }
             database = this.createDatabaseAdapter();
-            existingTable = (await database.listTables(schema)).some((item) => item.name === table && item.type === "table");
+            existingTable = (await database.findTable(table, schema))?.type === "table";
             if (mode === "create" && existingTable)
                 throw new Error(`Destination table '${schema}.${table}' already exists.`);
             if (mode === "append" && !existingTable)
@@ -1208,9 +1260,8 @@ export class CoreService {
             if (operationOptions.signal?.aborted)
                 throw new Error("GIS export was cancelled before staging started.");
             database = this.createDatabaseAdapter();
-            const sourceTable = (await database.listTables(schema))
-                .find((candidate) => candidate.name === table && candidate.type === "table");
-            if (!sourceTable)
+            const sourceTable = await database.findTable(table, schema);
+            if (!sourceTable || sourceTable.type !== "table")
                 throw new Error(`Source table '${sourceName}' was not found or is not a base table.`);
             const columns = (await database.getTableColumns(table, schema))
                 .sort((left, right) => left.ordinalPosition - right.ordinalPosition);
@@ -1491,9 +1542,8 @@ export class CoreService {
                 throw new Error("GIS export was cancelled before staging started.");
             database = this.createDatabaseAdapter();
             const oracleAdapter = database;
-            const sourceTable = (await database.listTables(schema))
-                .find((candidate) => candidate.name === table && candidate.type === "table");
-            if (!sourceTable)
+            const sourceTable = await database.findTable(table, schema);
+            if (!sourceTable || sourceTable.type !== "table")
                 throw new Error(`Source table '${sourceName}' was not found or is not a base table.`);
             const columns = (await database.getTableColumns(table, schema))
                 .sort((left, right) => left.ordinalPosition - right.ordinalPosition);
@@ -1855,9 +1905,8 @@ export class CoreService {
             if (operationOptions.signal?.aborted)
                 throw new Error("GIS export was cancelled before staging started.");
             database = this.createDatabaseAdapter();
-            const sourceTable = (await database.listTables(schema))
-                .find((candidate) => candidate.name === table && candidate.type === "table");
-            if (!sourceTable)
+            const sourceTable = await database.findTable(table, schema);
+            if (!sourceTable || sourceTable.type !== "table")
                 throw new Error(`Source table '${sourceName}' was not found or is not a base table.`);
             const columns = (await database.getTableColumns(table, schema))
                 .sort((left, right) => left.ordinalPosition - right.ordinalPosition);
@@ -2237,7 +2286,7 @@ export class CoreService {
                 clusteredPrimaryKeyColumn = stagedPrimaryKey.name;
             }
             database = this.createDatabaseAdapter();
-            existingTable = (await database.listTables(schema)).some((item) => item.name === table && item.type === "table");
+            existingTable = (await database.findTable(table, schema))?.type === "table";
             if (mode === "create" && existingTable)
                 throw new Error(`Destination table '${schema}.${table}' already exists.`);
             if (mode === "append" && !existingTable)
@@ -2670,7 +2719,7 @@ export class CoreService {
                     throw new Error(`Oracle spatial-index creation requires the destination schema to match the connected Oracle user '${sessionUser || "unknown"}'.`);
                 }
             }
-            existingTable = (await database.listTables(destinationSchema)).some((item) => item.name === destinationTable && item.type === "table");
+            existingTable = (await database.findTable(destinationTable, destinationSchema))?.type === "table";
             if (mode === "create" && existingTable)
                 throw new Error(`Destination table '${destinationSchema}.${destinationTable}' already exists.`);
             if (mode === "append" && !existingTable)
@@ -3043,6 +3092,10 @@ export class MongoDocumentService {
         const target = this.requireDatabase(database);
         return this.withMongo((adapter) => adapter.findDocuments(target, collection, options));
     }
+    async findDocumentsPreview(database, collection, options = {}) {
+        const target = this.requireDatabase(database);
+        return this.withMongo((adapter) => adapter.findDocumentsPreview(target, collection, options));
+    }
     async deleteDocument(database, collection, filterJson) {
         const target = this.requireDatabase(database);
         return this.withMongo((adapter) => adapter.deleteDocument(target, collection, filterJson));
@@ -3054,6 +3107,10 @@ export class MongoDocumentService {
     async aggregateDocuments(database, collection, pipeline, limit = 100) {
         const target = this.requireDatabase(database);
         return this.withMongo((adapter) => adapter.aggregateDocuments(target, collection, pipeline, limit));
+    }
+    async aggregateDocumentsPreview(database, collection, pipeline, limit = 100) {
+        const target = this.requireDatabase(database);
+        return this.withMongo((adapter) => adapter.aggregateDocumentsPreview(target, collection, pipeline, limit));
     }
     async importDocuments(database, collection, documents) {
         const target = this.requireDatabase(database);
@@ -3073,6 +3130,48 @@ export class MongoDocumentService {
     async exportGeoJson(database, collection, options = {}, geometryField = "geometry") {
         const target = this.requireDatabase(database);
         return this.withMongo((adapter) => adapter.exportGeoJson(target, collection, options, geometryField));
+    }
+    async exportToFile(database, collection, destination, options, output) {
+        const target = this.requireDatabase(database);
+        const temporary = path.join(path.dirname(destination), `.dbstudio-${randomUUID()}.tmp`);
+        let documentCount = 0;
+        async function* encode(documents) {
+            const geoJson = output.format === "geojson";
+            const ndjson = output.format === "ndjson";
+            if (geoJson) {
+                mongoDocumentsToGeoJson([], output.geometryField);
+                yield '{\n  "type": "FeatureCollection",\n  "features": [';
+            }
+            else if (!ndjson) {
+                yield "[";
+            }
+            for await (const document of documents) {
+                if (ndjson) {
+                    yield `${stringifyMongoJson(document, false)}\n`;
+                }
+                else {
+                    const value = geoJson ? mongoDocumentsToGeoJson([document], output.geometryField).features[0] : document;
+                    const indent = geoJson ? "    " : "  ";
+                    const json = stringifyMongoJson(value).replace(/^/gm, indent);
+                    yield `${documentCount === 0 ? "\n" : ",\n"}${json}`;
+                }
+                documentCount += 1;
+            }
+            if (geoJson)
+                yield documentCount ? "\n  ]\n}\n" : "]\n}\n";
+            else if (!ndjson)
+                yield documentCount ? "\n]\n" : "]\n";
+            else if (!documentCount)
+                yield "\n";
+        }
+        try {
+            await this.withMongo((adapter) => pipeline(encode(adapter.iterateDocuments(target, collection, options)), createWriteStream(temporary, { flags: "wx", encoding: "utf8" })));
+            await rename(temporary, destination);
+            return documentCount;
+        }
+        finally {
+            await rm(temporary, { force: true }).catch(() => undefined);
+        }
     }
     requireDatabase(database) {
         const target = database?.trim() || this.defaultDatabase;

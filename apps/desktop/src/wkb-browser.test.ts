@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseWkbBrowser } from "./wkb-browser";
+import { isEmptyWkbBrowser, parseWkbBrowser } from "./wkb-browser";
 
 function lineStringWkb(count: number): Uint8Array {
   const bytes = new Uint8Array(9 + count * 16);
@@ -107,5 +107,12 @@ describe("browser WKB preview vertex budget", () => {
     expect(polygons).toHaveLength(3);
     expect(polygons.map((polygon) => polygon[0]?.[0]?.[0])).toEqual([0, 500, 900]);
     expect(parsed?.truncated).toBe(true);
+  });
+
+  it("detects empty EWKB geometries such as POLYGON EMPTY", () => {
+    expect(isEmptyWkbBrowser("0103000020E610000000000000")).toBe(true);
+    expect(isEmptyWkbBrowser("010300000000000000")).toBe(true);
+    expect(isEmptyWkbBrowser(polygonWkb(5))).toBe(false);
+    expect(isEmptyWkbBrowser("hello")).toBe(false);
   });
 });

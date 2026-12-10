@@ -5,6 +5,8 @@ export { oracleSdo2dWkbToDimensionalWkb } from "./oracle-gis-wkb.js";
 export { decodeGeoPackageGeometry, encodeGeoPackageGeometry, importColumnTypeFromSqliteDeclaration } from "./geopackage.js";
 export { decodeSpatiaLiteGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob } from "./spatialite.js";
 export { parseWkbToGeojson, batchParseWkb, getWkbGeometryType } from "./wkb-geojson.js";
+export { createChartAccumulator, prepareChartData } from "./chart-data.js";
+export const tlsModes = ["disable", "require", "verify-ca", "verify-full"];
 export function isQueryStreamCell(value) {
     if (!value || typeof value !== "object")
         return false;
@@ -27,4 +29,6 @@ export function isSpatialTransferValue(value) {
         && candidate.wkb instanceof Uint8Array
         && (candidate.srid === null || Number.isSafeInteger(candidate.srid));
 }
+export { createSpatialPreviewValue, isSpatialPreviewValue, looksLikeWkt, parseWkbDataView, parseWktGeometry, } from "./spatial-preview.js";
+export { createMvtPreviewValue, extractMvtBytes, extractTileZxyFromSql, isMvtPreviewValue, mvtCoordToMercator, parseMvtTile, projectMvtGeometry, } from "./mvt.js";
 //# sourceMappingURL=index.js.map
