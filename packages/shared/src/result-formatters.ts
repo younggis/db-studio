@@ -7,6 +7,7 @@
  * - JSON
  * - SQL INSERT statements
  */
+import { isMvtPreviewValue } from "./mvt.js";
 import { isSpatialPreviewValue } from "./spatial-preview.js";
 
 /**
@@ -148,6 +149,10 @@ function formatCellValue(value: unknown): string {
     return value.wktExcerpt;
   }
 
+  if (isMvtPreviewValue(value)) {
+    return value.summary;
+  }
+
   const bytes = toUint8Array(value);
   if (bytes) {
     return `0x${bytesToHex(bytes)}`;
@@ -186,6 +191,10 @@ function formatSqlValue(value: unknown): string {
 
   if (isSpatialPreviewValue(value)) {
     return `'${value.wktExcerpt.replace(/'/g, "''")}'`;
+  }
+
+  if (isMvtPreviewValue(value)) {
+    return `'${value.summary.replace(/'/g, "''")}'`;
   }
 
   if (typeof value === 'number') {

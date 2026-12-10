@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "db-studio-desktop"
-version = "0.1.9"
+version = "0.1.26"
 dependencies = [
  "log",
  "serde",

@@ -29,6 +29,25 @@ function privateAddress(address: string): boolean {
   return host === "::" || host === "::1" || /^(fc|fd|fe[89ab]|ff)/.test(host);
 }
 
+function isIntranetLiteralIp(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const mapped = host.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+  if (mapped) return isIntranetLiteralIp(mapped[1]!);
+  if (isIP(host) === 4) {
+    const [a, b] = host.split(".").map(Number);
+    return a === 10 || (a === 172 && b! >= 16 && b! <= 31) || (a === 192 && b === 168);
+  }
+  if (isIP(host) === 6) {
+    const bare = host.split("%")[0]!;
+    return /^(?:fc|fd)/.test(bare);
+  }
+  return false;
+}
+
+function normalizeBearerToken(apiKey: string): string {
+  return apiKey.trim().replace(/^Bearer\s+/i, "").trim();
+}
+
 function loopback(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return host === "localhost" || host.endsWith(".localhost") || host === "127.0.0.1" || host === "::1";
@@ -51,10 +70,12 @@ async function resolveModelBaseUrl(value: string): Promise<ResolvedModelBaseUrl>
   if (!["https:", "http:"].includes(url.protocol) || !url.hostname || url.username || url.password || url.search || url.hash) {
     throw new AiProviderError("Base URL 只能使用无凭据、无查询参数的 HTTP(S) 地址。", "configuration");
   }
-  if (url.protocol === "http:" && !loopback(url.hostname)) {
-    throw new AiProviderError("远程模型服务必须使用 HTTPS；HTTP 仅允许本机模型服务。", "configuration");
-  }
   const hostname = url.hostname.replace(/^\[|\]$/g, "");
+  const localHost = loopback(url.hostname);
+  const intranetLiteral = isIntranetLiteralIp(hostname);
+  if (url.protocol === "http:" && !localHost && !intranetLiteral) {
+    throw new AiProviderError("公网远程模型服务必须使用 HTTPS；HTTP 仅允许本机或局域网内网 IP 模型服务。", "configuration");
+  }
   let addresses: ModelAddress[];
   const literalFamily = isIP(hostname);
   try {
@@ -62,10 +83,9 @@ async function resolveModelBaseUrl(value: string): Promise<ResolvedModelBaseUrl>
       ? [{ address: hostname, family: literalFamily }]
       : await lookup(hostname, { all: true, verbatim: true });
   } catch { throw new AiProviderError("无法解析模型服务主机名。", "network"); }
-  const localHost = loopback(url.hostname);
-  if (!addresses.length || addresses.some((entry) => localHost
+  if (!addresses.length || (!intranetLiteral && addresses.some((entry) => localHost
     ? !loopbackAddress(entry.address)
-    : privateAddress(entry.address))) {
+    : privateAddress(entry.address)))) {
     throw new AiProviderError(localHost
       ? "本机模型地址必须解析到回环网络。"
       : "远程模型地址不能指向本机或私有网络。", "configuration");
@@ -194,13 +214,14 @@ function pinnedLookup(addresses: ModelAddress[]): NonNullable<RequestOptions["lo
 }
 
 function postModelRequest(url: URL, addresses: ModelAddress[], body: string, apiKey: string, signal: AbortSignal): Promise<ProviderResponse> {
+  const token = normalizeBearerToken(apiKey);
   return new Promise((resolve, reject) => {
     const requestOptions = {
       method: "POST",
       headers: {
         "content-type": "application/json",
         "content-length": Buffer.byteLength(body),
-        ...(apiKey ? { authorization: "Bearer " + apiKey } : {}),
+        ...(token ? { authorization: "Bearer " + token } : {}),
       },
       signal,
       lookup: pinnedLookup(addresses),

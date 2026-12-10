@@ -6,6 +6,7 @@
 
 /* ---- toolbar ---- */
 .wb-toolbar {
+  flex: 0 0 auto;
   height: var(--wb-toolbar-h);
   min-height: var(--wb-toolbar-h);
   display: flex; align-items: center; gap: var(--wb-space-2);
@@ -23,8 +24,12 @@
   background: transparent;
   color: var(--wb-text);
   font: inherit;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
 }
+.wb-tool-btn > span { white-space: nowrap; }
 .wb-tool-btn:hover:not(:disabled) { background: var(--wb-bg-hover); }
 .wb-tool-btn:disabled { color: var(--wb-text-muted); cursor: not-allowed; }
 .wb-tool-btn.is-active {

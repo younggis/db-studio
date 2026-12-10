@@ -70,8 +70,8 @@ body, .shell, .wb-app, .wb-surface {
 .topbar .breadcrumb { color: var(--wb-header-muted) !important; }
 .topbar .breadcrumb b { color: var(--wb-header-text) !important; font-weight: 550; }
 .topbar .topbar-actions { color: var(--wb-header-muted); }
-.topbar .env-label { color: var(--wb-header-muted) !important; letter-spacing: .02em !important; }
-.topbar .environment-dot { background: var(--wb-success) !important; box-shadow: none !important; }
+.topbar .env-label { display: none !important; }
+.topbar .environment-dot { display: none !important; }
 .topbar .ant-btn-text, .topbar .help-icon { color: var(--wb-header-muted) !important; }
 .topbar .ant-btn-text:hover { color: var(--wb-header-text) !important; background: var(--wb-bg-hover) !important; }
 .topbar .phase3-launcher {

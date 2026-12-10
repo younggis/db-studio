@@ -1,6 +1,6 @@
 [package]
 name = "db-studio-desktop"
-version = "0.1.9"
+version = "0.1.26"
 description = "DB Studio desktop shell: Tauri host for the workbench renderer"
 authors = ["DB Studio contributors"]
 license = "MIT"

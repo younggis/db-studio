@@ -1,0 +1,1 @@
+pnpm run package:legacy

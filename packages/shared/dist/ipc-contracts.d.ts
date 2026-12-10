@@ -229,6 +229,7 @@ export declare const ipcArgSchemas: {
         connectionId: z.ZodString;
         modelId: z.ZodOptional<z.ZodString>;
         task: z.ZodEnum<{
+            ask: "ask";
             explain: "explain";
             "explain-plan": "explain-plan";
             generate: "generate";

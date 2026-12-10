@@ -1,5 +1,6 @@
+import { gzipSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
-import { isSpatialPreviewValue } from "@db-studio/shared";
+import { isMvtPreviewValue, isSpatialPreviewValue } from "@db-studio/shared";
 import { QueryPreview } from "./query-preview.js";
 
 function largeWktPolygon(vertices: number): string {
@@ -46,5 +47,18 @@ describe("QueryPreview", () => {
     expect(row.blob).toBe("〔大字段已省略〕");
     expect(preview.omissions?.omittedCells).toBe(3);
     expect(preview.omissions?.omittedFields).toEqual([[0, ["wkt", "geom", "blob"]]]);
+  });
+
+  it("preserves uncompressed and gzip-compressed MVT bytea tiles as MvtPreviewValue", () => {
+    // Minimal valid MVT v2 layer "roads" with one point feature at (10, 20)
+    const mvt = Buffer.from([
+      0x1a, 0x15, 0x78, 0x02, 0x0a, 0x05, 0x72, 0x6f, 0x61, 0x64, 0x73,
+      0x12, 0x07, 0x18, 0x01, 0x22, 0x03, 0x09, 0x14, 0x28, 0x28, 0x80, 0x20,
+    ]);
+    const preview = new QueryPreview();
+    preview.add({ id: 1, mvt, mvt_gz: gzipSync(mvt) });
+    expect(preview.rows).toHaveLength(1);
+    expect(isMvtPreviewValue(preview.rows[0]!.mvt)).toBe(true);
+    expect(isMvtPreviewValue(preview.rows[0]!.mvt_gz)).toBe(true);
   });
 });

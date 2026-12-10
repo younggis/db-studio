@@ -840,14 +840,14 @@ test("spatial result viewer renders geometry columns", async () => {
   const canvasBox = await canvas.boundingBox();
   await canvas.click({ position: { x: canvasBox!.width * 0.32, y: canvasBox!.height * 0.35 } });
   await canvas.click({ position: { x: canvasBox!.width * 0.68, y: canvasBox!.height * 0.62 } });
-  await expect(page.locator(".spatial-toolbar")).toContainText("°");
+  await expect(page.locator(".spatial-toolbar")).toContainText(/\b(m|km)\b/);
   await measureTool.click();
   await page.locator(".ant-select-item-option").filter({ hasText: "测量面积" }).click();
   await canvas.click({ position: { x: canvasBox!.width * 0.32, y: canvasBox!.height * 0.35 } });
   await canvas.click({ position: { x: canvasBox!.width * 0.68, y: canvasBox!.height * 0.35 } });
   await canvas.click({ position: { x: canvasBox!.width * 0.5, y: canvasBox!.height * 0.68 } });
   await page.getByRole("button", { name: "完成测量" }).click();
-  await expect(page.locator(".spatial-toolbar")).toContainText("°²");
+  await expect(page.locator(".spatial-toolbar")).toContainText(/(m²|km²)/);
   await page.getByRole("button", { name: "保存为命名图层…" }).click();
   const namedLayerDialog = page.getByRole("dialog", { name: "保存为命名图层" });
   await namedLayerDialog.getByRole("textbox", { name: "命名图层名称" }).fill("codex_spatial_view");

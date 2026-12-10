@@ -2,18 +2,43 @@
 // lightweight offline canvas. Mirrors SSMS's "Spatial Results" tab, with
 // geometry-aware row sampling and a hard vertex budget for responsive rendering.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Drawer, Input, Modal, Select, Tag } from "antd";
-import { Crosshair, Maximize2, Ruler, ZoomIn, ZoomOut } from "lucide-react";
-import { isSpatialPreviewValue, parseWktGeometry, type GeoJSONGeometry, type QueryResult } from "@db-studio/shared";
+import { Button, Drawer, Input, Modal, Select, Tag, message } from "antd";
+import { Crosshair, Download, Maximize2, Minimize2, Ruler, Scan, ZoomIn, ZoomOut } from "lucide-react";
+import {
+  extractTileZxyFromSql,
+  isMvtPreviewValue,
+  isSpatialPreviewValue,
+  parseMvtTile,
+  parseWktGeometry,
+  projectMvtGeometry,
+  type GeoJSONGeometry,
+  type QueryResult,
+} from "@db-studio/shared";
 import { WbToolButton } from "./workbench/Workbench";
-import { parseWkbBrowser } from "./wkb-browser";
+import { isEmptyWkbBrowser, parseWkbBrowser } from "./wkb-browser";
 import {
   classifySpatialGeometryType,
   sampleSpatialPreviewRowIndices,
   spatialPreviewFeatureLimit,
-  spatialPreviewVerticesPerFeature,
   type SpatialPreviewGeometryClass,
 } from "./spatial-preview-sampling";
+import {
+  BASEMAPS_CHANGED_EVENT,
+  computeVisibleXyzTiles,
+  detectMapCrsKind,
+  loadActiveBasemapId,
+  loadBasemaps,
+  lonLatToMercator,
+  mercatorToLonLat,
+  saveActiveBasemapId,
+  type BasemapLayerConfig,
+} from "./basemap-store";
+import {
+  formatGeodesicArea,
+  formatGeodesicDistance,
+  geodesicPolygonAreaSqMeters,
+  geodesicPolylineMeters,
+} from "./geodesic-measure";
 
 type Feature = {
   geometry: GeoJSONGeometry;
@@ -61,15 +86,15 @@ function parseGeoJsonValue(value: unknown): GeoJSONGeometry | undefined {
   return undefined;
 }
 
-function parseGeometry(value: unknown, maxVertices = 8): { geometry: GeoJSONGeometry; srid?: number | null; truncated: boolean } | undefined {
+function parseGeometry(value: unknown, maxVertices?: number): { geometry: GeoJSONGeometry; srid?: number | null; truncated: boolean } | undefined {
   if (isSpatialPreviewValue(value)) {
     return { geometry: value.geometry, srid: value.srid, truncated: value.truncated };
   }
-  const parsedWkb = parseWkbBrowser(value, { maxVertices });
+  const parsedWkb = parseWkbBrowser(value, maxVertices === undefined ? {} : { maxVertices });
   if (parsedWkb) {
     return { geometry: parsedWkb.geometry as GeoJSONGeometry, srid: parsedWkb.srid, truncated: parsedWkb.truncated };
   }
-  const parsedWkt = parseWktGeometry(value, { maxVertices });
+  const parsedWkt = parseWktGeometry(value, maxVertices === undefined ? {} : { maxVertices });
   if (parsedWkt) {
     return { geometry: parsedWkt.geometry, srid: parsedWkt.srid, truncated: parsedWkt.truncated };
   }
@@ -80,15 +105,35 @@ function parseGeometry(value: unknown, maxVertices = 8): { geometry: GeoJSONGeom
   return undefined;
 }
 
-/** Columns that actually contain renderable geometry (metadata or sampled values). */
+/** Columns that actually contain renderable geometry or MVT vector tiles. */
 export function findGeometryColumns(result?: QueryResult): string[] {
   if (!result) return [];
   const declared = (result.columnMetadata ?? [])
     .filter((column) => column.geometryType)
     .map((column) => column.name);
   const sampled = result.columns.filter((name) =>
-    sampleSpatialPreviewRowIndices(result.rows.length, 20).some((index) => !!parseGeometry(result.rows[index]?.[name], 4)));
+    sampleSpatialPreviewRowIndices(result.rows.length, 20).some((index) => {
+      const value = result.rows[index]?.[name];
+      return !!parseGeometry(value, 4) || isMvtPreviewValue(value) || !!parseMvtTile(value);
+    }));
   return Array.from(new Set([...declared, ...sampled]));
+}
+
+function readRowTileZxy(row: Record<string, unknown>): { z: number; x: number; y: number } | undefined {
+  const keys = Object.keys(row);
+  const findNum = (candidates: string[]): number | undefined => {
+    const key = keys.find((k) => candidates.includes(k.toLowerCase()));
+    if (!key) return undefined;
+    const n = Number(row[key]);
+    return Number.isInteger(n) && n >= 0 ? n : undefined;
+  };
+  const z = findNum(["z", "zoom", "tile_z"]);
+  const x = findNum(["x", "tile_x", "col"]);
+  const y = findNum(["y", "tile_y", "row"]);
+  if (z === undefined || x === undefined || y === undefined || z > 22) return undefined;
+  const max = 2 ** z;
+  if (x >= max || y >= max) return undefined;
+  return { z, x, y };
 }
 
 function visitPositions(value: unknown, visit: (x: number, y: number) => void): void {
@@ -336,15 +381,27 @@ function drawGeometry(
 }
 
 export default function SpatialResultPanel({
-  open, result, onClose, canSaveLayer = false, onSaveLayer,
+  open, result, sql, onClose, canSaveLayer = false, onSaveLayer,
 }: {
   open: boolean;
   result?: QueryResult;
+  sql?: string;
   onClose: () => void;
   canSaveLayer?: boolean;
   onSaveLayer?: (name: string) => void;
 }) {
   const geometryColumns = useMemo(() => findGeometryColumns(result), [result]);
+  const emptyGeometryColumn = useMemo(() => {
+    if (!result || geometryColumns.length > 0) return undefined;
+    const sampleIndexes = sampleSpatialPreviewRowIndices(result.rows.length, 20);
+    return result.columns.find((name) =>
+      sampleIndexes.some((index) => {
+        const value = result.rows[index]?.[name];
+        if (isEmptyWkbBrowser(value)) return true;
+        return typeof value === "string" && /^(?:SRID=\d+;)?\s*(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION)\s*(?:Z|M|ZM)?\s*EMPTY$/i.test(value.trim());
+      }),
+    );
+  }, [result, geometryColumns]);
   const [column, setColumn] = useState("");
   useEffect(() => {
     if (!geometryColumns.includes(column)) setColumn(geometryColumns[0] ?? "");
@@ -369,14 +426,94 @@ export default function SpatialResultPanel({
     () => sampleSpatialPreviewRowIndices(sourceRows, previewLimit),
     [sourceRows, previewLimit],
   );
-  const perFeatureVertexBudget = spatialPreviewVerticesPerFeature(previewRowIndexes.length);
+  const isMvtColumn = useMemo(() => {
+    if (!result || !column) return false;
+    const sampleIndexes = sampleSpatialPreviewRowIndices(result.rows.length, 10);
+    return sampleIndexes.some((idx) => {
+      const value = result.rows[idx]?.[column];
+      return isMvtPreviewValue(value) || !!parseMvtTile(value);
+    });
+  }, [result, column]);
+
+  const sqlZxy = useMemo(() => extractTileZxyFromSql(sql), [sql]);
+  const [mvtRowIndex, setMvtRowIndex] = useState(0);
+  const [mvtLayerFilter, setMvtLayerFilter] = useState("");
+  const [mvtZInput, setMvtZInput] = useState(() => (sqlZxy ? String(sqlZxy.z) : ""));
+  const [mvtXInput, setMvtXInput] = useState(() => (sqlZxy ? String(sqlZxy.x) : ""));
+  const [mvtYInput, setMvtYInput] = useState(() => (sqlZxy ? String(sqlZxy.y) : ""));
+
+  useEffect(() => {
+    setMvtRowIndex(0);
+    setMvtLayerFilter("");
+    setMvtZInput(sqlZxy ? String(sqlZxy.z) : "");
+    setMvtXInput(sqlZxy ? String(sqlZxy.x) : "");
+    setMvtYInput(sqlZxy ? String(sqlZxy.y) : "");
+  }, [result, column, sqlZxy]);
+
+  const manualMvtZxy = useMemo(() => {
+    if (!mvtZInput.trim() || !mvtXInput.trim() || !mvtYInput.trim()) return undefined;
+    const z = Number(mvtZInput.trim());
+    const x = Number(mvtXInput.trim());
+    const y = Number(mvtYInput.trim());
+    if (!Number.isInteger(z) || z < 0 || z > 22) return undefined;
+    const max = 2 ** z;
+    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= max || y >= max) return undefined;
+    return { z, x, y };
+  }, [mvtZInput, mvtXInput, mvtYInput]);
+
+  const mvtHasRowZxy = useMemo(() => {
+    if (!isMvtColumn || !result) return false;
+    return result.rows.some((row) => !!readRowTileZxy(row));
+  }, [isMvtColumn, result]);
+
+  const mvtParsed = useMemo(() => {
+    if (!isMvtColumn || !result || !column) return { features: [] as Feature[], layers: [] as string[], tileExtent: 4096, isGeoReferenced: false };
+    const layerSet = new Set<string>();
+    const out: Feature[] = [];
+    let tileExtent = 4096;
+    let isGeoReferenced = false;
+    const rowIndices = mvtHasRowZxy
+      ? Array.from({ length: Math.min(result.rows.length, 64) }, (_, i) => i)
+      : [Math.min(mvtRowIndex, Math.max(0, result.rows.length - 1))];
+
+    for (const idx of rowIndices) {
+      const row = result.rows[idx];
+      if (!row) continue;
+      const tile = parseMvtTile(row[column]);
+      if (!tile) continue;
+      const zxy = readRowTileZxy(row) ?? manualMvtZxy;
+      if (zxy) isGeoReferenced = true;
+      for (const layer of tile.layers) {
+        layerSet.add(layer.name);
+        tileExtent = layer.extent || 4096;
+        if (mvtLayerFilter && layer.name !== mvtLayerFilter) continue;
+        for (const feat of layer.features) {
+          out.push({
+            geometry: projectMvtGeometry(feat.geometry, layer.extent, zxy),
+            srid: zxy ? 3857 : undefined,
+            properties: {
+              _layer: layer.name,
+              ...(feat.id !== undefined ? { _id: feat.id } : {}),
+              ...(zxy ? { _tile: `${zxy.z}/${zxy.x}/${zxy.y}` } : {}),
+              ...feat.properties,
+            },
+            rowIndex: idx + 1,
+            geometryTruncated: false,
+          });
+        }
+      }
+    }
+    return { features: out, layers: Array.from(layerSet), tileExtent, isGeoReferenced };
+  }, [isMvtColumn, result, column, mvtHasRowZxy, mvtRowIndex, manualMvtZxy, mvtLayerFilter]);
+
   const features = useMemo<Feature[]>(() => {
+    if (isMvtColumn) return mvtParsed.features;
     if (!result || !column) return [];
     const values: Feature[] = [];
     for (const index of previewRowIndexes) {
       const row = result.rows[index];
       if (!row) continue;
-      const parsed = parseGeometry(row[column], perFeatureVertexBudget);
+      const parsed = parseGeometry(row[column]);
       if (!parsed) continue;
       const properties: Record<string, unknown> = {};
       for (const name of result.columns) {
@@ -385,10 +522,49 @@ export default function SpatialResultPanel({
       values.push({ geometry: parsed.geometry, srid: parsed.srid, properties, rowIndex: index + 1, geometryTruncated: parsed.truncated });
     }
     return values;
-  }, [result, column, previewRowIndexes, perFeatureVertexBudget]);
+  }, [isMvtColumn, mvtParsed.features, result, column, previewRowIndexes]);
   const geometryTruncated = useMemo(() => features.some((feature) => feature.geometryTruncated), [features]);
 
   const bounds = useMemo(() => boundsOf(features), [features]);
+  const [basemaps, setBasemaps] = useState<BasemapLayerConfig[]>(() => loadBasemaps().filter((b) => b.enabled));
+  const [activeBasemapId, setActiveBasemapId] = useState<string>(() => loadActiveBasemapId());
+  const [tileRevision, setTileRevision] = useState(0);
+  const tileCacheRef = useRef<Map<string, HTMLImageElement | "loading" | "error">>(new Map());
+  const tileRedrawRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const sync = () => setBasemaps(loadBasemaps().filter((b) => b.enabled));
+    sync();
+    window.addEventListener(BASEMAPS_CHANGED_EVENT, sync);
+    return () => {
+      window.removeEventListener(BASEMAPS_CHANGED_EVENT, sync);
+      if (tileRedrawRafRef.current !== null) {
+        cancelAnimationFrame(tileRedrawRafRef.current);
+        tileRedrawRafRef.current = null;
+      }
+    };
+  }, []);
+
+  const activeBasemap = useMemo(
+    () => basemaps.find((b) => b.id === activeBasemapId),
+    [basemaps, activeBasemapId],
+  );
+  const sampleSrid = useMemo(() => features.find((f) => f.srid !== undefined && f.srid !== null)?.srid, [features]);
+  const crsKind = useMemo(() => {
+    if (isMvtColumn) return mvtParsed.isGeoReferenced ? "3857" : "other";
+    return detectMapCrsKind({ srid: sampleSrid, bounds });
+  }, [isMvtColumn, mvtParsed.isGeoReferenced, sampleSrid, bounds]);
+  const useMercatorProjection = Boolean(activeBasemap && (crsKind === "4326" || crsKind === "3857"));
+
+  const renderBounds = useMemo<Bounds | undefined>(() => {
+    if (!bounds) return undefined;
+    if (useMercatorProjection && crsKind === "4326") {
+      const sw = lonLatToMercator(bounds.minX, bounds.minY);
+      const ne = lonLatToMercator(bounds.maxX, bounds.maxY);
+      return { minX: sw.x, minY: sw.y, maxX: ne.x, maxY: ne.y };
+    }
+    return bounds;
+  }, [bounds, useMercatorProjection, crsKind]);
   const [selected, setSelected] = useState<Feature | null>(null);
   const styleFields = useMemo(() => result?.columns.filter((name) => name !== column) ?? [], [result, column]);
   const [renderer, setRenderer] = useState<RendererMode>("single");
@@ -465,6 +641,7 @@ export default function SpatialResultPanel({
   const [size, setSize] = useState({ width: 0, height: 0 });
   const sizeRef = useRef(size);
   sizeRef.current = size;
+  const [maximized, setMaximized] = useState(false);
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const dragRef = useRef<{ pointerId: number; x: number; y: number; panX: number; panY: number } | null>(null);
 
@@ -495,31 +672,54 @@ export default function SpatialResultPanel({
     });
   }, [minZoom, maxZoom]);
 
-  const project = useMemo(() => {
-    if (!bounds || size.width === 0 || size.height === 0) return undefined;
-    const dx = bounds.maxX - bounds.minX || 1;
-    const dy = bounds.maxY - bounds.minY || 1;
+  const projectMercator = useMemo(() => {
+    if (!renderBounds || size.width === 0 || size.height === 0) return undefined;
+    const dx = renderBounds.maxX - renderBounds.minX || 1;
+    const dy = renderBounds.maxY - renderBounds.minY || 1;
     const scale = Math.min((size.width - 48) / dx, (size.height - 48) / dy);
-    const centerX = (bounds.minX + bounds.maxX) / 2;
-    const centerY = (bounds.minY + bounds.maxY) / 2;
-    return (x: number, y: number) => ({
-      x: (x - centerX) * scale * view.zoom + size.width / 2 + view.panX,
-      y: (centerY - y) * scale * view.zoom + size.height / 2 + view.panY,
+    const centerX = (renderBounds.minX + renderBounds.maxX) / 2;
+    const centerY = (renderBounds.minY + renderBounds.maxY) / 2;
+    return (mx: number, my: number) => ({
+      x: (mx - centerX) * scale * view.zoom + size.width / 2 + view.panX,
+      y: (centerY - my) * scale * view.zoom + size.height / 2 + view.panY,
     });
-  }, [bounds, size, view]);
+  }, [renderBounds, size, view]);
 
-  const unproject = useMemo(() => {
-    if (!bounds || size.width === 0 || size.height === 0) return undefined;
-    const dx = bounds.maxX - bounds.minX || 1;
-    const dy = bounds.maxY - bounds.minY || 1;
+  const unprojectMercator = useMemo(() => {
+    if (!renderBounds || size.width === 0 || size.height === 0) return undefined;
+    const dx = renderBounds.maxX - renderBounds.minX || 1;
+    const dy = renderBounds.maxY - renderBounds.minY || 1;
     const scale = Math.min((size.width - 48) / dx, (size.height - 48) / dy);
-    const centerX = (bounds.minX + bounds.maxX) / 2;
-    const centerY = (bounds.minY + bounds.maxY) / 2;
+    const centerX = (renderBounds.minX + renderBounds.maxX) / 2;
+    const centerY = (renderBounds.minY + renderBounds.maxY) / 2;
     return (point: ScreenPoint) => ({
       x: centerX + (point.x - size.width / 2 - view.panX) / (scale * view.zoom),
       y: centerY - (point.y - size.height / 2 - view.panY) / (scale * view.zoom),
     });
-  }, [bounds, size, view]);
+  }, [renderBounds, size, view]);
+
+  const project = useMemo(() => {
+    if (!projectMercator) return undefined;
+    if (useMercatorProjection && crsKind === "4326") {
+      return (x: number, y: number) => {
+        const m = lonLatToMercator(x, y);
+        return projectMercator(m.x, m.y);
+      };
+    }
+    return projectMercator;
+  }, [projectMercator, useMercatorProjection, crsKind]);
+
+  const unproject = useMemo(() => {
+    if (!unprojectMercator) return undefined;
+    if (useMercatorProjection && crsKind === "4326") {
+      return (point: ScreenPoint) => {
+        const m = unprojectMercator(point);
+        const ll = mercatorToLonLat(m.x, m.y);
+        return { x: ll.lon, y: ll.lat };
+      };
+    }
+    return unprojectMercator;
+  }, [unprojectMercator, useMercatorProjection, crsKind]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
@@ -531,15 +731,73 @@ export default function SpatialResultPanel({
     ctx.clearRect(0, 0, size.width, size.height);
     ctx.fillStyle = token("--wb-bg-subtle", "#f7f8fa");
     ctx.fillRect(0, 0, size.width, size.height);
-    ctx.strokeStyle = token("--wb-border", "#e2e4e8");
-    ctx.lineWidth = 1;
-    for (let x = 0; x <= size.width; x += 64) {
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, size.height); ctx.stroke();
-    }
-    for (let y = 0; y <= size.height; y += 64) {
-      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size.width, y); ctx.stroke();
+    if (useMercatorProjection && activeBasemap && projectMercator && unprojectMercator) {
+      const topLeft = unprojectMercator({ x: 0, y: 0 });
+      const bottomRight = unprojectMercator({ x: size.width, y: size.height });
+      const visibleTiles = computeVisibleXyzTiles(
+        activeBasemap,
+        {
+          minX: Math.min(topLeft.x, bottomRight.x),
+          maxX: Math.max(topLeft.x, bottomRight.x),
+          minY: Math.min(topLeft.y, bottomRight.y),
+          maxY: Math.max(topLeft.y, bottomRight.y),
+        },
+        size.width,
+        size.height,
+      );
+      const scheduleRedraw = () => {
+        if (tileRedrawRafRef.current !== null) return;
+        tileRedrawRafRef.current = window.requestAnimationFrame(() => {
+          tileRedrawRafRef.current = null;
+          setTileRevision((n) => n + 1);
+        });
+      };
+      ctx.save();
+      ctx.globalAlpha = activeBasemap.opacity ?? 1;
+      for (const tile of visibleTiles) {
+        const cached = tileCacheRef.current.get(tile.url);
+        if (cached instanceof HTMLImageElement) {
+          const nw = projectMercator(tile.minMx, tile.maxMy);
+          const se = projectMercator(tile.maxMx, tile.minMy);
+          ctx.drawImage(cached, nw.x, nw.y, se.x - nw.x + 0.5, se.y - nw.y + 0.5);
+        } else if (!cached) {
+          tileCacheRef.current.set(tile.url, "loading");
+          const img = new Image();
+          img.referrerPolicy = "no-referrer";
+          img.onload = () => {
+            if (tileCacheRef.current.size > 400) tileCacheRef.current.clear();
+            tileCacheRef.current.set(tile.url, img);
+            scheduleRedraw();
+          };
+          img.onerror = () => {
+            tileCacheRef.current.set(tile.url, "error");
+          };
+          img.src = tile.url;
+        }
+      }
+      ctx.restore();
+    } else {
+      ctx.strokeStyle = token("--wb-border", "#e2e4e8");
+      ctx.lineWidth = 1;
+      for (let x = 0; x <= size.width; x += 64) {
+        ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, size.height); ctx.stroke();
+      }
+      for (let y = 0; y <= size.height; y += 64) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size.width, y); ctx.stroke();
+      }
     }
     if (!project) return;
+    if (isMvtColumn && !mvtParsed.isGeoReferenced) {
+      // Draw dashed tile boundary (0..extent) in local MVT coordinate space.
+      const tl = project(0, mvtParsed.tileExtent);
+      const br = project(mvtParsed.tileExtent, 0);
+      ctx.save();
+      ctx.strokeStyle = "#94a3b8";
+      ctx.lineWidth = 1.2;
+      ctx.setLineDash([5, 4]);
+      ctx.strokeRect(tl.x, tl.y, br.x - tl.x, br.y - tl.y);
+      ctx.restore();
+    }
     const brand = token("--wb-brand", "#1677ff");
     if (renderer === "heatmap") {
       const cellSize = 16;
@@ -589,24 +847,27 @@ export default function SpatialResultPanel({
 
     if (measurePoints.length > 0) {
       const screenPoints = measurePoints.map((point) => project(point.x, point.y));
+      const isClosedArea = toolMode === "area" && screenPoints.length >= 3;
       ctx.beginPath();
       screenPoints.forEach((point, index) => index === 0 ? ctx.moveTo(point.x, point.y) : ctx.lineTo(point.x, point.y));
-      if (toolMode === "area" && measurementFinished && screenPoints.length > 2) ctx.closePath();
-      ctx.strokeStyle = "#d97706";
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.stroke();
-      ctx.setLineDash([]);
-      if (toolMode === "area" && measurementFinished && screenPoints.length > 2) {
-        ctx.fillStyle = "rgba(245,158,11,0.18)";
+      if (isClosedArea) ctx.closePath();
+      if (isClosedArea) {
+        ctx.fillStyle = measurementFinished ? "rgba(245,158,11,0.24)" : "rgba(245,158,11,0.16)";
         ctx.fill();
       }
+      ctx.strokeStyle = "#d97706";
+      ctx.lineWidth = 2;
+      if (!measurementFinished) ctx.setLineDash([6, 4]);
+      ctx.stroke();
+      ctx.setLineDash([]);
       for (const point of screenPoints) {
-        ctx.beginPath(); ctx.arc(point.x, point.y, 3.5, 0, Math.PI * 2);
+        ctx.beginPath(); ctx.arc(point.x, point.y, 4, 0, Math.PI * 2);
         ctx.fillStyle = "#f59e0b"; ctx.fill();
+        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = "#ffffff"; ctx.stroke();
       }
     }
-  }, [features, open, project, size, renderer, styleField, categoryColors, graduated, heatPoints, selected, measurePoints, toolMode, measurementFinished]);
+  }, [features, open, project, projectMercator, unprojectMercator, useMercatorProjection, activeBasemap, tileRevision, size, renderer, styleField, categoryColors, graduated, heatPoints, selected, measurePoints, toolMode, measurementFinished]);
 
   wheelHandlerRef.current = (event: WheelEvent) => {
     event.preventDefault();
@@ -631,11 +892,14 @@ export default function SpatialResultPanel({
     return null;
   }
 
-  const mapUnit = features.some((feature) => feature.srid === 4326 || feature.srid === 4269) ? "°" : "地图单位";
-  const measured = toolMode === "area" ? polygonArea(measurePoints) : lineLength(measurePoints);
-  const measuredText = toolMode === "area"
-    ? `${measured.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${mapUnit}²`
-    : `${measured.toLocaleString(undefined, { maximumFractionDigits: 3 })} ${mapUnit}`;
+  const isGeodesicMeasurable = crsKind === "4326" || crsKind === "3857";
+  const measuredText = isGeodesicMeasurable
+    ? (toolMode === "area"
+      ? formatGeodesicArea(geodesicPolygonAreaSqMeters(measurePoints, crsKind))
+      : formatGeodesicDistance(geodesicPolylineMeters(measurePoints, crsKind)))
+    : (toolMode === "area"
+      ? `${polygonArea(measurePoints).toLocaleString(undefined, { maximumFractionDigits: 3 })} 地图单位²`
+      : `${lineLength(measurePoints).toLocaleString(undefined, { maximumFractionDigits: 3 })} 地图单位`);
 
   function zoomToSelected() {
     if (!selected || !bounds || !project || size.width === 0 || size.height === 0) return;
@@ -662,6 +926,51 @@ export default function SpatialResultPanel({
     setMeasurementFinished(false);
   }
 
+  async function exportGeoJson() {
+    if (features.length === 0) return;
+    try {
+      const sanitizeProps = (props: Record<string, unknown>) => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(props)) {
+          if (typeof v === "bigint") out[k] = v.toString();
+          else if (v instanceof Uint8Array) out[k] = `<binary ${v.length} bytes>`;
+          else if (isSpatialPreviewValue(v)) out[k] = v.wktExcerpt;
+          else out[k] = v;
+        }
+        return out;
+      };
+      const toGeoJsonGeometry = (geometry: GeoJSONGeometry): Record<string, unknown> => {
+        if (geometry.type === "GeometryCollection") {
+          const extra = geometry as unknown as { geometries?: GeoJSONGeometry[] };
+          const children = extra.geometries ?? (geometry.coordinates as unknown as GeoJSONGeometry[]) ?? [];
+          return { type: "GeometryCollection", geometries: children.map(toGeoJsonGeometry) };
+        }
+        return { type: geometry.type, coordinates: geometry.coordinates };
+      };
+      const fc = {
+        type: "FeatureCollection",
+        features: features.map((f) => ({
+          type: "Feature",
+          id: f.rowIndex,
+          geometry: toGeoJsonGeometry(f.geometry),
+          properties: sanitizeProps(f.properties),
+        })),
+      };
+      const text = JSON.stringify(fc, null, 2);
+      const defaultName = `${column || "spatial_result"}.geojson`;
+      const blob = new Blob([text], { type: "application/geo+json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = defaultName;
+      a.click();
+      URL.revokeObjectURL(url);
+      message.success(`已导出 ${features.length} 个要素为 ${defaultName}`);
+    } catch (cause) {
+      message.error(cause instanceof Error ? cause.message : "导出 GeoJSON 失败。");
+    }
+  }
+
   function saveAsLayer() {
     if (!onSaveLayer || !canSaveLayer) return;
     let name = "spatial_query_layer";
@@ -685,7 +994,7 @@ export default function SpatialResultPanel({
   return (
     <Drawer
       title="空间结果预览"
-      width={1120}
+      width={maximized ? "100vw" : 1120}
       open={open}
       onClose={onClose}
       rootClassName="wb-app-drawer spatial-drawer"
@@ -698,7 +1007,7 @@ export default function SpatialResultPanel({
             aria-label="空间字段"
             value={column || undefined}
             onChange={setColumn}
-            style={{ width: 240 }}
+            style={{ width: 185 }}
             placeholder="无可渲染字段"
             options={geometryColumns.map((name) => ({ value: name, label: name }))}
           />
@@ -706,7 +1015,7 @@ export default function SpatialResultPanel({
             aria-label="渲染方式"
             value={renderer}
             onChange={(value: RendererMode) => setRenderer(value)}
-            style={{ width: 142 }}
+            style={{ width: 112 }}
             options={[
               { value: "single", label: "单一符号" },
               { value: "categorized", label: "分类渲染" },
@@ -719,7 +1028,7 @@ export default function SpatialResultPanel({
               aria-label="专题字段"
               value={styleField || undefined}
               onChange={setStyleField}
-              style={{ width: 150 }}
+              style={{ width: 136 }}
               placeholder="选择专题字段"
               options={styleFields.map((name) => ({ value: name, label: name }))}
             />
@@ -728,20 +1037,71 @@ export default function SpatialResultPanel({
             aria-label="测量工具"
             value={toolMode}
             onChange={(value: MeasureMode) => setMeasureMode(value)}
-            style={{ width: 122 }}
+            style={{ width: 108 }}
             options={[
               { value: "select", label: "选择要素" },
               { value: "distance", label: "测量距离" },
               { value: "area", label: "测量面积" },
             ]}
           />
-          <Tag>{features.length} / {sourceRows} 行</Tag>
+          {basemaps.length > 0 && (
+            <Select
+              aria-label="底图叠加"
+              value={activeBasemap?.id ?? ""}
+              onChange={(value: string) => {
+                setActiveBasemapId(value);
+                saveActiveBasemapId(value);
+              }}
+              style={{ width: 140 }}
+              options={[
+                { value: "", label: "无底图" },
+                ...basemaps.map((b) => ({ value: b.id, label: b.name })),
+              ]}
+            />
+          )}
+          {activeBasemap && crsKind === "other" && <Tag color="warning">非 4326/3857 坐标系，无法叠加底图</Tag>}
+          <Tag>{isMvtColumn ? `MVT · ${features.length.toLocaleString()} 要素` : `${features.length.toLocaleString()} / ${sourceRows.toLocaleString()} 行`}</Tag>
+          {isMvtColumn && mvtParsed.layers.length > 0 && (
+            <Select
+              aria-label="MVT 图层"
+              value={mvtLayerFilter}
+              onChange={setMvtLayerFilter}
+              style={{ width: 130 }}
+              options={[
+                { value: "", label: `全部图层 (${mvtParsed.layers.length})` },
+                ...mvtParsed.layers.map((name) => ({ value: name, label: name })),
+              ]}
+            />
+          )}
+          {isMvtColumn && !mvtHasRowZxy && sourceRows > 1 && (
+            <Select
+              aria-label="MVT 切片行"
+              value={mvtRowIndex}
+              onChange={setMvtRowIndex}
+              style={{ width: 108 }}
+              options={Array.from({ length: Math.min(sourceRows, 200) }, (_, idx) => ({ value: idx, label: `切片 #${idx + 1}` }))}
+            />
+          )}
+          {isMvtColumn && !mvtHasRowZxy && (
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }} title="填写切片 Z/X/Y 后可自动配准并叠加 Web 墨卡托底图">
+              <Input size="small" placeholder="Z" value={mvtZInput} onChange={(e) => setMvtZInput(e.target.value)} style={{ width: 42 }} />
+              <Input size="small" placeholder="X" value={mvtXInput} onChange={(e) => setMvtXInput(e.target.value)} style={{ width: 54 }} />
+              <Input size="small" placeholder="Y" value={mvtYInput} onChange={(e) => setMvtYInput(e.target.value)} style={{ width: 54 }} />
+            </span>
+          )}
+          {!isMvtColumn && sourceRows > previewLimit && <Tag color="warning">按{PREVIEW_CLASS_LABEL[geometryClass]}上限显示 {previewLimit.toLocaleString()} 行</Tag>}
+          <Button size="small" icon={<Download size={12} />} disabled={features.length === 0} onClick={() => void exportGeoJson()}>导出 GeoJSON</Button>
           {canSaveLayer && <Button size="small" disabled={!result || !onSaveLayer} onClick={saveAsLayer}>保存为命名图层…</Button>}
-          {sourceRows > previewLimit && <Tag color="warning">已跨全结果均匀抽样至 {previewLimit.toLocaleString()} 行</Tag>}
-          {geometryTruncated && <Tag color="warning">复杂几何已简化 · 总顶点预算 20 万</Tag>}
+          {geometryTruncated && <Tag color="warning">部分超大几何已被源端截断</Tag>}
           {renderer === "heatmap" && heatPoints.length === 0 && <Tag color="warning">热力图需要点几何</Tag>}
           <span className="spatial-spacer" />
-          {toolMode !== "select" && <Tag color="gold">{measurePoints.length < 2 ? "点击地图添加测量点" : measuredText}</Tag>}
+          {toolMode !== "select" && (
+            <Tag color="gold">
+              {(toolMode === "area" ? measurePoints.length < 3 : measurePoints.length < 2)
+                ? (toolMode === "area" ? "点击地图添加测量点（至少 3 点）" : "点击地图添加测量点（至少 2 点）")
+                : measuredText}
+            </Tag>
+          )}
           {toolMode !== "select" && <Button size="small" disabled={toolMode === "area" ? measurePoints.length < 3 : measurePoints.length < 2} onClick={() => setMeasurementFinished(true)}>完成测量</Button>}
           {toolMode !== "select" && <Button size="small" onClick={() => { setMeasurePoints([]); setMeasurementFinished(false); }}>清除</Button>}
           <WbToolButton icon={<Ruler size={14} />} ariaLabel="切换距离测量" tooltip="切换距离测量" active={toolMode === "distance"} onClick={() => setMeasureMode(toolMode === "distance" ? "select" : "distance")} />
@@ -749,7 +1109,14 @@ export default function SpatialResultPanel({
           <Tag title="当前缩放级别（支持 Z2–Z20，每级 2 倍）">Z{currentZoomLevel}</Tag>
           <WbToolButton icon={<ZoomIn size={14} />} ariaLabel="放大" tooltip="放大一级（以地图中心缩放）" onClick={() => zoomByLevel(1)} />
           <WbToolButton icon={<ZoomOut size={14} />} ariaLabel="缩小" tooltip="缩小一级（以地图中心缩放）" onClick={() => zoomByLevel(-1)} />
-          <WbToolButton icon={<Maximize2 size={14} />} ariaLabel="适应窗口" tooltip="适应窗口" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })} />
+          <WbToolButton icon={<Scan size={14} />} ariaLabel="缩放至全图" tooltip="缩放至全图（重置视图）" onClick={() => setView({ zoom: 1, panX: 0, panY: 0 })} />
+          <WbToolButton
+            icon={maximized ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            ariaLabel={maximized ? "退出全屏" : "全屏查看"}
+            tooltip={maximized ? "退出全屏" : "全屏查看"}
+            active={maximized}
+            onClick={() => setMaximized((current) => !current)}
+          />
         </div>
         {(renderer === "categorized" || renderer === "graduated") && (
           <div className="spatial-legend" aria-label="地图图例">
@@ -808,7 +1175,11 @@ export default function SpatialResultPanel({
               onPointerCancel={() => { dragRef.current = null; }}
             />
             {features.length === 0 && (
-              <div className="spatial-empty">当前结果没有可渲染的空间几何（支持 WKB / EWKB 字段）。</div>
+              <div className="spatial-empty">
+                {emptyGeometryColumn || column
+                  ? `检测到空间字段「${column || emptyGeometryColumn}」，但当前结果中的所有几何均为空几何（如 POLYGON EMPTY），没有可绘制的坐标。`
+                  : "当前结果没有可渲染的空间几何（支持 WKB / EWKB / WKT / GeoJSON / MVT 矢量切片）。"}
+              </div>
             )}
           </div>
           <aside className="spatial-inspector">
@@ -832,8 +1203,12 @@ export default function SpatialResultPanel({
           </aside>
         </div>
         <div className="spatial-footer">
-          {toolMode === "select" ? "滚轮缩放 · 拖动平移 · 单击选择要素" : toolMode === "distance" ? "单击地图添加折线节点，测量平面距离。" : "单击地图添加多边形顶点，完成后显示平面面积。"}
-          {` · ${PREVIEW_CLASS_LABEL[geometryClass]}最多预览 ${previewLimit.toLocaleString()} 行 · 总几何顶点预算 20 万`}
+          {toolMode === "select"
+            ? "滚轮缩放 · 拖动平移 · 单击选择要素"
+            : toolMode === "distance"
+              ? (isGeodesicMeasurable ? "单击地图添加折线节点，实时计算椭球面距离（WGS-84）。" : "单击地图添加折线节点，测量平面距离。")
+              : (isGeodesicMeasurable ? "单击地图添加多边形顶点（自动闭合），实时计算椭球面面积（WGS-84）。" : "单击地图添加多边形顶点（自动闭合），显示平面面积。")}
+          {` · ${PREVIEW_CLASS_LABEL[geometryClass]}最多预览 ${previewLimit.toLocaleString()} 行（原始几何不简化，当前 ${features.length.toLocaleString()} 个要素）`}
           {column && ` · 字段 ${column}`}
         </div>
       </div>

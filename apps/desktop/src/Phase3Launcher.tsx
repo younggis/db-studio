@@ -6,7 +6,7 @@ import ReactDOM from "react-dom/client";
 import { createPortal } from "react-dom";
 import { useMonaco } from "./vendor/index-SBiI3Tbs.js";
 import { WbToolButton } from "./workbench/Workbench";
-import { Activity, AlarmClock, ArchiveRestore, BarChart3, DatabaseZap, GitCompareArrows, Moon, ScanSearch, Settings2, Sun, TableProperties } from "lucide-react";
+import { Activity, AlarmClock, ArchiveRestore, BarChart3, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, ScanSearch, Settings2, Sun, TableProperties } from "lucide-react";
 import SpatialIndexPanel from "./SpatialIndexPanel";
 import LayerHealthPanel from "./LayerHealthPanel";
 import BackupPanel from "./BackupPanel";
@@ -16,10 +16,11 @@ import TableDesignerPanel from "./TableDesignerPanel";
 import AutomationPanel from "./AutomationPanel";
 import BiPanel from "./BiPanel";
 import AiSettingsModal from "./AiSettingsModal";
+import BasemapSettingsModal from "./BasemapSettingsModal";
 import type { DatabaseEngine } from "@db-studio/shared";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine }
-type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | null;
+type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | "basemap-settings" | null;
 
 function readSelectedName(): string | undefined {
   const card = document.querySelector(".connection-card.selected .connection-name b");
@@ -114,8 +115,13 @@ export default function Phase3Launcher() {
 
   useEffect(() => {
     const openAiSettings = () => setPanel("ai-settings");
+    const openBasemapSettings = () => setPanel("basemap-settings");
     window.addEventListener("db-studio:open-ai-settings", openAiSettings);
-    return () => window.removeEventListener("db-studio:open-ai-settings", openAiSettings);
+    window.addEventListener("db-studio:open-basemap-settings", openBasemapSettings);
+    return () => {
+      window.removeEventListener("db-studio:open-ai-settings", openAiSettings);
+      window.removeEventListener("db-studio:open-basemap-settings", openBasemapSettings);
+    };
   }, []);
 
   return (
@@ -139,6 +145,7 @@ export default function Phase3Launcher() {
           <WbToolButton label="自动化" ariaLabel="自动化调度" tooltip="定时备份与 SQL 任务" icon={<AlarmClock size={14} />} onClick={() => setPanel("automation")} />
           <WbToolButton label="图表" ariaLabel="BI 图表" tooltip="查询结果图表与仪表盘" icon={<BarChart3 size={14} />} onClick={() => setPanel("bi")} />
           <WbToolButton label="模型设置" ariaLabel="模型设置" tooltip="配置 AI 对话 / Embedding / Rerank 模型与隐私设置" icon={<Settings2 size={14} />} onClick={() => setPanel("ai-settings")} />
+          <WbToolButton label="地图配置" ariaLabel="地图配置" tooltip="配置 Web 墨卡托（Google XYZ 切片）底图" icon={<MapIcon size={14} />} onClick={() => setPanel("basemap-settings")} />
           </span>
       </nav>, topbar)}
 
@@ -181,6 +188,10 @@ export default function Phase3Launcher() {
         open={panel === "ai-settings"}
         onClose={() => setPanel(null)}
         onSaved={() => window.dispatchEvent(new CustomEvent("db-studio:ai-settings-changed"))}
+      />
+      <BasemapSettingsModal
+        open={panel === "basemap-settings"}
+        onClose={() => setPanel(null)}
       />
     </>
   );

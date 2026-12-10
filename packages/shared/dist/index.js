@@ -30,4 +30,5 @@ export function isSpatialTransferValue(value) {
         && (candidate.srid === null || Number.isSafeInteger(candidate.srid));
 }
 export { createSpatialPreviewValue, isSpatialPreviewValue, looksLikeWkt, parseWkbDataView, parseWktGeometry, } from "./spatial-preview.js";
+export { createMvtPreviewValue, extractMvtBytes, extractTileZxyFromSql, isMvtPreviewValue, mvtCoordToMercator, parseMvtTile, projectMvtGeometry, } from "./mvt.js";
 //# sourceMappingURL=index.js.map

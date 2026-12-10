@@ -263,6 +263,16 @@ export {
   parseWktGeometry,
 } from "./spatial-preview.js";
 export type { ParsedSpatialGeometry, SpatialPreviewValue } from "./spatial-preview.js";
+export {
+  createMvtPreviewValue,
+  extractMvtBytes,
+  extractTileZxyFromSql,
+  isMvtPreviewValue,
+  mvtCoordToMercator,
+  parseMvtTile,
+  projectMvtGeometry,
+} from "./mvt.js";
+export type { MvtDecodedFeature, MvtDecodedLayer, MvtDecodedTile, MvtPreviewValue } from "./mvt.js";
 
 export interface ConnectionSummary {
   name: string;

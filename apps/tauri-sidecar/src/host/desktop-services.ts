@@ -1045,7 +1045,7 @@ function registerHandlers() {
             throw new Error("AI 请求标识无效。");
         if (!connectionId)
             throw new Error("请选择数据库连接。");
-        if (!["generate", "repair", "explain", "explain-plan", "optimize", "gis"].includes(task))
+        if (!["generate", "repair", "explain", "explain-plan", "optimize", "gis", "ask"].includes(task))
             throw new Error("AI 任务类型无效。");
         if (prompt.length > 6_000)
             throw new Error("自然语言需求不能超过 6,000 个字符。");
@@ -1082,17 +1082,32 @@ function registerHandlers() {
         }
         try {
             const core = coreFor(connection);
-            const tested = await core.testConnection();
-            throwIfAiOperationCancelled(operation);
+            const includeSchema = input.includeSchema === true;
+            let tested = { serverVersion: "unknown", database: connection.database ?? "" };
+            let availableSchemas: string[] = [];
+            if (task === "ask" && !includeSchema) {
+                try {
+                    const info = await core.testConnection();
+                    tested = { serverVersion: info.serverVersion, database: info.database };
+                }
+                catch {
+                    // Free-form Q&A without schema can proceed even if the database is temporarily unreachable.
+                }
+                throwIfAiOperationCancelled(operation);
+            }
+            else {
+                const info = await core.testConnection();
+                tested = { serverVersion: info.serverVersion, database: info.database };
+                throwIfAiOperationCancelled(operation);
+                availableSchemas = await core.listSchemas();
+                throwIfAiOperationCancelled(operation);
+            }
             const schemaInput = typeof input.schema === "string" ? input.schema.trim() : "";
-            const availableSchemas = await core.listSchemas();
-            throwIfAiOperationCancelled(operation);
             const defaultSchema = connection.engine === "sqlite" ? "main"
                 : connection.engine === "mysql" || connection.engine === "mariadb" ? connection.database ?? availableSchemas[0]
                     : connection.engine === "sqlserver" ? "dbo"
                         : connection.engine === "oracle" ? connection.user?.toUpperCase() ?? availableSchemas[0]
                             : "public";
-            const includeSchema = input.includeSchema === true;
             const fallbackSchema = (schemaInput && availableSchemas.includes(schemaInput) ? schemaInput : defaultSchema) ?? availableSchemas[0] ?? "";
             let selectedSchemas = [fallbackSchema];
             if (includeSchema) {
@@ -2548,6 +2563,11 @@ function registerHandlers() {
         return { path: file, content: await readFile(file, "utf8") };
     });
     ipcMain.handle("files:save-sql", async (_event, initial, content) => {
+        if (typeof initial === "string" && initial.trim() && path.isAbsolute(initial.trim())) {
+            const targetPath = initial.trim();
+            await writeFile(targetPath, content, "utf8");
+            return targetPath;
+        }
         const result = await dialog.showSaveDialog({ defaultPath: dialogDefaultPath(initial ?? "query.sql"), filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
         if (result.canceled || !result.filePath)
             return null;

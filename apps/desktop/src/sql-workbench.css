@@ -1,9 +1,13 @@
 /* Source-ized SQL workspace replaces the compiled .query-workspace. */
 body.sql-wb-active > #root .shell .query-workspace { display: none !important; }
 /* The source-ized page now embeds DatabaseObjectTree in its own sidebar, so
-   hide the compiled duplicate tree — exactly one tree is visible on the page. */
-body.sql-wb-active > #root .shell .sidebar .object-tree { display: none !important; }
-body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
+   hide the compiled duplicate tree — exactly one tree is visible on the page.
+   Also keep the multi-database source tree active on GIS pages instead of
+   falling back to the legacy single-database compiled tree. */
+body.sql-wb-active > #root .shell .sidebar .object-tree,
+body.sql-tree-overlay-active > #root .shell .sidebar .object-tree { display: none !important; }
+body.sql-wb-active > #root .shell .sidebar-bottom,
+body.sql-tree-overlay-active > #root .shell .sidebar-bottom { display: none !important; }
 
 #sql-wb-overlay-root {
   pointer-events: none;
@@ -11,6 +15,35 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
 #sql-wb-overlay-root:has(.sql-workbench) {
   pointer-events: auto;
   background: var(--wb-bg-surface);
+}
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root:has(.sql-workbench) {
+  width: 0 !important;
+  height: 0 !important;
+  right: auto !important;
+  bottom: auto !important;
+  overflow: visible !important;
+  pointer-events: none !important;
+  background: transparent !important;
+}
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-app.sql-wb,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-main {
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+  pointer-events: none !important;
+  overflow: visible !important;
+}
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench > .panel-toolbar,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench > .wb-statusbar,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench .wb-main > .wb-workspace,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench .wb-main > .wb-inspector {
+  display: none !important;
+}
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench .wb-main > .wb-sidebar,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-conn-splitter,
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sidebar-width-splitter {
+  pointer-events: auto !important;
 }
 #sql-wb-overlay-root {
   position: fixed;
@@ -23,6 +56,40 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
   cursor: default;
 }
 #sql-wb-overlay-root .wb-app.sql-wb { height: 100%; }
+
+/* Allow the SQL toolbar to wrap cleanly onto a second row on narrower screens
+   instead of squeezing tool buttons and wrapping CJK labels vertically. */
+.sql-workbench .panel-toolbar.wb-toolbar {
+  flex: 0 0 auto;
+  height: auto !important;
+  min-height: var(--wb-toolbar-h);
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  align-items: center;
+  align-content: flex-start;
+  padding: 4px var(--wb-space-2) !important;
+  gap: 4px var(--wb-space-2);
+  overflow: visible;
+}
+.sql-workbench .panel-toolbar .wb-toolbar-group {
+  flex-wrap: wrap;
+  row-gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+.sql-workbench .panel-toolbar .toolbar-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  flex: 0 1 auto;
+  margin-left: auto;
+  min-width: 0;
+  max-width: 100%;
+}
+.sql-workbench .panel-toolbar .ant-select {
+  max-width: 100%;
+}
 
 /* Stack the object tree below the connection list in the SAME left sidebar. */
 .sql-workbench .wb-main > .wb-sidebar {
@@ -123,6 +190,46 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
 .wb-query-tabs .ant-tabs-tab-btn, .wb-query-tabs .ant-tabs-tab-remove { font-size: var(--wb-font-size); }
 .wb-query-tabs .ant-tabs-content-holder { display: none; }
 .wb-query-tab-context { margin-left: 6px; color: var(--wb-text-muted); font-size: 10px; font-weight: normal; }
+.wb-query-tab-dirty { margin-right: 4px; color: var(--wb-brand, #1677ff); font-weight: 700; }
+.wb-result-filter-wrap {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.wb-result-filter-input {
+  width: 180px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: 4px;
+  background: var(--wb-bg-surface, #ffffff);
+  color: var(--wb-text, #202b38);
+  font-size: 11px;
+  outline: none;
+}
+.wb-result-filter-input:focus {
+  border-color: var(--wb-brand, #1677ff);
+}
+.wb-result-filter-count {
+  font-size: 11px;
+  color: var(--wb-brand, #1677ff);
+  font-variant-numeric: tabular-nums;
+}
+.wb-cell-inspector-pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--wb-bg-toolbar, #f7f8f6);
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: 6px;
+  font-family: var(--wb-font-mono, Consolas, monospace);
+  font-size: 12px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .wb-query-tabs .ant-tabs-add { padding: 0 8px; font-size: 14px; line-height: 22px; }
 
 .wb-sql-code-host {
@@ -141,19 +248,20 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
 .wb-sql-gutter {
   flex: 0 0 42px;
   width: 42px;
-  padding: 8px 6px 8px 4px;
+  padding: 8px 6px 32px 4px;
   background: var(--wb-bg-toolbar, #f3f4f6);
   border-right: 1px solid var(--wb-border);
   color: var(--wb-text-muted, #94a3b8);
   font-family: var(--wb-font-mono);
   font-size: var(--wb-font-size);
-  line-height: 1.65;
+  line-height: 20px;
   text-align: right;
   user-select: none;
   overflow: hidden;
 }
 .wb-sql-line-num {
-  height: calc(var(--wb-font-size, 12px) * 1.65);
+  height: 20px;
+  line-height: 20px;
 }
 .wb-sql-code-layer {
   position: relative;
@@ -167,14 +275,14 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
   position: absolute;
   inset: 0;
   margin: 0;
-  padding: 8px 10px;
+  padding: 8px 10px 16px 10px;
   width: 100%;
   height: 100%;
   border: 0 !important;
   border-radius: 0 !important;
   font-family: var(--wb-font-mono) !important;
   font-size: var(--wb-font-size) !important;
-  line-height: 1.65 !important;
+  line-height: 20px !important;
   letter-spacing: 0 !important;
   tab-size: 2;
   white-space: pre !important;
@@ -187,6 +295,10 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
   color: var(--wb-text);
   background: transparent;
   overflow: hidden;
+  /* Extra bottom/right padding compensates for the textarea's scrollbars so
+     scrollTop/scrollLeft never clamp short at the bottom or right edge. */
+  padding-bottom: 32px;
+  padding-right: 28px;
 }
 .wb-sql-input {
   resize: none;
@@ -205,13 +317,147 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
   background: rgba(22, 119, 255, 0.22);
 }
 
+/* Floating find & replace bar inside SQL editor */
+.wb-sql-findbar {
+  position: absolute;
+  top: 6px;
+  right: 10px;
+  z-index: 15;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  background: var(--wb-bg-surface, #ffffff);
+  border: 1px solid var(--wb-border-strong, #c5ced9);
+  border-radius: 6px;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14);
+}
+.wb-sql-findbar-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.wb-sql-findbar-icon {
+  color: var(--wb-text-muted, #64748b);
+  flex-shrink: 0;
+}
+.wb-sql-findbar-input {
+  width: 170px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--wb-border, #d8dee6);
+  border-radius: 4px;
+  background: var(--wb-bg-surface, #ffffff);
+  color: var(--wb-text, #202b38);
+  font-size: 12px;
+  outline: none;
+}
+.wb-sql-findbar-input:focus {
+  border-color: var(--wb-brand, #1677ff);
+}
+.wb-sql-findbar-count {
+  min-width: 44px;
+  font-size: 11px;
+  color: var(--wb-text-muted, #64748b);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.wb-sql-findbar-btn,
+.wb-sql-findbar-action {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-text-secondary, #515d56);
+  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.wb-sql-findbar-action {
+  border-color: var(--wb-border, #d8dee6);
+  padding: 0 8px;
+}
+.wb-sql-findbar-btn:hover:not(:disabled),
+.wb-sql-findbar-action:hover:not(:disabled) {
+  background: var(--wb-bg-hover, #f0f4f8);
+  color: var(--wb-text, #202b38);
+}
+.wb-sql-findbar-btn.is-active {
+  background: var(--wb-bg-selected, #e9f1ff);
+  color: var(--wb-brand, #1677ff);
+  border-color: rgba(22, 119, 255, 0.35);
+}
+.wb-sql-findbar-btn:disabled,
+.wb-sql-findbar-action:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Lightweight SQL autocomplete popup */
+.wb-sql-completion {
+  position: absolute;
+  z-index: 16;
+  min-width: 220px;
+  max-width: 320px;
+  padding: 4px;
+  background: var(--wb-bg-surface, #ffffff);
+  border: 1px solid var(--wb-border-strong, #c5ced9);
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+.wb-sql-completion-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--wb-text, #202b38);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+.wb-sql-completion-item:hover,
+.wb-sql-completion-item.is-active {
+  background: var(--wb-bg-selected, #e9f1ff);
+  color: var(--wb-brand, #1677ff);
+}
+.wb-sql-completion-badge {
+  flex-shrink: 0;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: var(--wb-bg-toolbar, #f3f4f6);
+  color: var(--wb-text-secondary, #515d56);
+}
+.wb-sql-completion-badge.kind-table { background: #e6f4ff; color: #0958d9; }
+.wb-sql-completion-badge.kind-column { background: #e6fffb; color: #08979c; }
+.wb-sql-completion-badge.kind-function { background: #f9f0ff; color: #722ed1; }
+.wb-sql-completion-label {
+  font-family: var(--wb-font-mono, Consolas, monospace);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wb-sql-completion-detail {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--wb-text-muted, #94a3b8);
+  flex-shrink: 0;
+}
+
 /* Navicat-inspired SQL syntax colors (light & dark) */
 .sql-tok-keyword { color: #0958d9; font-weight: 600; }
 .sql-tok-function { color: #722ed1; }
 .sql-tok-string { color: #c41d7f; }
 .sql-tok-ident { color: #0b7285; }
 .sql-tok-number { color: #098658; }
-.sql-tok-comment { color: #8c959f; font-style: italic; }
+.sql-tok-comment { color: #8c959f; }
 .sql-tok-operator { color: #475569; }
 
 [data-theme="dark"] .sql-tok-keyword { color: #69b1ff; }
@@ -435,3 +681,47 @@ body.sql-wb-active > #root .shell .sidebar-bottom { display: none !important; }
 }
 .postgis-processing-helper { color: var(--wb-text-muted); font-size: var(--wb-font-size-sm); }
 .wb-error { color: var(--wb-danger); padding: var(--wb-space-2); font-size: var(--wb-font-size-sm); }
+
+/* Navicat-style state colors for SQL execute / stop toolbar button */
+.wb-tool-btn.wb-sql-run-btn.is-ready svg {
+  color: #1ea65a;
+}
+.wb-tool-btn.wb-sql-run-btn.is-ready:hover:not(:disabled) {
+  background: rgba(30, 166, 90, 0.1);
+  border-color: rgba(30, 166, 90, 0.28);
+}
+.wb-tool-btn.wb-sql-run-btn.is-ready:hover:not(:disabled) svg {
+  color: #15803d;
+}
+.wb-tool-btn.wb-sql-run-btn.is-disabled svg {
+  color: var(--wb-text-muted, #94a3b8);
+  opacity: 0.65;
+}
+.wb-tool-btn.wb-sql-run-btn.is-stop {
+  color: #b91c1c;
+  background: rgba(220, 38, 38, 0.08);
+  border-color: rgba(220, 38, 38, 0.28);
+}
+.wb-tool-btn.wb-sql-run-btn.is-stop svg {
+  color: #dc2626;
+}
+.wb-tool-btn.wb-sql-run-btn.is-stop:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.14);
+  border-color: rgba(220, 38, 38, 0.45);
+  color: #991b1b;
+}
+.wb-tool-btn.wb-sql-run-btn.is-running {
+  color: var(--wb-text-secondary, #475569);
+  background: rgba(217, 119, 6, 0.08);
+  border-color: rgba(217, 119, 6, 0.25);
+}
+.wb-tool-btn.wb-sql-run-btn.is-running svg {
+  color: #d97706;
+}
+.wb-sql-run-spin {
+  animation: wb-sql-spin 0.9s linear infinite;
+}
+@keyframes wb-sql-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}

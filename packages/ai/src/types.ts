@@ -1,6 +1,6 @@
 import type { DatabaseEngine } from "@db-studio/shared";
 
-export type SqlAssistantTask = "generate" | "repair" | "explain" | "explain-plan" | "optimize" | "gis";
+export type SqlAssistantTask = "generate" | "repair" | "explain" | "explain-plan" | "optimize" | "gis" | "ask";
 
 export type MongoAssistantTask = "generate" | "repair" | "explain";
 export type MongoQueryMode = "find" | "aggregate";

@@ -1,7 +1,9 @@
-import { createSpatialPreviewValue } from "@db-studio/shared";
+import { gunzipSync } from "node:zlib";
+import { createMvtPreviewValue, createSpatialPreviewValue } from "@db-studio/shared";
 const MAX_ROWS = 1_000;
 const MAX_CELL_BYTES = 64 * 1024;
-const MAX_PREVIEW_BYTES = 2 * 1024 * 1024;
+const MAX_SPATIAL_CELL_BYTES = 4 * 1024 * 1024;
+const MAX_PREVIEW_BYTES = 16 * 1024 * 1024;
 const OMITTED_VALUE = "〔大字段已省略〕";
 export const OMIT_QUERY_VALUE = Symbol("omitQueryValue");
 /** Stops sizing before traversing a large structured value or expanding a Buffer to JSON. */
@@ -40,6 +42,22 @@ function jsonSize(value, budget, depth = 0) {
     }
     return size;
 }
+function tryCreateMvtPreview(value) {
+    if (!(value instanceof Uint8Array) || value.byteLength < 4 || value.byteLength > MAX_SPATIAL_CELL_BYTES) {
+        return undefined;
+    }
+    let bytes = value;
+    if (bytes[0] === 0x1f && bytes[1] === 0x8b) {
+        try {
+            const unzipped = gunzipSync(bytes, { maxOutputLength: MAX_SPATIAL_CELL_BYTES });
+            bytes = new Uint8Array(unzipped.buffer, unzipped.byteOffset, unzipped.byteLength);
+        }
+        catch {
+            return undefined;
+        }
+    }
+    return createMvtPreviewValue(bytes);
+}
 /** Keeps the desktop IPC response small without changing the SQL or its execution semantics. */
 export class QueryPreview {
     rows = [];
@@ -62,21 +80,36 @@ export class QueryPreview {
             const bytes = jsonSize(value, MAX_CELL_BYTES);
             const oversized = bytes > MAX_CELL_BYTES;
             if (oversized) {
-                const spatialPreview = createSpatialPreviewValue(value, 256);
-                const spatialBytes = spatialPreview ? jsonSize(spatialPreview, MAX_CELL_BYTES) : Infinity;
-                if (spatialPreview && spatialBytes <= MAX_CELL_BYTES) {
+                const spatialPreview = createSpatialPreviewValue(value, Number.MAX_SAFE_INTEGER);
+                const spatialBytes = spatialPreview ? jsonSize(spatialPreview, MAX_SPATIAL_CELL_BYTES) : Infinity;
+                if (spatialPreview && spatialBytes <= MAX_SPATIAL_CELL_BYTES) {
                     cells.push([key, spatialPreview]);
                     rowBytes += jsonSize(key, Infinity) + 2 + spatialBytes;
                 }
                 else {
-                    cells.push([key, OMITTED_VALUE]);
-                    rowBytes += jsonSize(key, Infinity) + 2 + jsonSize(OMITTED_VALUE, Infinity);
+                    const mvtPreview = tryCreateMvtPreview(value);
+                    const mvtBytes = mvtPreview ? jsonSize(mvtPreview, MAX_SPATIAL_CELL_BYTES) : Infinity;
+                    if (mvtPreview && mvtBytes <= MAX_SPATIAL_CELL_BYTES) {
+                        cells.push([key, mvtPreview]);
+                        rowBytes += jsonSize(key, Infinity) + 2 + mvtBytes;
+                    }
+                    else {
+                        cells.push([key, OMITTED_VALUE]);
+                        rowBytes += jsonSize(key, Infinity) + 2 + jsonSize(OMITTED_VALUE, Infinity);
+                    }
                 }
                 omittedInRow.push(key);
             }
             else {
-                cells.push([key, value]);
-                rowBytes += jsonSize(key, Infinity) + 2 + bytes;
+                const mvtPreview = tryCreateMvtPreview(value);
+                if (mvtPreview) {
+                    cells.push([key, mvtPreview]);
+                    rowBytes += jsonSize(key, Infinity) + 2 + jsonSize(mvtPreview, MAX_SPATIAL_CELL_BYTES);
+                }
+                else {
+                    cells.push([key, value]);
+                    rowBytes += jsonSize(key, Infinity) + 2 + bytes;
+                }
             }
         }
         if (this.totalBytes + rowBytes > MAX_PREVIEW_BYTES) {
@@ -87,7 +120,8 @@ export class QueryPreview {
         this.omittedCells += omittedInRow.length;
         if (omittedInRow.length)
             this.omittedFields.push([this.rows.length, omittedInRow]);
-        this.rows.push(omittedInRow.length ? Object.fromEntries(cells) : row);
+        const modifiedRow = omittedInRow.length > 0 || cells.some(([k, v]) => row[k] !== v);
+        this.rows.push(modifiedRow ? Object.fromEntries(cells) : row);
     }
     get omissions() {
         const { omittedRows, omittedCells, omittedFields } = this;

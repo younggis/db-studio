@@ -13,14 +13,15 @@ const DiffEditor = lazy(() => import("@monaco-editor/react").then(({ DiffEditor 
 
 const taskLabels: Record<SqlAssistantTask, string> = {
   generate: "生成 SQL",
+  ask: "自由问答",
   repair: "修复失败 SQL",
   explain: "解释 SQL",
   "explain-plan": "解释执行计划",
   optimize: "优化建议",
-  gis: "PostGIS 空间 SQL",
+  gis: "空间 SQL",
 };
 const taskNumbers: Record<SqlAssistantTask, string> = {
-  generate: "01", repair: "02", explain: "03", optimize: "04", gis: "05", "explain-plan": "06",
+  generate: "01", ask: "02", repair: "03", explain: "04", optimize: "05", gis: "06", "explain-plan": "07",
 };
 
 interface QueryFailure {
@@ -34,10 +35,14 @@ interface QueryFailure {
 interface AiAssistantPanelProps {
   open: boolean;
   connectionId?: string;
+  profileId?: string;
   connectionName?: string;
   engine?: DatabaseEngine;
   connections?: Array<{ id: string; name: string; engine: DatabaseEngine }>;
   onConnectionChange?: (id: string) => void;
+  database?: string;
+  databases?: string[];
+  onDatabaseChange?: (name: string) => void;
   schema?: string;
   schemas: string[];
   sql: string;
@@ -79,6 +84,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
   const [result, setResult] = useState<SqlAssistantResponse>();
   const [originalSql, setOriginalSql] = useState("");
   const [diffOpen, setDiffOpen] = useState(false);
+  const [showPrivacyHelp, setShowPrivacyHelp] = useState(false);
 
   const [schemaTables, setSchemaTables] = useState<Record<string, SchemaTables>>({});
 
@@ -115,20 +121,27 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryGuard, indexGuard, scope, props.schema]);
 
+  useEffect(() => {
+    if (selectedSchemas.length === 0 && availableSchemas.length > 0) {
+      setSelectedSchemas([availableSchemas[0]!]);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableSchemas.join("\0")]);
+
   useLayoutEffect(() => {
     if (indexGuard.updateScope(indexScope)) { setIndexBusy(false); setIndexStatus(undefined); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [indexGuard, indexScope]);
 
   useLayoutEffect(() => {
-    if (!props.open) { cancelQuery(); setExecutionPlan(""); indexGuard.cancel(); setIndexBusy(false); setIndexStatus(undefined); }
+    if (!props.open) { cancelQuery(); indexGuard.cancel(); setIndexBusy(false); setIndexStatus(undefined); }
     return () => { queryGuard.cancel(); indexGuard.cancel(); };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.open, queryGuard, indexGuard]);
 
   useEffect(() => {
     if (!props.open) return;
-    setTask(props.initialTask ?? "generate");
+    if (props.initialTask) setTask(props.initialTask);
     setSettingsBusy(true);
     window.dbStudio.ai.settings().then((next) => {
       setSettings(next);
@@ -175,27 +188,58 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
   const model = settings?.chatModels.find((item) => item.id === modelId && item.enabled);
   const effectiveSql = props.selectedSql?.trim() || props.sql;
   const needsSql = task === "repair" || task === "explain" || task === "explain-plan" || task === "optimize";
-  const canRun = !!(props.connectionId && props.engine && props.engine !== "mongodb" && model && !settingsBusy
-    && (!needsSql || effectiveSql.trim())
-    && (task !== "explain-plan" || executionPlan.trim())
-    && (!includeSchema || selectedSchemas.length > 0)
-    && (!["generate", "repair", "gis"].includes(task) || (includeSchema && selectedSchemas.length > 0))
-    && (task !== "gis" || (props.engine === "postgres" && selectedTables.length > 0 && selectedSchemas.length === 1))
-    && (task !== "repair" || props.failure?.connectionId === props.connectionId));
+  const requiresSchema = task === "generate" || task === "repair" || task === "gis";
+  const needsPrompt = task === "generate" || task === "gis" || task === "ask";
+  const hardDisabled = pending || settingsBusy || !props.connectionId || !props.engine || props.engine === "mongodb" || !settings?.enabled || !model;
+  const blockingHint = !props.connectionId
+    ? "请先在上方选择一个数据库连接。"
+    : props.engine === "mongodb"
+      ? "MongoDB 请使用文档查询页的 AI 助手。"
+      : !settings?.enabled
+        ? "AI 助手尚未启用，请先打开「模型设置」。"
+        : !model
+          ? "请先在「模型设置」中启用一个 Chat 模型。"
+          : task === "repair" && props.failure?.connectionId !== props.connectionId
+            ? "需要先在当前连接执行失败的 SQL。"
+            : needsSql && !effectiveSql.trim()
+              ? "请先在 SQL 编辑器中输入或选中 SQL。"
+              : task === "explain-plan" && !executionPlan.trim()
+                ? "请先粘贴 EXPLAIN 执行计划。"
+                : requiresSchema && !includeSchema
+                  ? "请勾选「发送表结构给模型」，或切换到「自由问答」。"
+                  : includeSchema && selectedSchemas.length === 0
+                    ? "请至少选择一个 Schema。"
+                    : task === "gis" && props.engine !== "postgres"
+                      ? "PostGIS 空间 SQL 仅支持 PostgreSQL 连接。"
+                      : task === "gis" && selectedSchemas.length !== 1
+                        ? "PostGIS 空间 SQL 需要仅选择 1 个 Schema。"
+                        : task === "gis" && selectedTables.length === 0
+                          ? "请在下方「指定相关表」中选择至少一张空间表。"
+                          : needsPrompt && !prompt.trim()
+                            ? (task === "ask" ? "请输入你想咨询的问题或要生成的 SQL / 函数。" : "请输入要完成的 SQL 需求。")
+                            : undefined;
 
   async function run(nextTask: SqlAssistantTask = task) {
+    const nextNeedsSql = nextTask === "repair" || nextTask === "explain" || nextTask === "explain-plan" || nextTask === "optimize";
+    const nextRequiresSchema = nextTask === "generate" || nextTask === "repair" || nextTask === "gis";
+    const nextNeedsPrompt = nextTask === "generate" || nextTask === "gis" || nextTask === "ask";
     if (!props.connectionId) { message.warning("请先选择数据库连接。"); return; }
-    if (!model) { message.warning("请先在 AI 设置中启用一个 Chat 模型。"); return; }
+    if (!settings?.enabled || !model) { message.warning("请先在 AI 设置中启用一个 Chat 模型。"); return; }
+    if (nextTask === "repair" && props.failure?.connectionId !== props.connectionId) {
+      message.warning("需要先在当前连接执行失败的 SQL，助手不会使用其他连接的错误信息。"); return;
+    }
     if (includeSchema && !selectedSchemas.length) { message.warning("请至少选择一个 Schema，或关闭 Schema 同意选项。"); return; }
-    if ((nextTask === "generate" || nextTask === "repair" || nextTask === "gis") && (!includeSchema || !selectedSchemas.length)) {
-      message.warning("此任务需要允许发送当前匹配的表结构，以检查表和字段名称。"); return;
+    if (nextRequiresSchema && (!includeSchema || !selectedSchemas.length)) {
+      message.warning("此任务需要勾选下方表结构同意选项；若无需依赖当前表结构，请切换到「自由问答」。"); return;
     }
     if (nextTask === "explain-plan" && !executionPlan.trim()) { message.warning("请粘贴由数据库客户端生成的执行计划；助手不会替你运行 EXPLAIN。"); return; }
     if (nextTask === "gis" && props.engine !== "postgres") { message.warning("PostGIS 空间 SQL 当前仅支持 PostgreSQL 连接。"); return; }
     if (nextTask === "gis" && selectedSchemas.length !== 1) { message.warning("PostGIS 空间 SQL 当前要求选择一个 Schema。"); return; }
     if (nextTask === "gis" && !selectedTables.length) { message.warning("请明确选择一个或多个空间表。"); return; }
-    if (nextTask !== "explain" && nextTask !== "explain-plan" && nextTask !== "repair" && !prompt.trim()) { message.warning("请输入要完成的 SQL 需求。"); return; }
-    if (needsSql && !effectiveSql.trim()) { message.warning("先在 Monaco 编辑器中选择或编写 SQL。"); return; }
+    if (nextNeedsPrompt && !prompt.trim()) {
+      message.warning(nextTask === "ask" ? "请输入你想咨询的问题或要生成的 SQL / 函数。" : "请输入要完成的 SQL 需求。"); return;
+    }
+    if (nextNeedsSql && !effectiveSql.trim()) { message.warning("请先在 SQL 编辑器中选择或编写 SQL。"); return; }
     cancelQuery();
     const id = crypto.randomUUID();
     queryGuard.start(id, scope);
@@ -214,7 +258,7 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
         selectedTables,
         includeSchema,
         refreshSchema,
-        selectedSql: needsSql ? sql : undefined,
+        selectedSql: nextNeedsSql ? sql : undefined,
         executionPlan: nextTask === "explain-plan" ? executionPlan.trim() : undefined,
         error: nextTask === "repair" && props.failure?.connectionId === props.connectionId
           ? { message: props.failure.message, code: props.failure.code, position: props.failure.position } : undefined,
@@ -297,7 +341,6 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
         open={props.open}
         onClose={props.onClose}
         styles={{ wrapper: { width: 500 } }}
-        destroyOnHidden
         title={<div className="ai-drawer-title"><span className="ai-drawer-mark"><Bot size={15} /></span><div><b>AI SQL Assistant</b><small>{props.connectionName ?? "未选择连接"} · {props.engine ?? "SQL"}</small></div></div>}
         extra={<Button type="text" size="small" icon={<Settings2 size={15} />} onClick={props.onOpenSettings}>模型设置</Button>}
       >
@@ -305,7 +348,13 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
           {(props.connections?.length ?? 0) > 0 && (
             <div className="ai-connection-strip">
               <label>连接</label>
-              <Select value={props.connectionId || undefined} onChange={(value) => props.onConnectionChange?.(value)} placeholder="请选择数据库连接" className="ai-model-select" disabled={pending} options={(props.connections ?? []).map((item) => ({ value: item.id, label: `${item.name} · ${item.engine}` }))} />
+              <Select value={(props.profileId ?? props.connectionId) || undefined} onChange={(value) => props.onConnectionChange?.(value)} placeholder="请选择数据库连接" className="ai-model-select" disabled={pending} options={(props.connections ?? []).map((item) => ({ value: item.id, label: `${item.name} · ${item.engine}` }))} />
+            </div>
+          )}
+          {(props.databases?.length ?? 0) > 0 && props.onDatabaseChange && (
+            <div className="ai-connection-strip">
+              <label>数据库</label>
+              <Select value={props.database || undefined} onChange={(value) => props.onDatabaseChange?.(value)} placeholder="请选择数据库" className="ai-model-select" disabled={pending} showSearch options={(props.databases ?? []).map((name) => ({ value: name, label: name }))} />
             </div>
           )}
           <div className="ai-model-strip">
@@ -334,33 +383,47 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
             <Alert showIcon type="warning" className="ai-error-context" message="需要先在当前连接执行失败的 SQL，助手不会使用其他连接的错误信息。" />
           )}
 
-          <label className="ai-prompt-label">{task === "generate" || task === "gis" ? "你想查询什么？" : task === "repair" ? "希望修复时保留什么意图？（可选）" : "补充说明（可选）"}</label>
+          <label className="ai-prompt-label">{task === "ask" ? "你想咨询什么或生成什么 SQL / 函数？" : task === "generate" || task === "gis" ? "你想查询什么？" : task === "repair" ? "希望修复时保留什么意图？（可选）" : "补充说明（可选）"}</label>
           <Input.TextArea
             value={prompt}
             onChange={(event) => setPrompt(event.target.value)}
-            placeholder={task === "gis" ? "例如：查询距指定点 5 公里内的建筑物" : task === "generate" ? "例如：统计最近 30 天各城市新增用户数，按数量降序取前 10 条" : "说明业务口径、期望结果或需要重点检查的部分"}
+            placeholder={task === "ask" ? "例如：帮我写一个 PostgreSQL 函数计算两个日期之间的工作日天数；或咨询窗口函数 / 索引原理（无需依赖当前表结构）" : task === "gis" ? "例如：查询距指定点 5 公里内的建筑物" : task === "generate" ? "例如：统计最近 30 天各城市新增用户数，按数量降序取前 10 条" : "说明业务口径、期望结果或需要重点检查的部分"}
             autoSize={{ minRows: 3, maxRows: 7 }} maxLength={6000} showCount disabled={pending}
+            style={{ marginBottom: 20 }}
           />
 
           {task === "explain-plan" && (
             <Fragment>
               <Alert showIcon type="warning" className="ai-panel-alert" message="粘贴由数据库客户端生成的 EXPLAIN 计划；本应用不会运行 EXPLAIN 或 ANALYZE。" description="执行计划和当前 SQL 会发送到所选 Chat 服务用于解释，可能包含表名、索引名和估算值；发送前请移除不希望共享的内容。不要粘贴 EXPLAIN ANALYZE 的输出。" />
               <label className="ai-prompt-label">执行计划</label>
-              <Input.TextArea value={executionPlan} onChange={(event) => setExecutionPlan(event.target.value)} placeholder="粘贴 EXPLAIN 输出（JSON、文本或 XML），最多 12,000 字符" autoSize={{ minRows: 5, maxRows: 10 }} maxLength={12000} showCount disabled={pending} />
+              <Input.TextArea value={executionPlan} onChange={(event) => setExecutionPlan(event.target.value)} placeholder="粘贴 EXPLAIN 输出（JSON、文本或 XML），最多 12,000 字符" autoSize={{ minRows: 5, maxRows: 10 }} maxLength={12000} showCount disabled={pending} style={{ marginBottom: 20 }} />
             </Fragment>
           )}
 
           <div className="ai-schema-consent">
-            <Checkbox checked={includeSchema} disabled={pending || indexBusy} onChange={(event) => { setIndexStatus(undefined); setIncludeSchema(event.target.checked); }}>允许将当前匹配的表结构（所选 Schema）发送到所选模型</Checkbox>
-            <div>
-              Chat 默认通过只读 Tool Calling 按需搜索表并仅读取相关字段（最多 8 张表，宽表自动筛选核心列），无需预建向量库；不读取业务行。
-              {settings?.embedding?.enabled && "开启 Embedding 时，所有选中表结构会发送至 Embedding 服务。"}
-              {settings?.rerank?.enabled && "开启 Rerank 时，前 1,000 个字符、最多 12 条、每条 1,200 字符的 Schema 摘要会发送至 Rerank 服务。"}
-              请确认后勾选。
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              <Checkbox checked={includeSchema} disabled={pending || indexBusy} onChange={(event) => { setIndexStatus(undefined); setIncludeSchema(event.target.checked); }}>发送表结构给模型（仅元数据，不含业务行）</Checkbox>
+              <Button type="link" size="small" style={{ padding: 0, height: "auto", fontSize: 12 }} onClick={() => setShowPrivacyHelp((open) => !open)}>
+                {showPrivacyHelp ? "收起说明" : "隐私说明"}
+              </Button>
             </div>
+            {showPrivacyHelp && (
+              <div style={{ fontSize: 12, color: "var(--wb-text-secondary, #64748b)", lineHeight: 1.55 }}>
+                默认按需读取相关表结构（最多 8 张表），不会上传业务行、数据库密码或连接串；生成结果仅作预览，不会自动执行。
+                {settings?.embedding?.enabled && " 开启 Embedding 时，所选表结构会发送至 Embedding 服务。"}
+                {settings?.rerank?.enabled && " 开启 Rerank 时，最多 12 条截断到 1,000 字符的 Schema 摘要会发送至 Rerank 服务。"}
+              </div>
+            )}
             {includeSchema && (
               <div className="ai-schema-scope">
-                <label>Schema 范围</label>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <label>Schema 范围</label>
+                  {allTables.length > 0 && (
+                    <Button type="link" size="small" style={{ padding: 0, height: "auto", fontSize: 12 }} icon={<RotateCw size={12} />} disabled={pending} onClick={() => setRefreshSchema(true)}>
+                      {refreshSchema ? "已标记刷新" : "刷新字段"}
+                    </Button>
+                  )}
+                </div>
                 <Select mode="multiple" value={selectedSchemas} onChange={(values) => {
                   if (values.length > 16) { message.warning("一次最多选择 16 个 Schema。"); return; }
                   cancelQuery(); indexGuard.cancel(); setIndexBusy(false);
@@ -369,39 +432,34 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
               </div>
             )}
             {includeSchema && allTables.length > 0 && (
-              <Button type="link" size="small" icon={<RotateCw size={13} />} disabled={pending} onClick={() => setRefreshSchema(true)}>{refreshSchema ? "下次生成刷新字段和关系" : "下次生成重新读取字段和关系"}</Button>
-            )}
-            {includeSchema && allTables.length > 0 && (
               <div className="ai-schema-scope">
-                <label>指定相关表（可选，留空则由 AI 自动按需搜索）</label>
-                <Select mode="multiple" value={selectedTables} onChange={(values) => { setIndexStatus(undefined); setSelectedTables(values); }} disabled={pending || indexBusy} placeholder="留空时由 AI 通过 Tool Calling 自动按需搜索表和字段" className="ai-table-select" maxTagCount="responsive" options={allTables.map((table) => ({ value: schemaTableKey(table.schema, table.name), label: `${table.schema}.${table.name}${table.type === "view" ? "（视图）" : ""}` }))} />
+                <label>{task === "gis" ? "指定空间表（必选）" : "指定相关表（可选）"}</label>
+                <Select mode="multiple" value={selectedTables} onChange={(values) => { setIndexStatus(undefined); setSelectedTables(values); }} disabled={pending || indexBusy} placeholder={task === "gis" ? "请选择至少一张空间表" : "留空由 AI 自动匹配相关表"} className="ai-table-select" maxTagCount="responsive" options={allTables.map((table) => ({ value: schemaTableKey(table.schema, table.name), label: `${table.schema}.${table.name}${table.type === "view" ? "（视图）" : ""}` }))} />
               </div>
             )}
             {includeSchema && selectedTables.length > 0 && settings?.embedding?.enabled && (
-              <Button size="small" loading={indexBusy} disabled={pending || indexBusy} onClick={() => void buildIndex()}>根据选择的结构建立 Embedding 索引并进入语义检索</Button>
+              <Button size="small" loading={indexBusy} disabled={pending || indexBusy} onClick={() => void buildIndex()}>建立语义索引</Button>
             )}
             {indexStatus && <Alert role={indexStatus.kind === "error" ? "alert" : "status"} aria-live={indexStatus.kind === "error" ? "assertive" : "polite"} type={indexStatus.kind === "success" ? "success" : indexStatus.kind === "error" ? "error" : "info"} message={indexStatus.text} />}
-            {includeSchema && selectedTables.length > 0 && settings?.embedding?.enabled && (
-              <Text type="secondary">模型、维度或索引方式变化后需重建索引；范围切换后旧向量仍保留，如需删除可清除当前所选 Schema 范围的向量。</Text>
-            )}
             {indexBusy && <Button size="small" onClick={cancelIndex}>取消索引</Button>}
             {includeSchema && selectedSchemas.length > 0 && settings?.embedding?.enabled && (
-              <Button size="small" danger loading={clearingIndex} disabled={pending || indexBusy || clearingIndex} onClick={() => void clearIndex()}>清除当前所选 Schema 索引</Button>
+              <Button size="small" danger loading={clearingIndex} disabled={pending || indexBusy || clearingIndex} onClick={() => void clearIndex()}>清除所选 Schema 索引</Button>
             )}
-            {includeSchema && selectedSchemas.length === 0 && <Alert type="warning" message="请先选择至少一个 Schema 以及可读取的数据库结构。" />}
-            {task === "gis" && <div>GIS 模式只允许选择明确选定的空间表，输入单位取自字段类型、SRID 与 geometry/geography 类型。</div>}
-            {includeSchema && loadingSchemas.map((schema) => <Tag key={schema}>正在读取 {schema} 的表清单…</Tag>)}
-            {includeSchema && schemaErrors.map(({ schema, error }) => <Tag key={schema} color="red">读取 {schema} 的表清单失败：{error instanceof Error ? error.message : "未知错误"}</Tag>)}
-            {includeSchema && selectedSchemas.length > 0 && loadingSchemas.length === 0 && schemaErrors.length === 0 && allTables.length === 0 && <Tag color="warning">所选 Schema 没有可用的表清单。</Tag>}
+            {includeSchema && selectedSchemas.length === 0 && <Alert type="warning" message="请至少选择一个 Schema。" />}
+            {includeSchema && loadingSchemas.map((schema) => <Tag key={schema}>正在读取 {schema}…</Tag>)}
+            {includeSchema && schemaErrors.map(({ schema, error }) => <Tag key={schema} color="red">读取 {schema} 失败：{error instanceof Error ? error.message : "未知错误"}</Tag>)}
+            {includeSchema && selectedSchemas.length > 0 && loadingSchemas.length === 0 && schemaErrors.length === 0 && allTables.length === 0 && <Tag color="warning">所选 Schema 暂无可用表。</Tag>}
           </div>
-
-          <Alert showIcon type="info" className="ai-privacy-note" message="最终提交内容由你自己确认；只有明确勾选后才会 SQL / Schema 信息发送给所选模型。" description={<Fragment>不会上传业务行、数据库密码与连接串。{settings?.embedding?.enabled && "开启 Embedding 后，所选表结构会额外发送至 Embedding 服务。"}{settings?.rerank?.enabled && "开启 Rerank 后，最多 12 条截断到 1,000 字符的 Schema 摘要会发送至 Rerank 服务。"}生成结果只会显示供预览，确认后才可插入编辑器。</Fragment>} />
 
           <div className="ai-run-row">
-            <Button type="primary" icon={<Sparkles size={14} />} loading={pending} disabled={!canRun} title={props.connectionId ? model ? canRun ? undefined : "请填写需求并确认勾选 Schema" : "请先在模型设置中启用 Chat 模型" : "请先在上方选择一个数据库连接"} onClick={() => void run()}>{pending ? "正在请求模型" : taskLabels[task]}</Button>
+            <Button type="primary" icon={<Sparkles size={14} />} loading={pending} disabled={hardDisabled} title={blockingHint} onClick={() => void run()}>{pending ? "正在请求模型" : taskLabels[task]}</Button>
             {pending && <Button icon={<X size={14} />} onClick={() => cancelQuery()}>取消</Button>}
+            {!pending && (prompt.trim() || result || executionPlan.trim()) && (
+              <Button size="small" type="text" onClick={() => { setPrompt(""); setExecutionPlan(""); setResult(undefined); }}>清空记录</Button>
+            )}
             {task === "repair" && props.failure?.connectionId === props.connectionId && <Button type="link" onClick={() => void run("repair")}>重新生成</Button>}
           </div>
+          {!pending && blockingHint && <Text type="secondary" style={{ fontSize: 12, display: "block", marginTop: 4 }}>{blockingHint}</Text>}
           {pending && <div className="ai-stream-state"><Progress percent={100} showInfo={false} status="active" /><span>{streamStatus || `正在接收结构化结果 · ${streamedChars.toLocaleString()} 字符`}</span></div>}
 
           {result ? (
@@ -412,12 +470,12 @@ export default function AiAssistantPanel(props: AiAssistantPanelProps) {
                 {result.result.evidenceBasis === "static-review" && <Tag color="gold">静态 SQL 审核 · 未获取执行计划</Tag>}
                 {result.result.evidenceBasis === "user-supplied-plan" && <Tag color="blue">使用用户提供的执行计划</Tag>}
                 <p>{result.result.explanation}</p>
+                {resultSql && <pre className="ai-sql-preview">{resultSql}</pre>}
+                {resultSql && <div className="ai-result-actions"><Button size="small" icon={<Clipboard size={13} />} onClick={() => void copySql()}>复制</Button>{result.result.task === "repair" ? <Button size="small" icon={<GitCompareArrows size={13} />} disabled={validation?.valid === false} onClick={() => setDiffOpen(true)}>比较并应用修复</Button> : <Button size="small" type="primary" icon={<Columns3 size={13} />} disabled={validation?.valid === false} onClick={() => props.onInsertSql(resultSql)}>插入编辑器</Button>}<Button size="small" icon={<RotateCw size={13} />} onClick={() => void run(result.result.task)}>重新生成</Button></div>}
                 {!!result.result.toolTrace?.length && <div className="ai-result-list"><b>按需探查记录</b>{result.result.toolTrace.map((item, index) => <span key={index}>· {item}</span>)}</div>}
                 {!!result.result.assumptions?.length && <div className="ai-result-list"><b>假设</b>{result.result.assumptions.map((item, index) => <span key={index}>· {item}</span>)}</div>}
-                {warnings.length > 0 && <Alert type={validation?.valid === false ? "error" : "warning"} showIcon className="ai-result-warning" message={validation?.valid === false ? "需要先解决以下问题再执行" : "结果提示"} description={<ul>{warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>} />}
-                {resultSql && <pre className="ai-sql-preview">{resultSql}</pre>}
-                {resultSql && <div className="ai-result-actions"><Button size="small" icon={<Clipboard size={13} />} onClick={() => void copySql()}>复制</Button>{result.result.task === "repair" ? <Button size="small" icon={<GitCompareArrows size={13} />} disabled={!validation?.valid} onClick={() => setDiffOpen(true)}>比较并应用修复</Button> : <Button size="small" type="primary" icon={<Columns3 size={13} />} disabled={!validation?.valid} onClick={() => props.onInsertSql(resultSql)}>插入编辑器</Button>}<Button size="small" icon={<RotateCw size={13} />} onClick={() => void run(result.result.task)}>重新生成</Button></div>}
                 {!!result.result.referencedObjects?.length && <div className="ai-object-list"><Bot size={13} />引用对象{result.result.referencedObjects.join("、")}</div>}
+                {warnings.length > 0 && <Alert type={validation?.valid === false ? "error" : "warning"} showIcon className="ai-result-warning" message={validation?.valid === false ? "需要先解决以下问题再执行" : "结果提示"} description={<ul>{warnings.map((item, index) => <li key={index}>{item}</li>)}</ul>} />}
               </section>
             </Fragment>
           ) : pending ? null : (

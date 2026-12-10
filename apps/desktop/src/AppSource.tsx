@@ -962,8 +962,6 @@ export default function App() {
         <div className="breadcrumb"><span>Workspace</span><ChevronDown size={13} /><b>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : "GIS 数据"}</b></div>
         <div className="topbar-spacer" />
         <div className="topbar-actions">
-          <span className="environment-dot" />
-          <Text className="env-label">LOCAL SESSION</Text>
           <Tooltip title="连接配置由本机系统安全存储加密"><CircleHelp size={16} className="help-icon" /></Tooltip>
         </div>
       </header>
@@ -1048,8 +1046,8 @@ export default function App() {
                 options={connections.map((connection) => ({ value: connection.id, label: connection.name }))}
               />
               <Button type={page === "query" ? "primary" : "default"} icon={<Code2 size={15} />} onClick={() => setPage("query")}>SQL 编辑器</Button>
-              <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => setPage("mongo")}>Mongo 文档</Button>
               <Button type={page === "gis" ? "primary" : "default"} icon={<Globe2 size={15} />} onClick={() => setPage("gis")}>GIS 交换</Button>
+              <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => setPage("mongo")}>Mongo 文档</Button>
               {page !== "query" && <Button icon={<Sparkles size={15} />} onClick={() => openAiAssistant("generate")}>AI 助手</Button>}
             </div>
           </div>

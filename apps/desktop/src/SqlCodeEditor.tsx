@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { CheckSquare, Clipboard, Copy, Eraser, MessageSquareCode, Play, Scissors, Type, Wand2 } from "lucide-react";
+import { CheckSquare, ChevronDown, ChevronUp, Clipboard, Copy, Eraser, MessageSquareCode, Play, Replace, Scissors, Search, Type, Wand2, X } from "lucide-react";
 import { copyTextWithFallback } from "./crash-guard";
 
 const HIGHLIGHT_KEYWORDS = new Set([
@@ -123,12 +123,38 @@ function tokenizeForHighlight(source: string): HighlightSpan[] {
   return spans;
 }
 
+const COMMON_SPATIAL_FUNCTIONS = [
+  "ST_Area", "ST_AsGeoJSON", "ST_AsMVT", "ST_AsMVTGeom", "ST_AsText", "ST_Buffer",
+  "ST_Centroid", "ST_Collect", "ST_Contains", "ST_Difference", "ST_Distance",
+  "ST_Dump", "ST_DumpPoints", "ST_DWithin", "ST_Envelope", "ST_Extent",
+  "ST_GeomFromGeoJSON", "ST_GeomFromText", "ST_Intersection", "ST_Intersects",
+  "ST_IsValid", "ST_Length", "ST_LineMerge", "ST_MakePoint", "ST_MakeValid",
+  "ST_Multi", "ST_Segmentize", "ST_SetSRID", "ST_Simplify",
+  "ST_SimplifyPreserveTopology", "ST_SRID", "ST_TileEnvelope", "ST_Touches",
+  "ST_Transform", "ST_Union", "ST_Within",
+];
+
+export interface SqlCompletionSuggestion {
+  label: string;
+  kind: "table" | "column" | "function" | "keyword";
+  detail?: string;
+}
+
+const COMPLETION_KIND_LABEL: Record<SqlCompletionSuggestion["kind"], string> = {
+  table: "表",
+  column: "列",
+  function: "函数",
+  keyword: "关键字",
+};
+
 interface SqlCodeEditorProps {
   value: string;
   onChange: (next: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
   onRun?: () => void;
   onFormat?: () => void;
+  onSave?: () => void;
+  completionItems?: SqlCompletionSuggestion[];
   placeholder?: string;
   ariaLabel?: string;
 }
@@ -139,16 +165,192 @@ export default function SqlCodeEditor({
   textareaRef,
   onRun,
   onFormat,
+  onSave,
+  completionItems = [],
   placeholder = "SELECT * FROM table",
   ariaLabel = "SQL 编辑器",
 }: SqlCodeEditorProps) {
   const preRef = useRef<HTMLPreElement>(null);
   const gutterRef = useRef<HTMLDivElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const pointerMayBeHiddenRef = useRef(true);
+  const cursorWakeRafRef = useRef<number | null>(null);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [replaceOpen, setReplaceOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState("");
+  const [replaceText, setReplaceText] = useState("");
+  const [caseSensitive, setCaseSensitive] = useState(false);
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const [completionState, setCompletionState] = useState<{
+    prefix: string;
+    startOffset: number;
+    endOffset: number;
+    top: number;
+    left: number;
+    selectedIndex: number;
+  } | null>(null);
+
+  // Switching SQL tabs changes `value`; nudge WebView2 to re-emit WM_SETCURSOR
+  // on the next pointer move so Windows MouseVanish never leaves the native cursor hidden.
+  useEffect(() => {
+    pointerMayBeHiddenRef.current = true;
+  }, [value]);
+
+  useEffect(() => () => {
+    if (cursorWakeRafRef.current !== null) {
+      cancelAnimationFrame(cursorWakeRafRef.current);
+      cursorWakeRafRef.current = null;
+    }
+  }, []);
 
   const tokens = useMemo(() => tokenizeForHighlight(value), [value]);
+
+  const allCompletionPool = useMemo<SqlCompletionSuggestion[]>(() => {
+    const seen = new Set<string>();
+    const list: SqlCompletionSuggestion[] = [];
+    const push = (item: SqlCompletionSuggestion) => {
+      const key = `${item.kind}:${item.label.toLowerCase()}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(item);
+    };
+    for (const item of completionItems) push(item);
+    for (const fn of COMMON_SPATIAL_FUNCTIONS) push({ label: fn, kind: "function", detail: "PostGIS" });
+    for (const kw of HIGHLIGHT_KEYWORDS) push({ label: kw, kind: "keyword" });
+    return list;
+  }, [completionItems]);
+
+  const completionMatches = useMemo<SqlCompletionSuggestion[]>(() => {
+    if (!completionState) return [];
+    const q = completionState.prefix.toLowerCase();
+    const starts: SqlCompletionSuggestion[] = [];
+    const contains: SqlCompletionSuggestion[] = [];
+    for (const item of allCompletionPool) {
+      const lower = item.label.toLowerCase();
+      if (!q) {
+        if (item.kind === "table" || item.kind === "column") starts.push(item);
+      } else if (lower.startsWith(q) && lower !== q) {
+        starts.push(item);
+      } else if (lower.includes(q) && lower !== q) {
+        contains.push(item);
+      }
+      if (starts.length >= 16 && contains.length >= 8) break;
+    }
+    return [...starts, ...contains].slice(0, 8);
+  }, [completionState, allCompletionPool]);
+
+  const findMatches = useMemo<Array<{ start: number; end: number }>>(() => {
+    if (!findOpen || !findQuery) return [];
+    const haystack = caseSensitive ? value : value.toLowerCase();
+    const needle = caseSensitive ? findQuery : findQuery.toLowerCase();
+    if (!needle) return [];
+    const matches: Array<{ start: number; end: number }> = [];
+    let from = 0;
+    while (from <= haystack.length - needle.length) {
+      const idx = haystack.indexOf(needle, from);
+      if (idx < 0) break;
+      matches.push({ start: idx, end: idx + needle.length });
+      from = idx + Math.max(1, needle.length);
+      if (matches.length >= 2000) break;
+    }
+    return matches;
+  }, [findOpen, findQuery, caseSensitive, value]);
+
+  const jumpToMatch = (index: number) => {
+    if (!findMatches.length) return;
+    const wrapped = ((index % findMatches.length) + findMatches.length) % findMatches.length;
+    setActiveMatchIndex(wrapped);
+    const match = findMatches[wrapped]!;
+    const el = textareaRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(match.start, match.end);
+    const lineIdx = value.slice(0, match.start).split("\n").length - 1;
+    const lineHeight = 20;
+    el.scrollTop = Math.max(0, lineIdx * lineHeight - el.clientHeight / 3);
+    syncScroll();
+  };
+
+  const replaceCurrentMatch = () => {
+    if (!findMatches.length) return;
+    const idx = Math.min(activeMatchIndex, findMatches.length - 1);
+    const match = findMatches[idx]!;
+    const next = `${value.slice(0, match.start)}${replaceText}${value.slice(match.end)}`;
+    applySelectionEdit(next, match.start, match.start + replaceText.length);
+  };
+
+  const replaceAllMatches = () => {
+    if (!findMatches.length) return;
+    let out = "";
+    let cursor = 0;
+    for (const match of findMatches) {
+      out += value.slice(cursor, match.start) + replaceText;
+      cursor = match.end;
+    }
+    out += value.slice(cursor);
+    onChange(out);
+    setActiveMatchIndex(0);
+  };
+
+  const updateCompletionFromCaret = (text: string, caret: number, force = false) => {
+    const before = text.slice(0, caret);
+    const match = /([A-Za-z_][A-Za-z0-9_$]*)$/.exec(before);
+    const prefix = match?.[1] ?? "";
+    const afterDot = before.endsWith(".");
+    if (!force && !afterDot && prefix.length < 2) {
+      setCompletionState(null);
+      return;
+    }
+    const el = textareaRef.current;
+    const linesBefore = before.split("\n");
+    const row = linesBefore.length - 1;
+    const col = linesBefore[linesBefore.length - 1]?.length ?? 0;
+    const lineHeight = 20;
+    const charWidth = 7.4;
+    const rawTop = (row + 1) * lineHeight + 10 - (el?.scrollTop ?? 0);
+    const rawLeft = 42 + col * charWidth + 10 - (el?.scrollLeft ?? 0);
+    const hostHeight = el?.clientHeight ?? 240;
+    const hostWidth = (el?.clientWidth ?? 500) + 42;
+    setCompletionState({
+      prefix,
+      startOffset: caret - prefix.length,
+      endOffset: caret,
+      top: Math.max(8, Math.min(rawTop, Math.max(8, hostHeight - 190))),
+      left: Math.max(46, Math.min(rawLeft, Math.max(46, hostWidth - 250))),
+      selectedIndex: 0,
+    });
+  };
+
+  const acceptCompletion = (item: SqlCompletionSuggestion) => {
+    if (!completionState) return;
+    const insertion = item.kind === "function" ? `${item.label}()` : item.label;
+    const nextCaret = item.kind === "function"
+      ? completionState.startOffset + insertion.length - 1
+      : completionState.startOffset + insertion.length;
+    const next = `${value.slice(0, completionState.startOffset)}${insertion}${value.slice(completionState.endOffset)}`;
+    setCompletionState(null);
+    applySelectionEdit(next, nextCaret, nextCaret);
+  };
+
+  const openFindBar = (withReplace: boolean) => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? 0;
+    const end = el?.selectionEnd ?? start;
+    if (end > start) {
+      const sel = value.slice(start, end);
+      if (!sel.includes("\n") && sel.length <= 120) setFindQuery(sel);
+    }
+    setFindOpen(true);
+    setReplaceOpen(withReplace);
+    setCompletionState(null);
+    window.requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  };
   const lineCount = useMemo(() => {
     let count = 1;
     for (let i = 0; i < value.length; i += 1) {
@@ -301,9 +503,66 @@ export default function SqlCodeEditor({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    pointerMayBeHiddenRef.current = true;
+    if (completionState && completionMatches.length > 0) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        setCompletionState((prev) => (prev ? { ...prev, selectedIndex: (prev.selectedIndex + 1) % completionMatches.length } : null));
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setCompletionState((prev) => (prev ? { ...prev, selectedIndex: (prev.selectedIndex - 1 + completionMatches.length) % completionMatches.length } : null));
+        return;
+      }
+      if (event.key === "Tab" || (event.key === "Enter" && !event.ctrlKey && !event.metaKey)) {
+        event.preventDefault();
+        const chosen = completionMatches[Math.min(completionState.selectedIndex, completionMatches.length - 1)];
+        if (chosen) acceptCompletion(chosen);
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setCompletionState(null);
+        return;
+      }
+    }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
+      setCompletionState(null);
       onRun?.();
+      return;
+    }
+    if (event.key === "F5") {
+      event.preventDefault();
+      setCompletionState(null);
+      onRun?.();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "s") {
+      event.preventDefault();
+      onSave?.();
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "f") {
+      event.preventDefault();
+      openFindBar(false);
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "h") {
+      event.preventDefault();
+      openFindBar(true);
+      return;
+    }
+    if ((event.ctrlKey || event.metaKey) && event.code === "Space") {
+      event.preventDefault();
+      const el = event.currentTarget;
+      updateCompletionFromCaret(value, el.selectionStart ?? value.length, true);
+      return;
+    }
+    if (event.key === "Escape" && findOpen) {
+      event.preventDefault();
+      setFindOpen(false);
       return;
     }
     if (
@@ -376,9 +635,35 @@ export default function SqlCodeEditor({
           ref={textareaRef}
           className="wb-sql-input"
           value={value}
-          onChange={(event) => onChange(event.target.value)}
-          onScroll={syncScroll}
+          onChange={(event) => {
+            const next = event.target.value;
+            onChange(next);
+            updateCompletionFromCaret(next, event.target.selectionStart ?? next.length, false);
+          }}
+          onScroll={() => {
+            syncScroll();
+            setCompletionState(null);
+          }}
+          onBlur={() => {
+            window.setTimeout(() => setCompletionState(null), 140);
+          }}
+          onClick={() => setCompletionState(null)}
           onKeyDown={handleKeyDown}
+          onPointerMove={(event) => {
+            if (event.buttons === 0 && document.body.style.cursor) {
+              document.body.style.cursor = "";
+            }
+            if (pointerMayBeHiddenRef.current) {
+              pointerMayBeHiddenRef.current = false;
+              const target = event.currentTarget;
+              target.style.cursor = "default";
+              if (cursorWakeRafRef.current !== null) cancelAnimationFrame(cursorWakeRafRef.current);
+              cursorWakeRafRef.current = requestAnimationFrame(() => {
+                cursorWakeRafRef.current = null;
+                target.style.cursor = "";
+              });
+            }
+          }}
           onContextMenu={handleContextMenu}
           spellCheck={false}
           autoCapitalize="off"
@@ -389,6 +674,92 @@ export default function SqlCodeEditor({
           aria-label={ariaLabel}
         />
       </div>
+      {findOpen && (
+        <div className="wb-sql-findbar" role="search" aria-label="查找和替换">
+          <div className="wb-sql-findbar-row">
+            <Search size={13} className="wb-sql-findbar-icon" />
+            <input
+              ref={findInputRef}
+              type="text"
+              className="wb-sql-findbar-input"
+              value={findQuery}
+              placeholder="查找…"
+              onChange={(event) => {
+                setFindQuery(event.target.value);
+                setActiveMatchIndex(0);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  jumpToMatch(event.shiftKey ? activeMatchIndex - 1 : activeMatchIndex + 1);
+                } else if (event.key === "Escape") {
+                  event.preventDefault();
+                  setFindOpen(false);
+                  textareaRef.current?.focus();
+                }
+              }}
+            />
+            <span className="wb-sql-findbar-count">
+              {findQuery ? (findMatches.length ? `${Math.min(activeMatchIndex + 1, findMatches.length)} / ${findMatches.length}` : "0 匹配") : ""}
+            </span>
+            <button type="button" className={`wb-sql-findbar-btn${caseSensitive ? " is-active" : ""}`} title="区分大小写" onClick={() => setCaseSensitive((v) => !v)}>Aa</button>
+            <button type="button" className="wb-sql-findbar-btn" title="上一个 (Shift+Enter)" disabled={!findMatches.length} onClick={() => jumpToMatch(activeMatchIndex - 1)}><ChevronUp size={13} /></button>
+            <button type="button" className="wb-sql-findbar-btn" title="下一个 (Enter)" disabled={!findMatches.length} onClick={() => jumpToMatch(activeMatchIndex + 1)}><ChevronDown size={13} /></button>
+            <button type="button" className={`wb-sql-findbar-btn${replaceOpen ? " is-active" : ""}`} title="展开/收起替换 (Ctrl+H)" onClick={() => setReplaceOpen((v) => !v)}><Replace size={13} /></button>
+            <button type="button" className="wb-sql-findbar-btn" title="关闭 (Esc)" onClick={() => { setFindOpen(false); textareaRef.current?.focus(); }}><X size={13} /></button>
+          </div>
+          {replaceOpen && (
+            <div className="wb-sql-findbar-row">
+              <Replace size={13} className="wb-sql-findbar-icon" />
+              <input
+                type="text"
+                className="wb-sql-findbar-input"
+                value={replaceText}
+                placeholder="替换为…"
+                onChange={(event) => setReplaceText(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    replaceCurrentMatch();
+                  } else if (event.key === "Escape") {
+                    event.preventDefault();
+                    setFindOpen(false);
+                    textareaRef.current?.focus();
+                  }
+                }}
+              />
+              <button type="button" className="wb-sql-findbar-action" disabled={!findMatches.length} onClick={replaceCurrentMatch}>替换</button>
+              <button type="button" className="wb-sql-findbar-action" disabled={!findMatches.length} onClick={replaceAllMatches}>全部替换</button>
+            </div>
+          )}
+        </div>
+      )}
+      {completionState && completionMatches.length > 0 && (
+        <div
+          className="wb-sql-completion"
+          role="listbox"
+          aria-label="SQL 自动补全"
+          style={{ top: completionState.top, left: completionState.left }}
+        >
+          {completionMatches.map((item, index) => (
+            <button
+              key={`${item.kind}:${item.label}`}
+              type="button"
+              role="option"
+              aria-selected={index === completionState.selectedIndex}
+              className={`wb-sql-completion-item${index === completionState.selectedIndex ? " is-active" : ""}`}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                acceptCompletion(item);
+              }}
+            >
+              <span className={`wb-sql-completion-badge kind-${item.kind}`}>{COMPLETION_KIND_LABEL[item.kind]}</span>
+              <span className="wb-sql-completion-label">{item.label}</span>
+              {item.detail && <span className="wb-sql-completion-detail">{item.detail}</span>}
+            </button>
+          ))}
+        </div>
+      )}
       {menuPos && createPortal(
         <div
           ref={menuRef}

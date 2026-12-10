@@ -113,7 +113,7 @@ export const ipcArgSchemas = {
     requestId: identifier,
     connectionId: identifier,
     modelId: optionalIdentifier,
-    task: z.enum(["generate", "repair", "explain", "explain-plan", "optimize", "gis"]),
+    task: z.enum(["generate", "repair", "explain", "explain-plan", "optimize", "gis", "ask"]),
     request: z.string().max(20_000),
     schema: optionalIdentifier,
     schemas: z.array(identifier).max(32).optional(),

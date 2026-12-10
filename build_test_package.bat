@@ -1,0 +1,1 @@
+pnpm --filter @db-studio/desktop run tauri:build:app
