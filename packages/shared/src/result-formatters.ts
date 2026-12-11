@@ -10,6 +10,12 @@
 import { isMvtPreviewValue } from "./mvt.js";
 import { isSpatialPreviewValue } from "./spatial-preview.js";
 
+function isDeferredPreview(value: unknown): value is { __dbStudioDeferred: true; preview: string } {
+  return typeof value === "object" && value !== null
+    && (value as { __dbStudioDeferred?: unknown }).__dbStudioDeferred === true
+    && typeof (value as { preview?: unknown }).preview === "string";
+}
+
 /**
  * Format selection as plain text (tab-delimited)
  */
@@ -145,6 +151,10 @@ function formatCellValue(value: unknown): string {
     return '';
   }
 
+  if (isDeferredPreview(value)) {
+    return value.preview;
+  }
+
   if (isSpatialPreviewValue(value)) {
     return value.wktExcerpt;
   }
@@ -187,6 +197,10 @@ function escapeCsvValue(value: string): string {
 function formatSqlValue(value: unknown): string {
   if (value === null || value === undefined) {
     return 'NULL';
+  }
+
+  if (isDeferredPreview(value)) {
+    return value.preview;
   }
 
   if (isSpatialPreviewValue(value)) {

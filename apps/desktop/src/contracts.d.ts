@@ -115,7 +115,9 @@ export interface DbStudioApi {
     foreignKeys(id: string, table: string, schema?: string): Promise<TableForeignKeyInfo[]>;
     indexes(id: string, table: string, schema?: string): Promise<TableIndexInfo[]>;
     partitions(id: string, table: string, schema?: string): Promise<TableInfo[]>;
-    query(id: string, sql: string, parameters?: unknown[], operationId?: string, options?: { preview: true }): Promise<QueryResult>;
+    query(id: string, sql: string, parameters?: unknown[], operationId?: string, options?: { preview?: boolean; deferLargeCells?: boolean }): Promise<QueryResult>;
+    getCachedResult(resultId: string): Promise<QueryResult | null>;
+    getCachedCell(resultId: string, rowIndex: number, column: string): Promise<unknown>;
     exportQuery(id: string, sql: string, parameters: unknown[], operationId: string): Promise<{ path: string; rowCount: number } | null>;
     cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;

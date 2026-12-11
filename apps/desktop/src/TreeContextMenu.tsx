@@ -22,17 +22,54 @@ interface MenuListProps {
   items: ContextMenuItem[];
   onChoose: (item: ContextMenuItem) => void;
   nested?: boolean;
+  anchorRect?: { left: number; right: number; top: number; bottom: number };
 }
 
 /**
  * One menu panel. Panels nest, because the tree offers submenus inside
  * submenus (空间结构 → 添加约束 → …); each level tracks its own open child.
+ * Nested submenus are rendered via a fixed-position portal on document.body so
+ * a scrollable parent menu (`overflow-y: auto`) never clips its submenus.
  */
-function MenuList({ items, onChoose, nested }: MenuListProps) {
-  const [openKey, setOpenKey] = useState<string | number | undefined>(undefined);
+function MenuList({ items, onChoose, nested, anchorRect }: MenuListProps) {
+  const [openState, setOpenState] = useState<{
+    key: string | number;
+    rect: { left: number; right: number; top: number; bottom: number };
+  } | null>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const [fixedPos, setFixedPos] = useState<{ left: number; top: number } | null>(() => (
+    nested && anchorRect ? { left: anchorRect.right + 2, top: anchorRect.top - 4 } : null
+  ));
 
-  return (
-    <div className={nested ? "tree-context-menu tree-context-submenu" : "tree-context-menu"} role="menu">
+  useLayoutEffect(() => {
+    if (!nested || !anchorRect) {
+      setFixedPos(null);
+      return;
+    }
+    const el = panelRef.current;
+    const width = el?.offsetWidth ?? 196;
+    const height = el?.offsetHeight ?? 160;
+    const rightSpace = window.innerWidth - anchorRect.right - 6;
+    const left = rightSpace >= width
+      ? anchorRect.right + 2
+      : Math.max(4, anchorRect.left - width - 2);
+    const top = Math.max(4, Math.min(anchorRect.top - 4, window.innerHeight - height - 4));
+    setFixedPos({ left, top });
+  }, [nested, anchorRect, items]);
+
+  const openKey = openState?.key;
+  const openItem = openState
+    ? items.find((item, index) => (item.key ?? `item-${index}`) === openState.key)
+    : undefined;
+
+  const panel = (
+    <div
+      ref={panelRef}
+      data-tree-context-menu="true"
+      className={nested ? "tree-context-menu tree-context-submenu" : "tree-context-menu"}
+      style={nested && fixedPos ? { position: "fixed", left: fixedPos.left, top: fixedPos.top, marginLeft: 0, zIndex: 3250 } : undefined}
+      role="menu"
+    >
       {items.map((item, index) => {
         if (item.type === "divider") {
           return <div key={item.key ?? `divider-${index}`} className="tree-context-divider" role="separator" />;
@@ -46,7 +83,18 @@ function MenuList({ items, onChoose, nested }: MenuListProps) {
           openKey === key ? "is-open" : "",
         ].filter(Boolean).join(" ");
         return (
-          <div key={key} className="tree-context-row" onMouseEnter={() => setOpenKey(hasChildren ? key : undefined)}>
+          <div
+            key={key}
+            className="tree-context-row"
+            onMouseEnter={(event) => {
+              if (!hasChildren) {
+                setOpenState(null);
+                return;
+              }
+              const r = event.currentTarget.getBoundingClientRect();
+              setOpenState({ key, rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } });
+            }}
+          >
             <button
               type="button"
               role="menuitem"
@@ -54,18 +102,27 @@ function MenuList({ items, onChoose, nested }: MenuListProps) {
               aria-expanded={hasChildren ? openKey === key : undefined}
               className={className}
               disabled={item.disabled}
-              onClick={() => { if (!hasChildren) onChoose(item); }}
+              onClick={(event) => {
+                if (hasChildren) {
+                  const r = event.currentTarget.getBoundingClientRect();
+                  setOpenState((prev) => (prev?.key === key ? null : { key, rect: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } }));
+                  return;
+                }
+                onChoose(item);
+              }}
             >
               <span className="tree-context-label">{item.label}</span>
             </button>
-            {hasChildren && openKey === key ? (
-              <MenuList items={item.children ?? []} onChoose={onChoose} nested />
-            ) : null}
           </div>
         );
       })}
+      {openState && openItem?.children?.length ? (
+        <MenuList items={openItem.children} onChoose={onChoose} nested anchorRect={openState.rect} />
+      ) : null}
     </div>
   );
+
+  return nested ? createPortal(panel, document.body) : panel;
 }
 
 /**
@@ -99,7 +156,8 @@ export default function TreeContextMenu({ x, y, items, onClose }: TreeContextMen
   useEffect(() => {
     const close = () => onCloseRef.current();
     const handleMouseDown = (event: MouseEvent) => {
-      if (rootRef.current?.contains(event.target as Node)) return;
+      const target = event.target as Element | null;
+      if (rootRef.current?.contains(target) || target?.closest?.("[data-tree-context-menu]")) return;
       if (event.button === 2) return;
       close();
     };

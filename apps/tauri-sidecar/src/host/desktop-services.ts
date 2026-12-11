@@ -1885,13 +1885,125 @@ function registerHandlers() {
             }
         }
     }
+    const MAX_CACHED_QUERY_RESULTS = 2;
+    const MAX_CACHED_QUERY_BYTES = 128 * 1024 * 1024;
+    const MAX_SINGLE_CACHED_RESULT_BYTES = 96 * 1024 * 1024;
+    const cachedQueryResults = new Map<string, { result: any; bytes: number }>();
+    let cachedQueryTotalBytes = 0;
+    function rememberCachedQueryResult(result: any, estimatedBytes: number): string | undefined {
+        if (estimatedBytes > MAX_SINGLE_CACHED_RESULT_BYTES) return undefined;
+        const resultId = crypto.randomUUID();
+        cachedQueryResults.set(resultId, { result, bytes: estimatedBytes });
+        cachedQueryTotalBytes += estimatedBytes;
+        while (cachedQueryResults.size > MAX_CACHED_QUERY_RESULTS || cachedQueryTotalBytes > MAX_CACHED_QUERY_BYTES) {
+            const oldestKey = cachedQueryResults.keys().next().value;
+            if (!oldestKey || oldestKey === resultId) break;
+            const evicted = cachedQueryResults.get(oldestKey);
+            cachedQueryResults.delete(oldestKey);
+            if (evicted) cachedQueryTotalBytes = Math.max(0, cachedQueryTotalBytes - evicted.bytes);
+        }
+        return resultId;
+    }
+    function deferLargeCellsForGrid(result: any) {
+        if (!result || !Array.isArray(result.rows) || result.rows.length === 0) return result;
+        let hasDeferred = false;
+        let estimatedBytes = 0;
+        const lightRows = new Array(result.rows.length);
+        for (let r = 0; r < result.rows.length; r += 1) {
+            const row = result.rows[r];
+            if (!row || typeof row !== "object") {
+                lightRows[r] = row;
+                continue;
+            }
+            let rowModified = false;
+            let copy: Record<string, unknown> | undefined;
+            for (const key of Object.keys(row)) {
+                const value = row[key];
+                let deferred: { __dbStudioDeferred: true; preview: string; length: number; kind: "text" | "binary" | "spatial" | "mvt" } | undefined;
+                if (typeof value === "string") {
+                    estimatedBytes += value.length * 2;
+                    if (value.length > 512) {
+                        const head = value.slice(0, 64);
+                        const looksSpatial = /^[0-9a-fA-F]{18,}$/.test(head)
+                            || /^(?:SRID=\d+;)?\s*(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION)/i.test(head);
+                        deferred = {
+                            __dbStudioDeferred: true,
+                            preview: `${value.slice(0, 256)}…`,
+                            length: value.length,
+                            kind: looksSpatial ? "spatial" : "text",
+                        };
+                    }
+                } else if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+                    estimatedBytes += value.byteLength;
+                    if (value.byteLength > 256) {
+                        const limit = Math.min(value.byteLength, 64);
+                        let hex = "0x";
+                        for (let i = 0; i < limit; i += 1) hex += value[i]!.toString(16).padStart(2, "0");
+                        deferred = {
+                            __dbStudioDeferred: true,
+                            preview: `${hex}…`,
+                            length: value.byteLength,
+                            kind: "binary",
+                        };
+                    }
+                } else if (value && typeof value === "object" && value.__dbStudioSpatialPreview === true && typeof value.wktExcerpt === "string") {
+                    estimatedBytes += value.wktExcerpt.length * 2 + 2048;
+                    deferred = {
+                        __dbStudioDeferred: true,
+                        preview: value.wktExcerpt.length > 256 ? `${value.wktExcerpt.slice(0, 256)}…` : value.wktExcerpt,
+                        length: value.wktExcerpt.length,
+                        kind: "spatial",
+                    };
+                } else if (value && typeof value === "object" && value.__dbStudioMvtPreview === true && typeof value.summary === "string") {
+                    estimatedBytes += Number(value.byteLength ?? 0) * 2 + 512;
+                    deferred = {
+                        __dbStudioDeferred: true,
+                        preview: value.summary,
+                        length: Number(value.byteLength ?? 0),
+                        kind: "mvt",
+                    };
+                } else {
+                    estimatedBytes += 32;
+                }
+                if (deferred) {
+                    if (!rowModified) {
+                        rowModified = true;
+                        hasDeferred = true;
+                        copy = { ...row };
+                    }
+                    copy![key] = deferred;
+                }
+            }
+            lightRows[r] = rowModified ? copy : row;
+        }
+        if (!hasDeferred) return result;
+        const resultId = rememberCachedQueryResult(result, estimatedBytes);
+        return {
+            ...result,
+            rows: lightRows,
+            ...(resultId ? { resultId, deferredLargeValues: true } : {}),
+        };
+    }
     ipcMain.handle("database:query", async (event, id, sql, parameters = [], operationId, options) => {
         if (typeof sql !== "string" || !sql.trim())
             throw new Error("SQL 不能为空。");
         return withDatabaseQuery(event, id, operationId, async (signal) => {
             const core = coreFor(await connectionFor(id));
-            return core.query(sql, parameters, { signal, preview: options?.preview === true });
+            const result = await core.query(sql, parameters, { signal, preview: options?.preview === true });
+            return options?.deferLargeCells === true ? deferLargeCellsForGrid(result) : result;
         });
+    });
+    ipcMain.handle("database:query:cached-result", async (_event, resultId) => {
+        if (typeof resultId !== "string" || !resultId) return null;
+        return cachedQueryResults.get(resultId)?.result ?? null;
+    });
+    ipcMain.handle("database:query:cached-cell", async (_event, resultId, rowIndex, column) => {
+        if (typeof resultId !== "string" || !resultId || typeof rowIndex !== "number" || typeof column !== "string") {
+            return undefined;
+        }
+        const cached = cachedQueryResults.get(resultId)?.result;
+        const row = cached?.rows?.[rowIndex];
+        return row && typeof row === "object" ? row[column] : undefined;
     });
     ipcMain.handle("database:query:export", async (event, id, sql, parameters, operationId) => {
         if (typeof sql !== "string" || !sql.trim())

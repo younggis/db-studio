@@ -16,6 +16,7 @@ import {
   formatSelectionAsInsert,
   formatSelectionWithHeaders,
   calculateSelectionStats,
+  isDeferredCellValue,
   isMvtPreviewValue,
   isSelectionTooLarge,
   isSpatialPreviewValue,
@@ -60,6 +61,7 @@ const DatabaseObjectSearchModal = lazy(() => import("./DatabaseObjectSearchModal
 const EMPTY_NAMES: string[] = [];
 const EMPTY_TABLES: TableInfo[] = [];
 const EMPTY_FUNCTIONS: DatabaseFunctionInfo[] = [];
+const EMPTY_COLUMNS: ColumnInfo[] = [];
 const QUERY_CANCELLABLE_ENGINES = new Set<DatabaseEngine>(["postgres", "mysql", "mariadb", "sqlserver", "oracle"]);
 
 const SQL_TABS_STORAGE_KEY = "db-studio:sql-tabs:v1";
@@ -132,6 +134,7 @@ type QueryTab = {
   result?: QueryResult;
   error?: string;
   busy: boolean;
+  startedAt?: number;
   operationId?: string;
   canCancel?: boolean;
   inspected?: TableInfo;
@@ -212,10 +215,24 @@ export default function SqlWorkbenchPage() {
   const tables = tableMetadata?.id === connectionId && tableMetadata.schema === schema ? tableMetadata.items : EMPTY_TABLES;
   const functions = functionMetadata?.id === connectionId && functionMetadata.schema === schema ? functionMetadata.items : EMPTY_FUNCTIONS;
   const inspected = activeQuery?.inspected;
-  const columns = activeQuery?.columns ?? [];
+  const columns = activeQuery?.columns ?? EMPTY_COLUMNS;
   const result = activeQuery?.result;
   const busy = activeQuery?.busy ?? false;
+  const activeStartedAt = activeQuery?.startedAt;
   const error = activeQuery?.error;
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  useEffect(() => {
+    if (!busy || !activeStartedAt) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - activeStartedAt));
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - activeStartedAt));
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [busy, activeStartedAt]);
 
   function patchActive(patch: Partial<QueryTab>) {
     setQueryTabs((tabs) => tabs.map((tab) =>
@@ -777,18 +794,26 @@ export default function SqlWorkbenchPage() {
     // switches windows while it is running.
     const operationId = crypto.randomUUID();
     const canCancel = QUERY_CANCELLABLE_ENGINES.has(activeConnection?.engine as DatabaseEngine);
+    const startedAt = Date.now();
+    const executedAt = new Date(startedAt).toISOString();
     // Execution may use only a selected fragment; preserve the full editor
     // draft so running that fragment never replaces the user's SQL document.
-    patchQuery(queryId, { busy: true, error: undefined, operationId, canCancel });
+    // Clear previous query results immediately when a new query starts.
+    patchQuery(queryId, {
+      busy: true,
+      error: undefined,
+      result: undefined,
+      startedAt,
+      operationId,
+      canCancel,
+    });
     clearSelection();
     const finish = (patch: Partial<QueryTab>) => setQueryTabs((tabs) => tabs.map((tab) => {
       if (tab.id !== queryId) return tab;
       return (tab.databaseScope?.id ?? tab.connectionId) === connectionId
-        ? { ...tab, ...patch, busy: false, operationId: undefined, canCancel: false }
-        : { ...tab, busy: false, operationId: undefined, canCancel: false };
+        ? { ...tab, ...patch, busy: false, startedAt: undefined, operationId: undefined, canCancel: false }
+        : { ...tab, busy: false, startedAt: undefined, operationId: undefined, canCancel: false };
     }));
-    const startedAt = Date.now();
-    const executedAt = new Date(startedAt).toISOString();
     let outcome: "success" | "error" = "error";
     let rowCount: number | undefined;
     let command: string | undefined;
@@ -805,7 +830,7 @@ export default function SqlWorkbenchPage() {
           return;
         }
       } else {
-        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId);
+        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId, { deferLargeCells: true });
         outcome = "success";
         rowCount = data.rowCount;
         command = data.command;
@@ -839,11 +864,15 @@ export default function SqlWorkbenchPage() {
 
   function runEditorQuery(exportResult = false) {
     const editor = sqlRef.current;
+    const liveSql = editor ? editor.value : sql;
+    if (liveSql !== sql) {
+      patchActive({ sql: liveSql, dirty: true });
+    }
     if (editor && editor.selectionStart !== editor.selectionEnd) {
-      void runQuery(editor.value.slice(editor.selectionStart, editor.selectionEnd), activeQueryId, exportResult);
+      void runQuery(liveSql.slice(editor.selectionStart, editor.selectionEnd), activeQueryId, exportResult);
       return;
     }
-    void runQuery(sql, activeQueryId, exportResult);
+    void runQuery(liveSql, activeQueryId, exportResult);
   }
 
   function cancelQuery(queryId = activeQueryId) {
@@ -1816,22 +1845,23 @@ export default function SqlWorkbenchPage() {
   }
 
   function formatEditorSql() {
-    if (!sql.trim()) return;
     const editor = sqlRef.current;
+    const liveSql = editor ? editor.value : sql;
+    if (!liveSql.trim()) return;
     const start = editor?.selectionStart ?? 0;
     const end = editor?.selectionEnd ?? 0;
     if (editor && end > start) {
-      const selected = sql.slice(start, end);
+      const selected = liveSql.slice(start, end);
       const formatted = formatSqlDocument(selected, activeConnection?.engine);
-      const next = `${sql.slice(0, start)}${formatted}${sql.slice(end)}`;
-      patchActive({ sql: next });
+      const next = `${liveSql.slice(0, start)}${formatted}${liveSql.slice(end)}`;
+      patchActive({ sql: next, dirty: true });
       window.requestAnimationFrame(() => {
         editor.focus();
         editor.selectionStart = start;
         editor.selectionEnd = start + formatted.length;
       });
     } else {
-      patchActive({ sql: formatSqlDocument(sql, activeConnection?.engine) });
+      patchActive({ sql: formatSqlDocument(liveSql, activeConnection?.engine), dirty: true });
     }
   }
 
@@ -2106,6 +2136,8 @@ export default function SqlWorkbenchPage() {
             text = "null";
           } else if (value === undefined) {
             text = "";
+          } else if (isDeferredCellValue(value)) {
+            text = value.preview;
           } else if (isSpatialPreviewValue(value)) {
             text = value.wktExcerpt;
           } else if (isMvtPreviewValue(value)) {
@@ -2165,53 +2197,143 @@ export default function SqlWorkbenchPage() {
   }, [result, isSelected, isColumnSelected, columnWidths, resizingColumn, startColumnResize, handleCellClick, handleCellMouseDown, handleCellMouseEnter, handleMouseUp, selectColumn, selectRow, selectAll]);
 
   const openCellInspector = useCallback((rowIndex: number, column: string, value: unknown) => {
-    if (value === null || value === undefined) {
-      setInspectingCell({ column, rowIndex: rowIndex + 1, text: "NULL", isJson: false });
-      return;
-    }
-    if (isSpatialPreviewValue(value)) {
-      setInspectingCell({ column, rowIndex: rowIndex + 1, text: value.wktExcerpt || JSON.stringify(value.geometry, null, 2), isJson: false });
-      return;
-    }
-    if (isMvtPreviewValue(value)) {
-      setInspectingCell({
-        column,
-        rowIndex: rowIndex + 1,
-        text: JSON.stringify({ summary: value.summary, layers: value.layers, layerCount: value.layerCount, featureCount: value.featureCount, byteLength: value.byteLength }, null, 2),
-        isJson: true,
-      });
-      return;
-    }
-    if (typeof value === "object") {
-      try {
-        setInspectingCell({ column, rowIndex: rowIndex + 1, text: JSON.stringify(value, null, 2), isJson: true });
+    const presentValue = (resolved: unknown) => {
+      if (resolved === null || resolved === undefined) {
+        setInspectingCell({ column, rowIndex: rowIndex + 1, text: "NULL", isJson: false });
         return;
-      } catch { /* fall through */ }
-    }
-    const rawText = String(value);
-    const trimmed = rawText.trim();
-    if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
-      try {
-        const parsed = JSON.parse(trimmed);
-        setInspectingCell({ column, rowIndex: rowIndex + 1, text: JSON.stringify(parsed, null, 2), isJson: true });
+      }
+      if (isSpatialPreviewValue(resolved)) {
+        setInspectingCell({ column, rowIndex: rowIndex + 1, text: resolved.wktExcerpt || JSON.stringify(resolved.geometry, null, 2), isJson: false });
         return;
-      } catch { /* not valid json */ }
+      }
+      if (isMvtPreviewValue(resolved)) {
+        setInspectingCell({
+          column,
+          rowIndex: rowIndex + 1,
+          text: JSON.stringify({ summary: resolved.summary, layers: resolved.layers, layerCount: resolved.layerCount, featureCount: resolved.featureCount, byteLength: resolved.byteLength }, null, 2),
+          isJson: true,
+        });
+        return;
+      }
+      if (typeof resolved === "object") {
+        try {
+          setInspectingCell({ column, rowIndex: rowIndex + 1, text: JSON.stringify(resolved, null, 2), isJson: true });
+          return;
+        } catch { /* fall through */ }
+      }
+      const rawText = String(resolved);
+      const trimmed = rawText.trim();
+      if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+        try {
+          const parsed = JSON.parse(trimmed);
+          setInspectingCell({ column, rowIndex: rowIndex + 1, text: JSON.stringify(parsed, null, 2), isJson: true });
+          return;
+        } catch { /* not valid json */ }
+      }
+      setInspectingCell({ column, rowIndex: rowIndex + 1, text: rawText, isJson: false });
+    };
+
+    if (isDeferredCellValue(value)) {
+      setInspectingCell({ column, rowIndex: rowIndex + 1, text: `${value.preview}\n\n（正在加载完整内容…）`, isJson: false });
+      const rid = result?.resultId;
+      if (rid) {
+        void window.dbStudio.database.getCachedCell(rid, rowIndex, column)
+          .then((full) => presentValue(full !== undefined ? full : value.preview))
+          .catch(() => presentValue(value.preview));
+      } else {
+        presentValue(value.preview);
+      }
+      return;
     }
-    setInspectingCell({ column, rowIndex: rowIndex + 1, text: rawText, isJson: false });
-  }, []);
+
+    presentValue(value);
+  }, [result?.resultId]);
 
   const saveActiveSql = useCallback(async () => {
     try {
-      const savedPath = await window.dbStudio.files.saveSql(activeQuery?.filePath ?? null, sql);
+      const liveSql = sqlRef.current ? sqlRef.current.value : sql;
+      const savedPath = await window.dbStudio.files.saveSql(activeQuery?.filePath ?? null, liveSql);
       if (savedPath) {
         const fileName = savedPath.split(/[\\/]/).pop() || savedPath;
-        patchActive({ title: fileName, filePath: savedPath, dirty: false });
+        patchActive({ title: fileName, filePath: savedPath, sql: liveSql, dirty: false });
         message.success(`已保存至 ${savedPath}`);
       }
     } catch (cause) {
       message.error(cause instanceof Error ? cause.message : String(cause));
     }
   }, [activeQuery?.filePath, sql]);
+
+  // Keep DatabaseObjectTree callback identities stable so typing in the SQL editor
+  // never re-renders large Citus/PostGIS object trees.
+  const treeHandlersRef = useRef({
+    onExpandDatabase: loadDatabaseSchemas,
+    onSearch: () => openObjectSearch(),
+    onRefresh: refreshMetadata,
+    getContextMenuItems: getTreeNodeMenuItems,
+    onSelect: (keys: Array<string | number | bigint>) => {
+      const key = String(keys[0] ?? "");
+      const targetDatabase = databaseNames.find((name) => key === `db:${profileId}:${name}`);
+      if (targetDatabase && targetDatabase !== databaseLabel && !busy) {
+        void openDatabase(targetDatabase, false);
+        return;
+      }
+      const targetSchema = key.startsWith(schemaPrefix) ? key.slice(schemaPrefix.length) : "";
+      if (targetSchema && schemas.includes(targetSchema) && targetSchema !== schema) {
+        patchActive({ schema: targetSchema, inspected: undefined, columns: EMPTY_COLUMNS });
+        return;
+      }
+      if (!busy) {
+        const database = databaseNames.find((name) => {
+          const cached = databaseSchemas[`db:${profileId}:${name}`];
+          return name !== databaseLabel && cached && key.startsWith(`obj:${cached.id}:`);
+        });
+        if (database) {
+          const { id } = databaseSchemas[`db:${profileId}:${database}`];
+          void openDatabase(database, false, key.slice(`obj:${id}:`.length));
+          return;
+        }
+      }
+      const table = tables.find((item) => key === `${connectionId}:${item.schema || schema}.${item.name}`);
+      if (table) void inspect(table);
+    },
+  });
+  treeHandlersRef.current = {
+    onExpandDatabase: loadDatabaseSchemas,
+    onSearch: () => openObjectSearch(),
+    onRefresh: refreshMetadata,
+    getContextMenuItems: getTreeNodeMenuItems,
+    onSelect: (keys) => {
+      const key = String(keys[0] ?? "");
+      const targetDatabase = databaseNames.find((name) => key === `db:${profileId}:${name}`);
+      if (targetDatabase && targetDatabase !== databaseLabel && !busy) {
+        void openDatabase(targetDatabase, false);
+        return;
+      }
+      const targetSchema = key.startsWith(schemaPrefix) ? key.slice(schemaPrefix.length) : "";
+      if (targetSchema && schemas.includes(targetSchema) && targetSchema !== schema) {
+        patchActive({ schema: targetSchema, inspected: undefined, columns: EMPTY_COLUMNS });
+        return;
+      }
+      if (!busy) {
+        const database = databaseNames.find((name) => {
+          const cached = databaseSchemas[`db:${profileId}:${name}`];
+          return name !== databaseLabel && cached && key.startsWith(`obj:${cached.id}:`);
+        });
+        if (database) {
+          const { id } = databaseSchemas[`db:${profileId}:${database}`];
+          void openDatabase(database, false, key.slice(`obj:${id}:`.length));
+          return;
+        }
+      }
+      const table = tables.find((item) => key === `${connectionId}:${item.schema || schema}.${item.name}`);
+      if (table) void inspect(table);
+    },
+  };
+  const handleTreeExpandDatabase = useCallback((key: string) => treeHandlersRef.current.onExpandDatabase(key), []);
+  const handleTreeSearch = useCallback(() => treeHandlersRef.current.onSearch(), []);
+  const handleTreeRefresh = useCallback(() => treeHandlersRef.current.onRefresh(), []);
+  const handleTreeContextMenuItems = useCallback((node: DataNode) => treeHandlersRef.current.getContextMenuItems(node), []);
+  const handleTreeSelect = useCallback((keys: Array<string | number | bigint>) => treeHandlersRef.current.onSelect(keys), []);
 
   const completionItems = useMemo<SqlCompletionSuggestion[]>(() => {
     const items: SqlCompletionSuggestion[] = [];
@@ -2239,7 +2361,9 @@ export default function SqlWorkbenchPage() {
       result.columns.some((col) => {
         const val = (row as Record<string, unknown>)[col];
         if (val === null || val === undefined) return false;
-        const text = isSpatialPreviewValue(val)
+        const text = isDeferredCellValue(val)
+          ? val.preview
+          : isSpatialPreviewValue(val)
           ? val.wktExcerpt
           : isMvtPreviewValue(val)
             ? val.summary
@@ -2362,40 +2486,15 @@ export default function SqlWorkbenchPage() {
         <DatabaseObjectTree
           data={treeData}
           activeDatabaseKey={databaseKey}
-          onExpandDatabase={loadDatabaseSchemas}
+          onExpandDatabase={handleTreeExpandDatabase}
           loading={false}
           truncated={tableMetadata?.id === connectionId && tableMetadata.schema === schema
             ? tableMetadata.truncated
             : false}
-          onSearch={() => openObjectSearch()}
-          onRefresh={refreshMetadata}
-          getContextMenuItems={getTreeNodeMenuItems}
-          onSelect={(keys) => {
-            const key = String(keys[0] ?? "");
-            const targetDatabase = databaseNames.find((name) => key === `db:${profileId}:${name}`);
-            if (targetDatabase && targetDatabase !== databaseLabel && !busy) {
-              void openDatabase(targetDatabase, false);
-              return;
-            }
-            const targetSchema = key.startsWith(schemaPrefix) ? key.slice(schemaPrefix.length) : "";
-            if (targetSchema && schemas.includes(targetSchema) && targetSchema !== schema) {
-              patchActive({ schema: targetSchema, inspected: undefined, columns: [] });
-              return;
-            }
-            if (!busy) {
-              const database = databaseNames.find((name) => {
-                const cached = databaseSchemas[`db:${profileId}:${name}`];
-                return name !== databaseLabel && cached && key.startsWith(`obj:${cached.id}:`);
-              });
-              if (database) {
-                const { id } = databaseSchemas[`db:${profileId}:${database}`];
-                void openDatabase(database, false, key.slice(`obj:${id}:`.length));
-                return;
-              }
-            }
-            const table = tables.find((item) => key === `${connectionId}:${item.schema || schema}.${item.name}`);
-            if (table) void inspect(table);
-          }}
+          onSearch={handleTreeSearch}
+          onRefresh={handleTreeRefresh}
+          getContextMenuItems={handleTreeContextMenuItems}
+          onSelect={handleTreeSelect}
         />
       }
       inspector={
@@ -2520,7 +2619,20 @@ export default function SqlWorkbenchPage() {
             onMouseUp={handleMouseUp}
             onMouseLeave={handleMouseUp}
           >
-            {result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
+            {busy && (
+              <div className="wb-results-running" role="status" aria-live="polite">
+                <Loader2 size={13} className="wb-sql-run-spin" />
+                <span>正在执行 SQL…</span>
+                <span className="wb-results-elapsed">
+                  已执行 {elapsedMs < 1000
+                    ? `${elapsedMs}ms`
+                    : elapsedMs < 60_000
+                      ? `${(elapsedMs / 1000).toFixed(1)}s`
+                      : `${Math.floor(elapsedMs / 60_000)}m ${((elapsedMs % 60_000) / 1000).toFixed(1)}s`}
+                </span>
+              </div>
+            )}
+            {!busy && result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
             {result?.preview && <div className="wb-results-head" role="status">
               结果预览已省略 {result.preview.omittedRows} 行及 {result.preview.omittedCells} 个大字段。复制和导出使用当前预览。
             </div>}
@@ -2857,11 +2969,14 @@ export default function SqlWorkbenchPage() {
         onOk={async () => {
           if (!result) return;
           try {
+            const exportTarget = result.deferredLargeValues && result.resultId
+              ? ((await window.dbStudio.database.getCachedResult(result.resultId)) ?? result)
+              : result;
             if (exportResultFormat === "json") {
-              const content = `${JSON.stringify({ columns: result.columns, rows: result.rows, rowCount: result.rowCount }, null, 2)}\n`;
+              const content = `${JSON.stringify({ columns: exportTarget.columns, rows: exportTarget.rows, rowCount: exportTarget.rowCount }, null, 2)}\n`;
               const savedPath = await window.dbStudio.files.saveResult("json", content);
               if (savedPath) {
-                message.success(`已导出 ${result.rows.length} 行至 ${savedPath}`);
+                message.success(`已导出 ${exportTarget.rows.length} 行至 ${savedPath}`);
                 setExportResultOpen(false);
               }
               return;
@@ -2869,13 +2984,13 @@ export default function SqlWorkbenchPage() {
             const delimiter = resolveDelimiter(exportResultDelimiter);
             savePreferredDelimiter(delimiter);
             const ext = extensionForDelimiter(delimiter);
-            const content = `\uFEFF${queryResultToCsv(result, {
+            const content = `\uFEFF${queryResultToCsv(exportTarget, {
               delimiter,
               includeHeader: exportResultIncludeHeader,
             })}\n`;
             const savedPath = await window.dbStudio.files.saveResult(ext, content);
             if (savedPath) {
-              message.success(`已导出 ${result.rows.length} 行至 ${savedPath}`);
+              message.success(`已导出 ${exportTarget.rows.length} 行至 ${savedPath}`);
               setExportResultOpen(false);
             }
           } catch (cause) {

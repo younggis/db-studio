@@ -56,16 +56,43 @@ struct Transport {
     input: Option<mpsc::Sender<Value>>,
     next_id: u64,
     pending: HashMap<u64, PendingReply>,
+    last_stderr: String,
 }
 
 impl Transport {
     fn write(&mut self, message: Value) -> Result<(), String> {
-        let input = self.input.as_ref().ok_or("服务进程已退出。")?;
+        let input = match self.input.as_ref() {
+            Some(input) => input,
+            None => {
+                let detail = self.last_stderr.trim();
+                return Err(if detail.is_empty() {
+                    "服务进程已退出，请重启应用后重试。".into()
+                } else {
+                    format!("服务进程已退出（{detail}），请重启应用后重试。")
+                });
+            }
+        };
         if input.send(message).is_err() {
             self.close();
             return Err("服务进程输入已关闭。".into());
         }
         Ok(())
+    }
+
+    fn record_stderr(&mut self, line: &str) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() { return; }
+        if !self.last_stderr.is_empty() {
+            self.last_stderr.push_str(" | ");
+        }
+        self.last_stderr.push_str(trimmed);
+        if self.last_stderr.len() > 600 {
+            let mut start = self.last_stderr.len() - 600;
+            while start < self.last_stderr.len() && !self.last_stderr.is_char_boundary(start) {
+                start += 1;
+            }
+            self.last_stderr.drain(..start);
+        }
     }
 
     fn close(&mut self) {
@@ -86,12 +113,27 @@ impl Sidecar {
             const DETACHED_PROCESS: u32 = 0x0000_0008;
             command.creation_flags(DETACHED_PROCESS);
         }
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit())
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|error| format!("无法启动服务进程：{error}"))?;
         let stdout = child.stdout.take().ok_or("服务进程没有标准输出。")?;
+        let stderr = child.stderr.take();
         let mut stdin = child.stdin.take().ok_or("服务进程没有标准输入。")?;
         let (writer, requests) = mpsc::channel();
         let transport = Arc::new(Mutex::new(Transport { input: Some(writer), ..Transport::default() }));
+        if let Some(stderr) = stderr {
+            let err_transport = Arc::downgrade(&transport);
+            std::thread::spawn(move || {
+                let reader = BufReader::new(stderr);
+                for line in reader.lines().map_while(Result::ok) {
+                    log::warn!("[sidecar] {line}");
+                    if let Some(transport) = err_transport.upgrade() {
+                        if let Ok(mut guard) = transport.lock() {
+                            guard.record_stderr(&line);
+                        }
+                    }
+                }
+            });
+        }
         let output = Arc::downgrade(&transport);
         std::thread::spawn(move || {
             for message in requests {
@@ -126,8 +168,8 @@ impl Sidecar {
                 let message = match serde_json::from_str::<Message>(&line) {
                     Ok(message) => message,
                     Err(error) => {
-                        log::error!("Invalid sidecar response: {error}");
-                        break;
+                        log::error!("Invalid sidecar response (ignored): {error}");
+                        continue;
                     }
                 };
                 match (message.id, message.ok, message.event, message.host_request) {

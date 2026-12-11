@@ -2,6 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { createPortal } from "react-dom";
 import { CheckSquare, ChevronDown, ChevronUp, Clipboard, Copy, Eraser, MessageSquareCode, Play, Replace, Scissors, Search, Type, Wand2, X } from "lucide-react";
 import { copyTextWithFallback } from "./crash-guard";
+import { buildCompletionIndex, queryCompletionIndex, type SqlCompletionSuggestion } from "./sql-completion";
+
+export type { SqlCompletionSuggestion };
+
+const HIGHLIGHT_MAX_CHARS = 50_000;
+const DRAFT_SYNC_DEBOUNCE_MS = 150;
+const COMPLETION_DEBOUNCE_MS = 120;
 
 const HIGHLIGHT_KEYWORDS = new Set([
   "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "AS", "ON",
@@ -29,6 +36,9 @@ interface HighlightSpan {
 }
 
 function tokenizeForHighlight(source: string): HighlightSpan[] {
+  if (source.length > HIGHLIGHT_MAX_CHARS) {
+    return [{ type: "plain", text: source }];
+  }
   const spans: HighlightSpan[] = [];
   let i = 0;
   const n = source.length;
@@ -134,11 +144,10 @@ const COMMON_SPATIAL_FUNCTIONS = [
   "ST_Transform", "ST_Union", "ST_Within",
 ];
 
-export interface SqlCompletionSuggestion {
-  label: string;
-  kind: "table" | "column" | "function" | "keyword";
-  detail?: string;
-}
+const STATIC_COMPLETION_ITEMS: SqlCompletionSuggestion[] = [
+  ...COMMON_SPATIAL_FUNCTIONS.map((fn) => ({ label: fn, kind: "function" as const, detail: "PostGIS" })),
+  ...Array.from(HIGHLIGHT_KEYWORDS, (kw) => ({ label: kw, kind: "keyword" as const })),
+];
 
 const COMPLETION_KIND_LABEL: Record<SqlCompletionSuggestion["kind"], string> = {
   table: "表",
@@ -160,7 +169,7 @@ interface SqlCodeEditorProps {
 }
 
 export default function SqlCodeEditor({
-  value,
+  value: propValue,
   onChange,
   textareaRef,
   onRun,
@@ -176,6 +185,13 @@ export default function SqlCodeEditor({
   const findInputRef = useRef<HTMLInputElement>(null);
   const pointerMayBeHiddenRef = useRef(true);
   const cursorWakeRafRef = useRef<number | null>(null);
+  const [value, setValue] = useState(propValue);
+  const valueRef = useRef(propValue);
+  const lastSyncedRef = useRef(propValue);
+  const onChangeRef = useRef(onChange);
+  onChangeRef.current = onChange;
+  const syncTimerRef = useRef<number | null>(null);
+  const completionTimerRef = useRef<number | null>(null);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
   const [clampedPos, setClampedPos] = useState<{ left: number; top: number } | null>(null);
   const [findOpen, setFindOpen] = useState(false);
@@ -193,54 +209,82 @@ export default function SqlCodeEditor({
     selectedIndex: number;
   } | null>(null);
 
-  // Switching SQL tabs changes `value`; nudge WebView2 to re-emit WM_SETCURSOR
-  // on the next pointer move so Windows MouseVanish never leaves the native cursor hidden.
+  const flushDraft = () => {
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (valueRef.current !== lastSyncedRef.current) {
+      lastSyncedRef.current = valueRef.current;
+      onChangeRef.current(valueRef.current);
+    }
+  };
+
+  const commitValue = (next: string, immediate = false) => {
+    valueRef.current = next;
+    setValue(next);
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (immediate) {
+      lastSyncedRef.current = next;
+      onChangeRef.current(next);
+      return;
+    }
+    syncTimerRef.current = window.setTimeout(() => {
+      syncTimerRef.current = null;
+      if (valueRef.current !== lastSyncedRef.current) {
+        lastSyncedRef.current = valueRef.current;
+        onChangeRef.current(valueRef.current);
+      }
+    }, DRAFT_SYNC_DEBOUNCE_MS);
+  };
+
+  // Sync external updates (tab switches, opening files, formatting, AI insert) into local draft.
   useEffect(() => {
+    if (propValue !== lastSyncedRef.current) {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      lastSyncedRef.current = propValue;
+      valueRef.current = propValue;
+      setValue(propValue);
+    }
     pointerMayBeHiddenRef.current = true;
-  }, [value]);
+  }, [propValue]);
 
   useEffect(() => () => {
     if (cursorWakeRafRef.current !== null) {
       cancelAnimationFrame(cursorWakeRafRef.current);
       cursorWakeRafRef.current = null;
     }
+    if (completionTimerRef.current !== null) {
+      window.clearTimeout(completionTimerRef.current);
+      completionTimerRef.current = null;
+    }
+    if (syncTimerRef.current !== null) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+    if (valueRef.current !== lastSyncedRef.current) {
+      lastSyncedRef.current = valueRef.current;
+      onChangeRef.current(valueRef.current);
+    }
   }, []);
 
   const tokens = useMemo(() => tokenizeForHighlight(value), [value]);
 
-  const allCompletionPool = useMemo<SqlCompletionSuggestion[]>(() => {
-    const seen = new Set<string>();
-    const list: SqlCompletionSuggestion[] = [];
-    const push = (item: SqlCompletionSuggestion) => {
-      const key = `${item.kind}:${item.label.toLowerCase()}`;
-      if (seen.has(key)) return;
-      seen.add(key);
-      list.push(item);
-    };
-    for (const item of completionItems) push(item);
-    for (const fn of COMMON_SPATIAL_FUNCTIONS) push({ label: fn, kind: "function", detail: "PostGIS" });
-    for (const kw of HIGHLIGHT_KEYWORDS) push({ label: kw, kind: "keyword" });
-    return list;
-  }, [completionItems]);
+  const completionIndex = useMemo(
+    () => buildCompletionIndex(completionItems, STATIC_COMPLETION_ITEMS),
+    [completionItems],
+  );
 
   const completionMatches = useMemo<SqlCompletionSuggestion[]>(() => {
     if (!completionState) return [];
-    const q = completionState.prefix.toLowerCase();
-    const starts: SqlCompletionSuggestion[] = [];
-    const contains: SqlCompletionSuggestion[] = [];
-    for (const item of allCompletionPool) {
-      const lower = item.label.toLowerCase();
-      if (!q) {
-        if (item.kind === "table" || item.kind === "column") starts.push(item);
-      } else if (lower.startsWith(q) && lower !== q) {
-        starts.push(item);
-      } else if (lower.includes(q) && lower !== q) {
-        contains.push(item);
-      }
-      if (starts.length >= 16 && contains.length >= 8) break;
-    }
-    return [...starts, ...contains].slice(0, 8);
-  }, [completionState, allCompletionPool]);
+    return queryCompletionIndex(completionIndex, completionState.prefix, 8);
+  }, [completionState, completionIndex]);
 
   const findMatches = useMemo<Array<{ start: number; end: number }>>(() => {
     if (!findOpen || !findQuery) return [];
@@ -291,7 +335,7 @@ export default function SqlCodeEditor({
       cursor = match.end;
     }
     out += value.slice(cursor);
-    onChange(out);
+    commitValue(out, true);
     setActiveMatchIndex(0);
   };
 
@@ -322,6 +366,25 @@ export default function SqlCodeEditor({
       left: Math.max(46, Math.min(rawLeft, Math.max(46, hostWidth - 250))),
       selectedIndex: 0,
     });
+  };
+
+  const scheduleCompletionFromCaret = (text: string, caret: number) => {
+    if (completionTimerRef.current !== null) {
+      window.clearTimeout(completionTimerRef.current);
+      completionTimerRef.current = null;
+    }
+    const before = text.slice(0, caret);
+    const afterDot = before.endsWith(".");
+    const match = /([A-Za-z_][A-Za-z0-9_$]*)$/.exec(before);
+    const prefix = match?.[1] ?? "";
+    if (!afterDot && prefix.length < 2) {
+      setCompletionState((prev) => (prev ? null : prev));
+      return;
+    }
+    completionTimerRef.current = window.setTimeout(() => {
+      completionTimerRef.current = null;
+      updateCompletionFromCaret(text, caret, false);
+    }, COMPLETION_DEBOUNCE_MS);
   };
 
   const acceptCompletion = (item: SqlCompletionSuggestion) => {
@@ -411,7 +474,7 @@ export default function SqlCodeEditor({
     selStart: number,
     selEnd: number,
   ) => {
-    onChange(nextText);
+    commitValue(nextText, true);
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
       if (!el) return;
@@ -530,17 +593,20 @@ export default function SqlCodeEditor({
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
       event.preventDefault();
       setCompletionState(null);
+      flushDraft();
       onRun?.();
       return;
     }
     if (event.key === "F5") {
       event.preventDefault();
       setCompletionState(null);
+      flushDraft();
       onRun?.();
       return;
     }
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
+      flushDraft();
       onSave?.();
       return;
     }
@@ -570,6 +636,7 @@ export default function SqlCodeEditor({
       || (event.shiftKey && event.altKey && event.key.toLowerCase() === "f")
     ) {
       event.preventDefault();
+      flushDraft();
       onFormat?.();
       return;
     }
@@ -637,14 +704,15 @@ export default function SqlCodeEditor({
           value={value}
           onChange={(event) => {
             const next = event.target.value;
-            onChange(next);
-            updateCompletionFromCaret(next, event.target.selectionStart ?? next.length, false);
+            commitValue(next, false);
+            scheduleCompletionFromCaret(next, event.target.selectionStart ?? next.length);
           }}
           onScroll={() => {
             syncScroll();
             setCompletionState(null);
           }}
           onBlur={() => {
+            flushDraft();
             window.setTimeout(() => setCompletionState(null), 140);
           }}
           onClick={() => setCompletionState(null)}
@@ -780,7 +848,7 @@ export default function SqlCodeEditor({
             role="menuitem"
             className="wb-result-context-item"
             disabled={!value.trim()}
-            onClick={() => { setMenuPos(null); onRun?.(); }}
+            onClick={() => { setMenuPos(null); flushDraft(); onRun?.(); }}
           >
             <span className="wb-result-context-icon"><Play size={13} /></span>
             <span className="wb-result-context-label">{hasSelection ? "运行已选择的 SQL" : "运行 SQL"}</span>
@@ -792,7 +860,7 @@ export default function SqlCodeEditor({
             role="menuitem"
             className="wb-result-context-item"
             disabled={!value.trim()}
-            onClick={() => { setMenuPos(null); onFormat?.(); }}
+            onClick={() => { setMenuPos(null); flushDraft(); onFormat?.(); }}
           >
             <span className="wb-result-context-icon"><Wand2 size={13} /></span>
             <span className="wb-result-context-label">{hasSelection ? "美化选中 SQL" : "美化 / 格式化 SQL"}</span>

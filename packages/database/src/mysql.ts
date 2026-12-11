@@ -664,7 +664,7 @@ export class MySqlAdapter implements DatabaseAdapter {
 
   private connectionOptions() {
     const { tlsMode, tlsCaCertificates, ...options } = this.config;
-    return { ...options, ...mysqlSslOption(this.config) };
+    return { ...options, dateStrings: true, ...mysqlSslOption(this.config) };
   }
 
   private getConnection(): Promise<MySqlConnection> {

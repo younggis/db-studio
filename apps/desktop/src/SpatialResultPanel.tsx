@@ -2,7 +2,7 @@
 // lightweight offline canvas. Mirrors SSMS's "Spatial Results" tab, with
 // geometry-aware row sampling and a hard vertex budget for responsive rendering.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Button, Drawer, Input, Modal, Select, Tag, message } from "antd";
+import { Button, Drawer, Input, Modal, Select, Spin, Tag, message } from "antd";
 import { Crosshair, Download, Maximize2, Minimize2, Ruler, Scan, ZoomIn, ZoomOut } from "lucide-react";
 import {
   extractTileZxyFromSql,
@@ -390,50 +390,77 @@ export default function SpatialResultPanel({
   canSaveLayer?: boolean;
   onSaveLayer?: (name: string) => void;
 }) {
-  const geometryColumns = useMemo(() => findGeometryColumns(result), [result]);
+  const [hydratedResult, setHydratedResult] = useState<QueryResult | undefined>(undefined);
+  const [hydrating, setHydrating] = useState(false);
+
+  useEffect(() => {
+    if (!open || !result?.deferredLargeValues || !result.resultId) {
+      setHydratedResult(undefined);
+      setHydrating(false);
+      return;
+    }
+    let cancelled = false;
+    setHydratedResult(undefined);
+    setHydrating(true);
+    void window.dbStudio.database.getCachedResult(result.resultId)
+      .then((full) => {
+        if (cancelled) return;
+        setHydratedResult(full ?? result);
+      })
+      .catch(() => {
+        if (!cancelled) setHydratedResult(result);
+      })
+      .finally(() => {
+        if (!cancelled) setHydrating(false);
+      });
+    return () => { cancelled = true; };
+  }, [open, result]);
+
+  const effectiveResult = result?.deferredLargeValues && result.resultId ? hydratedResult : result;
+  const geometryColumns = useMemo(() => findGeometryColumns(effectiveResult), [effectiveResult]);
   const emptyGeometryColumn = useMemo(() => {
-    if (!result || geometryColumns.length > 0) return undefined;
-    const sampleIndexes = sampleSpatialPreviewRowIndices(result.rows.length, 20);
-    return result.columns.find((name) =>
+    if (!effectiveResult || geometryColumns.length > 0) return undefined;
+    const sampleIndexes = sampleSpatialPreviewRowIndices(effectiveResult.rows.length, 20);
+    return effectiveResult.columns.find((name) =>
       sampleIndexes.some((index) => {
-        const value = result.rows[index]?.[name];
+        const value = effectiveResult.rows[index]?.[name];
         if (isEmptyWkbBrowser(value)) return true;
         return typeof value === "string" && /^(?:SRID=\d+;)?\s*(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION)\s*(?:Z|M|ZM)?\s*EMPTY$/i.test(value.trim());
       }),
     );
-  }, [result, geometryColumns]);
+  }, [effectiveResult, geometryColumns]);
   const [column, setColumn] = useState("");
   useEffect(() => {
     if (!geometryColumns.includes(column)) setColumn(geometryColumns[0] ?? "");
   }, [geometryColumns, column]);
 
-  const sourceRows = result?.rows.length ?? 0;
+  const sourceRows = effectiveResult?.rows.length ?? 0;
   const geometryClass = useMemo<SpatialPreviewGeometryClass>(() => {
-    if (!result || !column) return "mixed";
-    const declared = result.columnMetadata?.find((item) => item.name === column)?.geometryType;
+    if (!effectiveResult || !column) return "mixed";
+    const declared = effectiveResult.columnMetadata?.find((item) => item.name === column)?.geometryType;
     if (declared && declared !== "Unknown") return classifySpatialGeometryType(declared);
-    const sampleIndexes = sampleSpatialPreviewRowIndices(result.rows.length, 32);
+    const sampleIndexes = sampleSpatialPreviewRowIndices(effectiveResult.rows.length, 32);
     const detected = new Set<SpatialPreviewGeometryClass>();
     for (const index of sampleIndexes) {
-      const parsed = parseGeometry(result.rows[index]?.[column], 4);
+      const parsed = parseGeometry(effectiveResult.rows[index]?.[column], 4);
       if (parsed) detected.add(classifySpatialGeometryType(parsed.geometry.type));
       if (detected.size > 1) return "mixed";
     }
     return detected.values().next().value ?? "mixed";
-  }, [result, column]);
+  }, [effectiveResult, column]);
   const previewLimit = spatialPreviewFeatureLimit(geometryClass);
   const previewRowIndexes = useMemo(
     () => sampleSpatialPreviewRowIndices(sourceRows, previewLimit),
     [sourceRows, previewLimit],
   );
   const isMvtColumn = useMemo(() => {
-    if (!result || !column) return false;
-    const sampleIndexes = sampleSpatialPreviewRowIndices(result.rows.length, 10);
+    if (!effectiveResult || !column) return false;
+    const sampleIndexes = sampleSpatialPreviewRowIndices(effectiveResult.rows.length, 10);
     return sampleIndexes.some((idx) => {
-      const value = result.rows[idx]?.[column];
+      const value = effectiveResult.rows[idx]?.[column];
       return isMvtPreviewValue(value) || !!parseMvtTile(value);
     });
-  }, [result, column]);
+  }, [effectiveResult, column]);
 
   const sqlZxy = useMemo(() => extractTileZxyFromSql(sql), [sql]);
   const [mvtRowIndex, setMvtRowIndex] = useState(0);
@@ -448,7 +475,7 @@ export default function SpatialResultPanel({
     setMvtZInput(sqlZxy ? String(sqlZxy.z) : "");
     setMvtXInput(sqlZxy ? String(sqlZxy.x) : "");
     setMvtYInput(sqlZxy ? String(sqlZxy.y) : "");
-  }, [result, column, sqlZxy]);
+  }, [effectiveResult, column, sqlZxy]);
 
   const manualMvtZxy = useMemo(() => {
     if (!mvtZInput.trim() || !mvtXInput.trim() || !mvtYInput.trim()) return undefined;
@@ -462,22 +489,22 @@ export default function SpatialResultPanel({
   }, [mvtZInput, mvtXInput, mvtYInput]);
 
   const mvtHasRowZxy = useMemo(() => {
-    if (!isMvtColumn || !result) return false;
-    return result.rows.some((row) => !!readRowTileZxy(row));
-  }, [isMvtColumn, result]);
+    if (!isMvtColumn || !effectiveResult) return false;
+    return effectiveResult.rows.some((row) => !!readRowTileZxy(row));
+  }, [isMvtColumn, effectiveResult]);
 
   const mvtParsed = useMemo(() => {
-    if (!isMvtColumn || !result || !column) return { features: [] as Feature[], layers: [] as string[], tileExtent: 4096, isGeoReferenced: false };
+    if (!open || !isMvtColumn || !effectiveResult || !column) return { features: [] as Feature[], layers: [] as string[], tileExtent: 4096, isGeoReferenced: false };
     const layerSet = new Set<string>();
     const out: Feature[] = [];
     let tileExtent = 4096;
     let isGeoReferenced = false;
     const rowIndices = mvtHasRowZxy
-      ? Array.from({ length: Math.min(result.rows.length, 64) }, (_, i) => i)
-      : [Math.min(mvtRowIndex, Math.max(0, result.rows.length - 1))];
+      ? Array.from({ length: Math.min(effectiveResult.rows.length, 64) }, (_, i) => i)
+      : [Math.min(mvtRowIndex, Math.max(0, effectiveResult.rows.length - 1))];
 
     for (const idx of rowIndices) {
-      const row = result.rows[idx];
+      const row = effectiveResult.rows[idx];
       if (!row) continue;
       const tile = parseMvtTile(row[column]);
       if (!tile) continue;
@@ -504,25 +531,75 @@ export default function SpatialResultPanel({
       }
     }
     return { features: out, layers: Array.from(layerSet), tileExtent, isGeoReferenced };
-  }, [isMvtColumn, result, column, mvtHasRowZxy, mvtRowIndex, manualMvtZxy, mvtLayerFilter]);
+  }, [open, isMvtColumn, effectiveResult, column, mvtHasRowZxy, mvtRowIndex, manualMvtZxy, mvtLayerFilter]);
 
-  const features = useMemo<Feature[]>(() => {
-    if (isMvtColumn) return mvtParsed.features;
-    if (!result || !column) return [];
-    const values: Feature[] = [];
-    for (const index of previewRowIndexes) {
-      const row = result.rows[index];
-      if (!row) continue;
-      const parsed = parseGeometry(row[column]);
-      if (!parsed) continue;
-      const properties: Record<string, unknown> = {};
-      for (const name of result.columns) {
-        if (name !== column) properties[name] = row[name];
-      }
-      values.push({ geometry: parsed.geometry, srid: parsed.srid, properties, rowIndex: index + 1, geometryTruncated: parsed.truncated });
+  const [parsedWkbFeatures, setParsedWkbFeatures] = useState<Feature[]>([]);
+  const [parsingProgress, setParsingProgress] = useState<{ loading: boolean; processed: number; total: number }>({
+    loading: false,
+    processed: 0,
+    total: 0,
+  });
+
+  useEffect(() => {
+    if (!open || hydrating || isMvtColumn || !effectiveResult || !column || previewRowIndexes.length === 0) {
+      setParsedWkbFeatures([]);
+      setParsingProgress({ loading: false, processed: 0, total: 0 });
+      return;
     }
-    return values;
-  }, [isMvtColumn, mvtParsed.features, result, column, previewRowIndexes]);
+
+    let cancelled = false;
+    let rafId = 0;
+    const total = previewRowIndexes.length;
+    const CHUNK_SIZE = 1500;
+    const accumulated: Feature[] = [];
+    let cursor = 0;
+
+    // Immediately show loading overlay so the Drawer opens and paints on frame 1
+    // before heavy WKB parsing begins.
+    setParsedWkbFeatures([]);
+    setParsingProgress({ loading: true, processed: 0, total });
+
+    const processChunk = () => {
+      if (cancelled) return;
+      const end = Math.min(cursor + CHUNK_SIZE, total);
+      for (; cursor < end; cursor += 1) {
+        const index = previewRowIndexes[cursor]!;
+        const row = effectiveResult.rows[index];
+        if (!row) continue;
+        const parsed = parseGeometry(row[column]);
+        if (!parsed) continue;
+        const properties: Record<string, unknown> = {};
+        for (const name of effectiveResult.columns) {
+          if (name !== column) properties[name] = row[name];
+        }
+        accumulated.push({
+          geometry: parsed.geometry,
+          srid: parsed.srid,
+          properties,
+          rowIndex: index + 1,
+          geometryTruncated: parsed.truncated,
+        });
+      }
+
+      if (cursor < total) {
+        setParsingProgress({ loading: true, processed: cursor, total });
+        rafId = window.requestAnimationFrame(processChunk);
+      } else {
+        setParsedWkbFeatures(accumulated);
+        setParsingProgress({ loading: false, processed: total, total });
+      }
+    };
+
+    // Defer first chunk by 1 animation frame so the Drawer visibly appears first.
+    rafId = window.requestAnimationFrame(processChunk);
+
+    return () => {
+      cancelled = true;
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [open, hydrating, isMvtColumn, effectiveResult, column, previewRowIndexes]);
+
+  const features = isMvtColumn ? mvtParsed.features : parsedWkbFeatures;
   const geometryTruncated = useMemo(() => features.some((feature) => feature.geometryTruncated), [features]);
 
   const bounds = useMemo(() => boundsOf(features), [features]);
@@ -1133,7 +1210,36 @@ export default function SpatialResultPanel({
           </div>
         )}
         <div className="spatial-body">
-          <div className="spatial-canvas-wrap" ref={setWrapRef}>
+          <div className="spatial-canvas-wrap" ref={setWrapRef} style={{ position: "relative" }}>
+            {(hydrating || parsingProgress.loading) && (
+              <div
+                role="status"
+                aria-live="polite"
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  zIndex: 10,
+                  display: "flex",
+                  flexDirection: "column",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  gap: 10,
+                  background: "rgba(255, 255, 255, 0.78)",
+                  backdropFilter: "blur(2px)",
+                  color: "var(--wb-text, #1f2937)",
+                  fontSize: 13,
+                }}
+              >
+                <Spin />
+                <span>
+                  {hydrating
+                    ? "正在从缓存加载完整空间几何…"
+                    : parsingProgress.total > 0
+                      ? `正在解析与渲染空间要素（${parsingProgress.processed.toLocaleString()} / ${parsingProgress.total.toLocaleString()}）…`
+                      : "正在解析与渲染空间要素…"}
+                </span>
+              </div>
+            )}
             <canvas
               ref={setCanvasRef}
               className="spatial-canvas"
@@ -1174,7 +1280,7 @@ export default function SpatialResultPanel({
               }}
               onPointerCancel={() => { dragRef.current = null; }}
             />
-            {features.length === 0 && (
+            {!hydrating && !parsingProgress.loading && features.length === 0 && (
               <div className="spatial-empty">
                 {emptyGeometryColumn || column
                   ? `检测到空间字段「${column || emptyGeometryColumn}」，但当前结果中的所有几何均为空几何（如 POLYGON EMPTY），没有可绘制的坐标。`

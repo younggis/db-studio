@@ -9,6 +9,11 @@
  */
 import { isMvtPreviewValue } from "./mvt.js";
 import { isSpatialPreviewValue } from "./spatial-preview.js";
+function isDeferredPreview(value) {
+    return typeof value === "object" && value !== null
+        && value.__dbStudioDeferred === true
+        && typeof value.preview === "string";
+}
 /**
  * Format selection as plain text (tab-delimited)
  */
@@ -103,6 +108,9 @@ function formatCellValue(value) {
     if (value === null || value === undefined) {
         return '';
     }
+    if (isDeferredPreview(value)) {
+        return value.preview;
+    }
     if (isSpatialPreviewValue(value)) {
         return value.wktExcerpt;
     }
@@ -137,6 +145,9 @@ function escapeCsvValue(value) {
 function formatSqlValue(value) {
     if (value === null || value === undefined) {
         return 'NULL';
+    }
+    if (isDeferredPreview(value)) {
+        return value.preview;
     }
     if (isSpatialPreviewValue(value)) {
         return `'${value.wktExcerpt.replace(/'/g, "''")}'`;

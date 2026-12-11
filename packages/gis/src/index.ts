@@ -398,14 +398,31 @@ export class GdalService {
         "-f", "GeoJSON", "/vsistdout/", "-limit", String(limit),
         ...openOptionArguments(prepared), prepared.path, layer.name,
       ];
-      const { stdout } = await executeFile(executable, args, prepared.env, undefined, 64 * 1024 * 1024);
-      let raw: Record<string, unknown>;
+      let features: unknown[];
       try {
-        raw = JSON.parse(stdout) as Record<string, unknown>;
-      } catch {
-        throw new Error("OGR returned invalid GeoJSON while previewing GIS attributes.");
+        const { stdout } = await executeFile(executable, args, prepared.env, undefined, 64 * 1024 * 1024);
+        let raw: Record<string, unknown>;
+        try {
+          raw = JSON.parse(stdout) as Record<string, unknown>;
+        } catch {
+          throw new Error("OGR returned invalid GeoJSON while previewing GIS attributes.");
+        }
+        features = Array.isArray(raw.features) ? raw.features : [];
+      } catch (error) {
+        const errText = error instanceof Error ? error.message : String(error);
+        const isMaxBuffer = /maxBuffer/i.test(errText)
+          || (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+        if (!isMaxBuffer) throw error;
+        // Large unsimplified layers can exceed the 64 MiB single-document GeoJSON buffer.
+        // Fall back to streaming GeoJSONSeq with a 48 MiB byte budget so we preserve original
+        // unsimplified geometries without failing or spiking memory.
+        const seqArgs = [
+          "-f", "GeoJSONSeq", "/vsistdout/", "-limit", String(limit),
+          ...openOptionArguments(prepared), prepared.path, layer.name,
+        ];
+        features = await streamGeoJsonSeqPreview(executable, seqArgs, prepared.env, 48 * 1024 * 1024, limit);
+        warnings.push(`图层原始几何体积较大，已按原始几何预览前 ${features.length.toLocaleString()} 个要素（导入全量数据不受影响）。`);
       }
-      const features = Array.isArray(raw.features) ? raw.features : [];
       return {
         layer: layer.name,
         fields: layer.fields,
@@ -1438,13 +1455,89 @@ function executeFile(
       { encoding: "utf8", windowsHide: true, maxBuffer, env, signal },
       (error, stdout, stderr) => {
         if (error || hasGdalErrorDiagnostic(stderr)) {
-          const message = stderr.trim() || "ogrinfo could not inspect the GIS file.";
-          reject(new Error(appendMapInfoReadFailureGuidance(message)));
+          const message = stderr.trim() || error?.message?.trim() || "ogrinfo could not inspect the GIS file.";
+          const wrapped = new Error(appendMapInfoReadFailureGuidance(message)) as Error & { code?: unknown };
+          if (error && "code" in error) wrapped.code = (error as { code?: unknown }).code;
+          reject(wrapped);
           return;
         }
         resolve({ stdout, stderr });
       },
     );
+  });
+}
+
+function streamGeoJsonSeqPreview(
+  executable: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  maxBytes: number,
+  maxFeatures: number,
+): Promise<unknown[]> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, args, { env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const features: unknown[] = [];
+    let remainder = "";
+    let totalBytes = 0;
+    let stderr = "";
+    let stoppedEarly = false;
+    let settled = false;
+
+    const finish = (err?: Error) => {
+      if (settled) return;
+      settled = true;
+      if (err) reject(err);
+      else resolve(features);
+    };
+
+    const pushLine = (rawLine: string) => {
+      const cleaned = rawLine.replace(/^\u001e/, "").trim();
+      if (!cleaned) return;
+      try {
+        features.push(JSON.parse(cleaned));
+      } catch {
+        // Ignore truncated trailing line when stopping early at byte budget.
+      }
+    };
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      if (stoppedEarly) return;
+      totalBytes += Buffer.byteLength(chunk, "utf8");
+      const combined = remainder + chunk;
+      const lines = combined.split(/\r?\n/);
+      remainder = lines.pop() ?? "";
+      for (const line of lines) {
+        if (features.length >= maxFeatures) {
+          stoppedEarly = true;
+          break;
+        }
+        pushLine(line);
+      }
+      if (!stoppedEarly && (totalBytes >= maxBytes || features.length >= maxFeatures)) {
+        stoppedEarly = true;
+      }
+      if (stoppedEarly) {
+        try { child.kill(); } catch { /* ignore */ }
+      }
+    });
+
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", (chunk: string) => {
+      if (stderr.length < 16_384) stderr += chunk;
+    });
+
+    child.on("error", (err) => finish(err));
+    child.on("close", (code) => {
+      if (!stoppedEarly && remainder.trim() && features.length < maxFeatures) {
+        pushLine(remainder);
+      }
+      if (!stoppedEarly && ((code !== 0 && code !== null) || hasGdalErrorDiagnostic(stderr))) {
+        finish(new Error(appendMapInfoReadFailureGuidance(stderr.trim() || `ogr2ogr exited with code ${code}`)));
+        return;
+      }
+      finish();
+    });
   });
 }
 

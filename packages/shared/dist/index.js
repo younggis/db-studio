@@ -7,6 +7,11 @@ export { decodeSpatiaLiteGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometr
 export { parseWkbToGeojson, batchParseWkb, getWkbGeometryType } from "./wkb-geojson.js";
 export { createChartAccumulator, prepareChartData } from "./chart-data.js";
 export const tlsModes = ["disable", "require", "verify-ca", "verify-full"];
+export function isDeferredCellValue(value) {
+    return typeof value === "object" && value !== null
+        && value.__dbStudioDeferred === true
+        && typeof value.preview === "string";
+}
 export function isQueryStreamCell(value) {
     if (!value || typeof value !== "object")
         return false;

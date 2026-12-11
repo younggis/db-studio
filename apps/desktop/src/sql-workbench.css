@@ -725,3 +725,19 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
   from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
 }
+
+.wb-results-running {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--wb-border, #d8dee6);
+  background: var(--wb-bg-selected, #e9f1ff);
+  color: var(--wb-brand, #1677ff);
+  font-size: 12px;
+  font-weight: 500;
+}
+.wb-results-running .wb-results-elapsed {
+  font-family: var(--wb-font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+  font-variant-numeric: tabular-nums;
+}

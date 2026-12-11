@@ -5,10 +5,25 @@ body.gis-page-active .gis-workspace { display: none !important; }
 body.gis-page-active .workspace-head .page-title { display: flex !important; }
 body.gis-page-active .workspace-head { justify-content: space-between !important; }
 
+#gis-page-overlay-root {
+  pointer-events: none;
+}
+body.gis-page-active #gis-page-overlay-root {
+  position: fixed;
+  top: var(--sql-workbench-top, 90px);
+  left: var(--wb-sidebar-w, 258px);
+  right: 0;
+  bottom: 24px;
+  z-index: 520;
+  overflow-y: auto;
+  overflow-x: hidden;
+  pointer-events: auto;
+  background: var(--ds-bg);
+}
+
 .gis-exchange-overlay {
-  flex: 1 1 0;
   min-width: 0;
-  min-height: 0;
+  min-height: 100%;
   background: var(--ds-bg);
 }
 

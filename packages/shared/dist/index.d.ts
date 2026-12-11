@@ -67,6 +67,13 @@ export interface QueryResultColumn {
     /** Coordinate dimension: 2=XY, 3=XYZ or XYM, 4=XYZM */
     coordinateDimension?: 2 | 3 | 4;
 }
+export interface DeferredCellValue {
+    __dbStudioDeferred: true;
+    preview: string;
+    length: number;
+    kind: "text" | "binary" | "spatial" | "mvt";
+}
+export declare function isDeferredCellValue(value: unknown): value is DeferredCellValue;
 export interface QueryResult {
     columns: string[];
     rows: Record<string, unknown>[];
@@ -82,6 +89,10 @@ export interface QueryResult {
         omittedCells: number;
         omittedFields?: [rowIndex: number, fields: string[]][];
     };
+    /** Sidecar cache handle for hydrating full un-truncated cells/geometries on demand. */
+    resultId?: string;
+    /** True when large cell payloads (e.g. geometries/blobs) were deferred in the initial table payload. */
+    deferredLargeValues?: boolean;
 }
 export interface QueryResultBatch {
     columns: string[];

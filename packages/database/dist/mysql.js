@@ -622,7 +622,7 @@ export class MySqlAdapter {
     }
     connectionOptions() {
         const { tlsMode, tlsCaCertificates, ...options } = this.config;
-        return { ...options, ...mysqlSslOption(this.config) };
+        return { ...options, dateStrings: true, ...mysqlSslOption(this.config) };
     }
     getConnection() {
         if (!this.connectionPromise) {

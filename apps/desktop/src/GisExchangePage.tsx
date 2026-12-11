@@ -3,8 +3,8 @@
 // through window.dbStudio.gis / .database / .files — no business logic changed.
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Alert, AutoComplete, Button, Checkbox, Collapse, Input, Segmented, Select,
-  Space, Table, Tag, Typography, message,
+  Alert, AutoComplete, Button, Checkbox, Collapse, Input, Progress, Segmented, Select,
+  Space, Spin, Table, Tag, Typography, message,
 } from "antd";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, ChevronDown, Database, FileUp, FolderOpen,
@@ -21,6 +21,12 @@ import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/W
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 
 const { Text, Title } = Typography;
+
+function errorText(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === "string" && error.trim()) return error;
+  return fallback;
+}
 
 const CRS_OPTIONS = [
   { value: "EPSG:4326", label: "EPSG:4326", desc: "WGS 84 · 经纬度" },
@@ -173,6 +179,7 @@ export default function GisExchangePage() {
   const [geometryReport, setGeometryReport] = useState<GisGeometryValidationReport>();
   const [geometryCheckBusy, setGeometryCheckBusy] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [activeTask, setActiveTask] = useState<"inspect" | "import" | "export" | "convert-inspect" | "convert" | "migrate" | null>(null);
   const [report, setReport] = useState<GisOperationReport>();
   const [exportReport, setExportReport] = useState<GisOperationReport>();
   const [exportSuccess, setExportSuccess] = useState<{ path: string; featureCount: number | null }>();
@@ -218,6 +225,7 @@ export default function GisExchangePage() {
   const opRef = useRef<string | null>(null);
   const fileRequest = useRef(0);
   const geometryRequest = useRef(0);
+  const previewCacheRef = useRef<Map<string, GisAttributePreview>>(new Map());
   const targetTableTouched = useRef(false);
 
   useEffect(() => window.dbStudio.gis.onProgress((event) => {
@@ -315,12 +323,16 @@ export default function GisExchangePage() {
       setSourceEncoding("");
       setZipFilenameEncoding("");
     }
+    for (const key of Array.from(previewCacheRef.current.keys())) {
+      if (key.startsWith(`${path}::`)) previewCacheRef.current.delete(key);
+    }
     setAppliedSourceEncoding(nextSourceEncoding);
     setAppliedZipFilenameEncoding(nextZipEncoding);
     setTargetCrs("");
     setCoordinateOperation("");
     setReport(undefined);
     setBusy(true);
+    setActiveTask("inspect");
     try {
       const dataset = await window.dbStudio.gis.inspect(path, {
         sourceEncoding: nextSourceEncoding || undefined,
@@ -336,7 +348,10 @@ export default function GisExchangePage() {
     } catch (e) {
       if (request === fileRequest.current) message.error(e instanceof Error ? e.message : "读取文件失败。");
     } finally {
-      if (request === fileRequest.current) setBusy(false);
+      if (request === fileRequest.current) {
+        setBusy(false);
+        setActiveTask((curr) => (curr === "inspect" ? null : curr));
+      }
     }
   }
   useEffect(() => {
@@ -352,20 +367,35 @@ export default function GisExchangePage() {
   }, [filePath, sourceEncoding, zipFilenameEncoding, sourceOptionsPending]);
 
   useEffect(() => {
-    if (!filePath || !layerName) { setPreviewLoading(false); return; }
+    if (!filePath || !layerName || !info) { setPreviewLoading(false); return; }
+    const matchedLayer = info.layers.find((item) => item.name === layerName);
+    if (!matchedLayer) { setPreviewLoading(false); return; }
+    const cacheKey = `${filePath}::${layerName}::${appliedSourceEncoding}::${appliedZipFilenameEncoding}`;
+    const cached = previewCacheRef.current.get(cacheKey);
+    if (cached) {
+      setPreview(cached);
+      setFieldMappings((cached.fields ?? []).map((field) => ({ source: field.name, target: field.name })));
+      setPreviewLoading(false);
+      return;
+    }
     let cancelled = false;
     setPreviewLoading(true);
     window.dbStudio.gis.preview(filePath, {
       sourceLayer: layerName,
       sourceEncoding: appliedSourceEncoding || undefined,
       zipFilenameEncoding: appliedZipFilenameEncoding || undefined,
-      limit: gisPreviewFeatureLimit(info?.layers.find((item) => item.name === layerName)),
+      limit: gisPreviewFeatureLimit(matchedLayer),
     }).then((result) => {
       if (cancelled) return;
+      if (previewCacheRef.current.size >= 8) {
+        const oldest = previewCacheRef.current.keys().next().value;
+        if (oldest) previewCacheRef.current.delete(oldest);
+      }
+      previewCacheRef.current.set(cacheKey, result);
       setPreview(result);
       setFieldMappings((result.fields ?? []).map((field) => ({ source: field.name, target: field.name })));
     }).catch((error) => {
-      if (!cancelled) message.error(error instanceof Error ? error.message : "读取图层预览失败。");
+      if (!cancelled) message.error(errorText(error, "读取图层预览失败。"));
     }).finally(() => { if (!cancelled) setPreviewLoading(false); });
     return () => { cancelled = true; };
   }, [filePath, info, layerName, sourceRevision, appliedSourceEncoding, appliedZipFilenameEncoding]);
@@ -401,6 +431,7 @@ export default function GisExchangePage() {
       setConvertOutputPath(outputPathWithExtension(`${path}_converted`, convertFormat));
     }
     setBusy(true);
+    setActiveTask("convert-inspect");
     try {
       const dataset = await window.dbStudio.gis.inspect(path, {
         sourceEncoding: (encodingOverride ?? convertSourceEncoding).trim() || undefined,
@@ -411,6 +442,7 @@ export default function GisExchangePage() {
       message.error(error instanceof Error ? error.message : "读取待转换矢量文件失败。");
     } finally {
       setBusy(false);
+      setActiveTask((curr) => (curr === "convert-inspect" ? null : curr));
     }
   }
 
@@ -421,7 +453,7 @@ export default function GisExchangePage() {
     }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-convert-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setProgress(0); setConvertReport(undefined); setConvertSuccess(undefined);
+    setBusy(true); setActiveTask("convert"); setProgress(0); setConvertReport(undefined); setConvertSuccess(undefined);
     const normalizedOutputPath = outputPathWithExtension(convertOutputPath.trim(), convertFormat);
     setConvertOutputPath(normalizedOutputPath);
     try {
@@ -445,7 +477,7 @@ export default function GisExchangePage() {
     } catch (error) {
       message.error(error instanceof Error ? error.message : "矢量文件转换失败。");
     } finally {
-      setBusy(false); opRef.current = null;
+      setBusy(false); setActiveTask((curr) => (curr === "convert" ? null : curr)); opRef.current = null;
     }
   }
 
@@ -462,7 +494,7 @@ export default function GisExchangePage() {
     const targetTableName = targetDot > 0 ? migrateTargetTable.trim().slice(targetDot + 1) : migrateTargetTable.trim();
     const parsedPageSize = Math.max(1, Math.min(10000, Number(migratePageSize) || 500));
 
-    setBusy(true); setMigrateSummary(undefined);
+    setBusy(true); setActiveTask("migrate"); setMigrateSummary(undefined);
     try {
       const summary = await window.dbStudio.database.transferTable(migrateSourceDb.effectiveConnectionId!, {
         targetConnectionId: migrateTargetDb.effectiveConnectionId!,
@@ -477,7 +509,7 @@ export default function GisExchangePage() {
     } catch (error) {
       message.error(error instanceof Error ? error.message : "数据库迁移失败。");
     } finally {
-      setBusy(false);
+      setBusy(false); setActiveTask((curr) => (curr === "migrate" ? null : curr));
     }
   }
 
@@ -489,7 +521,7 @@ export default function GisExchangePage() {
     }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-import-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setProgress(0); setReport(undefined);
+    setBusy(true); setActiveTask("import"); setProgress(0); setReport(undefined);
     try {
       const result = await window.dbStudio.gis.import(importDb.effectiveConnectionId!, filePath, targetTable.trim(), {
         mode: importMode,
@@ -515,7 +547,7 @@ export default function GisExchangePage() {
         message.error(result?.error ?? "导入失败。");
       }
     } catch (e) { message.error(e instanceof Error ? e.message : "导入失败。"); }
-    finally { setBusy(false); opRef.current = null; }
+    finally { setBusy(false); setActiveTask((curr) => (curr === "import" ? null : curr)); opRef.current = null; }
   }
 
   async function checkGeometry() {
@@ -545,7 +577,7 @@ export default function GisExchangePage() {
     if (!exportConn || !sourceTable || !outputPath.trim()) { message.warning("请选择源表并填写输出路径。"); return; }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-export-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setProgress(0); setExportReport(undefined); setExportSuccess(undefined);
+    setBusy(true); setActiveTask("export"); setProgress(0); setExportReport(undefined); setExportSuccess(undefined);
     const normalizedOutputPath = outputPathWithExtension(outputPath.trim(), exportFormat);
     setOutputPath(normalizedOutputPath);
     try {
@@ -567,7 +599,7 @@ export default function GisExchangePage() {
         message.error(result?.error ?? "导出失败。");
       }
     } catch (e) { message.error(e instanceof Error ? e.message : "导出失败。"); }
-    finally { setBusy(false); opRef.current = null; }
+    finally { setBusy(false); setActiveTask((curr) => (curr === "export" ? null : curr)); opRef.current = null; }
   }
 
   const crsOptions = useMemo(() => CRS_OPTIONS.map((o) => ({ value: o.value, label: <span className="gx-crs-option">{o.label}<small>{o.desc}</small></span> })), []);
@@ -656,6 +688,12 @@ export default function GisExchangePage() {
               <Button size="small" icon={<FolderOpen size={13} />} onClick={() => void pickDirectory()}>选择文件夹（.gdb 等目录型数据）</Button>
               <Text type="secondary">普通矢量文件请直接点上方区域选择文件</Text>
             </div>
+            {activeTask === "inspect" && (
+              <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, padding: "8px 12px", borderRadius: 6, background: "var(--wb-bg-selected, #e9f1ff)", color: "var(--wb-brand, #1677ff)", fontSize: 12 }}>
+                <Spin size="small" />
+                <span>正在解析矢量文件元数据与编码，大文件请稍候…</span>
+              </div>
+            )}
             {info && (
               <div className="gx-encoding-summary">
                 编码：{info.encoding?.detectedEncoding ?? info.encoding?.declaredEncoding ?? "未识别"}
@@ -779,7 +817,26 @@ export default function GisExchangePage() {
             <div style={{ marginTop: 16, textAlign: "right" }}>
               <Button type="primary" className="gx-primary" icon={<Play size={15} />} loading={busy} disabled={previewLoading || geometryCheckBusy || sourceOptionsPending || !info || !layerName || !targetTable.trim() || !importConn} onClick={() => void doImport()}>导入数据</Button>
             </div>
+            {activeTask === "import" && (
+              <div role="status" aria-live="polite" style={{ marginTop: 12, padding: "10px 12px", borderRadius: 6, border: "1px solid var(--wb-border, #d8dee6)", background: "var(--wb-bg-subtle, #f8fafc)" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, fontSize: 12 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><Spin size="small" />正在导入矢量数据至目标表…</span>
+                  {opRef.current && <Button size="small" danger onClick={() => { if (opRef.current) void window.dbStudio.gis.cancel(opRef.current); }}>取消导入</Button>}
+                </div>
+                <Progress percent={Math.round(progress)} size="small" status="active" />
+              </div>
+            )}
           </section>
+
+          {previewLoading && !preview && (
+            <section className="gx-card" role="status" aria-live="polite">
+              <div className="gx-step-head"><span className="gx-step-num">…</span><span className="gx-step-title">数据与字段预览</span></div>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 10, padding: "36px 16px", color: "var(--wb-text-secondary, #64748b)", fontSize: 13 }}>
+                <Spin />
+                <span>正在加载图层几何与属性预览，大文件请稍候…</span>
+              </div>
+            </section>
+          )}
 
           {layer && preview && (
             <section className="gx-card">
@@ -934,6 +991,15 @@ export default function GisExchangePage() {
             <div style={{ marginTop: 16, textAlign: "right" }}>
               <Button type="primary" className="gx-primary" icon={<ArrowUpFromLine size={15} />} loading={busy} disabled={!sourceTable || !outputPath.trim() || !exportConn} onClick={() => void doExport()}>选择路径并导出</Button>
             </div>
+            {activeTask === "export" && (
+              <div role="status" aria-live="polite" style={{ marginTop: 12, padding: "10px 12px", borderRadius: 6, border: "1px solid var(--wb-border, #d8dee6)", background: "var(--wb-bg-subtle, #f8fafc)" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, fontSize: 12 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><Spin size="small" />正在从数据库导出矢量文件…</span>
+                  {opRef.current && <Button size="small" danger onClick={() => { if (opRef.current) void window.dbStudio.gis.cancel(opRef.current); }}>取消导出</Button>}
+                </div>
+                <Progress percent={Math.round(progress)} size="small" status="active" />
+              </div>
+            )}
           </section>
           {exportSuccess && (
             <Alert
@@ -970,6 +1036,12 @@ export default function GisExchangePage() {
                 }}>.gdb 目录</Button>
               </Space.Compact>
             </div>
+            {activeTask === "convert-inspect" && (
+              <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 10, padding: "8px 12px", borderRadius: 6, background: "var(--wb-bg-selected, #e9f1ff)", color: "var(--wb-brand, #1677ff)", fontSize: 12 }}>
+                <Spin size="small" />
+                <span>正在解析待转换矢量文件的图层与编码，请稍候…</span>
+              </div>
+            )}
             <div className="gx-row">
               <div className="gx-field"><label>源图层</label>
                 <Select
@@ -1046,6 +1118,15 @@ export default function GisExchangePage() {
             <div style={{ marginTop: 16, textAlign: "right" }}>
               <Button type="primary" className="gx-primary" icon={<Repeat size={15} />} loading={busy} disabled={!convertInputPath.trim() || !convertOutputPath.trim()} onClick={() => void doConvert()}>开始转换</Button>
             </div>
+            {activeTask === "convert" && (
+              <div role="status" aria-live="polite" style={{ marginTop: 12, padding: "10px 12px", borderRadius: 6, border: "1px solid var(--wb-border, #d8dee6)", background: "var(--wb-bg-subtle, #f8fafc)" }}>
+                <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6, fontSize: 12 }}>
+                  <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}><Spin size="small" />正在转换矢量文件格式…</span>
+                  {opRef.current && <Button size="small" danger onClick={() => { if (opRef.current) void window.dbStudio.gis.cancel(opRef.current); }}>取消转换</Button>}
+                </div>
+                <Progress percent={Math.round(progress)} size="small" status="active" />
+              </div>
+            )}
           </section>
           {convertSuccess && (
             <Alert
@@ -1139,6 +1220,12 @@ export default function GisExchangePage() {
             <div style={{ marginTop: 16, textAlign: "right" }}>
               <Button type="primary" className="gx-primary" icon={<ArrowLeftRight size={15} />} loading={busy} disabled={!migrateSourceConn || !migrateSourceTable || !migrateTargetConn || !migrateTargetTable.trim()} onClick={() => void doMigrate()}>开始迁移</Button>
             </div>
+            {activeTask === "migrate" && (
+              <div role="status" aria-live="polite" style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12, padding: "10px 12px", borderRadius: 6, border: "1px solid var(--wb-border, #d8dee6)", background: "var(--wb-bg-subtle, #f8fafc)", fontSize: 12 }}>
+                <Spin size="small" />
+                <span>正在跨库迁移数据与空间字段（表较大时请稍候）…</span>
+              </div>
+            )}
           </section>
           {migrateSummary && (
             <Alert

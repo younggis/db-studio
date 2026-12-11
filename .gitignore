@@ -15,6 +15,7 @@ docs/
 
 CLAUDE.md
 AGENTS.md
+DB Studio 优化规划设计文档.md
 
 # Build/installer outputs are large, regenerable binaries.
 apps/desktop/release/

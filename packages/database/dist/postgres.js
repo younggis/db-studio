@@ -1,7 +1,12 @@
-import { Pool, Query } from "pg";
+import { Pool, Query, types as pgTypes } from "pg";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
 import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements } from "./adapter.js";
 import { QueryPreview } from "./query-preview.js";
+// Preserve raw PostgreSQL date/timestamp text (Navicat-style `YYYY-MM-DD HH:mm:ss`)
+// instead of parsing into JS Date and serializing to UTC ISO-8601 (`...T16:00:00.000Z`).
+pgTypes.setTypeParser(1082, (value) => value); // DATE
+pgTypes.setTypeParser(1114, (value) => value); // TIMESTAMP WITHOUT TIME ZONE
+pgTypes.setTypeParser(1184, (value) => value); // TIMESTAMP WITH TIME ZONE
 /**
  * Map a TLS mode onto the `ssl` option that `pg` understands.
  *
@@ -101,26 +106,45 @@ export class PostgresAdapter {
             signal?.addEventListener("abort", abortHandler, { once: true });
             throwIfQueryAborted(signal);
             const queryStartTime = new Date();
-            const result = options.preview || options.rowCollector
+            const rawResult = options.preview || options.rowCollector
                 ? await this.collectQueryRows(client, sql, parameters, options.rowCollector)
                 : await client.query(sql, parameters);
             const endTime = new Date();
-            const rowCount = result.rowCount ?? result.rows.length;
+            // `pg` returns an array of Result objects when executing multi-statement SQL.
+            // Pick the last statement that returned fields/rows, or fall back to the final statement.
+            let result;
+            if (Array.isArray(rawResult)) {
+                const list = rawResult;
+                for (let i = list.length - 1; i >= 0; i -= 1) {
+                    const candidate = list[i];
+                    if (candidate && ((Array.isArray(candidate.fields) && candidate.fields.length > 0) || (Array.isArray(candidate.rows) && candidate.rows.length > 0))) {
+                        result = candidate;
+                        break;
+                    }
+                }
+                result ??= list[list.length - 1];
+            }
+            else {
+                result = rawResult;
+            }
+            const rows = Array.isArray(result?.rows) ? result.rows : [];
+            const fields = Array.isArray(result?.fields) ? result.fields : [];
+            const rowCount = result?.rowCount ?? rows.length;
             // Extract column names
-            const columns = result.fields.map((field) => field.name);
+            const columns = fields.map((field) => field.name);
             // Detect geometry columns (heuristic: common geometry column names)
             const columnMetadata = [];
             const geometryColumnNames = new Set(['geom', 'geometry', 'wkb_geometry', 'the_geom', 'shape']);
-            for (const field of result.fields) {
+            for (const field of fields) {
                 const metadata = { name: field.name };
                 // Check if this looks like a geometry column by name pattern
                 const lowerName = field.name.toLowerCase();
                 const isLikelyGeometry = geometryColumnNames.has(lowerName) ||
                     lowerName.includes('geom') ||
                     lowerName.includes('geometry');
-                if (isLikelyGeometry && result.rows.length > 0) {
+                if (isLikelyGeometry && rows.length > 0) {
                     // Sample the first non-null value to detect geometry type
-                    const sampleValue = result.rows.find(row => row[field.name] != null)?.[field.name];
+                    const sampleValue = rows.find(row => row[field.name] != null)?.[field.name];
                     if (sampleValue && Buffer.isBuffer(sampleValue)) {
                         try {
                             const { getWkbGeometryType } = await import('@db-studio/shared');
@@ -139,10 +163,10 @@ export class PostgresAdapter {
             }
             return {
                 columns,
-                rows: result.rows,
+                rows: rows,
                 rowCount,
-                command: result.command,
-                ...(result.preview ? { preview: result.preview } : {}),
+                command: result?.command ?? "",
+                ...(result?.preview ? { preview: result.preview } : {}),
                 columnMetadata: columnMetadata.some(c => c.geometryType) ? columnMetadata : undefined,
                 metrics: {
                     startTime: queryStartTime,

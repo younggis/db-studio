@@ -168,8 +168,11 @@ export declare const ipcArgSchemas: {
     }, z.core.$strict>], null>;
     readonly "connections:list": z.ZodTuple<[], null>;
     readonly "database:query": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodObject<{
-        preview: z.ZodLiteral<true>;
+        preview: z.ZodOptional<z.ZodBoolean>;
+        deferLargeCells: z.ZodOptional<z.ZodBoolean>;
     }, z.core.$strict>>], null>;
+    readonly "database:query:cached-result": z.ZodTuple<[z.ZodString], null>;
+    readonly "database:query:cached-cell": z.ZodTuple<[z.ZodString, z.ZodNumber, z.ZodString], null>;
     readonly "database:query:export": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodString], null>;
     readonly "database:query:cancel": z.ZodTuple<[z.ZodString], null>;
     readonly "database:tables": z.ZodTuple<[z.ZodString, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodObject<{

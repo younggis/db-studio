@@ -84,6 +84,19 @@ export interface QueryResultColumn {
   coordinateDimension?: 2 | 3 | 4;
 }
 
+export interface DeferredCellValue {
+  __dbStudioDeferred: true;
+  preview: string;
+  length: number;
+  kind: "text" | "binary" | "spatial" | "mvt";
+}
+
+export function isDeferredCellValue(value: unknown): value is DeferredCellValue {
+  return typeof value === "object" && value !== null
+    && (value as { __dbStudioDeferred?: unknown }).__dbStudioDeferred === true
+    && typeof (value as { preview?: unknown }).preview === "string";
+}
+
 export interface QueryResult {
   columns: string[];
   rows: Record<string, unknown>[];
@@ -95,6 +108,10 @@ export interface QueryResult {
   columnMetadata?: QueryResultColumn[];
   /** Present when the desktop grid leaves rows or large values out of its preview. */
   preview?: { omittedRows: number; omittedCells: number; omittedFields?: [rowIndex: number, fields: string[]][] };
+  /** Sidecar cache handle for hydrating full un-truncated cells/geometries on demand. */
+  resultId?: string;
+  /** True when large cell payloads (e.g. geometries/blobs) were deferred in the initial table payload. */
+  deferredLargeValues?: boolean;
 }
 
 export interface QueryResultBatch {

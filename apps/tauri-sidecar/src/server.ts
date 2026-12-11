@@ -24,6 +24,28 @@ function secureStorageUnavailable(): never {
 }
 
 export async function serve(): Promise<void> {
+  // Redirect all console output to stderr so stdout remains a strict JSON-lines IPC pipe.
+  const writeStderr = (...args: unknown[]) => {
+    try {
+      const text = args.map((item) => (typeof item === "string" ? item : (() => {
+        try { return JSON.stringify(item); } catch { return String(item); }
+      })())).join(" ");
+      process.stderr.write(`[sidecar] ${text}\n`);
+    } catch { /* ignore */ }
+  };
+  console.log = writeStderr;
+  console.info = writeStderr;
+  console.debug = writeStderr;
+  console.warn = writeStderr;
+
+  // Keep the sidecar alive on transient driver/network async errors instead of exiting permanently.
+  process.on("uncaughtException", (error: Error) => {
+    writeStderr("uncaughtException:", error?.stack ?? error?.message ?? String(error));
+  });
+  process.on("unhandledRejection", (reason: unknown) => {
+    writeStderr("unhandledRejection:", reason instanceof Error ? (reason.stack ?? reason.message) : String(reason));
+  });
+
   const directory = process.env.DBSTUDIO_TAURI_CONFIG_DIR
     || path.join(os.homedir(), ".config", "db-studio-tauri");
 
@@ -35,7 +57,23 @@ export async function serve(): Promise<void> {
   let nextDialogId = 0;
   let closing = false;
   function send(message: unknown) {
-    if (!closing && process.stdout.writable) process.stdout.write(JSON.stringify(message) + "\n");
+    if (closing || !process.stdout.writable) return;
+    try {
+      process.stdout.write(JSON.stringify(message) + "\n");
+    } catch (error) {
+      const id = (message && typeof message === "object" && "id" in message)
+        ? (message as { id?: number }).id
+        : undefined;
+      const reason = error instanceof RangeError
+        ? "查询结果体积过大，超出单次传输上限，请增加 LIMIT 条件或使用「执行并导出」。"
+        : (error instanceof Error ? error.message : String(error));
+      writeStderr("send failed:", reason);
+      if (id !== undefined) {
+        try {
+          process.stdout.write(JSON.stringify({ id, ok: false, error: reason }) + "\n");
+        } catch { /* ignore */ }
+      }
+    }
   }
 
   function dialogRequest(kind: "open" | "save", options: DesktopDialogOptions): Promise<string[]> {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Key } from "react";
 import { Space } from "antd";
 import TreeContextMenu, { type ContextMenuItem } from "./TreeContextMenu";
@@ -46,7 +46,7 @@ function isForeignKeysNode(key: string) { return key.endsWith(":foreign-keys"); 
 function isIndexesNode(key: string) { return key.endsWith(":indexes"); }
 function isPartitionsNode(key: string) { return key.endsWith(":partitions"); }
 
-export default function DatabaseObjectTree({
+function DatabaseObjectTree({
   data,
   loading,
   error,
@@ -400,3 +400,5 @@ export default function DatabaseObjectTree({
     </>
   );
 }
+
+export default memo(DatabaseObjectTree);

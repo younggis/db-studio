@@ -282,6 +282,8 @@
       indexes: "database:table-indexes",
       partitions: "database:table-partitions",
       query: "database:query",
+      getCachedResult: "database:query:cached-result",
+      getCachedCell: "database:query:cached-cell",
       exportQuery: "database:query:export",
       cancelQuery: "database:query:cancel",
       updateRows: "database:update-rows",
