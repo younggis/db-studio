@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { uniqueColumns, resultRow } from "./result-columns.js";
 import sql from "mssql";
 import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
@@ -26,13 +28,59 @@ export function sqlServerConfigFromEnvironment(env = process.env) {
         requestTimeout,
     };
 }
+const pools = new Map();
+// Tarn validates a physical connection before handing it to a request or
+// transaction. A failed TDS reset must discard the socket, never lend it out.
+function resetSession(connection) {
+    return new Promise(resolve => {
+        try {
+            connection.reset(error => resolve(!error));
+        }
+        catch {
+            resolve(false);
+        }
+    });
+}
+function retire(key, entry) {
+    if (pools.get(key) !== entry || entry.users)
+        return;
+    pools.delete(key);
+    clearTimeout(entry.idle);
+    void entry.ready.then(pool => pool.close()).catch(() => undefined);
+}
+function borrow(key, config) {
+    let entry = pools.get(key);
+    if (!entry) {
+        if (pools.size >= 32) {
+            const idle = [...pools].find(([, value]) => !value.users);
+            if (!idle)
+                throw new Error("SQL Server 连接配置并发数已达上限，请稍后重试。");
+            retire(...idle);
+        }
+        const pool = new sql.ConnectionPool(config);
+        // Idle socket errors are also emitted by mssql outside request promises.
+        pool.on("error", () => { if (entry)
+            retire(key, entry); });
+        entry = { ready: pool.connect(), users: 0 };
+        pools.set(key, entry);
+        entry.ready.catch(() => {
+            if (pools.get(key) === entry)
+                pools.delete(key);
+            void pool.close().catch(() => undefined);
+        });
+    }
+    clearTimeout(entry.idle);
+    entry.users++;
+    return entry;
+}
 export class SqlServerAdapter {
-    pool;
-    connection;
+    config;
+    key;
+    lease;
     constructor(config) {
         const timeout = config.connectionTimeout ?? 10_000;
         const requestTimeout = config.requestTimeout ?? 30_000;
-        const driverConfig = config.connectionString ?? {
+        const driverConfig = config.connectionString ? sql.ConnectionPool.parseConnectionString(config.connectionString) : {
             server: config.server ?? "127.0.0.1",
             port: config.port ?? 1433,
             user: config.user,
@@ -40,13 +88,19 @@ export class SqlServerAdapter {
             database: config.database,
             connectionTimeout: timeout,
             requestTimeout,
-            pool: { max: 4, min: 0, idleTimeoutMillis: 10_000 },
             options: {
                 encrypt: config.encrypt ?? true,
                 trustServerCertificate: config.trustServerCertificate ?? true,
             },
         };
-        this.pool = new sql.ConnectionPool(driverConfig);
+        this.key = createHash("sha256").update(JSON.stringify([driverConfig, timeout])).digest("hex");
+        const pool = {
+            ...driverConfig.pool, max: Math.min(driverConfig.pool?.max ?? 4, 4), min: 0, idleTimeoutMillis: 10_000,
+            acquireTimeoutMillis: timeout, validate: resetSession,
+        };
+        // @types/mssql declares synchronous validation, but tarn 3 awaits
+        // Promise.resolve(validate(resource)), as does the default tedious driver.
+        this.config = { ...driverConfig, pool: pool };
     }
     async testConnection() {
         const result = await (await this.connect()).request().query("SELECT DB_NAME() AS [database], CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS server_version");
@@ -70,19 +124,19 @@ export class SqlServerAdapter {
             signal?.addEventListener("abort", abortHandler, { once: true });
             throwIfQueryAborted(signal);
             if (options.preview || options.rowCollector) {
-                const preview = new QueryPreview();
+                const preview = new QueryPreview(options.deferLargeCells);
                 let columns = [];
                 let recordsetCount = 0;
                 let firstRowCount = 0;
                 let streamError;
-                request.stream = true;
+                Object.assign(request, { stream: true, arrayRowMode: true });
                 // mssql reports stream errors as events and may resolve query().
                 request.on("error", (error) => { streamError ??= error; });
                 request.on("recordset", (metadata) => {
                     if (++recordsetCount === 1) {
                         const fields = metadata;
-                        columns = Object.values(fields).sort((left, right) => left.index - right.index)
-                            .map((column) => column.name);
+                        columns = uniqueColumns(Object.values(fields).sort((left, right) => left.index - right.index)
+                            .map((column) => column.name));
                     }
                 });
                 request.on("row", (row) => {
@@ -91,9 +145,9 @@ export class SqlServerAdapter {
                     firstRowCount++;
                     try {
                         if (options.rowCollector)
-                            options.rowCollector.add(row);
+                            options.rowCollector.add(resultRow(columns, row));
                         else
-                            preview.add(row);
+                            preview.add(resultRow(columns, row));
                     }
                     catch (error) {
                         streamError = error;
@@ -111,6 +165,7 @@ export class SqlServerAdapter {
                 return { ...output, columns, rows: preview.rows, rowCount, metrics,
                     ...(preview.omissions ? { preview: preview.omissions } : {}) };
             }
+            Object.assign(request, { arrayRowMode: true });
             const result = await request.query(statement);
             const endTime = new Date();
             return queryResult(result, statement, { startTime, endTime, status });
@@ -140,9 +195,9 @@ export class SqlServerAdapter {
         throwIfQueryStreamAborted(options.signal);
         const request = (await this.connect()).request();
         bindParameters(request, parameters);
-        request.stream = true;
+        Object.assign(request, { stream: true, arrayRowMode: true });
         let columns = [];
-        request.on("recordset", (metadata) => { columns = Object.keys(metadata); });
+        request.on("recordset", (metadata) => { columns = uniqueColumns(Array.isArray(metadata) ? metadata.map(field => field.name) : Object.keys(metadata)); });
         const stream = request.toReadableStream({ highWaterMark: batchSize, objectMode: true });
         const onAbort = () => request.cancel();
         options.signal?.addEventListener("abort", onAbort, { once: true });
@@ -155,7 +210,7 @@ export class SqlServerAdapter {
         try {
             for await (const row of stream) {
                 throwIfQueryStreamAborted(options.signal);
-                rows.push(row);
+                rows.push(resultRow(columns, row));
                 if (rows.length < batchSize)
                     continue;
                 yielded = true;
@@ -735,24 +790,32 @@ export class SqlServerAdapter {
         }
     }
     async close() {
-        if (!this.connection)
+        const entry = this.lease;
+        this.lease = undefined;
+        if (!entry || --entry.users !== 0 || pools.get(this.key) !== entry)
             return;
-        const pool = await this.connection;
-        await pool.close();
-        this.connection = undefined;
+        // Keep bursts on the same sockets, but let short-lived CLI processes exit.
+        const key = this.key;
+        entry.idle = setTimeout(() => retire(key, entry), 1000);
+        entry.idle.unref();
     }
     connect() {
-        this.connection ??= this.pool.connect().catch((error) => {
-            this.connection = undefined;
-            throw error;
-        });
-        return this.connection;
+        if (!this.lease) {
+            const lease = borrow(this.key, this.config);
+            this.lease = lease;
+            lease.ready.catch(() => {
+                if (this.lease === lease)
+                    this.lease = undefined;
+            });
+        }
+        return this.lease.ready;
     }
 }
 function queryResult(result, statement, timing) {
-    const rows = (result.recordset ?? []);
+    const rawRows = result.recordset ?? [];
     const metadata = result.recordset?.columns ?? {};
-    const columns = Object.values(metadata).sort((left, right) => left.index - right.index).map((column) => column.name);
+    const columns = uniqueColumns(Object.values(metadata).sort((left, right) => left.index - right.index).map((column) => column.name));
+    const rows = rawRows.map(row => resultRow(columns, row));
     const rowCount = rows.length > 0 ? rows.length : result.rowsAffected.reduce((total, count) => total + count, 0);
     const command = statement.trim().match(/^[a-z]+/i)?.[0].toUpperCase();
     const affectedRows = rows.length === 0 ? result.rowsAffected.reduce((total, count) => total + count, 0) : undefined;

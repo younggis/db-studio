@@ -1,3 +1,4 @@
+import { boundedPreviewSql, previewProbe } from "./preview-query.js";
 import { mkdtemp, rename, rm } from "node:fs/promises";
 import { createWriteStream, existsSync } from "node:fs";
 import { once } from "node:events";
@@ -375,7 +376,14 @@ export class CoreService {
   }
 
   async query(sql: string, parameters: unknown[] = [], options: QueryExecutionOptions = {}): Promise<QueryResult> {
-    return this.withDatabase((adapter) => adapter.query(sql, parameters, options));
+    const bounded = options.preview && !options.rowCollector ? boundedPreviewSql(this.engine, sql) : undefined;
+    const result = await this.withDatabase(adapter => adapter.query(bounded ?? sql, parameters, options));
+    if (bounded && result.rowCount >= previewProbe && result.preview) {
+      result.preview.hasMore = true;
+      result.rowCount = result.rows.length;
+      if (result.metrics) result.metrics.rowCount = result.rowCount;
+    }
+    return result;
   }
 
   async *queryStream(
@@ -638,39 +646,46 @@ export class CoreService {
       // object-browser listing ceiling.
       const tables = (await adapter.listTables(schema, { limit: 0 })).filter((table) => table.type === "table");
       const snapshotTables: SchemaSnapshot["tables"] = [];
-      for (const table of tables) {
-        const [columns, foreignKeys, indexes] = await Promise.all([
-          this.preciseColumns(adapter, schema, table.name),
-          adapter.getTableForeignKeys(table.name, schema).catch(() => [] as TableForeignKeyInfo[]),
-          this.readIndexes(adapter, schema, table.name),
-        ]);
-        snapshotTables.push({
-          name: table.name,
-          columns: columns.map((column) => ({
-            name: column.name,
-            dataType: column.dataType,
-            nullable: column.nullable,
-            defaultValue: column.defaultValue,
-            primaryKey: column.primaryKey,
-            ordinalPosition: column.ordinalPosition,
-          })),
-          foreignKeys: foreignKeys.map((fk) => ({ ...fk })),
-          indexes,
-        });
+      const metadata = adapter instanceof PostgresAdapter
+        ? await adapter.schemaMetadata(schema, tables.map(table => table.name))
+        : undefined;
+      // Other engines can share a single session. Bound concurrent requests.
+      const width = engine === "sqlserver" ? 3 : 1;
+      for (let i = 0; i < tables.length; i += width) {
+        const batch = await Promise.all(tables.slice(i, i + width).map(async ({ name }) => {
+          const [columns, foreignKeys, indexes] = metadata ? [
+            metadata.columns.get(name) ?? [],
+            metadata.foreignKeys.get(name) ?? [],
+            (metadata.indexes.get(name) ?? []).filter(index => !index.primaryKey)
+              .map(({ name, unique, columns }) => ({ name, unique, columns })),
+          ] as const : await Promise.all([
+            this.preciseColumns(adapter, schema, name),
+            adapter.getTableForeignKeys(name, schema).catch(() => [] as TableForeignKeyInfo[]),
+            this.readIndexes(adapter, schema, name),
+          ]);
+          return {
+            name,
+            columns: columns.map(({name, dataType, nullable, defaultValue, primaryKey, ordinalPosition}) =>
+              ({name, dataType, nullable, defaultValue, primaryKey, ordinalPosition})),
+            foreignKeys,
+            indexes,
+          };
+        }));
+        snapshotTables.push(...batch);
       }
       return { engine, schema, tables: snapshotTables };
     });
   }
 
-  async tableSnapshot(schema: string, table: string): Promise<{ rowCount: number; columns: Array<{ name: string; dataType: string; primaryKey: boolean }> }> {
+  async tableSnapshot(schema: string, table: string, count = true): Promise<{ rowCount: number | null; columns: Array<{ name: string; dataType: string; primaryKey: boolean }> }> {
     if (!schema.trim() || !table.trim()) throw new Error("Schema 与表名不能为空。");
     const engine = this.engine ?? "postgres";
     return this.withDatabase(async (adapter) => {
       const columns = await this.preciseColumns(adapter, schema, table);
       const qualified = schema ? `${quoteIdentifier(engine, schema)}.${quoteIdentifier(engine, table)}` : quoteIdentifier(engine, table);
-      const result = await adapter.query(`SELECT COUNT(*) AS total FROM ${qualified}`);
+      const result = count ? await adapter.query(`SELECT COUNT(*) AS total FROM ${qualified}`) : null;
       return {
-        rowCount: Number(result.rows[0]?.total ?? 0),
+        rowCount: result ? Number(result.rows[0]?.total ?? result.rows[0]?.TOTAL ?? 0) : null,
         columns: columns.map((column) => ({ name: column.name, dataType: column.dataType, primaryKey: column.primaryKey })),
       };
     });

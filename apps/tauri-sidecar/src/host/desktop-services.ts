@@ -1,4 +1,5 @@
 // @ts-nocheck -- temporary: original type annotations were not preserved in the build output.
+import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -772,6 +773,29 @@ function storedSshConfig(draft, previous, engine) {
         passphrase: draft.passphrase || reuse?.passphrase,
     });
 }
+// Keep synchronous SQLite work off the IPC loop. Only interactive reads
+// use a worker. Writes stay on the transaction-aware execution path.
+function sqlitePreview(path, sql, parameters, signal, deferLargeCells) {
+    return new Promise((resolve, reject) => {
+        signal.throwIfAborted();
+        const worker = new Worker(process.argv[1], {
+            workerData: { kind: "sqlite-preview", path, sql, parameters, deferLargeCells },
+        });
+        const abort = () => worker.postMessage("abort");
+        signal.addEventListener("abort", abort, { once: true });
+        worker.once("error", reject);
+        worker.once("message", ({result, error}) => {
+            if (signal.aborted) reject(new Error("SQL query was cancelled."));
+            else if (error) reject(new Error(error));
+            else resolve(result);
+        });
+        worker.once("exit", code => {
+            signal.removeEventListener("abort", abort);
+            reject(new Error("SQLite worker exited before returning a result (" + code + ")"));
+        });
+    });
+}
+
 function coreFor(connection) {
     if (connection.engine === "sqlite") {
         const config = { path: connection.path ?? "" };
@@ -1988,8 +2012,10 @@ function registerHandlers() {
         if (typeof sql !== "string" || !sql.trim())
             throw new Error("SQL 不能为空。");
         return withDatabaseQuery(event, id, operationId, async (signal) => {
-            const core = coreFor(await connectionFor(id));
-            const result = await core.query(sql, parameters, { signal, preview: options?.preview === true });
+            const connection = await connectionFor(id);
+            const result = connection.engine === "sqlite" && options?.preview && /^\s*select\b/i.test(sql)
+                ? await sqlitePreview(connection.path, sql, parameters, signal ?? new AbortController().signal, options.deferLargeCells)
+                : await coreFor(connection).query(sql, parameters, { signal, deferLargeCells: options?.deferLargeCells, preview: options?.preview === true });
             return options?.deferLargeCells === true ? deferLargeCellsForGrid(result) : result;
         });
     });
@@ -2411,13 +2437,13 @@ function registerHandlers() {
         ]);
         return diffSchemaSnapshots(source, target, options ?? {});
     });
-    ipcMain.handle("sync:data-preview", async (_event, sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable) => {
+    ipcMain.handle("sync:data-preview", async (_event, sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable, count = true) => {
         const [sourceConnection, targetConnection] = await Promise.all([connectionFor(sourceId), connectionFor(targetId)]);
         if (sourceConnection.engine === "mongodb" || targetConnection.engine === "mongodb")
             throw new Error("MongoDB 不支持关系表数据同步。");
         const [source, target] = await Promise.all([
-            coreFor(sourceConnection).tableSnapshot(sourceSchema, sourceTable),
-            coreFor(targetConnection).tableSnapshot(targetSchema, targetTable),
+            coreFor(sourceConnection).tableSnapshot(sourceSchema, sourceTable, count),
+            coreFor(targetConnection).tableSnapshot(targetSchema, targetTable, count),
         ]);
         return { source, target };
     });

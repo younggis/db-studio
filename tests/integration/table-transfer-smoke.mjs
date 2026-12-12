@@ -255,7 +255,7 @@ async function transfer({ sourceEngine, targetEngine, direction, explicitMapping
         : String(readField(row, "created_on")).slice(0, 10),
       occurred_at: readField(row, "occurred_at") instanceof Date
         ? readField(row, "occurred_at").toISOString()
-        : new Date(String(readField(row, "occurred_at"))).toISOString(),
+        : new Date(String(readField(row, "occurred_at")) + (["mysql", "mariadb"].includes(targetEngine) ? "Z" : "")).toISOString(),
       large_integer: String(readField(row, "large_integer")),
       large_decimal: canonicalDecimalText(readField(row, "large_decimal")),
     })), expected.map((row) => ({ ...row, amount: Number(row.amount).toFixed(4), ratio: Number(row.ratio).toPrecision(15), occurred_at: new Date(row.occurred_at).toISOString() })), `${direction}: destination values`);

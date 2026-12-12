@@ -1,8 +1,27 @@
+import { uniqueColumns, resultRow } from "./result-columns.js";
 import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { QueryPreview } from "./query-preview.js";
 import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
 import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+
+function sqliteCommand(sql: string) {
+  let depth = 0;
+  let cte = false;
+  for (const [token] of sql.matchAll(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|\[[^\]]*\]|[\x60][^\x60]*[\x60]|[()]|\w+/g)) {
+    if (token === "(") depth++;
+    else if (token === ")") depth--;
+    else if (!depth && /^\w/.test(token)) {
+      const word = token.toUpperCase();
+      if (word === "WITH") cte = true;
+      else if (!cte || /^(SELECT|INSERT|UPDATE|DELETE|REPLACE|VALUES)$/.test(word)) return word;
+    }
+  }
+}
+
+function isMutation(command?: string) {
+  return /^(INSERT|UPDATE|DELETE|REPLACE)$/.test(command ?? "");
+}
 
 export interface SqliteConnectionConfig {
   path: string;
@@ -47,17 +66,19 @@ export class SqliteAdapter {
       throwIfQueryAborted(options.signal);
       const statement = this.database.prepare(sql);
       const bindings = normalizeParameters(parameters);
-      const columns = statement.columns().map((column) => column.name);
-      const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
+      const columns = uniqueColumns(statement.columns().map((column) => column.name));
+      if (columns.length) statement.setReturnArrays(true);
+      const command = sqliteCommand(sql);
       if (columns.length > 0) {
         const { rowCollector } = options;
         let rows: Record<string, unknown>[];
         let rowCount: number;
         let preview: QueryResult["preview"];
         if (options.preview || rowCollector) {
-          const bounded = new QueryPreview();
+          const bounded = new QueryPreview(options.deferLargeCells);
           rowCount = 0;
-          for (const row of statement.iterate(...bindings) as Iterable<Record<string, unknown>>) {
+          for (const raw of statement.iterate(...bindings)) {
+            const row = resultRow(columns, raw);
             if (rowCollector) rowCollector.add(row);
             else bounded.add(row);
             if (++rowCount % 128 === 0) {
@@ -69,7 +90,7 @@ export class SqliteAdapter {
           rows = bounded.rows;
           preview = bounded.omissions;
         } else {
-          rows = statement.all(...bindings) as Record<string, unknown>[];
+          rows = statement.all(...bindings).map(row => resultRow(columns, row));
           rowCount = rows.length;
         }
         const endTime = new Date();
@@ -84,7 +105,7 @@ export class SqliteAdapter {
             endTime,
             duration: endTime.getTime() - startTime.getTime(),
             rowCount,
-            affectedRows: command !== 'SELECT' ? rowCount : undefined,
+            affectedRows: isMutation(command) ? rowCount : undefined,
             status: 'success',
           },
         };
@@ -92,7 +113,7 @@ export class SqliteAdapter {
 
       const result = statement.run(...bindings);
       const endTime = new Date();
-      const affectedRows = Number(result.changes);
+      const affectedRows = isMutation(command) ? Number(result.changes) : 0;
       return {
         columns: [],
         rows: [],
@@ -126,21 +147,23 @@ export class SqliteAdapter {
   }
 
   async *queryStream(sql: string, parameters: unknown[] = [], options: QueryStreamOptions = {}): AsyncGenerator<QueryResultBatch> {
+    throwIfQueryStreamAborted(options.signal);
     const statement = this.database.prepare(sql);
     const bindings = normalizeParameters(parameters);
-    const columns = statement.columns().map((column) => column.name);
-    const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
+    const columns = uniqueColumns(statement.columns().map((column) => column.name));
+    if (columns.length) statement.setReturnArrays(true);
+    const command = sqliteCommand(sql);
     if (columns.length === 0) {
       const result = statement.run(...bindings);
-      throwIfQueryStreamAborted(options.signal);
-      yield { columns: [], rows: [], rowCount: Number(result.changes), command };
+      yield { columns: [], rows: [], rowCount: isMutation(command) ? Number(result.changes) : 0, command };
       return;
     }
 
     const batchSize = queryStreamBatchSize(options);
     let rows: Record<string, unknown>[] = [];
     let yielded = false;
-    for (const row of statement.iterate(...bindings) as Iterable<Record<string, unknown>>) {
+    for (const raw of statement.iterate(...bindings)) {
+      const row = resultRow(columns, raw);
       throwIfQueryStreamAborted(options.signal);
       rows.push(row);
       if (rows.length < batchSize) continue;

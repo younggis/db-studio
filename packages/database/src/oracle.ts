@@ -252,14 +252,14 @@ export class OracleAdapter implements DatabaseAdapter {
         ? { fetchTypeHandler: options.fetchTypeHandler }
         : {};
       const collect = options.preview || options.rowCollector;
-      const fetchRows = 32;
+      const fetchRows = options.preview && !options.rowCollector ? 256 : 32;
       const result = await connection.execute(statement, parameters, {
         outFormat: oracledb.OUT_FORMAT_OBJECT,
         autoCommit: true,
         ...executeOptions,
         ...(collect ? { resultSet: true, fetchArraySize: fetchRows, prefetchRows: fetchRows } : {}),
       });
-      const preview = new QueryPreview();
+      const preview = new QueryPreview(options.deferLargeCells);
       let streamedRows = 0;
       let columns = result.metaData?.map((column) => column.name);
       const resultSet = result.resultSet;
@@ -274,7 +274,7 @@ export class OracleAdapter implements DatabaseAdapter {
           const fields = collectorFields ? new Set(collectorFields) : undefined;
           while (true) {
             throwIfQueryAborted(signal);
-            const batch = await resultSet.getRows(fetchRows) as Record<string, unknown>[];
+            const batch = await resultSet.getRows(lobNames.length || metadata.length > 64 ? 32 : fetchRows) as Record<string, unknown>[];
             if (!batch.length) break;
             try {
               for (const row of batch) {
@@ -477,7 +477,7 @@ export class OracleAdapter implements DatabaseAdapter {
   async findTable(table: string, schema = this.defaultSchema()): Promise<TableInfo | undefined> {
     // Exact single-object lookup, unaffected by the listTables ceiling.
     const owner = schema.toUpperCase();
-    const name = table.toUpperCase();
+    const name = table;
     const result = await this.query(
       `SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
        FROM all_tables WHERE owner = :1 AND table_name = :2
@@ -487,6 +487,7 @@ export class OracleAdapter implements DatabaseAdapter {
       [owner, name, owner, name],
     );
     const row = result.rows[0];
+    if (!row && table !== table.toUpperCase()) return this.findTable(table.toUpperCase(), schema);
     if (!row) return undefined;
     return {
       schema: String(row.schema),
@@ -623,7 +624,7 @@ export class OracleAdapter implements DatabaseAdapter {
       "AND c.table_owner = i.table_owner AND c.table_name = i.table_name " +
       "WHERE i.table_owner = :1 AND i.table_name = :2 " +
       "ORDER BY i.index_name, c.column_position",
-      [schema.toUpperCase(), table.toUpperCase()],
+      [schema.toUpperCase(), table],
     );
     return groupTableIndexRows(result.rows as unknown as TableIndexMetadataRow[]);
   }

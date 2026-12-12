@@ -58,6 +58,7 @@ function tryCreateMvtPreview(value: unknown): MvtPreviewValue | undefined {
 
 /** Keeps the desktop IPC response small without changing the SQL or its execution semantics. */
 export class QueryPreview {
+  constructor(private readonly deferLargeCells = false) {}
   readonly rows: QueryResult["rows"] = [];
   private omittedCells = 0;
   private readonly omittedFields: [number, string[]][] = [];
@@ -77,8 +78,10 @@ export class QueryPreview {
     const omittedInRow: string[] = [];
     let rowBytes = 3;
     for (const [key, value] of Object.entries(row)) {
-      const bytes = jsonSize(value, MAX_CELL_BYTES);
-      const oversized = bytes > MAX_CELL_BYTES;
+      const limit = this.deferLargeCells && (typeof value === "string" || value instanceof Uint8Array)
+        ? MAX_SPATIAL_CELL_BYTES : MAX_CELL_BYTES;
+      const bytes = jsonSize(value, limit);
+      const oversized = bytes > limit;
       if (oversized) {
         const spatialPreview = createSpatialPreviewValue(value, Number.MAX_SAFE_INTEGER);
         const spatialBytes = spatialPreview ? jsonSize(spatialPreview, MAX_SPATIAL_CELL_BYTES) : Infinity;

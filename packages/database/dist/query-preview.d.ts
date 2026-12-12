@@ -2,6 +2,8 @@ import { type QueryResult } from "@db-studio/shared";
 export declare const OMIT_QUERY_VALUE: unique symbol;
 /** Keeps the desktop IPC response small without changing the SQL or its execution semantics. */
 export declare class QueryPreview {
+    private readonly deferLargeCells;
+    constructor(deferLargeCells?: boolean);
     readonly rows: QueryResult["rows"];
     private omittedCells;
     private readonly omittedFields;

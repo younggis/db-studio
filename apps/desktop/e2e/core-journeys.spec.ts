@@ -445,6 +445,33 @@ test("object browser lists schema functions under a Navicat-style Functions grou
   await page.keyboard.press("Escape");
 });
 
+test("isolated SQLite tabs execute concurrently without mixing results", async () => {
+  test.skip(!process.env.DBSTUDIO_ISOLATED_TABS || !process.env.DBSTUDIO_TAURI_CONFIG_DIR || !process.env.WEBVIEW2_USER_DATA_FOLDER, "requires an isolated test configuration");
+  const page = await attach();
+  await page.waitForFunction(() => !!window.dbStudio?.connections);
+  await page.evaluate(() => window.dbStudio.connections.save({
+    id: "sqlite-tabs", name: "SQLite Tabs", engine: "sqlite", path: ":memory:",
+  }));
+  await page.reload();
+  await expect(page.locator(".sql-workbench .panel-toolbar .ant-select").first()).toContainText("SQLite Tabs");
+  const tabs = page.locator(".sql-workbench .wb-query-tabs .ant-tabs-tab");
+  const editor = page.locator(".sql-workbench textarea[aria-label='SQL 编辑器']");
+  const tools = page.locator(".sql-workbench .panel-toolbar");
+  const run = tools.getByRole("button", { name: "执行查询", exact: true });
+  const result = page.locator(".sql-workbench .wb-results .ant-table-row").first();
+  const values = JSON.stringify(Array.from({ length: 300 }, (_, i) => i));
+  await editor.fill(`SELECT 123456 AS first_result, sum(a.value*b.value+c.value)
+    FROM json_each('${values}') a, json_each('${values}') b, json_each('${values}') c`);
+  await run.click();
+  await tools.getByRole("button", { name: "新建查询" }).click();
+  await editor.fill("SELECT 654321 AS second_result");
+  await run.click();
+  await expect(result).toContainText("654321");
+  await tabs.first().click();
+  await expect(result).toContainText("123456");
+  await expect(result).not.toContainText("654321");
+});
+
 test("SQL editor supports multiple independent query windows", async () => {
   const page = await attach();
   await expect(page.locator(".sql-workbench")).toBeVisible({ timeout: 20_000 });

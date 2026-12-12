@@ -1,5 +1,5 @@
 import { type PoolConfig } from "pg";
-import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
+import { type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
 import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
 export interface PostgresConnectionConfig extends Omit<PoolConfig, "password"> {
     password?: string;
@@ -38,9 +38,33 @@ export declare class PostgresAdapter implements DatabaseAdapter {
     listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
     findTable(table: string, schema?: string): Promise<TableInfo | undefined>;
     listFunctions(schema?: string): Promise<DatabaseFunctionInfo[]>;
-    getTableColumns(table: string, schema?: string): Promise<ColumnInfo[]>;
+    getTableColumns(table: string, schema?: string): Promise<{
+        name: string;
+        dataType: string;
+        nullable: boolean;
+        defaultValue: string | null;
+        primaryKey: boolean;
+        ordinalPosition: number;
+        comment: string | null;
+    }[]>;
+    private batchColumns;
     getTableForeignKeys(table: string, schema?: string): Promise<import("@db-studio/shared").TableForeignKeyInfo[]>;
+    private batchForeignKeys;
     getTableIndexes(table: string, schema?: string): Promise<import("@db-studio/shared").TableIndexInfo[]>;
+    private batchIndexes;
+    schemaMetadata(schema: string, tables: string[]): Promise<{
+        columns: Map<string, {
+            name: string;
+            dataType: string;
+            nullable: boolean;
+            defaultValue: string | null;
+            primaryKey: boolean;
+            ordinalPosition: number;
+            comment: string | null;
+        }[]>;
+        foreignKeys: Map<string, import("@db-studio/shared").TableForeignKeyInfo[]>;
+        indexes: Map<string, import("@db-studio/shared").TableIndexInfo[]>;
+    }>;
     readTable(table: string, schema?: string): Promise<QueryResult>;
     readTablePage(table: string, columns: string[], primaryKeys: string[], cursor: unknown[] | undefined, limit: number, schema?: string, options?: TableTransferReadOptions): Promise<QueryResult>;
     private readTablePageWithStreamedLobs;

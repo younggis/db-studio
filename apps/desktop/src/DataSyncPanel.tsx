@@ -9,7 +9,7 @@ import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 const { Text } = Typography;
 
 type Snapshot = {
-  rowCount: number;
+  rowCount: number | null;
   columns: Array<{ name: string; dataType: string; primaryKey: boolean }>;
 };
 
@@ -89,11 +89,11 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
     return () => { cancelled = true; };
   }, [targetId, targetSchema]);
 
-  async function runPreview() {
+  async function runPreview(count = false) {
     if (!sourceId || !sourceTable || !targetId || !targetTable) { message.warning("请选择源表与目标表。"); return; }
     setBusy(true); setPreview(undefined); setResult(undefined);
     try {
-      setPreview(await window.dbStudio.sync.dataPreview(sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable));
+      setPreview(await window.dbStudio.sync.dataPreview(sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable, count));
     } catch (error) { message.error(error instanceof Error ? error.message : "预览失败。"); }
     finally { setBusy(false); }
   }
@@ -158,7 +158,9 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
       </Space>
       {preview && (
         <>
-          <Alert showIcon type="info" message={`源 ${preview.source.rowCount} 行 · 目标 ${preview.target.rowCount} 行`} />
+          {preview.source.rowCount === null
+            ? <Button loading={busy} onClick={() => void runPreview(true)}>统计源表和目标表行数</Button>
+            : <Alert showIcon type="info" message={`源 ${preview.source.rowCount} 行 · 目标 ${preview.target.rowCount} 行`} />}
           <Table
             size="small" rowKey="name" dataSource={columnRows} pagination={false} scroll={{ y: 260 }}
             columns={[

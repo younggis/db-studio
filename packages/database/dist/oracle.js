@@ -226,14 +226,14 @@ export class OracleAdapter {
                 ? { fetchTypeHandler: options.fetchTypeHandler }
                 : {};
             const collect = options.preview || options.rowCollector;
-            const fetchRows = 32;
+            const fetchRows = options.preview && !options.rowCollector ? 256 : 32;
             const result = await connection.execute(statement, parameters, {
                 outFormat: oracledb.OUT_FORMAT_OBJECT,
                 autoCommit: true,
                 ...executeOptions,
                 ...(collect ? { resultSet: true, fetchArraySize: fetchRows, prefetchRows: fetchRows } : {}),
             });
-            const preview = new QueryPreview();
+            const preview = new QueryPreview(options.deferLargeCells);
             let streamedRows = 0;
             let columns = result.metaData?.map((column) => column.name);
             const resultSet = result.resultSet;
@@ -248,7 +248,7 @@ export class OracleAdapter {
                     const fields = collectorFields ? new Set(collectorFields) : undefined;
                     while (true) {
                         throwIfQueryAborted(signal);
-                        const batch = await resultSet.getRows(fetchRows);
+                        const batch = await resultSet.getRows(lobNames.length || metadata.length > 64 ? 32 : fetchRows);
                         if (!batch.length)
                             break;
                         try {
@@ -459,13 +459,15 @@ export class OracleAdapter {
     async findTable(table, schema = this.defaultSchema()) {
         // Exact single-object lookup, unaffected by the listTables ceiling.
         const owner = schema.toUpperCase();
-        const name = table.toUpperCase();
+        const name = table;
         const result = await this.query(`SELECT owner AS "schema", table_name AS "name", 'table' AS "type"
        FROM all_tables WHERE owner = :1 AND table_name = :2
        UNION ALL
        SELECT owner AS "schema", view_name AS "name", 'view' AS "type"
        FROM all_views WHERE owner = :1 AND view_name = :2`, [owner, name, owner, name]);
         const row = result.rows[0];
+        if (!row && table !== table.toUpperCase())
+            return this.findTable(table.toUpperCase(), schema);
         if (!row)
             return undefined;
         return {
@@ -586,7 +588,7 @@ export class OracleAdapter {
             "ON c.index_owner = i.owner AND c.index_name = i.index_name " +
             "AND c.table_owner = i.table_owner AND c.table_name = i.table_name " +
             "WHERE i.table_owner = :1 AND i.table_name = :2 " +
-            "ORDER BY i.index_name, c.column_position", [schema.toUpperCase(), table.toUpperCase()]);
+            "ORDER BY i.index_name, c.column_position", [schema.toUpperCase(), table]);
         return groupTableIndexRows(result.rows);
     }
     async readTable(table, schema = this.defaultSchema()) {

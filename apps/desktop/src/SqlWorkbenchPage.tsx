@@ -830,7 +830,7 @@ export default function SqlWorkbenchPage() {
           return;
         }
       } else {
-        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId, { deferLargeCells: true });
+        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId, { preview: true, deferLargeCells: true });
         outcome = "success";
         rowCount = data.rowCount;
         command = data.command;
@@ -2634,7 +2634,7 @@ export default function SqlWorkbenchPage() {
             )}
             {!busy && result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
             {result?.preview && <div className="wb-results-head" role="status">
-              结果预览已省略 {result.preview.omittedRows} 行及 {result.preview.omittedCells} 个大字段。复制和导出使用当前预览。
+              {result.preview.hasMore ? "还有更多记录，未统计总数。" : `已省略 ${result.preview.omittedRows} 行。`}已省略 {result.preview.omittedCells} 个大字段。复制和网格导出仅包含预览，完整数据请使用查询导出。
             </div>}
             {error && <div className="wb-error">{error}</div>}
             <div

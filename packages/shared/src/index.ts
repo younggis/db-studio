@@ -107,7 +107,7 @@ export interface QueryResult {
   /** Extended column metadata with geometry information */
   columnMetadata?: QueryResultColumn[];
   /** Present when the desktop grid leaves rows or large values out of its preview. */
-  preview?: { omittedRows: number; omittedCells: number; omittedFields?: [rowIndex: number, fields: string[]][] };
+  preview?: { hasMore?: boolean; omittedRows: number; omittedCells: number; omittedFields?: [rowIndex: number, fields: string[]][] };
   /** Sidecar cache handle for hydrating full un-truncated cells/geometries on demand. */
   resultId?: string;
   /** True when large cell payloads (e.g. geometries/blobs) were deferred in the initial table payload. */

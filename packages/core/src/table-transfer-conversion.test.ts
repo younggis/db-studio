@@ -118,6 +118,7 @@ describe("convertTransferValue", () => {
       .toBe(instant.toISOString());
     expect(convertTransferValue("2026-01-02T03:04:05.678+08:00", column("occurred_at", "TEXT"), sqlServerZoned, "sqlite", "sqlserver"))
       .toBe(instant.toISOString());
+    expect(convertTransferValue("2026-01-01 19:04:05.678+00", pgZoned, mysqlZoned, "postgres", "mysql")).toEqual(instant);
     expect(convertTransferValue(instant, mysqlZoned, pgZoned, "mysql", "postgres")).toEqual(instant);
     expect(convertTransferValue("2026-01-02T03:04:05.678+08:00", column("occurred_at", "TEXT"), pgZoned, "sqlite", "postgres"))
       .toEqual(instant);

@@ -85,6 +85,7 @@ export interface QueryResult {
     columnMetadata?: QueryResultColumn[];
     /** Present when the desktop grid leaves rows or large values out of its preview. */
     preview?: {
+        hasMore?: boolean;
         omittedRows: number;
         omittedCells: number;
         omittedFields?: [rowIndex: number, fields: string[]][];

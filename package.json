@@ -21,6 +21,8 @@
     "test:integration:oracle-lob-sqlserver-transfer": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && node tests/integration/oracle-lob-sqlserver-transfer-smoke.mjs",
     "test:integration:oracle-lob-mysql-family-transfer": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && node tests/integration/oracle-lob-mysql-family-transfer-smoke.mjs",
     "test:integration:table-import": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && node tests/integration/table-import-smoke.mjs",
+    "test:integration:sqlserver-pool": "pnpm --filter @db-studio/core... --sort run build && node tests/integration/sqlserver-pool-smoke.mjs",
+    "test:integration:preview-regression": "pnpm --filter @db-studio/core... --sort run build && node --expose-gc tests/integration/preview-regression.mjs",
     "test:integration:query-stream": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && node tests/integration/query-stream-smoke.mjs",
     "test:integration:oracle-lob-query-stream": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && pnpm --filter @db-studio/cli build && node tests/integration/oracle-lob-query-stream-smoke.mjs",
     "test:integration:sql": "node tests/integration/mysql-mariadb-smoke.mjs",

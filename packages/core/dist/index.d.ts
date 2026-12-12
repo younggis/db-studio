@@ -114,8 +114,8 @@ export declare class CoreService {
         }>;
     }>;
     readSchemaSnapshot(schema: string): Promise<SchemaSnapshot>;
-    tableSnapshot(schema: string, table: string): Promise<{
-        rowCount: number;
+    tableSnapshot(schema: string, table: string, count?: boolean): Promise<{
+        rowCount: number | null;
         columns: Array<{
             name: string;
             dataType: string;

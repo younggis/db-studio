@@ -8,6 +8,23 @@ describe("SqliteAdapter", () => {
     adapter = new SqliteAdapter({ path: ":memory:" });
   });
 
+  it("rejects cancelled writes before execution and isolates DML statistics", async () => {
+    await adapter.query("CREATE TABLE t(x)");
+    await expect(adapter.queryStream("INSERT INTO t VALUES(1)", [], { signal: AbortSignal.abort() }).next()).rejects.toThrow(/cancel/i);
+    expect((await adapter.query("SELECT * FROM t")).rows).toEqual([]);
+    await adapter.query("INSERT INTO t VALUES(2)");
+    expect((await adapter.query("CREATE TABLE other(y)")).rowCount).toBe(0);
+    expect((await adapter.query("-- comment\nWITH a AS (SELECT 1) SELECT * FROM a")).metrics?.affectedRows).toBeUndefined();
+  });
+
+  it("preserves duplicate fields without shadowing existing aliases", async () => {
+    const sql = "SELECT 1 AS x, 2 AS x, 3 AS x_1, 4 AS x";
+    const expected = { x: 1, x_2: 2, x_1: 3, x_3: 4 };
+    expect((await adapter.query(sql)).rows).toEqual([expected]);
+    expect((await adapter.query(sql, [], {preview: true})).rows).toEqual([expected]);
+    for await (const batch of adapter.queryStream(sql)) expect(batch.rows).toEqual([expected]);
+  });
+
   afterEach(async () => {
     await adapter.close();
   });

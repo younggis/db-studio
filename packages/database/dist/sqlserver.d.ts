@@ -14,8 +14,9 @@ export interface SqlServerConnectionConfig {
 }
 export declare function sqlServerConfigFromEnvironment(env?: NodeJS.ProcessEnv): SqlServerConnectionConfig;
 export declare class SqlServerAdapter implements DatabaseAdapter {
-    private readonly pool;
-    private connection?;
+    private readonly config;
+    private readonly key;
+    private lease?;
     constructor(config: SqlServerConnectionConfig);
     testConnection(): Promise<{
         database: string;

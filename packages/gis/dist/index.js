@@ -1,3 +1,6 @@
+import { pipeline } from "node:stream/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { execFile, spawn, spawnSync } from "node:child_process";
 import { constants as fsConstants, existsSync, statSync } from "node:fs";
 import { copyFile, link, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
@@ -489,6 +492,7 @@ export class GdalService {
             temporary = await createTemporaryOutput(resolvedOutput);
             args[2] = temporary.output;
             await this.runOgr2Ogr(args, operationOptions, prepared.env);
+            await normalizeCsvGeometryHeader(temporary.output);
             const info = await this.inspect(temporary.output);
             await commitTemporaryOutput(temporary.directory, resolvedOutput);
             const outputFeatureCount = datasetFeatureCount(info);
@@ -838,6 +842,7 @@ export class GdalService {
         args[2] = temporary.output;
         try {
             await this.runOgr2Ogr(args, operationOptions, connectionEnvironment);
+            await normalizeCsvGeometryHeader(temporary.output);
             const info = await this.inspect(temporary.output);
             await commitTemporaryOutput(temporary.directory, resolvedOutput);
             const report = {
@@ -1049,6 +1054,7 @@ export class GdalService {
         args[2] = temporary.output;
         try {
             await this.runOgr2Ogr(args, operationOptions);
+            await normalizeCsvGeometryHeader(temporary.output);
             const info = await this.inspect(temporary.output);
             await commitTemporaryOutput(temporary.directory, resolvedOutput);
             const outputCount = datasetFeatureCount(info);
@@ -1623,6 +1629,42 @@ async function assertVectorOutputAvailable(output) {
 async function createTemporaryOutput(output) {
     const directory = await mkdtemp(path.join(path.dirname(output), ".dbstudio-gis-"));
     return { directory, output: path.join(directory, path.basename(output)) };
+}
+// GDAL versions that preserve the source geometry name can write "geom"
+// ahead of a user attribute named WKT. Only rename a CSVT-confirmed geometry.
+async function normalizeCsvGeometryHeader(file) {
+    if (path.extname(file).toLowerCase() !== ".csv")
+        return;
+    const types = await readFile(file.slice(0, -4) + ".csvt", "utf8").catch(() => "");
+    if (!/^"?WKT"?(?:[,;\t|]|$)/i.test(types.trim()))
+        return;
+    const stream = createReadStream(file);
+    const target = file + ".normalized";
+    const iterator = stream[Symbol.asyncIterator]();
+    try {
+        const first = (await iterator.next()).value;
+        if (!first)
+            return;
+        const header = first.toString("latin1").split(/\r?\n/, 1)[0];
+        const match = /^(\xef\xbb\xbf)?("?geom"?)([,;\t|])/i.exec(header);
+        if (!match || !/[,;\t|]"?WKT"?(?:[,;\t|]|$)/i.test(header))
+            return;
+        let name = "geom_WKT";
+        while (header.toLowerCase().includes(name.toLowerCase()))
+            name = "_" + name;
+        const start = match[1]?.length ?? 0;
+        async function* chunks() {
+            yield first.subarray(0, start);
+            yield Buffer.from(name);
+            yield first.subarray(start + match[2].length);
+            yield* iterator;
+        }
+        await pipeline(chunks(), createWriteStream(target, { flags: "wx" }));
+        await rename(target, file);
+    }
+    finally {
+        stream.destroy();
+    }
 }
 async function commitTemporaryOutput(temporaryDirectory, output) {
     const files = await readdir(temporaryDirectory, { withFileTypes: true });

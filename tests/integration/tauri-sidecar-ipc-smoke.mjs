@@ -96,12 +96,19 @@ try {
     check("SQLite profile is saved", (await call("connections:save", [sqlite])).ok);
     const query = await call("database:query", [sqlite.id, "SELECT ? AS answer", [42], null]);
     check("a parameterized SQLite query succeeds", query.ok && query.value?.rows?.[0]?.answer === 42);
+    const tabs = await Promise.all([1, 2, 3, 4].map(id =>
+      call("database:query", [sqlite.id, "SELECT ? AS x, ? AS x", [id, id + 1], "tab-" + id, { preview: true }])));
+    check("concurrent SQLite tabs keep independent results", tabs.every((reply, i) =>
+      reply.ok && reply.value.rows[0].x === i + 1 && reply.value.rows[0].x_1 === i + 2));
     const largeCellSql = "SELECT printf('%020000d', 0) AS payload, 42 AS answer";
     const preview = await call("database:query", [sqlite.id, largeCellSql, [], null, { preview: true }]);
     check("interactive query limits the large cell before crossing IPC",
       preview.ok && preview.value.preview?.omittedCells === 1
       && preview.value.rows[0].payload.length < 100 && preview.value.rows[0].answer === 42);
     assert.deepEqual(preview.value.preview.omittedFields, [[0, ["payload"]]]);
+    const deferred = await call("database:query", [sqlite.id, largeCellSql, [], null, { preview: true, deferLargeCells: true }]);
+    check("grid keeps moderately large fields accessible", deferred.ok &&
+      deferred.value.rows[0].payload.__dbStudioDeferred && deferred.value.rows[0].payload.length === 20000);
     const full = await call("database:query", [sqlite.id, largeCellSql]);
     check("ordinary query retains the full cell", full.ok && full.value.rows[0].payload.length === 20_000);
     const many = await call("database:query", [sqlite.id,

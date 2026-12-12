@@ -1,3 +1,4 @@
+import { uniqueColumns, resultRow } from "./result-columns.js";
 import { Pool, Query, types as pgTypes, type PoolClient, type PoolConfig, type QueryResult as PgQueryResult } from "pg";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
 import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
@@ -136,8 +137,8 @@ export class PostgresAdapter implements DatabaseAdapter {
       throwIfQueryAborted(signal);
       const queryStartTime = new Date();
       const rawResult: unknown = options.preview || options.rowCollector
-        ? await this.collectQueryRows(client, sql, parameters, options.rowCollector)
-        : await client.query(sql, parameters);
+        ? await this.collectQueryRows(client, sql, parameters, options.rowCollector, options.deferLargeCells)
+        : await client.query({text: sql, values: parameters, rowMode: "array"});
       const endTime = new Date();
       // `pg` returns an array of Result objects when executing multi-statement SQL.
       // Pick the last statement that returned fields/rows, or fall back to the final statement.
@@ -155,29 +156,28 @@ export class PostgresAdapter implements DatabaseAdapter {
       } else {
         result = rawResult as Partial<PgQueryResult> & { preview?: QueryResult["preview"] };
       }
-      const rows = Array.isArray(result?.rows) ? result.rows : [];
+      const rawRows = Array.isArray(result?.rows) ? result.rows : [];
       const fields = Array.isArray(result?.fields) ? result.fields : [];
+      const columns = uniqueColumns(fields.map(field => field.name));
+      const rows = rawRows.map(row => resultRow(columns, row));
       const rowCount = result?.rowCount ?? rows.length;
-
-      // Extract column names
-      const columns = fields.map((field) => field.name);
 
       // Detect geometry columns (heuristic: common geometry column names)
       const columnMetadata: Array<{ name: string; dataType?: string; geometryType?: any; srid?: number | null; coordinateDimension?: 2 | 3 | 4 }> = [];
       const geometryColumnNames = new Set(['geom', 'geometry', 'wkb_geometry', 'the_geom', 'shape']);
 
-      for (const field of fields) {
-        const metadata: any = { name: field.name };
+      for (const name of columns) {
+        const metadata: any = { name };
 
         // Check if this looks like a geometry column by name pattern
-        const lowerName = field.name.toLowerCase();
+        const lowerName = name.toLowerCase();
         const isLikelyGeometry = geometryColumnNames.has(lowerName) ||
                                  lowerName.includes('geom') ||
                                  lowerName.includes('geometry');
 
         if (isLikelyGeometry && rows.length > 0) {
           // Sample the first non-null value to detect geometry type
-          const sampleValue = rows.find(row => row[field.name] != null)?.[field.name];
+          const sampleValue = rows.find(row => row[name] != null)?.[name];
           if (sampleValue && Buffer.isBuffer(sampleValue)) {
             try {
               const { getWkbGeometryType } = await import('@db-studio/shared');
@@ -234,26 +234,29 @@ export class PostgresAdapter implements DatabaseAdapter {
   }
 
   private collectQueryRows(
-    client: PoolClient, sql: string, parameters: unknown[], collector?: QueryExecutionOptions["rowCollector"],
+    client: PoolClient, sql: string, parameters: unknown[], collector?: QueryExecutionOptions["rowCollector"], deferLargeCells = false,
   ): Promise<PgQueryResult & { preview?: QueryResult["preview"] }> {
     return new Promise((resolve, reject) => {
       let activeResult: PgQueryResult | undefined;
-      let preview = new QueryPreview();
+      let preview = new QueryPreview(deferLargeCells);
       let collectorError: unknown;
-      const query = new Query({ text: sql, values: parameters });
+      let names: string[] = [];
+      const config = { text: sql, values: parameters, rowMode: "array" as const };
+      const query = new Query(config);
       // With a row listener and no callback, pg emits each row without also
       // keeping a copy of the complete result in memory.
       query.on("row", (row, result) => {
         if (activeResult !== result) {
           activeResult = result;
-          preview = new QueryPreview();
+          names = uniqueColumns(result?.fields.map(field => field.name) ?? []);
+          preview = new QueryPreview(deferLargeCells);
           collector?.reset();
           collectorError = undefined;
         }
         if (collectorError) return;
         try {
-          if (collector) collector.add(row);
-          else preview.add(row);
+          if (collector) collector.add(resultRow(names, row));
+          else preview.add(resultRow(names, row));
         } catch (error) {
           // Drain the response before returning the client to its pool.
           collectorError = error;
@@ -304,12 +307,12 @@ export class PostgresAdapter implements DatabaseAdapter {
       cursorDeclared = true;
       throwIfQueryStreamAborted(options.signal);
       const header = await client.query(`FETCH FORWARD 0 FROM ${quotedCursor}`);
-      const columns = header.fields.map((field) => field.name);
+      const columns = uniqueColumns(header.fields.map((field) => field.name));
       let yielded = false;
       while (true) {
         throwIfQueryStreamAborted(options.signal);
-        const result = await client.query(`FETCH FORWARD ${batchSize} FROM ${quotedCursor}`);
-        const rows = result.rows as Record<string, unknown>[];
+        const result = await client.query({text: `FETCH FORWARD ${batchSize} FROM ${quotedCursor}`, rowMode: "array"});
+        const rows = result.rows.map(row => resultRow(columns, row));
         if (rows.length === 0) {
           if (!yielded) yield { columns, rows: [], rowCount: 0, command: "SELECT" };
           break;
@@ -504,8 +507,12 @@ export class PostgresAdapter implements DatabaseAdapter {
     }));
   }
 
-  async getTableColumns(table: string, schema = "public"): Promise<ColumnInfo[]> {
-    const result = await this.pool.query<{
+  async getTableColumns(table: string, schema = "public") {
+    return (await this.batchColumns([table], schema)).get(table) ?? [];
+  }
+
+  private async batchColumns(tables: string[], schema: string, precise = false) {
+    const result = await this.pool.query<{ table_name: string;
       name: string;
       data_type: string;
       nullable: boolean;
@@ -515,9 +522,9 @@ export class PostgresAdapter implements DatabaseAdapter {
       comment: string | null;
     }>(
       `SELECT
-         a.attname AS name,
+         c.relname AS table_name, a.attname AS name,
          CASE
-           WHEN lower(t.typname) IN ('geometry', 'geography') THEN lower(t.typname)
+           WHEN NOT $3 AND lower(t.typname) IN ('geometry', 'geography') THEN lower(t.typname)
            ELSE pg_catalog.format_type(a.atttypid, a.atttypmod)
          END AS data_type,
          NOT a.attnotnull AS nullable,
@@ -537,13 +544,13 @@ export class PostgresAdapter implements DatabaseAdapter {
        JOIN pg_catalog.pg_type AS t ON t.oid = a.atttypid
        LEFT JOIN pg_catalog.pg_attrdef AS ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum
        WHERE n.nspname = $1
-         AND c.relname = $2
+         AND c.relname = ANY($2::text[])
          AND a.attnum > 0
          AND NOT a.attisdropped
        ORDER BY a.attnum`,
-      [schema, table],
+      [schema, tables, precise],
     );
-    return result.rows.map((row) => ({
+    return groupByTable(result.rows, rows => rows.map((row) => ({
       name: row.name,
       dataType: row.data_type,
       nullable: row.nullable,
@@ -551,18 +558,22 @@ export class PostgresAdapter implements DatabaseAdapter {
       primaryKey: row.primary_key,
       ordinalPosition: Number(row.ordinal_position),
       comment: row.comment,
-    }));
+    })));
   }
 
   async getTableForeignKeys(table: string, schema = "public") {
-    const result = await this.pool.query<{
+    return (await this.batchForeignKeys([table], schema)).get(table) ?? [];
+  }
+
+  private async batchForeignKeys(tables: string[], schema: string) {
+    const result = await this.pool.query<{ table_name: string;
       name: string;
       column_name: string;
       referenced_schema: string;
       referenced_table: string;
       referenced_column: string;
     }>(
-      "SELECT con.conname AS name, source_column.attname AS column_name, " +
+      "SELECT source_table.relname AS table_name, con.conname AS name, source_column.attname AS column_name, " +
       "referenced_namespace.nspname AS referenced_schema, referenced_table.relname AS referenced_table, " +
       "target_column.attname AS referenced_column " +
       "FROM pg_constraint AS con " +
@@ -574,16 +585,20 @@ export class PostgresAdapter implements DatabaseAdapter {
       "JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS target_key(attnum, ordinality) ON target_key.ordinality = source_key.ordinality " +
       "JOIN pg_attribute AS source_column ON source_column.attrelid = source_table.oid AND source_column.attnum = source_key.attnum " +
       "JOIN pg_attribute AS target_column ON target_column.attrelid = referenced_table.oid AND target_column.attnum = target_key.attnum " +
-      "WHERE con.contype = 'f' AND source_namespace.nspname = $1 AND source_table.relname = $2 " +
+      "WHERE con.contype = 'f' AND source_namespace.nspname = $1 AND source_table.relname = ANY($2::text[]) " +
       "ORDER BY con.conname, source_key.ordinality",
-      [schema, table],
+      [schema, tables],
     );
-    return groupForeignKeyRows(result.rows);
+    return groupByTable(result.rows, groupForeignKeyRows);
   }
 
   async getTableIndexes(table: string, schema = "public") {
-    const result = await this.pool.query<TableIndexMetadataRow>(
-      "SELECT index_class.relname AS name, " +
+    return (await this.batchIndexes([table], schema)).get(table) ?? [];
+  }
+
+  private async batchIndexes(tables: string[], schema: string) {
+    const result = await this.pool.query<TableIndexMetadataRow & {table_name: string}>(
+      "SELECT table_class.relname AS table_name, index_class.relname AS name, " +
       "pg_catalog.pg_get_indexdef(index_data.indexrelid, index_key.ordinality::integer, true) AS column_name, " +
       "index_data.indisunique AS is_unique, index_data.indisprimary AS is_primary_key, " +
       "access_method.amname AS method " +
@@ -593,12 +608,21 @@ export class PostgresAdapter implements DatabaseAdapter {
       "JOIN pg_catalog.pg_class AS index_class ON index_class.oid = index_data.indexrelid " +
       "JOIN pg_catalog.pg_am AS access_method ON access_method.oid = index_class.relam " +
       "JOIN LATERAL generate_series(1, index_data.indnatts) WITH ORDINALITY AS index_key(position, ordinality) ON true " +
-      "WHERE namespace.nspname = $1 AND table_class.relname = $2 " +
+      "WHERE namespace.nspname = $1 AND table_class.relname = ANY($2::text[]) " +
       "ORDER BY index_class.relname, index_key.ordinality",
-      [schema, table],
+      [schema, tables],
     );
-    return groupTableIndexRows(result.rows);
+    return groupByTable(result.rows, groupTableIndexRows);
   }
+  async schemaMetadata(schema: string, tables: string[]) {
+    const [columns, foreignKeys, indexes] = await Promise.all([
+      this.batchColumns(tables, schema, true),
+      this.batchForeignKeys(tables, schema),
+      this.batchIndexes(tables, schema),
+    ]);
+    return { columns, foreignKeys, indexes };
+  }
+
 
   async readTable(table: string, schema = "public"): Promise<QueryResult> {
     return this.query(`SELECT * FROM ${quoteIdentifier(schema)}.${quoteIdentifier(table)}`);
@@ -899,4 +923,14 @@ function quoteIdentifier(value: string): string {
 
 function isPostgresTextDataType(dataType: string): boolean {
   return /^(?:TEXT|CHARACTER VARYING|VARCHAR|CHARACTER|CHAR|BPCHAR)(?:\s*\(\s*\d+\s*\))?$/.test(dataType);
+}
+
+function groupByTable<T extends {table_name: string}, R>(rows: T[], convert: (group: T[]) => R) {
+  const groups = new Map<string, T[]>();
+  for (const row of rows) {
+    const group = groups.get(row.table_name);
+    if (group) group.push(row);
+    else groups.set(row.table_name, [row]);
+  }
+  return new Map([...groups].map(([table, group]) => [table, convert(group)] as const));
 }

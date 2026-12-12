@@ -1,3 +1,4 @@
+import { uniqueColumns, resultRow } from "./result-columns.js";
 import { createConnection as createRawConnection } from "mysql2";
 import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue } from "@db-studio/shared";
@@ -102,14 +103,15 @@ export class MySqlAdapter {
             };
             signal?.addEventListener("abort", abortHandler, { once: true });
             throwIfQueryAborted(signal);
-            const [result, fields] = await connection.execute(sql, normalizeParameters(parameters));
+            const [result, fields] = await connection.execute({ sql, rowsAsArray: true }, normalizeParameters(parameters));
             const endTime = new Date();
             const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
             if (Array.isArray(result)) {
-                const rows = result;
+                const columns = uniqueColumns(fields?.map(field => field.name) ?? Object.keys(result[0] ?? {}));
+                const rows = result.map(row => resultRow(columns, row));
                 const rowCount = rows.length;
                 return {
-                    columns: fields?.map((field) => field.name) ?? Object.keys(rows[0] ?? {}),
+                    columns,
                     rows,
                     rowCount,
                     command,
@@ -166,7 +168,7 @@ export class MySqlAdapter {
         if (!connection)
             throw new Error("MySQL connection is unavailable.");
         throwIfQueryAborted(options.signal);
-        const preview = new QueryPreview();
+        const preview = new QueryPreview(options.deferLargeCells);
         let columns = [];
         let sawFields = false;
         let rowCount = 0;
@@ -188,11 +190,11 @@ export class MySqlAdapter {
                     throwIfQueryAborted(options.signal);
                     // Callback-free execute uses the same prepared-statement protocol
                     // as ordinary queries, without accumulating each decoded row.
-                    const command = connection.execute(sql, normalizeParameters(parameters));
+                    const command = connection.execute({ sql, rowsAsArray: true }, normalizeParameters(parameters));
                     command.on("fields", (fields, index) => {
                         if (!sawFields && (index ?? 0) === 0 && Array.isArray(fields)) {
                             sawFields = true;
-                            columns = fields.map((field) => field.name);
+                            columns = uniqueColumns(fields.map((field) => field.name));
                         }
                     });
                     let collectorError;
@@ -207,9 +209,9 @@ export class MySqlAdapter {
                         rowCount++;
                         try {
                             if (options.rowCollector)
-                                options.rowCollector.add(value);
+                                options.rowCollector.add(resultRow(columns, value));
                             else
-                                preview.add(value);
+                                preview.add(resultRow(columns, value));
                         }
                         catch (error) {
                             collectorError = error;
@@ -243,16 +245,20 @@ export class MySqlAdapter {
         await new Promise((resolve, reject) => {
             rawConnection.connect((error) => error ? reject(error) : resolve());
         });
-        const query = rawConnection.query(sql, normalizeParameters(parameters));
-        const fieldNames = new Map();
+        try {
+            await rawConnection.promise().query("SET SESSION time_zone = '+00:00'");
+        }
+        catch (error) {
+            rawConnection.destroy();
+            throw error;
+        }
+        const query = rawConnection.query({ sql, rowsAsArray: true }, normalizeParameters(parameters));
+        let fieldNames = [];
         let affectedRows = 0;
         query.on("fields", (fields) => {
             if (!Array.isArray(fields))
                 return;
-            fields.forEach((field, index) => {
-                if (field && typeof field.name === "string")
-                    fieldNames.set(index, field.name);
-            });
+            fieldNames = uniqueColumns(fields.map(field => field.name));
         });
         query.on("result", (result) => {
             const count = result.affectedRows;
@@ -262,7 +268,7 @@ export class MySqlAdapter {
         const stream = query.stream({ highWaterMark: batchSize, objectMode: true });
         const onAbort = () => stream.destroy(new Error("Query streaming was cancelled."));
         options.signal?.addEventListener("abort", onAbort, { once: true });
-        const columns = () => [...fieldNames.entries()].sort(([left], [right]) => left - right).map(([, name]) => name);
+        const columns = () => fieldNames;
         const command = sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
         let rows = [];
         let yielded = false;
@@ -270,9 +276,9 @@ export class MySqlAdapter {
         try {
             for await (const value of stream) {
                 throwIfQueryStreamAborted(options.signal);
-                if (fieldNames.size === 0)
+                if (fieldNames.length === 0)
                     continue;
-                rows.push(value);
+                rows.push(resultRow(fieldNames, value));
                 if (rows.length < batchSize)
                     continue;
                 yielded = true;
@@ -281,7 +287,7 @@ export class MySqlAdapter {
             }
             completed = true;
             throwIfQueryStreamAborted(options.signal);
-            if (fieldNames.size === 0) {
+            if (fieldNames.length === 0) {
                 yield { columns: [], rows: [], rowCount: affectedRows, command };
             }
             else if (rows.length > 0 || !yielded) {
@@ -443,7 +449,20 @@ export class MySqlAdapter {
         if (!schema)
             throw new Error("Choose a MySQL database before reading table rows.");
         const query = buildTableTransferPageQuery(this.tableTransferEngine, schema, table, columns, primaryKeys, cursor, limit, options);
-        return this.query(query.sql, query.parameters);
+        const connection = await this.getConnection();
+        const [records, fields] = await connection.execute(query.sql, normalizeParameters(query.parameters));
+        const rows = records;
+        // Only TIMESTAMP is converted by the server into the UTC session zone.
+        for (const field of fields) {
+            if (field.type !== 7)
+                continue;
+            for (const row of rows) {
+                const value = row[field.name];
+                if (typeof value === "string")
+                    row[field.name] = value.replace(" ", "T") + "Z";
+            }
+        }
+        return { columns: fields.map(field => field.name), rows, rowCount: rows.length };
     }
     async createTable(table, columns, schema = this.config.database) {
         if (!schema)
@@ -622,14 +641,25 @@ export class MySqlAdapter {
     }
     connectionOptions() {
         const { tlsMode, tlsCaCertificates, ...options } = this.config;
-        return { ...options, dateStrings: true, ...mysqlSslOption(this.config) };
+        return { ...options, timezone: "Z", dateStrings: true, ...mysqlSslOption(this.config) };
     }
     getConnection() {
         if (!this.connectionPromise) {
             const raw = createRawConnection(this.connectionOptions());
             this.rawConnection = raw;
             this.connectionPromise = new Promise((resolve, reject) => {
-                raw.connect((error) => error ? reject(error) : resolve(raw.promise()));
+                raw.connect(error => {
+                    if (error)
+                        return reject(error);
+                    raw.query("SET SESSION time_zone = '+00:00'", zoneError => {
+                        if (zoneError) {
+                            raw.destroy();
+                            reject(zoneError);
+                        }
+                        else
+                            resolve(raw.promise());
+                    });
+                });
             });
         }
         return this.connectionPromise;

@@ -71,10 +71,10 @@ function hasExplicitTimeZone(value: string): boolean {
   const text = value.trim();
   if (!/[T ]\d{2}:\d{2}/.test(text)) return false;
   if (/[zZ]$/.test(text)) return true;
-  const offset = text.match(/([+-])(\d{2}):?(\d{2})$/);
+  const offset = text.match(/([+-])(\d{2})(?::?(\d{2}))?$/);
   if (!offset) return false;
   const hours = Number(offset[2]);
-  const minutes = Number(offset[3]);
+  const minutes = Number(offset[3] ?? 0);
   return hours <= 14 && minutes < 60 && (hours < 14 || minutes === 0);
 }
 
@@ -429,7 +429,7 @@ export function convertTransferValue(
       if (typeof value === "string") {
         if (targetIsZoned) {
           if (!hasExplicitTimeZone(value)) throw new Error("A time-zone-aware destination requires an explicit offset or Z suffix.");
-          const instant = new Date(value);
+          const instant = new Date(value.trim().replace(/([+-]\d{2})$/, "$1:00"));
           if (!Number.isFinite(instant.getTime())) throw new Error("Date/time value is invalid.");
           if (targetEngine === "sqlserver" && /^DATETIMEOFFSET\b/i.test(target.dataType.trim())) {
             return instant.toISOString();

@@ -187,6 +187,7 @@ export interface DatabaseAdapter {
 export interface QueryExecutionOptions {
   signal?: AbortSignal;
   preview?: boolean;
+  deferLargeCells?: boolean;
   rowCollector?: { add(row: Record<string, unknown>): void; reset(): void; fields?: readonly string[] };
 }
 

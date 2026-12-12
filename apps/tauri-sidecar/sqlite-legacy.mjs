@@ -35,6 +35,7 @@ export class DatabaseSync {
   prepare(sql) {
     const statement = this.database.prepare(sql);
     return {
+      setReturnArrays: enabled => statement.raw(enabled),
       columns: () => statement.reader ? statement.columns() : [],
       get: (...bindings) => modernRow(statement.get(...bindings)),
       all: (...bindings) => statement.all(...bindings).map(modernRow),
