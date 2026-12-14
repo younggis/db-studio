@@ -47,6 +47,7 @@ import PostgisProcessingModal from "./PostgisProcessingModal";
 import PanelErrorBoundary from "./PanelErrorBoundary";
 import SqlCodeEditor, { type SqlCompletionSuggestion } from "./SqlCodeEditor";
 import { formatSqlDocument } from "./sql-formatting";
+import { splitSqlStatements, summarizeSqlStatement } from "./sql-statements";
 import { copyTextWithFallback } from "./crash-guard";
 import { buildPostgisAddGeometryColumnSql, buildPostgisConstraintSql, buildPostgisSpatialIndexSql, buildPostgisSpatialTableSql, POSTGIS_GEOMETRY_TYPES, type PostgisGeometryType } from "./spatial-ddl";
 import { useTableSelection } from "./hooks/useTableSelection";
@@ -122,6 +123,14 @@ type TablePreviewRequest = {
 // A query window owns its SQL text, database context and execution state, so
 // switching windows never overwrites another window's work and the single
 // object browser simply follows the active window (Navicat-style).
+type StatementQueryResult = {
+  id: string;
+  index: number;
+  sql: string;
+  result?: QueryResult;
+  error?: string;
+};
+
 type QueryTab = {
   id: string;
   title: string;
@@ -132,6 +141,9 @@ type QueryTab = {
   databaseScope?: { id: string; name: string };
   schema: string;
   result?: QueryResult;
+  results?: StatementQueryResult[];
+  activeResultIndex?: number;
+  progressText?: string;
   error?: string;
   busy: boolean;
   startedAt?: number;
@@ -216,10 +228,16 @@ export default function SqlWorkbenchPage() {
   const functions = functionMetadata?.id === connectionId && functionMetadata.schema === schema ? functionMetadata.items : EMPTY_FUNCTIONS;
   const inspected = activeQuery?.inspected;
   const columns = activeQuery?.columns ?? EMPTY_COLUMNS;
-  const result = activeQuery?.result;
+  const queryResults = activeQuery?.results ?? [];
+  const activeResultIndex = queryResults.length > 0
+    ? Math.min(activeQuery?.activeResultIndex ?? 0, queryResults.length - 1)
+    : 0;
+  const activeStatementResult = queryResults[activeResultIndex];
+  const result = activeStatementResult ? activeStatementResult.result : activeQuery?.result;
   const busy = activeQuery?.busy ?? false;
   const activeStartedAt = activeQuery?.startedAt;
-  const error = activeQuery?.error;
+  const progressText = activeQuery?.progressText;
+  const error = activeStatementResult ? activeStatementResult.error : activeQuery?.error;
   const [elapsedMs, setElapsedMs] = useState(0);
 
   useEffect(() => {
@@ -803,6 +821,9 @@ export default function SqlWorkbenchPage() {
       busy: true,
       error: undefined,
       result: undefined,
+      results: undefined,
+      activeResultIndex: 0,
+      progressText: undefined,
       startedAt,
       operationId,
       canCancel,
@@ -811,8 +832,8 @@ export default function SqlWorkbenchPage() {
     const finish = (patch: Partial<QueryTab>) => setQueryTabs((tabs) => tabs.map((tab) => {
       if (tab.id !== queryId) return tab;
       return (tab.databaseScope?.id ?? tab.connectionId) === connectionId
-        ? { ...tab, ...patch, busy: false, startedAt: undefined, operationId: undefined, canCancel: false }
-        : { ...tab, busy: false, startedAt: undefined, operationId: undefined, canCancel: false };
+        ? { ...tab, ...patch, busy: false, progressText: undefined, startedAt: undefined, operationId: undefined, canCancel: false }
+        : { ...tab, busy: false, progressText: undefined, startedAt: undefined, operationId: undefined, canCancel: false };
     }));
     let outcome: "success" | "error" = "error";
     let rowCount: number | undefined;
@@ -830,11 +851,54 @@ export default function SqlWorkbenchPage() {
           return;
         }
       } else {
-        const data = await window.dbStudio.database.query(connectionId, sqlText, [], operationId, { preview: true, deferLargeCells: true });
-        outcome = "success";
-        rowCount = data.rowCount;
-        command = data.command;
-        finish({ result: data });
+        const statements = splitSqlStatements(sqlText);
+        if (statements.length <= 1) {
+          const singleSql = statements[0] ?? sqlText;
+          const data = await window.dbStudio.database.query(connectionId, singleSql, [], operationId, { deferLargeCells: true });
+          outcome = "success";
+          rowCount = data.rowCount;
+          command = data.command;
+          finish({ result: data, results: undefined, activeResultIndex: 0 });
+        } else {
+          const collected: StatementQueryResult[] = [];
+          let totalRows = 0;
+          let anyError = false;
+          for (let i = 0; i < statements.length; i++) {
+            if (cancellationRequests.current.has(operationId)) break;
+            const stmt = statements[i]!;
+            patchQuery(queryId, { progressText: `第 ${i + 1} / ${statements.length} 条` });
+            try {
+              const data = await window.dbStudio.database.query(connectionId, stmt, [], operationId, { deferLargeCells: true });
+              totalRows += data.rowCount;
+              collected.push({ id: `${operationId}-${i}`, index: i + 1, sql: stmt, result: data });
+              patchQuery(queryId, { results: [...collected], result: collected[0]?.result });
+            } catch (stmtCause) {
+              anyError = true;
+              const cancelled = cancellationRequests.current.has(operationId);
+              collected.push({
+                id: `${operationId}-${i}`,
+                index: i + 1,
+                sql: stmt,
+                error: cancelled
+                  ? "查询已取消。"
+                  : stmtCause instanceof Error ? stmtCause.message : String(stmtCause),
+              });
+              patchQuery(queryId, { results: [...collected] });
+              if (cancelled) break;
+            }
+          }
+          outcome = anyError ? "error" : "success";
+          rowCount = totalRows;
+          command = `BATCH(${collected.length})`;
+          const firstWithRows = collected.findIndex((item) => item.result && item.result.rows.length > 0);
+          const initialIndex = firstWithRows >= 0 ? firstWithRows : 0;
+          finish({
+            results: collected,
+            activeResultIndex: initialIndex,
+            result: collected[initialIndex]?.result,
+            error: collected[initialIndex]?.error,
+          });
+        }
       }
     } catch (cause) {
       finish({
@@ -1026,7 +1090,7 @@ export default function SqlWorkbenchPage() {
       canCancel: QUERY_CANCELLABLE_ENGINES.has(detail.engine as DatabaseEngine),
     });
     void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId, { preview: true }).then((data) => {
-      patchQuery(queryId, { result: data, busy: false, operationId: undefined, canCancel: false });
+      patchQuery(queryId, { result: data, results: undefined, activeResultIndex: 0, busy: false, operationId: undefined, canCancel: false });
       message.success(`已读取 ${detail.table} · ${data.rowCount} 行。`);
     }).catch((cause) => {
       patchQuery(queryId, {
@@ -2595,7 +2659,40 @@ export default function SqlWorkbenchPage() {
         <section className="wb-sql-pane wb-sql-pane-results" style={{ flex: `${1 - editorShare} 1 0%` }}>
           <div className="wb-pane-head">
             <Table2 size={13} />
-            <span>查询结果</span>
+            {queryResults.length > 1 ? (
+              <div className="wb-result-tabs" role="tablist" aria-label="多条 SQL 查询结果">
+                {queryResults.map((item, idx) => {
+                  const isActive = idx === activeResultIndex;
+                  const hasError = Boolean(item.error);
+                  const countLabel = hasError
+                    ? "失败"
+                    : item.result
+                      ? `${item.result.rows.length} 行`
+                      : "";
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      className={`wb-result-tab${isActive ? " is-active" : ""}${hasError ? " is-error" : ""}`}
+                      title={summarizeSqlStatement(item.sql)}
+                      onClick={() => {
+                        if (idx === activeResultIndex) return;
+                        patchActive({ activeResultIndex: idx });
+                        clearSelection();
+                        setResultFilter("");
+                      }}
+                    >
+                      <span>结果 {item.index}</span>
+                      {countLabel && <span className="wb-result-tab-badge">{countLabel}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <span>查询结果</span>
+            )}
             {result && result.rows.length > 0 && (
               <div className="wb-result-filter-wrap">
                 <input
@@ -2622,7 +2719,7 @@ export default function SqlWorkbenchPage() {
             {busy && (
               <div className="wb-results-running" role="status" aria-live="polite">
                 <Loader2 size={13} className="wb-sql-run-spin" />
-                <span>正在执行 SQL…</span>
+                <span>正在执行 SQL{progressText ? `（${progressText}）` : ""}…</span>
                 <span className="wb-results-elapsed">
                   已执行 {elapsedMs < 1000
                     ? `${elapsedMs}ms`

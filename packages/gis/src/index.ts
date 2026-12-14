@@ -44,6 +44,8 @@ export interface GisFieldMapping {
   source: string;
   target: string;
   targetType?: GisFieldTargetType;
+  /** When false, omit this attribute from the projected import/export output. Defaults to true. */
+  include?: boolean;
 }
 
 export interface GisSpatialExtent {
@@ -723,6 +725,7 @@ export class GdalService {
       spatialFilter?: GisSpatialExtent;
       makeValid?: boolean;
       geometryColumn?: string;
+      createSpatialIndex?: boolean;
     } = {},
     operationOptions: GdalOperationOptions = {},
   ): Promise<GisOperationReport> {
@@ -798,6 +801,9 @@ export class GdalService {
     if (spatialFilter) args.push("-spat", String(spatialFilter.minX), String(spatialFilter.minY), String(spatialFilter.maxX), String(spatialFilter.maxY));
     const geometryColumn = options.geometryColumn?.trim() || "geom";
     args.push("-nln", tableRef.name, "-lco", "SCHEMA=" + tableRef.schema, "-lco", "LAUNDER=NO", "-lco", `GEOMETRY_NAME=${geometryColumn}`);
+    if (mode !== "append" && options.createSpatialIndex !== undefined) {
+      args.push("-lco", `SPATIAL_INDEX=${options.createSpatialIndex ? "GIST" : "NONE"}`);
+    }
     appendGeometryValidityOptions(args, options.makeValid);
     // The PostgreSQL OGR driver creates an unspecified geometry layer as XY and silently drops
     // feature Z/M values. Scan generic layers and explicitly select their common/superset dimension.
@@ -1672,15 +1678,16 @@ export function buildFieldProjectionSql(
     if (!layer.fields.some((field) => field.name === mapping.source)) {
       throw new Error(`GIS source field was not found: ${mapping.source}`);
     }
-    if (!mapping.target.trim()) throw new Error(`GIS target field name cannot be empty: ${mapping.source}`);
+    if (mapping.include !== false && !mapping.target.trim()) throw new Error(`GIS target field name cannot be empty: ${mapping.source}`);
     if (mapping.targetType && !Object.hasOwn(FIELD_TYPE_CASTS, mapping.targetType)) {
       throw new Error(`GIS target field type is not supported: ${String(mapping.targetType)}`);
     }
     bySource.set(mapping.source, mapping);
   }
 
+  const includedFields = layer.fields.filter((field) => bySource.get(field.name)?.include !== false);
   const targets = new Set<string>();
-  for (const field of layer.fields) {
+  for (const field of includedFields) {
     const target = bySource.get(field.name)?.target ?? field.name;
     const normalizedTarget = target.toLocaleLowerCase();
     if (targets.has(normalizedTarget)) throw new Error(`GIS target field name is duplicated: ${target}`);
@@ -1688,14 +1695,14 @@ export function buildFieldProjectionSql(
   }
 
   const hasChanges = [...bySource.values()].some((mapping) =>
-    mapping.source !== mapping.target || mapping.targetType !== undefined,
+    mapping.include === false || mapping.source !== mapping.target || mapping.targetType !== undefined,
   );
-  const hasNarrowStringFields = options.stringWidth !== undefined && layer.fields.some((field) =>
+  const hasNarrowStringFields = options.stringWidth !== undefined && includedFields.some((field) =>
     field.type.toLocaleLowerCase("en-US") === "string" && (field.width === undefined || field.width < options.stringWidth!),
   );
   if (!hasChanges && !hasNarrowStringFields && !options.includeGeometry) return undefined;
 
-  const fields = layer.fields.map((field) => {
+  const fields = includedFields.map((field) => {
     const mapping = bySource.get(field.name);
     const target = mapping?.target ?? field.name;
     const source = quoteIdentifier(field.name);
@@ -1708,11 +1715,11 @@ export function buildFieldProjectionSql(
     const expression = cast ? `CAST(${source} AS ${cast})` : source;
     return target === field.name && !cast ? expression : `${expression} AS ${quoteIdentifier(target)}`;
   });
-  if (options.includeGeometry) {
+  if (options.includeGeometry || fields.length === 0) {
     const geometryFields = layer.geometryFields?.length
       ? layer.geometryFields
       : layer.geometryType ? [{ name: null, type: layer.geometryType }] : [];
-    const names = new Set(layer.fields.map((field) => field.name.toLocaleLowerCase("en-US")));
+    const names = new Set(includedFields.map((field) => field.name.toLocaleLowerCase("en-US")));
     for (const geometryField of geometryFields) {
       const source = quoteIdentifier(geometryField.name ?? "geometry");
       let target = geometryField.name ?? "geometry";
@@ -1727,6 +1734,7 @@ export function buildFieldProjectionSql(
       names.add(target.toLocaleLowerCase("en-US"));
     }
   }
+  if (fields.length === 0) return undefined;
   return `SELECT ${fields.join(", ")} FROM ${quoteIdentifier(layer.name)}`;
 }
 

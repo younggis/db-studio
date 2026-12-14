@@ -831,6 +831,19 @@ describe("GIS field mapping", () => {
     expect(buildFieldProjectionSql(layer, [{ source: "名称", target: "名称" }])).toBeUndefined();
   });
 
+  it("omits unchecked fields when include is false and preserves geometry if all attributes are omitted", () => {
+    expect(buildFieldProjectionSql(layer, [
+      { source: "名称", target: "名称", include: true },
+      { source: "rank", target: "rank", include: false },
+    ])).toBe('SELECT "名称" FROM "source layer"');
+
+    const geomLayer = { ...layer, geometryFields: [{ name: "geom", type: "Point" }] };
+    expect(buildFieldProjectionSql(geomLayer, [
+      { source: "名称", target: "名称", include: false },
+      { source: "rank", target: "rank", include: false },
+    ])).toBe('SELECT "geom" FROM "source layer"');
+  });
+
   it("widens narrow string fields for MapInfo and keeps the geometry column in the projection", () => {
     const tabLayer = {
       ...layer,

@@ -1910,22 +1910,26 @@ function registerHandlers() {
         }
     }
     const MAX_CACHED_QUERY_RESULTS = 2;
-    const MAX_CACHED_QUERY_BYTES = 128 * 1024 * 1024;
-    const MAX_SINGLE_CACHED_RESULT_BYTES = 96 * 1024 * 1024;
+    const MAX_CACHED_QUERY_BYTES = 384 * 1024 * 1024;
+    const MAX_SINGLE_CACHED_RESULT_BYTES = 384 * 1024 * 1024;
     const cachedQueryResults = new Map<string, { result: any; bytes: number }>();
     let cachedQueryTotalBytes = 0;
     function rememberCachedQueryResult(result: any, estimatedBytes: number): string | undefined {
         if (estimatedBytes > MAX_SINGLE_CACHED_RESULT_BYTES) return undefined;
-        const resultId = crypto.randomUUID();
-        cachedQueryResults.set(resultId, { result, bytes: estimatedBytes });
-        cachedQueryTotalBytes += estimatedBytes;
-        while (cachedQueryResults.size > MAX_CACHED_QUERY_RESULTS || cachedQueryTotalBytes > MAX_CACHED_QUERY_BYTES) {
+        // Evict older entries first so the latest query result always has headroom.
+        while (
+            cachedQueryResults.size >= MAX_CACHED_QUERY_RESULTS
+            || (cachedQueryResults.size > 0 && cachedQueryTotalBytes + estimatedBytes > MAX_CACHED_QUERY_BYTES)
+        ) {
             const oldestKey = cachedQueryResults.keys().next().value;
-            if (!oldestKey || oldestKey === resultId) break;
+            if (!oldestKey) break;
             const evicted = cachedQueryResults.get(oldestKey);
             cachedQueryResults.delete(oldestKey);
             if (evicted) cachedQueryTotalBytes = Math.max(0, cachedQueryTotalBytes - evicted.bytes);
         }
+        const resultId = crypto.randomUUID();
+        cachedQueryResults.set(resultId, { result, bytes: estimatedBytes });
+        cachedQueryTotalBytes += estimatedBytes;
         return resultId;
     }
     function deferLargeCellsForGrid(result: any) {
@@ -1945,7 +1949,8 @@ function registerHandlers() {
                 const value = row[key];
                 let deferred: { __dbStudioDeferred: true; preview: string; length: number; kind: "text" | "binary" | "spatial" | "mvt" } | undefined;
                 if (typeof value === "string") {
-                    estimatedBytes += value.length * 2;
+                    // V8 stores ASCII/hex WKB strings as 1-byte OneByteStrings.
+                    estimatedBytes += value.length;
                     if (value.length > 512) {
                         const head = value.slice(0, 64);
                         const looksSpatial = /^[0-9a-fA-F]{18,}$/.test(head)
@@ -1971,7 +1976,7 @@ function registerHandlers() {
                         };
                     }
                 } else if (value && typeof value === "object" && value.__dbStudioSpatialPreview === true && typeof value.wktExcerpt === "string") {
-                    estimatedBytes += value.wktExcerpt.length * 2 + 2048;
+                    estimatedBytes += value.wktExcerpt.length + 2048;
                     deferred = {
                         __dbStudioDeferred: true,
                         preview: value.wktExcerpt.length > 256 ? `${value.wktExcerpt.slice(0, 256)}…` : value.wktExcerpt,
@@ -1979,7 +1984,7 @@ function registerHandlers() {
                         kind: "spatial",
                     };
                 } else if (value && typeof value === "object" && value.__dbStudioMvtPreview === true && typeof value.summary === "string") {
-                    estimatedBytes += Number(value.byteLength ?? 0) * 2 + 512;
+                    estimatedBytes += Number(value.byteLength ?? 0) + 512;
                     deferred = {
                         __dbStudioDeferred: true,
                         preview: value.summary,
@@ -2002,10 +2007,12 @@ function registerHandlers() {
         }
         if (!hasDeferred) return result;
         const resultId = rememberCachedQueryResult(result, estimatedBytes);
+        if (!resultId) return result;
         return {
             ...result,
             rows: lightRows,
-            ...(resultId ? { resultId, deferredLargeValues: true } : {}),
+            resultId,
+            deferredLargeValues: true,
         };
     }
     ipcMain.handle("database:query", async (event, id, sql, parameters = [], operationId, options) => {
@@ -2502,8 +2509,8 @@ function registerHandlers() {
             if (options.initializeSpatialite && connection.engine !== "sqlite") {
                 throw new Error("SpatiaLite initialization is only supported for SQLite GIS imports.");
             }
-            if (options.createSpatialIndex && !["sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(connection.engine)) {
-                throw new Error("Spatial-index creation is currently available for SQLite/SpatiaLite, Oracle, MySQL, MariaDB, and SQL Server GIS imports.");
+            if (options.createSpatialIndex && !["postgres", "sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(connection.engine)) {
+                throw new Error("Spatial-index creation is currently available for PostgreSQL/PostGIS, SQLite/SpatiaLite, Oracle, MySQL, MariaDB, and SQL Server GIS imports.");
             }
             const operationOptions = {
                 signal: controller.signal,

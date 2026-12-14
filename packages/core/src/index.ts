@@ -3366,6 +3366,7 @@ export class CoreService {
       spatialFilter?: GisSpatialExtent;
       makeValid?: boolean;
       geometryColumn?: string;
+      createSpatialIndex?: boolean;
     } = {},
     operationOptions: GdalOperationOptions = {},
   ): Promise<GisOperationReport> {

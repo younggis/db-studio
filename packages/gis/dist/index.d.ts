@@ -14,6 +14,8 @@ export interface GisFieldMapping {
     source: string;
     target: string;
     targetType?: GisFieldTargetType;
+    /** When false, omit this attribute from the projected import/export output. Defaults to true. */
+    include?: boolean;
 }
 export interface GisSpatialExtent {
     minX: number;
@@ -197,6 +199,7 @@ export declare class GdalService {
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;
         geometryColumn?: string;
+        createSpatialIndex?: boolean;
     }, operationOptions?: GdalOperationOptions): Promise<GisOperationReport>;
     private scanFeatureDimensions;
     exportFromPostgres(table: string, output: string, connection: GdalPostgresConnection, options?: GisExportOptions, operationOptions?: GdalOperationOptions): Promise<GisDatasetInfo>;

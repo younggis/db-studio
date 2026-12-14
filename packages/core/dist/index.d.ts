@@ -208,6 +208,7 @@ export declare class CoreService {
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;
         geometryColumn?: string;
+        createSpatialIndex?: boolean;
     }, operationOptions?: GdalOperationOptions): Promise<GisOperationReport>;
     importGisToSqlite(input: string, table: string, options?: {
         mode?: "create" | "append" | "overwrite";

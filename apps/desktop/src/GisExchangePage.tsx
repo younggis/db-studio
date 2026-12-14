@@ -28,6 +28,77 @@ function errorText(error: unknown, fallback: string): string {
   return fallback;
 }
 
+interface GisFailureDiagnosis {
+  category: string;
+  hint: string;
+  detail: string;
+  warnings: string[];
+}
+
+function diagnoseGisFailure(rawError?: string, report?: GisOperationReport): GisFailureDiagnosis {
+  const parts: string[] = [];
+  if (rawError?.trim()) parts.push(rawError.trim());
+  const reportObj = report as (GisOperationReport & { error?: string; diagnostics?: string[] }) | undefined;
+  if (reportObj?.error?.trim() && !parts.includes(reportObj.error.trim())) {
+    parts.push(reportObj.error.trim());
+  }
+  if (Array.isArray(reportObj?.diagnostics)) {
+    for (const d of reportObj.diagnostics) {
+      if (typeof d === "string" && d.trim() && !parts.includes(d.trim())) parts.push(d.trim());
+    }
+  }
+  const detail = parts.join("\n") || "底层 GDAL / 数据库未返回更多错误详情。";
+  const warnings = Array.isArray(report?.warnings) ? report.warnings : [];
+  const hay = `${detail}\n${warnings.join("\n")}`;
+
+  if (/(encoding|utf-?8|cp936|gbk|gb18030|iconv|invalid byte sequence|charset|编码)/i.test(hay)) {
+    return {
+      category: "字符编码问题",
+      hint: "建议在参数中手动切换「文件编码」（如 CP936 / GB18030 / UTF-8）并重新读取图层后再试。",
+      detail,
+      warnings,
+    };
+  }
+  if (/(enoent|no such file|not found|unable to open|permission denied|eacces|already exists|companion|缺少|路径|文件)/i.test(hay)) {
+    return {
+      category: "文件或路径问题",
+      hint: "请检查源/目标路径是否存在、是否缺少配套文件（如 .dbf/.shx/.dat/.map），或目标文件是否已被其他程序占用。",
+      detail,
+      warnings,
+    };
+  }
+  if (/(crs|srs|proj|epsg|coordinate|reproject|transform|坐标系|投影)/i.test(hay)) {
+    return {
+      category: "坐标系或投影问题",
+      hint: "请检查源 CRS 与目标 CRS 是否正确填写（如 EPSG:4326 / EPSG:3857），未定义源坐标系时无法直接投影转换。",
+      detail,
+      warnings,
+    };
+  }
+  if (/(connect|timeout|econnrefused|authentication|password|role|permission|database|schema|relation|does not exist|连接|权限)/i.test(hay)) {
+    return {
+      category: "数据库连接或权限问题",
+      hint: "请检查数据库连接状态、目标 Schema 是否存在以及当前账号是否具备建表/写入/建索引权限。",
+      detail,
+      warnings,
+    };
+  }
+  if (/(geometry|topology|self-intersection|field|column|type|overflow|numeric|width|truncate|invalid|几何|字段|约束)/i.test(hay)) {
+    return {
+      category: "几何或字段数据问题",
+      hint: "建议勾选「导入前修复无效几何」，或在字段映射中取消勾选异常字段/重命名超长字段名后再试。",
+      detail,
+      warnings,
+    };
+  }
+  return {
+    category: "转换或执行异常",
+    hint: "请查看下方具体错误详情排查原因。",
+    detail,
+    warnings,
+  };
+}
+
 const CRS_OPTIONS = [
   { value: "EPSG:4326", label: "EPSG:4326", desc: "WGS 84 · 经纬度" },
   { value: "EPSG:3857", label: "EPSG:3857", desc: "Web Mercator" },
@@ -172,7 +243,7 @@ export default function GisExchangePage() {
   const [spatialFilter, setSpatialFilter] = useState<GisSpatialExtent | null>(null);
   const [fieldMappings, setFieldMappings] = useState<GisFieldMapping[]>([]);
   const [makeValid, setMakeValid] = useState(false);
-  const [createSpatialIndex, setCreateSpatialIndex] = useState(false);
+  const [createSpatialIndex, setCreateSpatialIndex] = useState(true);
   const [initializeSpatialite, setInitializeSpatialite] = useState(false);
   const [geometryColumn, setGeometryColumn] = useState("geom");
   const [sqlServerSpatialColumnType, setSqlServerSpatialColumnType] = useState<"geometry" | "geography">("geometry");
@@ -181,15 +252,20 @@ export default function GisExchangePage() {
   const [busy, setBusy] = useState(false);
   const [activeTask, setActiveTask] = useState<"inspect" | "import" | "export" | "convert-inspect" | "convert" | "migrate" | null>(null);
   const [report, setReport] = useState<GisOperationReport>();
+  const [importErrorText, setImportErrorText] = useState<string>();
   const [exportReport, setExportReport] = useState<GisOperationReport>();
+  const [exportErrorText, setExportErrorText] = useState<string>();
   const [exportSuccess, setExportSuccess] = useState<{ path: string; featureCount: number | null }>();
   const [convertSuccess, setConvertSuccess] = useState<{ path: string; featureCount: number | null }>();
+  const [convertErrorText, setConvertErrorText] = useState<string>();
+  const [migrateErrorText, setMigrateErrorText] = useState<string>();
   const [progress, setProgress] = useState(0);
 
   // export state
   const [exportConn, setExportConn] = useState<string>();
   const [exportTables, setExportTables] = useState<TableInfo[]>([]);
   const [sourceTable, setSourceTable] = useState("");
+  const [exportFieldMappings, setExportFieldMappings] = useState<GisFieldMapping[]>([]);
   const [exportFormat, setExportFormat] = useState(".gpkg");
   const [outputPath, setOutputPath] = useState("");
   const [exportTargetLayerName, setExportTargetLayerName] = useState("");
@@ -374,7 +450,7 @@ export default function GisExchangePage() {
     const cached = previewCacheRef.current.get(cacheKey);
     if (cached) {
       setPreview(cached);
-      setFieldMappings((cached.fields ?? []).map((field) => ({ source: field.name, target: field.name })));
+      setFieldMappings((cached.fields ?? []).map((field) => ({ source: field.name, target: field.name, include: true })));
       setPreviewLoading(false);
       return;
     }
@@ -393,7 +469,7 @@ export default function GisExchangePage() {
       }
       previewCacheRef.current.set(cacheKey, result);
       setPreview(result);
-      setFieldMappings((result.fields ?? []).map((field) => ({ source: field.name, target: field.name })));
+      setFieldMappings((result.fields ?? []).map((field) => ({ source: field.name, target: field.name, include: true })));
     }).catch((error) => {
       if (!cancelled) message.error(errorText(error, "读取图层预览失败。"));
     }).finally(() => { if (!cancelled) setPreviewLoading(false); });
@@ -410,6 +486,27 @@ export default function GisExchangePage() {
     }
   }
   useEffect(() => { if (mode === "export" && exportDb.effectiveConnectionId) void loadExportTables(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [mode, exportDb.effectiveConnectionId]);
+
+  useEffect(() => {
+    if (mode !== "export" || !exportDb.effectiveConnectionId || !sourceTable) {
+      setExportFieldMappings([]);
+      return;
+    }
+    let cancelled = false;
+    const dotIdx = sourceTable.indexOf(".");
+    const schemaName = dotIdx > 0 ? sourceTable.slice(0, dotIdx) : undefined;
+    const tableName = dotIdx > 0 ? sourceTable.slice(dotIdx + 1) : sourceTable;
+    window.dbStudio.database.columns(exportDb.effectiveConnectionId, tableName, schemaName)
+      .then((cols) => {
+        if (cancelled) return;
+        const attrs = cols.filter((col) => !/(geometry|geography|sdo_geometry)/i.test(col.dataType ?? ""));
+        setExportFieldMappings(attrs.map((col) => ({ source: col.name, target: col.name, include: true })));
+      })
+      .catch(() => {
+        if (!cancelled) setExportFieldMappings([]);
+      });
+    return () => { cancelled = true; };
+  }, [mode, exportDb.effectiveConnectionId, sourceTable]);
 
   async function loadMigrateTables() {
     if (!migrateSourceDb.effectiveConnectionId) return;
@@ -453,7 +550,7 @@ export default function GisExchangePage() {
     }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-convert-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setActiveTask("convert"); setProgress(0); setConvertReport(undefined); setConvertSuccess(undefined);
+    setBusy(true); setActiveTask("convert"); setProgress(0); setConvertReport(undefined); setConvertSuccess(undefined); setConvertErrorText(undefined);
     const normalizedOutputPath = outputPathWithExtension(convertOutputPath.trim(), convertFormat);
     setConvertOutputPath(normalizedOutputPath);
     try {
@@ -469,13 +566,17 @@ export default function GisExchangePage() {
         setProgress(100);
         const count = result.dataset?.layers?.[0]?.featureCount ?? null;
         setConvertSuccess({ path: normalizedOutputPath, featureCount: count });
-        message.success(`转换完成 · ${count ?? "未知"} 个要素`);
+        message.success({ content: `矢量文件转换完成 · ${count ?? "未知"} 个要素`, duration: 8 });
       } else {
         if (result?.report) setConvertReport(result.report);
-        message.error(result?.error ?? "矢量文件转换失败。");
+        const err = result?.error ?? "矢量文件转换失败。";
+        setConvertErrorText(err);
+        message.error({ content: err, duration: 8 });
       }
     } catch (error) {
-      message.error(error instanceof Error ? error.message : "矢量文件转换失败。");
+      const err = errorText(error, "矢量文件转换失败。");
+      setConvertErrorText(err);
+      message.error({ content: err, duration: 8 });
     } finally {
       setBusy(false); setActiveTask((curr) => (curr === "convert" ? null : curr)); opRef.current = null;
     }
@@ -494,7 +595,7 @@ export default function GisExchangePage() {
     const targetTableName = targetDot > 0 ? migrateTargetTable.trim().slice(targetDot + 1) : migrateTargetTable.trim();
     const parsedPageSize = Math.max(1, Math.min(10000, Number(migratePageSize) || 500));
 
-    setBusy(true); setActiveTask("migrate"); setMigrateSummary(undefined);
+    setBusy(true); setActiveTask("migrate"); setMigrateSummary(undefined); setMigrateErrorText(undefined);
     try {
       const summary = await window.dbStudio.database.transferTable(migrateSourceDb.effectiveConnectionId!, {
         targetConnectionId: migrateTargetDb.effectiveConnectionId!,
@@ -505,9 +606,11 @@ export default function GisExchangePage() {
         pageSize: parsedPageSize,
       });
       setMigrateSummary(summary);
-      message.success(`迁移完成 · 共写入 ${summary.insertedRows} 行`);
+      message.success({ content: `数据库迁移完成 · 共写入 ${summary.insertedRows} 行`, duration: 8 });
     } catch (error) {
-      message.error(error instanceof Error ? error.message : "数据库迁移失败。");
+      const err = errorText(error, "数据库迁移失败。");
+      setMigrateErrorText(err);
+      message.error({ content: err, duration: 8 });
     } finally {
       setBusy(false); setActiveTask((curr) => (curr === "migrate" ? null : curr));
     }
@@ -521,7 +624,7 @@ export default function GisExchangePage() {
     }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-import-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setActiveTask("import"); setProgress(0); setReport(undefined);
+    setBusy(true); setActiveTask("import"); setProgress(0); setReport(undefined); setImportErrorText(undefined);
     try {
       const result = await window.dbStudio.gis.import(importDb.effectiveConnectionId!, filePath, targetTable.trim(), {
         mode: importMode,
@@ -535,18 +638,24 @@ export default function GisExchangePage() {
         spatialFilter: spatialFilter ?? undefined,
         makeValid,
         geometryColumn: geometryColumn.trim() || undefined,
-        createSpatialIndex: Boolean(createSpatialIndex && ["sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(importConnInfo?.engine ?? "")),
+        createSpatialIndex: Boolean(createSpatialIndex && ["postgres", "sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(importConnInfo?.engine ?? "")),
         initializeSpatialite: importConnInfo?.engine === "sqlite" && importMode === "create" && initializeSpatialite,
         spatialColumnType: importConnInfo?.engine === "sqlserver" ? sqlServerSpatialColumnType : undefined,
       }, op);
       if (result?.report) setReport(result.report);
       if (result?.ok) {
         setProgress(100);
-        message.success(`导入完成 · ${result.report?.successfulFeatures ?? "未知"} 个要素`);
+        message.success({ content: `矢量数据导入完成 · 共导入 ${result.report?.successfulFeatures ?? "未知"} 个要素`, duration: 8 });
       } else {
-        message.error(result?.error ?? "导入失败。");
+        const err = result?.error ?? "导入失败。";
+        setImportErrorText(err);
+        message.error({ content: err, duration: 8 });
       }
-    } catch (e) { message.error(e instanceof Error ? e.message : "导入失败。"); }
+    } catch (e) {
+      const err = errorText(e, "导入失败。");
+      setImportErrorText(err);
+      message.error({ content: err, duration: 8 });
+    }
     finally { setBusy(false); setActiveTask((curr) => (curr === "import" ? null : curr)); opRef.current = null; }
   }
 
@@ -577,15 +686,17 @@ export default function GisExchangePage() {
     if (!exportConn || !sourceTable || !outputPath.trim()) { message.warning("请选择源表并填写输出路径。"); return; }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-export-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
-    setBusy(true); setActiveTask("export"); setProgress(0); setExportReport(undefined); setExportSuccess(undefined);
+    setBusy(true); setActiveTask("export"); setProgress(0); setExportReport(undefined); setExportSuccess(undefined); setExportErrorText(undefined);
     const normalizedOutputPath = outputPathWithExtension(outputPath.trim(), exportFormat);
     setOutputPath(normalizedOutputPath);
     try {
+      const hasExportFieldChanges = exportFieldMappings.some((m) => m.include === false || m.source !== m.target);
       const result = await window.dbStudio.gis.export(exportDb.effectiveConnectionId!, sourceTable, normalizedOutputPath, {
         targetLayerName: exportTargetLayerName.trim() || undefined,
         targetCrs: exportTargetCrs.trim() || undefined,
         targetEncoding: exportTargetEncoding.trim() || undefined,
         coordinateOperation: exportCoordinateOperation.trim() || undefined,
+        ...(hasExportFieldChanges ? { fieldMappings: exportFieldMappings } : {}),
         datasetCreationOptions: creationOptionsFromText(exportDatasetCreationOptions),
         layerCreationOptions: creationOptionsFromText(exportLayerCreationOptions),
       }, op);
@@ -593,12 +704,18 @@ export default function GisExchangePage() {
         setProgress(100);
         const count = result.dataset?.layers?.[0]?.featureCount ?? null;
         setExportSuccess({ path: normalizedOutputPath, featureCount: count });
-        message.success(`导出完成 · ${count ?? "未知"} 个要素`);
+        message.success({ content: `矢量数据导出完成 · 共导出 ${count ?? "未知"} 个要素`, duration: 8 });
       } else {
         if (result?.report) setExportReport(result.report);
-        message.error(result?.error ?? "导出失败。");
+        const err = result?.error ?? "导出失败。";
+        setExportErrorText(err);
+        message.error({ content: err, duration: 8 });
       }
-    } catch (e) { message.error(e instanceof Error ? e.message : "导出失败。"); }
+    } catch (e) {
+      const err = errorText(e, "导出失败。");
+      setExportErrorText(err);
+      message.error({ content: err, duration: 8 });
+    }
     finally { setBusy(false); setActiveTask((curr) => (curr === "export" ? null : curr)); opRef.current = null; }
   }
 
@@ -777,7 +894,7 @@ export default function GisExchangePage() {
             <Space wrap>
               <Button size="small" loading={geometryCheckBusy} disabled={!info || !layerName || busy || previewLoading || sourceOptionsPending} onClick={() => void checkGeometry()}>检查几何</Button>
               <label><input type="checkbox" checked={makeValid} onChange={(e) => setMakeValid(e.target.checked)} /> 导入前修复无效几何</label>
-              {["sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(importConnInfo?.engine ?? "") && <label><input type="checkbox" checked={createSpatialIndex} onChange={(e) => setCreateSpatialIndex(e.target.checked)} /> 导入后创建空间索引</label>}
+              {["postgres", "sqlite", "oracle", "mysql", "mariadb", "sqlserver"].includes(importConnInfo?.engine ?? "") && <label><input type="checkbox" checked={createSpatialIndex} onChange={(e) => setCreateSpatialIndex(e.target.checked)} /> 导入后同步创建空间索引</label>}
               {importConnInfo?.engine === "sqlite" && importMode === "create" && <label><input type="checkbox" checked={initializeSpatialite} onChange={(e) => setInitializeSpatialite(e.target.checked)} /> 初始化 SpatiaLite 元数据</label>}
             </Space>
             {importConnInfo?.engine === "sqlserver" && (
@@ -793,14 +910,39 @@ export default function GisExchangePage() {
               key: "advanced",
               label: <span><ChevronDown size={13} /> 高级选项（GDAL / PROJ 参数）</span>,
               children: <div className="gx-row">
-                <div className="gx-field"><label>字段映射（源 → 目标）</label>
-                  {fieldMappings.map((m, i) => (
-                    <Space key={i} size={4} style={{ width: "100%", marginBottom: 4 }}>
-                      <Input size="small" value={m.source} readOnly style={{ width: 120 }} />
-                      <span>→</span>
-                      <Input size="small" value={m.target} onChange={(e) => setFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, target: e.target.value } : x))} />
-                    </Space>
-                  ))}
+                <div className="gx-field">
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+                    <label style={{ margin: 0 }}>
+                      字段选择与映射（已选 {fieldMappings.filter((m) => m.include !== false).length} / {fieldMappings.length}，未勾选字段不导入）
+                    </label>
+                    {fieldMappings.length > 0 && (
+                      <Space size={4}>
+                        <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setFieldMappings((cur) => cur.map((x) => ({ ...x, include: true })))}>全选</Button>
+                        <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setFieldMappings((cur) => cur.map((x) => ({ ...x, include: false })))}>全不选</Button>
+                      </Space>
+                    )}
+                  </div>
+                  <div style={{ maxHeight: 220, overflowY: "auto", paddingRight: 4 }}>
+                    {fieldMappings.map((m, i) => {
+                      const included = m.include !== false;
+                      return (
+                        <Space key={m.source} size={6} style={{ width: "100%", marginBottom: 4, opacity: included ? 1 : 0.55 }}>
+                          <Checkbox
+                            checked={included}
+                            onChange={(e) => setFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, include: e.target.checked } : x))}
+                          />
+                          <Input size="small" value={m.source} readOnly style={{ width: 120 }} />
+                          <span>→</span>
+                          <Input
+                            size="small"
+                            value={m.target}
+                            disabled={!included}
+                            onChange={(e) => setFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, target: e.target.value } : x))}
+                          />
+                        </Space>
+                      );
+                    })}
+                  </div>
                 </div>
                 <div>
                   <div className="gx-row">
@@ -934,7 +1076,42 @@ export default function GisExchangePage() {
               {geometryReport.warnings.map((warning) => <div key={warning} className="gx-geometry-warning">{warning}</div>)}
             </section>
           )}
-          {report && <Alert showIcon type={report.status === "completed" ? "success" : report.status === "cancelled" ? "warning" : "error"} message={`导入${report.status === "completed" ? "完成" : report.status === "cancelled" ? "已取消" : "失败"}`} description={`成功 ${report.successfulFeatures ?? "未知"} / 失败 ${report.failedFeatures ?? "未知"}`} />}
+          {report && report.status === "completed" && (
+            <Alert
+              showIcon
+              closable
+              type="success"
+              message="矢量数据导入完成"
+              description={`成功导入 ${report.successfulFeatures ?? "未知"} 个要素 / 失败 ${report.failedFeatures ?? 0} 个${createSpatialIndex ? "（已同步创建空间索引）" : ""}`}
+            />
+          )}
+          {report && report.status === "cancelled" && (
+            <Alert
+              showIcon
+              closable
+              type="warning"
+              message="导入已取消"
+              description={`成功 ${report.successfulFeatures ?? 0} / 失败 ${report.failedFeatures ?? 0}`}
+            />
+          )}
+          {((report && report.status !== "completed" && report.status !== "cancelled") || importErrorText) && (() => {
+            const diag = diagnoseGisFailure(importErrorText, report);
+            return (
+              <Alert
+                showIcon
+                closable
+                type="error"
+                message={<span>导入失败 · <Tag color="error" style={{ marginInlineStart: 4 }}>{diag.category}</Tag></span>}
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div>{diag.hint}</div>
+                    <pre style={{ margin: 0, padding: "6px 8px", borderRadius: 4, background: "rgba(0,0,0,0.04)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 160, overflowY: "auto" }}>{diag.detail}</pre>
+                    {diag.warnings.length > 0 && <div style={{ fontSize: 12, color: "var(--wb-text-secondary)" }}>附带提示：{diag.warnings.join("；")}</div>}
+                  </div>
+                }
+              />
+            );
+          })()}
         </>
       ) : mode === "export" ? (
         <>
@@ -985,8 +1162,44 @@ export default function GisExchangePage() {
             <div className="gx-field"><label>目标文本编码</label><Input value={exportTargetEncoding} onChange={(event) => setExportTargetEncoding(event.target.value)} placeholder="默认；SHP / TAB 可指定 UTF-8、CP936" /></div>
             <Collapse ghost className="gx-advanced" activeKey={advanced} onChange={(k) => setAdvanced(k as string[])} items={[{
               key: "advanced",
-              label: <span><ChevronDown size={13} /> 高级选项（GDAL / PROJ 参数）</span>,
-              children: <div className="gx-row"><div><div className="gx-field"><label>数据集创建选项（NAME=VALUE，每行一个）</label><Input.TextArea value={exportDatasetCreationOptions} onChange={(event) => setExportDatasetCreationOptions(event.target.value)} rows={2} placeholder="VERSION=1.2" /></div><div className="gx-field"><label>图层创建选项</label><Input.TextArea value={exportLayerCreationOptions} onChange={(event) => setExportLayerCreationOptions(event.target.value)} rows={2} placeholder="SPATIAL_INDEX=NO" /></div></div><div className="gx-field"><label>坐标操作（PROJ pipeline）</label><Input.TextArea value={exportCoordinateOperation} onChange={(event) => setExportCoordinateOperation(event.target.value)} rows={3} placeholder="需同时指定目标 CRS" /></div></div>,
+              label: <span><ChevronDown size={13} /> 高级选项（字段筛选映射 / GDAL / PROJ 参数）</span>,
+              children: <div className="gx-row">
+                {exportFieldMappings.length > 0 && (
+                  <div className="gx-field">
+                    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
+                      <label style={{ margin: 0 }}>
+                        导出字段（已选 {exportFieldMappings.filter((m) => m.include !== false).length} / {exportFieldMappings.length}，未勾选字段不导出）
+                      </label>
+                      <Space size={4}>
+                        <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setExportFieldMappings((cur) => cur.map((x) => ({ ...x, include: true })))}>全选</Button>
+                        <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setExportFieldMappings((cur) => cur.map((x) => ({ ...x, include: false })))}>全不选</Button>
+                      </Space>
+                    </div>
+                    <div style={{ maxHeight: 200, overflowY: "auto", paddingRight: 4 }}>
+                      {exportFieldMappings.map((m, i) => {
+                        const included = m.include !== false;
+                        return (
+                          <Space key={m.source} size={6} style={{ width: "100%", marginBottom: 4, opacity: included ? 1 : 0.55 }}>
+                            <Checkbox
+                              checked={included}
+                              onChange={(e) => setExportFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, include: e.target.checked } : x))}
+                            />
+                            <Input size="small" value={m.source} readOnly style={{ width: 120 }} />
+                            <span>→</span>
+                            <Input
+                              size="small"
+                              value={m.target}
+                              disabled={!included}
+                              onChange={(e) => setExportFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, target: e.target.value } : x))}
+                            />
+                          </Space>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+                <div><div className="gx-field"><label>数据集创建选项（NAME=VALUE，每行一个）</label><Input.TextArea value={exportDatasetCreationOptions} onChange={(event) => setExportDatasetCreationOptions(event.target.value)} rows={2} placeholder="VERSION=1.2" /></div><div className="gx-field"><label>图层创建选项</label><Input.TextArea value={exportLayerCreationOptions} onChange={(event) => setExportLayerCreationOptions(event.target.value)} rows={2} placeholder="SPATIAL_INDEX=NO" /></div><div className="gx-field"><label>坐标操作（PROJ pipeline）</label><Input.TextArea value={exportCoordinateOperation} onChange={(event) => setExportCoordinateOperation(event.target.value)} rows={2} placeholder="需同时指定目标 CRS" /></div></div>
+              </div>,
             }]} />
             <div style={{ marginTop: 16, textAlign: "right" }}>
               <Button type="primary" className="gx-primary" icon={<ArrowUpFromLine size={15} />} loading={busy} disabled={!sourceTable || !outputPath.trim() || !exportConn} onClick={() => void doExport()}>选择路径并导出</Button>
@@ -1004,12 +1217,33 @@ export default function GisExchangePage() {
           {exportSuccess && (
             <Alert
               showIcon
+              closable
               type="success"
               message="矢量数据导出完成"
               description={`已成功导出 ${exportSuccess.featureCount ?? "未知"} 个要素至：${exportSuccess.path}`}
             />
           )}
-          {exportReport && <Alert showIcon type={exportReport.status === "cancelled" ? "warning" : "error"} message="导出失败" description={`成功 ${exportReport.successfulFeatures ?? "未知"} / 失败 ${exportReport.failedFeatures ?? "未知"}`} />}
+          {(exportReport || exportErrorText) && (() => {
+            if (exportReport?.status === "cancelled") {
+              return <Alert showIcon closable type="warning" message="导出已取消" description={`已处理 ${exportReport.successfulFeatures ?? 0} 个要素`} />;
+            }
+            const diag = diagnoseGisFailure(exportErrorText, exportReport);
+            return (
+              <Alert
+                showIcon
+                closable
+                type="error"
+                message={<span>导出失败 · <Tag color="error" style={{ marginInlineStart: 4 }}>{diag.category}</Tag></span>}
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div>{diag.hint}</div>
+                    <pre style={{ margin: 0, padding: "6px 8px", borderRadius: 4, background: "rgba(0,0,0,0.04)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 160, overflowY: "auto" }}>{diag.detail}</pre>
+                    {diag.warnings.length > 0 && <div style={{ fontSize: 12, color: "var(--wb-text-secondary)" }}>附带提示：{diag.warnings.join("；")}</div>}
+                  </div>
+                }
+              />
+            );
+          })()}
         </>
       ) : mode === "convert" ? (
         <>
@@ -1131,12 +1365,32 @@ export default function GisExchangePage() {
           {convertSuccess && (
             <Alert
               showIcon
+              closable
               type="success"
               message="矢量文件转换完成"
               description={`已成功转换 ${convertSuccess.featureCount ?? "未知"} 个要素至：${convertSuccess.path}`}
             />
           )}
-          {convertReport && <Alert showIcon type={convertReport.status === "cancelled" ? "warning" : "error"} message="转换失败" description={`成功 ${convertReport.successfulFeatures ?? "未知"} / 失败 ${convertReport.failedFeatures ?? "未知"}`} />}
+          {(convertReport || convertErrorText) && (() => {
+            if (convertReport?.status === "cancelled") {
+              return <Alert showIcon closable type="warning" message="转换已取消" />;
+            }
+            const diag = diagnoseGisFailure(convertErrorText, convertReport);
+            return (
+              <Alert
+                showIcon
+                closable
+                type="error"
+                message={<span>转换失败 · <Tag color="error" style={{ marginInlineStart: 4 }}>{diag.category}</Tag></span>}
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div>{diag.hint}</div>
+                    <pre style={{ margin: 0, padding: "6px 8px", borderRadius: 4, background: "rgba(0,0,0,0.04)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 160, overflowY: "auto" }}>{diag.detail}</pre>
+                  </div>
+                }
+              />
+            );
+          })()}
         </>
       ) : (
         <>
@@ -1230,11 +1484,29 @@ export default function GisExchangePage() {
           {migrateSummary && (
             <Alert
               showIcon
+              closable
               type="success"
               message="数据库迁移完成"
               description={`读取 ${migrateSummary.sourceRows} 行，成功写入 ${migrateSummary.insertedRows} 行（共 ${migrateSummary.columns.length} 列）`}
             />
           )}
+          {migrateErrorText && (() => {
+            const diag = diagnoseGisFailure(migrateErrorText);
+            return (
+              <Alert
+                showIcon
+                closable
+                type="error"
+                message={<span>迁移失败 · <Tag color="error" style={{ marginInlineStart: 4 }}>{diag.category}</Tag></span>}
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div>{diag.hint}</div>
+                    <pre style={{ margin: 0, padding: "6px 8px", borderRadius: 4, background: "rgba(0,0,0,0.04)", fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-word", maxHeight: 160, overflowY: "auto" }}>{diag.detail}</pre>
+                  </div>
+                }
+              />
+            );
+          })()}
         </>
       )}
     
