@@ -1,137 +1,15 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type RefObject } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { CheckSquare, ChevronDown, ChevronUp, Clipboard, Copy, Eraser, MessageSquareCode, Play, Replace, Scissors, Search, Type, Wand2, X } from "lucide-react";
 import { copyTextWithFallback } from "./crash-guard";
 import { buildCompletionIndex, queryCompletionIndex, type SqlCompletionSuggestion } from "./sql-completion";
+import { HIGHLIGHT_KEYWORDS, tokenizeSqlIncremental, type HighlightLineCache } from "./sql-highlight";
 
 export type { SqlCompletionSuggestion };
 
-const HIGHLIGHT_MAX_CHARS = 50_000;
+const DEFERRED_HIGHLIGHT_THRESHOLD = 4_000;
 const DRAFT_SYNC_DEBOUNCE_MS = 150;
 const COMPLETION_DEBOUNCE_MS = 120;
-
-const HIGHLIGHT_KEYWORDS = new Set([
-  "SELECT", "FROM", "WHERE", "AND", "OR", "NOT", "IN", "IS", "NULL", "AS", "ON",
-  "JOIN", "LEFT", "RIGHT", "INNER", "OUTER", "FULL", "CROSS", "UNION", "ALL",
-  "INTERSECT", "EXCEPT", "GROUP", "BY", "ORDER", "ASC", "DESC", "NULLS", "FIRST",
-  "LAST", "HAVING", "LIMIT", "OFFSET", "FETCH", "NEXT", "ROWS", "ONLY", "TOP",
-  "DISTINCT", "INTO", "INSERT", "VALUES", "UPDATE", "SET", "DELETE", "CREATE",
-  "ALTER", "DROP", "TABLE", "VIEW", "INDEX", "SCHEMA", "DATABASE", "TRUNCATE",
-  "IF", "EXISTS", "CASCADE", "RESTRICT", "PRIMARY", "KEY", "FOREIGN", "REFERENCES",
-  "UNIQUE", "CHECK", "DEFAULT", "CONSTRAINT", "ADD", "COLUMN", "RENAME", "TO",
-  "WITH", "RECURSIVE", "CASE", "WHEN", "THEN", "ELSE", "END", "BETWEEN", "LIKE",
-  "ILIKE", "SIMILAR", "CAST", "TRUE", "FALSE", "OVER", "PARTITION", "WINDOW",
-  "RETURNING", "CONFLICT", "DO", "NOTHING", "USING", "EXPLAIN", "ANALYZE",
-  "BEGIN", "COMMIT", "ROLLBACK", "GRANT", "REVOKE", "REPLACE", "TEMP", "TEMPORARY",
-  "MATERIALIZED", "SEQUENCE", "FUNCTION", "PROCEDURE", "TRIGGER", "EXTENSION",
-  "INT", "INTEGER", "BIGINT", "SMALLINT", "NUMERIC", "DECIMAL", "REAL", "DOUBLE",
-  "PRECISION", "FLOAT", "BOOLEAN", "BOOL", "VARCHAR", "CHAR", "TEXT", "DATE",
-  "TIME", "TIMESTAMP", "TIMESTAMPTZ", "JSON", "JSONB", "BYTEA", "UUID", "GEOMETRY",
-  "GEOGRAPHY",
-]);
-
-interface HighlightSpan {
-  type: "plain" | "keyword" | "function" | "string" | "ident" | "number" | "comment" | "operator";
-  text: string;
-}
-
-function tokenizeForHighlight(source: string): HighlightSpan[] {
-  if (source.length > HIGHLIGHT_MAX_CHARS) {
-    return [{ type: "plain", text: source }];
-  }
-  const spans: HighlightSpan[] = [];
-  let i = 0;
-  const n = source.length;
-  const push = (type: HighlightSpan["type"], text: string) => {
-    const prev = spans[spans.length - 1];
-    if (prev && prev.type === type) prev.text += text;
-    else spans.push({ type, text });
-  };
-
-  while (i < n) {
-    const ch = source[i]!;
-
-    if (ch === "-" && source[i + 1] === "-") {
-      let j = i + 2;
-      while (j < n && source[j] !== "\n") j += 1;
-      push("comment", source.slice(i, j));
-      i = j;
-      continue;
-    }
-
-    if (ch === "/" && source[i + 1] === "*") {
-      let j = i + 2;
-      while (j < n && !(source[j] === "*" && source[j + 1] === "/")) j += 1;
-      j = Math.min(n, j + 2);
-      push("comment", source.slice(i, j));
-      i = j;
-      continue;
-    }
-
-    if (ch === "'") {
-      let j = i + 1;
-      while (j < n) {
-        if (source[j] === "'" && source[j + 1] === "'") { j += 2; continue; }
-        if (source[j] === "'") { j += 1; break; }
-        j += 1;
-      }
-      push("string", source.slice(i, j));
-      i = j;
-      continue;
-    }
-
-    if (ch === '"' || ch === "`") {
-      const q = ch;
-      let j = i + 1;
-      while (j < n) {
-        if (source[j] === q && source[j + 1] === q) { j += 2; continue; }
-        if (source[j] === q) { j += 1; break; }
-        j += 1;
-      }
-      push("ident", source.slice(i, j));
-      i = j;
-      continue;
-    }
-
-    if (/[0-9]/.test(ch)) {
-      let j = i + 1;
-      while (j < n && /[0-9.xXa-fA-F]/.test(source[j]!)) j += 1;
-      push("number", source.slice(i, j));
-      i = j;
-      continue;
-    }
-
-    if (/[A-Za-z_]/.test(ch)) {
-      let j = i + 1;
-      while (j < n && /[A-Za-z0-9_$]/.test(source[j]!)) j += 1;
-      const word = source.slice(i, j);
-      let k = j;
-      while (k < n && (source[k] === " " || source[k] === "\t")) k += 1;
-      const isCall = source[k] === "(";
-      const upper = word.toUpperCase();
-      if (isCall && !HIGHLIGHT_KEYWORDS.has(upper)) {
-        push("function", word);
-      } else if (HIGHLIGHT_KEYWORDS.has(upper)) {
-        push("keyword", word);
-      } else {
-        push("plain", word);
-      }
-      i = j;
-      continue;
-    }
-
-    if (/[=<>!+\-*/%,;().:]/.test(ch)) {
-      push("operator", ch);
-      i += 1;
-      continue;
-    }
-
-    push("plain", ch);
-    i += 1;
-  }
-
-  return spans;
-}
 
 const COMMON_SPATIAL_FUNCTIONS = [
   "ST_Area", "ST_AsGeoJSON", "ST_AsMVT", "ST_AsMVTGeom", "ST_AsText", "ST_Buffer",
@@ -168,7 +46,7 @@ interface SqlCodeEditorProps {
   ariaLabel?: string;
 }
 
-export default function SqlCodeEditor({
+function SqlCodeEditor({
   value: propValue,
   onChange,
   textareaRef,
@@ -180,7 +58,14 @@ export default function SqlCodeEditor({
   ariaLabel = "SQL 编辑器",
 }: SqlCodeEditorProps) {
   const preRef = useRef<HTMLPreElement>(null);
-  const gutterRef = useRef<HTMLDivElement>(null);
+  const highlightViewportRef = useRef<HTMLDivElement>(null);
+  const gutterInnerRef = useRef<HTMLDivElement>(null);
+  const lastScrollRef = useRef<{ top: number; left: number; sbRight: number; sbBottom: number }>({
+    top: -1,
+    left: -1,
+    sbRight: -1,
+    sbBottom: -1,
+  });
   const menuRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const pointerMayBeHiddenRef = useRef(true);
@@ -274,7 +159,34 @@ export default function SqlCodeEditor({
     }
   }, []);
 
-  const tokens = useMemo(() => tokenizeForHighlight(value), [value]);
+  const deferredValue = useDeferredValue(value);
+  const highlightSource = value.length > DEFERRED_HIGHLIGHT_THRESHOLD ? deferredValue : value;
+  const highlightCacheRef = useRef<HighlightLineCache | null>(null);
+
+  const highlightedNodes = useMemo(() => {
+    const cache = tokenizeSqlIncremental(highlightSource, highlightCacheRef.current);
+    highlightCacheRef.current = cache;
+    const nodes: ReactNode[] = [];
+    const lines = cache.lines;
+    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
+      const spans = lines[lineIndex]!.spans;
+      for (let spanIndex = 0; spanIndex < spans.length; spanIndex++) {
+        const span = spans[spanIndex]!;
+        if (span.type === "plain") {
+          nodes.push(span.text);
+        } else {
+          nodes.push(
+            <span key={`${lineIndex}-${spanIndex}`} className={`sql-tok-${span.type}`}>
+              {span.text}
+            </span>,
+          );
+        }
+      }
+      if (lineIndex < lines.length - 1) nodes.push("\n");
+    }
+    if (highlightSource.endsWith("\n")) nodes.push(" ");
+    return nodes;
+  }, [highlightSource]);
 
   const completionIndex = useMemo(
     () => buildCompletionIndex(completionItems, STATIC_COMPLETION_ITEMS),
@@ -415,24 +327,55 @@ export default function SqlCodeEditor({
     });
   };
   const lineCount = useMemo(() => {
+    const normalized = value.includes("\r") ? value.replace(/\r\n?/g, "\n") : value;
     let count = 1;
-    for (let i = 0; i < value.length; i += 1) {
-      if (value[i] === "\n") count += 1;
+    for (let i = 0; i < normalized.length; i += 1) {
+      if (normalized[i] === "\n") count += 1;
     }
     return count;
   }, [value]);
 
-  const syncScroll = () => {
+  const syncScroll = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    if (preRef.current) {
-      preRef.current.scrollTop = el.scrollTop;
-      preRef.current.scrollLeft = el.scrollLeft;
+    const top = el.scrollTop;
+    const left = el.scrollLeft;
+    const sbRight = Math.max(0, el.offsetWidth - el.clientWidth);
+    const sbBottom = Math.max(0, el.offsetHeight - el.clientHeight);
+    const prev = lastScrollRef.current;
+    if (prev.top !== top || prev.left !== left) {
+      if (preRef.current) {
+        preRef.current.style.transform = `translate3d(${-left}px, ${-top}px, 0)`;
+      }
+      if (gutterInnerRef.current) {
+        gutterInnerRef.current.style.transform = `translate3d(0, ${-top}px, 0)`;
+      }
+      prev.top = top;
+      prev.left = left;
     }
-    if (gutterRef.current) {
-      gutterRef.current.scrollTop = el.scrollTop;
+    if (prev.sbRight !== sbRight || prev.sbBottom !== sbBottom) {
+      if (highlightViewportRef.current) {
+        highlightViewportRef.current.style.right = `${sbRight}px`;
+        highlightViewportRef.current.style.bottom = `${sbBottom}px`;
+      }
+      prev.sbRight = sbRight;
+      prev.sbBottom = sbBottom;
     }
-  };
+  }, [textareaRef]);
+
+  useLayoutEffect(() => {
+    syncScroll();
+  }, [value, highlightSource, syncScroll]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      syncScroll();
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [textareaRef, syncScroll]);
 
   useLayoutEffect(() => {
     if (!menuPos || !menuRef.current) {
@@ -682,22 +625,26 @@ export default function SqlCodeEditor({
   const hasSelection = selEnd > selStart;
   const selectedText = hasSelection ? value.slice(selStart, selEnd) : "";
 
+  const gutterNodes = useMemo(
+    () => Array.from({ length: lineCount }, (_, index) => (
+      <div key={index} className="wb-sql-line-num">{index + 1}</div>
+    )),
+    [lineCount],
+  );
+
   return (
     <div className="wb-sql-code-host">
-      <div ref={gutterRef} className="wb-sql-gutter" aria-hidden="true">
-        {Array.from({ length: lineCount }, (_, index) => (
-          <div key={index} className="wb-sql-line-num">{index + 1}</div>
-        ))}
+      <div className="wb-sql-gutter" aria-hidden="true">
+        <div ref={gutterInnerRef} className="wb-sql-gutter-inner">
+          {gutterNodes}
+        </div>
       </div>
       <div className="wb-sql-code-layer">
-        <pre ref={preRef} className="wb-sql-highlight" aria-hidden="true">
-          {tokens.map((span, index) => (
-            span.type === "plain"
-              ? span.text
-              : <span key={index} className={`sql-tok-${span.type}`}>{span.text}</span>
-          ))}
-          {value.endsWith("\n") ? " " : ""}
-        </pre>
+        <div ref={highlightViewportRef} className="wb-sql-highlight-viewport" aria-hidden="true">
+          <pre ref={preRef} className="wb-sql-highlight">
+            {highlightedNodes}
+          </pre>
+        </div>
         <textarea
           ref={textareaRef}
           className="wb-sql-input"
@@ -706,11 +653,15 @@ export default function SqlCodeEditor({
             const next = event.target.value;
             commitValue(next, false);
             scheduleCompletionFromCaret(next, event.target.selectionStart ?? next.length);
+            syncScroll();
           }}
           onScroll={() => {
             syncScroll();
             setCompletionState(null);
           }}
+          onSelect={syncScroll}
+          onMouseUp={syncScroll}
+          onKeyUp={syncScroll}
           onBlur={() => {
             flushDraft();
             window.setTimeout(() => setCompletionState(null), 140);
@@ -983,3 +934,5 @@ export default function SqlCodeEditor({
     </div>
   );
 }
+
+export default memo(SqlCodeEditor);

@@ -155,7 +155,7 @@ pub fn run() {
                 .product_name
                 .clone()
                 .unwrap_or_else(|| app.package_info().name.clone());
-            tauri::WebviewWindowBuilder::new(
+            let mut window_builder = tauri::WebviewWindowBuilder::new(
                 app,
                 "main",
                 // The entry document has to be named explicitly: the default
@@ -173,9 +173,25 @@ pub fn run() {
                 // snap and the Windows 11 frame.
                 .decorations(false)
                 .shadow(true)
-                .initialization_script(BRIDGE_SCRIPT)
-                .build()?;
+                .initialization_script(BRIDGE_SCRIPT);
+            #[cfg(target_os = "windows")]
+            {
+                // Prevent WebView2 / Chromium from suspending the renderer or
+                // freezing compositor hit-testing after long idle, minimize,
+                // or screen lock on Windows.
+                window_builder = window_builder.additional_browser_args(
+                    "--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling",
+                );
+            }
+            window_builder.build()?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
+                    let _ = webview.set_focus();
+                }
+            }
         })
         .on_menu_event(menu::handle_event)
         .invoke_handler(tauri::generate_handler![

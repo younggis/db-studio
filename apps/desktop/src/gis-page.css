@@ -8,7 +8,8 @@ body.gis-page-active .workspace-head { justify-content: space-between !important
 #gis-page-overlay-root {
   pointer-events: none;
 }
-body.gis-page-active #gis-page-overlay-root {
+body.gis-page-active #gis-page-overlay-root,
+#gis-page-overlay-root.gis-overlay-mounted {
   position: fixed;
   top: var(--sql-workbench-top, 90px);
   left: var(--wb-sidebar-w, 258px);
@@ -21,10 +22,21 @@ body.gis-page-active #gis-page-overlay-root {
   background: var(--ds-bg);
 }
 
+/* Hidden but alive: keep the fixed box so the subtree's layout cache, canvas
+   bitmaps and scroll position survive a page switch. `visibility` removes it
+   from painting and hit-testing; `content-visibility` skips its rendering work. */
+#gis-page-overlay-root.gis-overlay-mounted:not(.gis-overlay-visible) {
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .gis-exchange-overlay {
   min-width: 0;
   min-height: 100%;
   background: var(--ds-bg);
+}
+.gis-exchange-overlay.is-hidden {
+  content-visibility: hidden;
 }
 
 .gis-exchange {
@@ -153,7 +165,7 @@ body.gis-page-active #gis-page-overlay-root {
 .gis-exchange .gx-format-pills { display: flex; flex-wrap: wrap; gap: 8px; }
 .gis-exchange .gx-format-pill {
   padding: 7px 14px; border: 1px solid var(--ds-line); border-radius: 999px;
-  font-size: 12px; cursor: pointer; color: var(--ds-ink-2); transition: all .15s;
+  font-size: 12px; cursor: pointer; color: var(--ds-ink-2); transition: border-color .15s, background-color .15s, color .15s;
 }
 .gis-exchange .gx-format-pill:hover { border-color: var(--ds-brand); }
 .gis-exchange .gx-format-pill.active {

@@ -2,9 +2,14 @@
 // Only ADDs shared class names to compiled DOM nodes (never moves/replaces
 // nodes), renders a real WbStatusBar, and provides draggable splitters for
 // sidebar width and connection-list height.
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { WbStatusBar } from "./workbench/Workbench";
+import { createEdgeTracker, setRootVar, subscribeRootMutations, type WorkbenchPageState } from "./dom-watch";
+import { selectHasSidebar, selectQueryWorkspace, selectStatusText, useWorkbenchPage } from "./dom-watch-react";
+
+const selectSidebar = (state: WorkbenchPageState) => state.sidebar;
+const selectConnectionList = (state: WorkbenchPageState) => state.connectionList;
 
 const ADOPTIONS: Array<[string, string]> = [
   [".statusbar", "wb-statusbar"],
@@ -32,9 +37,11 @@ function readClampedNumber(key: string, fallback: number, min: number, max: numb
 }
 
 function Bridge() {
-  const [sqlActive, setSqlActive] = useState(false);
-  const [hasSidebar, setHasSidebar] = useState(false);
-  const [status, setStatus] = useState("就绪");
+  const sqlActive = useWorkbenchPage(selectQueryWorkspace);
+  const hasSidebar = useWorkbenchPage(selectHasSidebar);
+  const status = useWorkbenchPage(selectStatusText) ?? "就绪";
+  const sidebarEl = useWorkbenchPage(selectSidebar);
+  const connectionListEl = useWorkbenchPage(selectConnectionList);
   const [sidebarWidth, setSidebarWidth] = useState(() =>
     readClampedNumber(SIDEBAR_WIDTH_KEY, DEFAULT_SIDEBAR_WIDTH, 180, 520),
   );
@@ -44,56 +51,73 @@ function Bridge() {
   const [draggingWidth, setDraggingWidth] = useState(false);
   const [draggingConnHeight, setDraggingConnHeight] = useState(false);
 
-  const syncLayoutMetrics = useCallback(() => {
-    const sidebar = document.querySelector<HTMLElement>(".shell .sidebar");
-    const connectionList = document.querySelector<HTMLElement>(".shell .sidebar .connection-list");
-    if (sidebar) {
-      const top = Math.ceil(sidebar.getBoundingClientRect().top);
-      document.documentElement.style.setProperty("--wb-sidebar-top", `${top}px`);
-    }
-    if (connectionList) {
-      const bottom = Math.ceil(connectionList.getBoundingClientRect().bottom);
-      document.documentElement.style.setProperty("--sql-tree-top", `${bottom + 6}px`);
-    }
+  // Edge positions are measured by ResizeObserver (layout already clean) and
+  // window resize — never in the mutation path, so no forced reflow.
+  const sidebarElRef = useRef<HTMLElement | null>(null);
+  const trackersRef = useRef<{
+    sidebar: ReturnType<typeof createEdgeTracker>;
+    connectionList: ReturnType<typeof createEdgeTracker>;
+  } | null>(null);
+  useEffect(() => {
+    const trackers = {
+      sidebar: createEdgeTracker("--wb-sidebar-top", (rect) => rect.top),
+      // The list's bottom also moves when the sidebar around it resizes.
+      connectionList: createEdgeTracker(
+        "--sql-tree-top",
+        (rect) => rect.bottom + 6,
+        () => (sidebarElRef.current ? [sidebarElRef.current] : []),
+      ),
+    };
+    trackersRef.current = trackers;
+    return () => {
+      trackers.sidebar.dispose();
+      trackers.connectionList.dispose();
+      trackersRef.current = null;
+    };
   }, []);
+  useEffect(() => {
+    sidebarElRef.current = sidebarEl;
+    const trackers = trackersRef.current;
+    if (!trackers) return;
+    trackers.sidebar.track(sidebarEl);
+    trackers.connectionList.track(null);
+    trackers.connectionList.track(connectionListEl);
+  }, [sidebarEl, connectionListEl]);
 
   useEffect(() => {
-    document.documentElement.style.setProperty("--wb-sidebar-w", `${sidebarWidth}px`);
+    setRootVar("--wb-sidebar-w", `${sidebarWidth}px`);
+  }, [sidebarWidth]);
+  useEffect(() => {
+    setRootVar("--wb-conn-list-h", `${connHeight}px`);
+  }, [connHeight]);
+  // Persist only when a drag ends (localStorage is synchronous I/O; writing it
+  // on every pointermove adds jank to the drag itself).
+  useEffect(() => {
+    if (draggingWidth) return;
     try { window.localStorage.setItem(SIDEBAR_WIDTH_KEY, String(sidebarWidth)); } catch { /* ignore */ }
-    syncLayoutMetrics();
-  }, [sidebarWidth, syncLayoutMetrics]);
-
+  }, [sidebarWidth, draggingWidth]);
   useEffect(() => {
-    document.documentElement.style.setProperty("--wb-conn-list-h", `${connHeight}px`);
+    if (draggingConnHeight) return;
     try { window.localStorage.setItem(CONN_HEIGHT_KEY, String(connHeight)); } catch { /* ignore */ }
-    // Measure on the next frame after the browser applies the new height.
-    const raf = window.requestAnimationFrame(syncLayoutMetrics);
-    return () => window.cancelAnimationFrame(raf);
-  }, [connHeight, syncLayoutMetrics]);
+  }, [connHeight, draggingConnHeight]);
 
   useEffect(() => {
     let disposed = false;
+    let connectionEngines = new Map<string, string>();
+    const root = document.getElementById("root") ?? document.body;
     const apply = () => {
       if (disposed) return;
       for (const [selector, sharedClass] of ADOPTIONS) {
-        document.querySelectorAll(selector).forEach((element) => {
+        root.querySelectorAll(selector).forEach((element) => {
           if (!element.classList.contains(sharedClass)) element.classList.add(sharedClass);
         });
       }
-      document.querySelectorAll<HTMLElement>(".connection-card[data-connection-id]").forEach((card) => {
+      if (connectionEngines.size === 0) return;
+      root.querySelectorAll<HTMLElement>(".connection-card[data-connection-id]").forEach((card) => {
         const engine = connectionEngines.get(card.dataset.connectionId ?? "");
         if (engine && card.dataset.engine !== engine) card.dataset.engine = engine;
       });
-      const isSql = !!document.querySelector(".query-workspace");
-      setSqlActive(isSql);
-      setHasSidebar(!!document.querySelector(".shell .sidebar .connection-list"));
-      syncLayoutMetrics();
-      const state = document.querySelector(".status-left")?.textContent?.trim()
-        || document.querySelector(".status-ready")?.textContent?.trim();
-      if (state) setStatus(state.slice(0, 80));
     };
-
-    let connectionEngines = new Map<string, string>();
     const refreshConnectionEngines = async () => {
       try {
         const items = await window.dbStudio.connections.list();
@@ -103,31 +127,16 @@ function Bridge() {
       } catch { /* Keep generic database icons available if profile listing fails. */ }
     };
 
-    apply();
-    // `apply` walks the whole document and reads a layout box, so running it
-    // synchronously for every class mutation makes a busy page (large object
-    // tree, animated popups) stutter. Coalesce a mutation batch into one frame.
-    let scheduled = false;
-    const schedule = () => {
-      if (disposed || scheduled) return;
-      scheduled = true;
-      requestAnimationFrame(() => {
-        scheduled = false;
-        apply();
-      });
-    };
-    const observer = new MutationObserver(schedule);
-    observer.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["class"] });
-    window.addEventListener("resize", schedule);
+    // One shared, frame-coalesced observer over #root (see dom-watch.ts).
+    const unsubscribe = subscribeRootMutations(apply);
     void refreshConnectionEngines();
     window.addEventListener("db-studio:profiles-changed", refreshConnectionEngines);
     return () => {
       disposed = true;
-      observer.disconnect();
-      window.removeEventListener("resize", schedule);
+      unsubscribe();
       window.removeEventListener("db-studio:profiles-changed", refreshConnectionEngines);
     };
-  }, [syncLayoutMetrics]);
+  }, []);
 
   const startWidthDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     event.preventDefault();

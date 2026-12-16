@@ -1,7 +1,7 @@
 // Reusable workbench primitives for all page refactors.
 // Every page must use these components + the wb-* tokens from workbench-theme.css
 // so sizing, borders, typography and states stay identical across the product.
-import type { Key, MouseEventHandler, ReactNode, Ref } from "react";
+import { memo, useCallback, type Key, type MouseEventHandler, type ReactNode, type Ref } from "react";
 import { ConfigProvider, Table, Tabs, Tree } from "antd";
 import { ChevronRight } from "lucide-react";
 import type { TableProps } from "antd/es/table";
@@ -48,24 +48,27 @@ export function WbToolButton({
 }
 
 /* ---------------- Data table ---------------- */
-export function WbDataTable<RecordType extends object>(props: TableProps<RecordType>) {
+function WbDataTableInner<RecordType extends object>(props: TableProps<RecordType>) {
   const { className = "", size = "small", rowClassName, ...rest } = props;
+  const resolvedRowClassName = useCallback((record: RecordType, index: number) => {
+    const custom = typeof rowClassName === "function"
+      ? rowClassName(record, index, 0)
+      : rowClassName ?? "";
+    return `wb-row-${index % 2 === 0 ? "even" : "odd"} ${custom}`.trim();
+  }, [rowClassName]);
   return (
     <div className="wb-table-wrap">
       <Table<RecordType>
         {...rest}
         size={size}
         className={`wb-table ${className}`}
-        rowClassName={(record, index) => {
-          const custom = typeof rowClassName === "function"
-            ? rowClassName(record, index, 0)
-            : rowClassName ?? "";
-          return `wb-row-${index % 2 === 0 ? "even" : "odd"} ${custom}`.trim();
-        }}
+        rowClassName={resolvedRowClassName}
       />
     </div>
   );
 }
+
+export const WbDataTable = memo(WbDataTableInner) as typeof WbDataTableInner;
 
 /* ---------------- Left tree sidebar ---------------- */
 export function WbTreeSidebar({

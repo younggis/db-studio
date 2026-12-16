@@ -195,7 +195,7 @@
   border: 1px dashed var(--ds-line-strong);
   background: var(--ds-surface);
   border-radius: 16px; padding: 5px 12px; cursor: pointer;
-  color: var(--ds-ink-2); font-size: 11px; transition: all .15s;
+  color: var(--ds-ink-2); font-size: 11px; transition: border-color .15s, background-color .15s, color .15s;
 }
 .mongo-template:hover { border-color: var(--ds-brand); color: var(--ds-brand); background: var(--ds-brand-soft); }
 .mongo-template code { font-family: inherit; }

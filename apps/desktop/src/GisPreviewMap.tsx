@@ -1,5 +1,5 @@
 // Lightweight GIS map canvas with navigation, identify, and import-range tools.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Select } from "antd";
 import { Crosshair, Hand, Minus, Plus, Scan, SquareDashedMousePointer } from "lucide-react";
 import {
@@ -46,7 +46,7 @@ function fmt(value: number): string {
   return Number(value.toPrecision(6)).toString();
 }
 
-export default function GisPreviewMap({
+function GisPreviewMap({
   features,
   totalFeatureCount,
   geometrySimplified = false,
@@ -59,13 +59,32 @@ export default function GisPreviewMap({
   onFeatureSelect,
 }: GisPreviewMapProps) {
   const svgRef = useRef<SVGSVGElement | null>(null);
+  const cursorLabelRef = useRef<HTMLSpanElement | null>(null);
   const gestureRef = useRef<Gesture | null>(null);
+  const pointerRafRef = useRef<number>(0);
+  const pendingCursorRef = useRef<PreviewPoint | null>(null);
+  const pendingGestureRef = useRef<Gesture | null>(null);
   const [gesture, setGesture] = useState<Gesture | null>(null);
   const [tool, setTool] = useState<MapTool>("filter");
   const [viewExtent, setViewExtent] = useState<PreviewExtent | null>(null);
-  const [cursorCoordinate, setCursorCoordinate] = useState<PreviewPoint | null>(null);
   const [basemaps, setBasemaps] = useState<BasemapLayerConfig[]>(() => loadBasemaps().filter((b) => b.enabled));
   const [activeBasemapId, setActiveBasemapId] = useState<string>(() => loadActiveBasemapId());
+
+  const defaultCursorText = coordinateReference || "";
+  const writeCursorText = (world: PreviewPoint | null) => {
+    const node = cursorLabelRef.current;
+    if (!node) return;
+    const next = world ? `X ${fmt(world.x)} · Y ${fmt(world.y)}` : defaultCursorText;
+    if (node.textContent !== next) node.textContent = next;
+  };
+  useEffect(() => {
+    if (cursorLabelRef.current && !pendingCursorRef.current) {
+      cursorLabelRef.current.textContent = defaultCursorText;
+    }
+  }, [defaultCursorText]);
+  useEffect(() => () => {
+    if (pointerRafRef.current) window.cancelAnimationFrame(pointerRafRef.current);
+  }, []);
 
   useEffect(() => {
     const sync = () => setBasemaps(loadBasemaps().filter((b) => b.enabled));
@@ -117,6 +136,20 @@ export default function GisPreviewMap({
     });
   }, [activeBasemap, view, crsKind]);
   const pathShapes = useMemo(() => shapes.filter((shape) => shape.kind !== "point"), [shapes]);
+  // Pre-project and serialize SVG path `d` strings only when geometry or view changes,
+  // never on hover/pointermove or feature selection changes.
+  const renderedPathShapes = useMemo(() => {
+    if (!view) return [];
+    return pathShapes.map((shape, shapeIndex) => {
+      const d = shape.paths
+        .map((path) => path.map((point, pointIndex) => {
+          const svg = view.toSvg(point);
+          return `${pointIndex === 0 ? "M" : "L"} ${svg.x} ${svg.y}`;
+        }).join(" "))
+        .join(" ");
+      return { shapeIndex, featureIndex: shape.featureIndex, kind: shape.kind, d };
+    });
+  }, [pathShapes, view]);
   const pointPaths = useMemo(() => {
     if (!view) return { regular: "", selected: "" };
     const paths: Record<"regular" | "selected", string[]> = { regular: [], selected: [] };
@@ -134,6 +167,30 @@ export default function GisPreviewMap({
     }
     return { regular: paths.regular.join(" "), selected: paths.selected.join(" ") };
   }, [shapes, view, selectedFeatureIndex]);
+
+  // Memoize vector <path> elements so dragging a filter rectangle does not
+  // reconcile thousands of SVG path nodes every frame.
+  const vectorLayerElements = useMemo(() => {
+    if (!visible) return null;
+    return (
+      <>
+        {pointPaths.regular && <path className="gx-map-feature point" d={pointPaths.regular} />}
+        {pointPaths.selected && <path className="gx-map-feature selected point" d={pointPaths.selected} />}
+        {renderedPathShapes.map((item) => {
+          const selected = item.featureIndex === selectedFeatureIndex;
+          return (
+            <path
+              key={item.shapeIndex}
+              className={`gx-map-feature ${item.kind}${selected ? " selected" : ""}`}
+              data-feature-index={item.featureIndex}
+              d={item.d}
+              fillRule="evenodd"
+            />
+          );
+        })}
+      </>
+    );
+  }, [visible, pointPaths, renderedPathShapes, selectedFeatureIndex]);
 
   useEffect(() => { setViewExtent(extent ?? null); }, [extent?.minX, extent?.minY, extent?.maxX, extent?.maxY]);
 
@@ -169,20 +226,32 @@ export default function GisPreviewMap({
   function handleMove(event: React.PointerEvent<SVGSVGElement>) {
     const active = gestureRef.current;
     const point = svgPoint(event);
-    if (!active || active.pointerId !== event.pointerId) {
-      if (point && view) setCursorCoordinate(view.toWorld(point));
-      return;
-    }
     if (!point) return;
-    const next = { ...active, current: point };
-    gestureRef.current = next;
-    setGesture(next);
-    if (view) setCursorCoordinate(view.toWorld(point));
+    if (view) pendingCursorRef.current = view.toWorld(point);
+    if (active && active.pointerId === event.pointerId) {
+      const next = { ...active, current: point };
+      gestureRef.current = next;
+      // Only the "filter" tool renders a live drag rectangle; pan/identify
+      // only consume gestureRef on pointerup, so avoid useless React re-renders.
+      if (active.tool === "filter") pendingGestureRef.current = next;
+    }
+    if (!pointerRafRef.current) {
+      pointerRafRef.current = window.requestAnimationFrame(() => {
+        pointerRafRef.current = 0;
+        writeCursorText(pendingCursorRef.current);
+        if (pendingGestureRef.current) {
+          const nextGesture = pendingGestureRef.current;
+          pendingGestureRef.current = null;
+          setGesture(nextGesture);
+        }
+      });
+    }
   }
 
   function handleUp(event: React.PointerEvent<SVGSVGElement>) {
     const active = gestureRef.current;
     gestureRef.current = null;
+    pendingGestureRef.current = null;
     setGesture(null);
     const point = svgPoint(event) ?? active?.current;
     if (!active || active.pointerId !== event.pointerId || !view || !extent || !point) return;
@@ -282,8 +351,8 @@ export default function GisPreviewMap({
             onPointerDown={handleDown}
             onPointerMove={handleMove}
             onPointerUp={handleUp}
-            onPointerCancel={() => { gestureRef.current = null; setGesture(null); }}
-            onPointerLeave={() => setCursorCoordinate(null)}
+            onPointerCancel={() => { gestureRef.current = null; pendingGestureRef.current = null; setGesture(null); }}
+            onPointerLeave={() => { pendingCursorRef.current = null; writeCursorText(null); }}
           >
             <rect x="0" y="0" width={WIDTH} height={HEIGHT} rx="8" fill="var(--wb-bg-subtle)" />
             {basemapTiles.length > 0 ? (
@@ -307,20 +376,7 @@ export default function GisPreviewMap({
                 strokeWidth="1"
               />
             )}
-            {visible && pointPaths.regular && <path className="gx-map-feature point" d={pointPaths.regular} />}
-            {visible && pointPaths.selected && <path className="gx-map-feature selected point" d={pointPaths.selected} />}
-            {visible && pathShapes.map((shape, shapeIndex) => {
-              const selected = shape.featureIndex === selectedFeatureIndex;
-              const paths = shape.paths.map((path) => path.map((point) => view.toSvg(point)));
-              const d = paths.map((path) => path.map((point, pointIndex) => `${pointIndex === 0 ? "M" : "L"} ${point.x} ${point.y}`).join(" ")).join(" ");
-              return <path
-                key={shapeIndex}
-                className={`gx-map-feature ${shape.kind}${selected ? " selected" : ""}`}
-                data-feature-index={shape.featureIndex}
-                d={d}
-                fillRule="evenodd"
-              />;
-            })}
+            {vectorLayerElements}
             {selectedTopLeft && selectedBottomRight && (
               <rect
                 className="gis-map-selected-extent"
@@ -344,8 +400,10 @@ export default function GisPreviewMap({
         : <div className="gis-map-preview-empty">预览样本中没有可绘制的二维几何。</div>}
       <div className="gis-map-preview-note">
         <span>{help}{geometrySimplified && " · 复杂线面按预览精度简化"}{truncated && " · 几何顶点预算已用完，后续几何未绘制"}</span>
-        <span>{cursorCoordinate ? `X ${fmt(cursorCoordinate.x)} · Y ${fmt(cursorCoordinate.y)}` : coordinateReference || ""}</span>
+        <span ref={cursorLabelRef}>{defaultCursorText}</span>
       </div>
     </div>
   );
 }
+
+export default memo(GisPreviewMap);

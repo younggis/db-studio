@@ -1,7 +1,7 @@
 // Spatial result viewer: renders geometry columns from a QueryResult on a
 // lightweight offline canvas. Mirrors SSMS's "Spatial Results" tab, with
 // geometry-aware row sampling and a hard vertex budget for responsive rendering.
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Drawer, Input, Modal, Select, Spin, Tag, message } from "antd";
 import { Crosshair, Download, Maximize2, Minimize2, Ruler, Scan, ZoomIn, ZoomOut } from "lucide-react";
 import {
@@ -380,7 +380,7 @@ function drawGeometry(
   }
 }
 
-export default function SpatialResultPanel({
+function SpatialResultPanel({
   open, result, sql, onClose, canSaveLayer = false, onSaveLayer,
 }: {
   open: boolean;
@@ -701,7 +701,12 @@ export default function SpatialResultPanel({
     wrapObserver.current?.disconnect();
     wrapObserver.current = null;
     if (!node) return;
-    const measure = () => setSize({ width: node.clientWidth, height: node.clientHeight });
+    const measure = () => {
+      const width = node.clientWidth;
+      const height = node.clientHeight;
+      if (width === 0 || height === 0) return;
+      setSize((previous) => (previous.width === width && previous.height === height ? previous : { width, height }));
+    };
     measure();
     wrapObserver.current = new ResizeObserver(measure);
     wrapObserver.current.observe(node);
@@ -721,6 +726,11 @@ export default function SpatialResultPanel({
   const [maximized, setMaximized] = useState(false);
   const [view, setView] = useState({ zoom: 1, panX: 0, panY: 0 });
   const dragRef = useRef<{ pointerId: number; x: number; y: number; panX: number; panY: number } | null>(null);
+  const panRafRef = useRef<number>(0);
+  const pendingPanRef = useRef<{ panX: number; panY: number } | null>(null);
+  useEffect(() => () => {
+    if (panRafRef.current) window.cancelAnimationFrame(panRafRef.current);
+  }, []);
 
   const baseZoomLevel = useMemo(() => {
     if (!bounds) return 10;
@@ -1256,11 +1266,23 @@ export default function SpatialResultPanel({
                 const active = dragRef.current;
                 if (!active || active.pointerId !== event.pointerId) return;
                 const point = localPoint(event);
-                setView((current) => ({
-                  ...current,
+                pendingPanRef.current = {
                   panX: active.panX + (point.x - active.x),
                   panY: active.panY + (point.y - active.y),
-                }));
+                };
+                if (!panRafRef.current) {
+                  panRafRef.current = window.requestAnimationFrame(() => {
+                    panRafRef.current = 0;
+                    const nextPan = pendingPanRef.current;
+                    pendingPanRef.current = null;
+                    if (!nextPan) return;
+                    setView((current) => (
+                      current.panX === nextPan.panX && current.panY === nextPan.panY
+                        ? current
+                        : { ...current, panX: nextPan.panX, panY: nextPan.panY }
+                    ));
+                  });
+                }
               }}
               onPointerUp={(event) => {
                 if (toolMode !== "select") {
@@ -1321,3 +1343,5 @@ export default function SpatialResultPanel({
     </Drawer>
   );
 }
+
+export default memo(SpatialResultPanel);

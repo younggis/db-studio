@@ -12,37 +12,36 @@ body.sql-tree-overlay-active > #root .shell .sidebar-bottom { display: none !imp
 #sql-wb-overlay-root {
   pointer-events: none;
 }
-#sql-wb-overlay-root:has(.sql-workbench) {
+body.sql-wb-active #sql-wb-overlay-root {
   pointer-events: auto;
   background: var(--wb-bg-surface);
 }
-body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root,
-body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root:has(.sql-workbench) {
-  width: 0 !important;
-  height: 0 !important;
-  right: auto !important;
-  bottom: auto !important;
-  overflow: visible !important;
+/* In GIS tree-only mode, keep #sql-wb-overlay-root's fixed box intact so the
+   SQL editor & results table keep their style/layout cache (no full relayout
+   when switching back to SQL). `visibility: hidden` + `content-visibility: hidden`
+   skips painting and rendering work while letting pointer events pass through
+   to the GIS overlay; the fixed left `.wb-sidebar` stays visible & interactive. */
+body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root {
   pointer-events: none !important;
   background: transparent !important;
 }
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-app.sql-wb,
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-main {
-  width: 0 !important;
-  height: 0 !important;
   background: transparent !important;
   pointer-events: none !important;
-  overflow: visible !important;
 }
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench > .panel-toolbar,
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench > .wb-statusbar,
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench .wb-main > .wb-workspace,
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench .wb-main > .wb-inspector {
-  display: none !important;
+  visibility: hidden !important;
+  content-visibility: hidden !important;
+  pointer-events: none !important;
 }
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .sql-workbench .wb-main > .wb-sidebar,
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-conn-splitter,
 body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sidebar-width-splitter {
+  visibility: visible !important;
   pointer-events: auto !important;
 }
 #sql-wb-overlay-root {
@@ -246,9 +245,9 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
   border-color: var(--wb-brand);
 }
 .wb-sql-gutter {
+  position: relative;
   flex: 0 0 42px;
   width: 42px;
-  padding: 8px 6px 32px 4px;
   background: var(--wb-bg-toolbar, #f3f4f6);
   border-right: 1px solid var(--wb-border);
   color: var(--wb-text-muted, #94a3b8);
@@ -258,6 +257,10 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
   text-align: right;
   user-select: none;
   overflow: hidden;
+}
+.wb-sql-gutter-inner {
+  padding: 8px 6px 16px 4px;
+  will-change: transform;
 }
 .wb-sql-line-num {
   height: 20px;
@@ -270,37 +273,49 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
   min-height: 0;
   overflow: hidden;
 }
+.wb-sql-highlight-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
 .wb-sql-highlight,
 .wb-sql-input {
   position: absolute;
-  inset: 0;
   margin: 0;
   padding: 8px 10px 16px 10px;
-  width: 100%;
-  height: 100%;
   border: 0 !important;
   border-radius: 0 !important;
   font-family: var(--wb-font-mono) !important;
   font-size: var(--wb-font-size) !important;
   line-height: 20px !important;
   letter-spacing: 0 !important;
+  font-variant-ligatures: none;
+  font-feature-settings: "liga" 0, "calt" 0;
   tab-size: 2;
   white-space: pre !important;
   word-wrap: normal !important;
-  overflow: auto;
   box-sizing: border-box;
 }
 .wb-sql-highlight {
+  top: 0;
+  left: 0;
+  min-width: 100%;
+  min-height: 100%;
   pointer-events: none;
   color: var(--wb-text);
   background: transparent;
-  overflow: hidden;
-  /* Extra bottom/right padding compensates for the textarea's scrollbars so
-     scrollTop/scrollLeft never clamp short at the bottom or right edge. */
-  padding-bottom: 32px;
-  padding-right: 28px;
+  overflow: visible;
+  will-change: transform;
 }
 .wb-sql-input {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: auto;
   resize: none;
   outline: none;
   background: transparent !important;

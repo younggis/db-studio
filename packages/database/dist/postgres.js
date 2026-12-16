@@ -74,6 +74,8 @@ export class PostgresAdapter {
             ...(ssl ? { ssl } : {}),
             max: Math.max(config.max ?? 4, 2),
             idleTimeoutMillis: config.idleTimeoutMillis ?? 10_000,
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 15_000,
         });
         // A remote server may close an idle pooled connection between requests.
         // pg removes that client before emitting the error.

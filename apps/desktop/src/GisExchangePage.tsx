@@ -19,6 +19,7 @@ import type { DatabaseEngine, TableInfo } from "@db-studio/shared";
 import GisPreviewMap from "./GisPreviewMap";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import { selectGis, useWorkbenchPage } from "./dom-watch-react";
 
 const { Text, Title } = Typography;
 
@@ -303,9 +304,27 @@ export default function GisExchangePage() {
   const geometryRequest = useRef(0);
   const previewCacheRef = useRef<Map<string, GisAttributePreview>>(new Map());
   const targetTableTouched = useRef(false);
+  const gisVisible = useWorkbenchPage(selectGis);
+  const gisVisibleRef = useRef(gisVisible);
+  gisVisibleRef.current = gisVisible;
+  const pendingProgressRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (gisVisible && pendingProgressRef.current !== null) {
+      const next = pendingProgressRef.current;
+      pendingProgressRef.current = null;
+      setProgress((prev) => (prev === next ? prev : next));
+    }
+  }, [gisVisible]);
 
   useEffect(() => window.dbStudio.gis.onProgress((event) => {
-    if (event.operationId === opRef.current) setProgress(Math.floor(event.percent));
+    if (event.operationId !== opRef.current) return;
+    const next = Math.floor(event.percent);
+    if (!gisVisibleRef.current) {
+      pendingProgressRef.current = next;
+      return;
+    }
+    setProgress((prev) => (prev === next ? prev : next));
   }), []);
 
   useEffect(() => {
@@ -449,6 +468,9 @@ export default function GisExchangePage() {
     const cacheKey = `${filePath}::${layerName}::${appliedSourceEncoding}::${appliedZipFilenameEncoding}`;
     const cached = previewCacheRef.current.get(cacheKey);
     if (cached) {
+      // Promote to most-recently-used so active layers stay warm.
+      previewCacheRef.current.delete(cacheKey);
+      previewCacheRef.current.set(cacheKey, cached);
       setPreview(cached);
       setFieldMappings((cached.fields ?? []).map((field) => ({ source: field.name, target: field.name, include: true })));
       setPreviewLoading(false);
@@ -463,7 +485,7 @@ export default function GisExchangePage() {
       limit: gisPreviewFeatureLimit(matchedLayer),
     }).then((result) => {
       if (cancelled) return;
-      if (previewCacheRef.current.size >= 8) {
+      if (previewCacheRef.current.size >= 6) {
         const oldest = previewCacheRef.current.keys().next().value;
         if (oldest) previewCacheRef.current.delete(oldest);
       }

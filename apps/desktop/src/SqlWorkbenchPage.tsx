@@ -1,7 +1,7 @@
 // Source-ized SQL workspace built entirely from the shared Workbench primitives.
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
-import { lazy, Suspense, useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { lazy, memo, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { createPortal } from "react-dom";
 import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
@@ -54,6 +54,46 @@ import { useTableSelection } from "./hooks/useTableSelection";
 import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 import { buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buildTableGrantSql, buildTableMaintenanceDrafts, buildTablePreviewSql, buildViewDefinitionQuery, quoteIdentifier, quoteQualifiedTable } from "./table-data-edit";
 import type { DataNode } from "antd/es/tree";
+import { getWorkbenchPageState, subscribeWorkbenchPage } from "./dom-watch";
+import { selectShowSql, useWorkbenchPage } from "./dom-watch-react";
+import { enforceInactiveTabResultBudget } from "./tab-result-budget";
+
+const RESULT_PAGINATION = { pageSize: 100, showSizeChanger: false, size: "small" as const };
+const INSPECTOR_COLUMNS = [
+  { title: "字段", dataIndex: "name" },
+  { title: "类型", dataIndex: "dataType", render: (v: string) => <span className="result-column">{v}</span> },
+  { title: "非空", dataIndex: "nullable", render: (v: boolean) => (v ? "否" : "是") },
+];
+
+/** Isolated elapsed-time readout so the 200ms tick never re-renders the 3k-line workbench,
+ *  and pauses completely while the user is viewing another page (e.g. GIS Exchange). */
+const ElapsedLabel = memo(function ElapsedLabel({ startedAt }: { startedAt?: number }) {
+  const visible = useWorkbenchPage(selectShowSql);
+  const [elapsedMs, setElapsedMs] = useState(() => (startedAt ? Math.max(0, Date.now() - startedAt) : 0));
+
+  useEffect(() => {
+    if (!startedAt) {
+      setElapsedMs(0);
+      return;
+    }
+    setElapsedMs(Math.max(0, Date.now() - startedAt));
+    if (!visible) return;
+    const timer = window.setInterval(() => {
+      setElapsedMs(Math.max(0, Date.now() - startedAt));
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [startedAt, visible]);
+
+  return (
+    <span className="wb-results-elapsed">
+      已执行 {elapsedMs < 1000
+        ? `${elapsedMs}ms`
+        : elapsedMs < 60_000
+          ? `${(elapsedMs / 1000).toFixed(1)}s`
+          : `${Math.floor(elapsedMs / 60_000)}m ${((elapsedMs % 60_000) / 1000).toFixed(1)}s`}
+    </span>
+  );
+});
 
 const TableTransferModal = lazy(() => import("./TableTransferModal"));
 const TableDesignerPanel = lazy(() => import("./TableDesignerPanel"));
@@ -238,19 +278,6 @@ export default function SqlWorkbenchPage() {
   const activeStartedAt = activeQuery?.startedAt;
   const progressText = activeQuery?.progressText;
   const error = activeStatementResult ? activeStatementResult.error : activeQuery?.error;
-  const [elapsedMs, setElapsedMs] = useState(0);
-
-  useEffect(() => {
-    if (!busy || !activeStartedAt) {
-      setElapsedMs(0);
-      return;
-    }
-    setElapsedMs(Math.max(0, Date.now() - activeStartedAt));
-    const timer = window.setInterval(() => {
-      setElapsedMs(Math.max(0, Date.now() - activeStartedAt));
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [busy, activeStartedAt]);
 
   function patchActive(patch: Partial<QueryTab>) {
     setQueryTabs((tabs) => tabs.map((tab) =>
@@ -547,9 +574,15 @@ export default function SqlWorkbenchPage() {
     resetSelectionState();
   }
 
+  const recentTabIdsRef = useRef<string[]>([activeQueryId]);
+  const activeQueryIdRef = useRef(activeQueryId);
+  activeQueryIdRef.current = activeQueryId;
+
   function switchQuery(id: string) {
     if (id === activeQueryId) return;
+    recentTabIdsRef.current = [id, ...recentTabIdsRef.current.filter((item) => item !== id)].slice(0, 24);
     setActiveQueryId(id);
+    setQueryTabs((tabs) => enforceInactiveTabResultBudget(tabs, id, recentTabIdsRef.current));
     resetSelectionState();
   }
 
@@ -640,16 +673,16 @@ export default function SqlWorkbenchPage() {
       }
     };
     const sync = () => {
-      const domCards = Array.from(document.querySelectorAll<HTMLElement>(".connection-card[data-connection-id]"));
-      const domIds = domCards.map((el) => el.dataset.connectionId ?? "").filter(Boolean);
-      const signature = domIds.join("|");
+      const page = getWorkbenchPageState();
+      const signature = page.cardSignature;
       if (signature !== lastDomCardSignature.current) {
         lastDomCardSignature.current = signature;
+        const domIds = signature ? signature.split("|") : [];
         if (domIds.some((cid) => !knownIds.has(cid)) || domIds.length !== connections.length) {
           refreshConnectionsRef.current();
         }
       }
-      const id = document.querySelector<HTMLElement>(".connection-card.selected")?.dataset.connectionId;
+      const id = page.selectedCardId;
       if (!id) return;
       if (!knownIds.has(id)) {
         refreshConnectionsRef.current();
@@ -673,11 +706,12 @@ export default function SqlWorkbenchPage() {
           : tab));
     };
     document.addEventListener("click", markUserSelection, true);
-    const observer = new MutationObserver(sync);
-    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class", "data-connection-id"], childList: true });
+    // Shared frame-coalesced page store (dom-watch); notifies only when the
+    // derived state (cards, selection, page) actually changes.
+    const unsubscribe = subscribeWorkbenchPage(sync);
     sync();
     return () => {
-      observer.disconnect();
+      unsubscribe();
       document.removeEventListener("click", markUserSelection, true);
     };
   }, [connections, activeQueryId]);
@@ -829,12 +863,15 @@ export default function SqlWorkbenchPage() {
       canCancel,
     });
     clearSelection();
-    const finish = (patch: Partial<QueryTab>) => setQueryTabs((tabs) => tabs.map((tab) => {
-      if (tab.id !== queryId) return tab;
-      return (tab.databaseScope?.id ?? tab.connectionId) === connectionId
-        ? { ...tab, ...patch, busy: false, progressText: undefined, startedAt: undefined, operationId: undefined, canCancel: false }
-        : { ...tab, busy: false, progressText: undefined, startedAt: undefined, operationId: undefined, canCancel: false };
-    }));
+    const finish = (patch: Partial<QueryTab>) => setQueryTabs((tabs) => {
+      const updated = tabs.map((tab) => {
+        if (tab.id !== queryId) return tab;
+        return (tab.databaseScope?.id ?? tab.connectionId) === connectionId
+          ? { ...tab, ...patch, busy: false, progressText: undefined, startedAt: undefined, operationId: undefined, canCancel: false }
+          : { ...tab, busy: false, progressText: undefined, startedAt: undefined, operationId: undefined, canCancel: false };
+      });
+      return enforceInactiveTabResultBudget(updated, activeQueryIdRef.current, recentTabIdsRef.current);
+    });
     let outcome: "success" | "error" = "error";
     let rowCount: number | undefined;
     let command: string | undefined;
@@ -2399,6 +2436,28 @@ export default function SqlWorkbenchPage() {
   const handleTreeContextMenuItems = useCallback((node: DataNode) => treeHandlersRef.current.getContextMenuItems(node), []);
   const handleTreeSelect = useCallback((keys: Array<string | number | bigint>) => treeHandlersRef.current.onSelect(keys), []);
 
+  // Stabilize SqlCodeEditor callbacks so memo(SqlCodeEditor) skips re-renders when
+  // result cells, inspector, or splitters change.
+  const editorHandlersRef = useRef({
+    onChange: (_next: string) => {},
+    onRun: () => {},
+    onFormat: () => {},
+    onSave: () => {},
+  });
+  editorHandlersRef.current = {
+    onChange: (next: string) => patchActive({ sql: next, dirty: true }),
+    onRun: () => void runEditorQuery(false),
+    onFormat: formatEditorSql,
+    onSave: () => void saveActiveSql(),
+  };
+  const handleEditorChange = useCallback((next: string) => editorHandlersRef.current.onChange(next), []);
+  const handleEditorRun = useCallback(() => editorHandlersRef.current.onRun(), []);
+  const handleEditorFormat = useCallback(() => editorHandlersRef.current.onFormat(), []);
+  const handleEditorSave = useCallback(() => editorHandlersRef.current.onSave(), []);
+
+  const connectionNameMap = useMemo(() => new Map(connections.map((c) => [c.id, c.name])), [connections]);
+  const inspectorRows = useMemo(() => columns.map((c) => ({ ...c, key: c.name })), [columns]);
+
   const completionItems = useMemo<SqlCompletionSuggestion[]>(() => {
     const items: SqlCompletionSuggestion[] = [];
     for (const table of tables) {
@@ -2417,9 +2476,10 @@ export default function SqlWorkbenchPage() {
     setResultFilter("");
   }, [activeQueryId, result]);
 
+  const deferredResultFilter = useDeferredValue(resultFilter);
   const rows = useMemo(() => (result?.rows ?? []).map((row, index) => ({ ...row, key: index })), [result]);
   const filteredRows = useMemo(() => {
-    const q = resultFilter.trim().toLowerCase();
+    const q = deferredResultFilter.trim().toLowerCase();
     if (!q || !result) return rows;
     return rows.filter((row) =>
       result.columns.some((col) => {
@@ -2437,7 +2497,7 @@ export default function SqlWorkbenchPage() {
         return text.toLowerCase().includes(q);
       }),
     );
-  }, [rows, resultFilter, result]);
+  }, [rows, deferredResultFilter, result]);
   const totalResultTableWidth = useMemo(
     () => columnsDefs.reduce((sum, col) => sum + (typeof col.width === "number" ? col.width : 160), 0),
     [columnsDefs],
@@ -2563,12 +2623,7 @@ export default function SqlWorkbenchPage() {
       }
       inspector={
         <WbInspector open={!!inspected} title={inspected ? `${inspected.schema}.${inspected.name}` : "表结构"} onClose={() => patchActive({ inspected: undefined })}>
-          <WbDataTable rowKey="name" dataSource={columns.map((c) => ({ ...c, key: c.name }))} pagination={false} size="small"
-            columns={[
-              { title: "字段", dataIndex: "name" },
-              { title: "类型", dataIndex: "dataType", render: (v: string) => <span className="result-column">{v}</span> },
-              { title: "非空", dataIndex: "nullable", render: (v: boolean) => v ? "否" : "是" },
-            ]} />
+          <WbDataTable rowKey="name" dataSource={inspectorRows} pagination={false} size="small" columns={INSPECTOR_COLUMNS} />
         </WbInspector>
       }
       statusbar={<WbStatusBar left={error ?? "就绪"} right={`${profileId ? databaseLabel : "未选择连接"}${schema ? ` · ${schema}` : ""} · ${selectedCells.size > 0 ? `选中 ${selectedCells.size} 个 · ` : ""}${result?.rows.length ?? 0} 行`} />}
@@ -2588,7 +2643,7 @@ export default function SqlWorkbenchPage() {
                 else closeQuery(String(keyOrEvent));
               }}
               items={queryTabs.map((tab) => {
-                const connectionName = connections.find((item) => item.id === tab.connectionId)?.name;
+                const connectionName = tab.connectionId ? connectionNameMap.get(tab.connectionId) : undefined;
                 return {
                   key: tab.id,
                   closable: true,
@@ -2621,10 +2676,10 @@ export default function SqlWorkbenchPage() {
             <SqlCodeEditor
               textareaRef={sqlRef}
               value={sql}
-              onChange={(next) => patchActive({ sql: next, dirty: true })}
-              onRun={() => void runEditorQuery(false)}
-              onFormat={formatEditorSql}
-              onSave={() => void saveActiveSql()}
+              onChange={handleEditorChange}
+              onRun={handleEditorRun}
+              onFormat={handleEditorFormat}
+              onSave={handleEditorSave}
               completionItems={completionItems}
               placeholder="SELECT * FROM table"
               ariaLabel="SQL 编辑器"
@@ -2720,13 +2775,7 @@ export default function SqlWorkbenchPage() {
               <div className="wb-results-running" role="status" aria-live="polite">
                 <Loader2 size={13} className="wb-sql-run-spin" />
                 <span>正在执行 SQL{progressText ? `（${progressText}）` : ""}…</span>
-                <span className="wb-results-elapsed">
-                  已执行 {elapsedMs < 1000
-                    ? `${elapsedMs}ms`
-                    : elapsedMs < 60_000
-                      ? `${(elapsedMs / 1000).toFixed(1)}s`
-                      : `${Math.floor(elapsedMs / 60_000)}m ${((elapsedMs % 60_000) / 1000).toFixed(1)}s`}
-                </span>
+                <ElapsedLabel startedAt={activeStartedAt} />
               </div>
             )}
             {!busy && result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
@@ -2743,7 +2792,7 @@ export default function SqlWorkbenchPage() {
                 tableLayout="fixed"
                 columns={columnsDefs}
                 dataSource={filteredRows}
-                pagination={filteredRows.length > 100 ? { pageSize: 100, showSizeChanger: false, size: "small" } : false}
+                pagination={filteredRows.length > 100 ? RESULT_PAGINATION : false}
                 size="small"
               />
             </div>

@@ -18,14 +18,11 @@ import BiPanel from "./BiPanel";
 import AiSettingsModal from "./AiSettingsModal";
 import BasemapSettingsModal from "./BasemapSettingsModal";
 import type { DatabaseEngine } from "@db-studio/shared";
+import { subscribeRootMutations } from "./dom-watch";
+import { selectSelectedCardName, selectTopbar, useWorkbenchPage } from "./dom-watch-react";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine }
 type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | "basemap-settings" | null;
-
-function readSelectedName(): string | undefined {
-  const card = document.querySelector(".connection-card.selected .connection-name b");
-  return card?.textContent?.trim() || undefined;
-}
 
 export function mountPhase3Launcher(): void {
   const host = document.createElement("div");
@@ -41,30 +38,22 @@ export default function Phase3Launcher() {
   const [vectorPath, setVectorPath] = useState<string>();
   const [dark, setDark] = useState(false);
   const monaco = useMonaco();
-  const [topbar, setTopbar] = useState<Element | null>(null);
-
-  useEffect(() => {
-    const root = document.getElementById("root");
-    if (!root) return;
-    const sync = () => setTopbar(root.querySelector(".topbar"));
-    const observer = new MutationObserver(sync);
-    observer.observe(root, { childList: true, subtree: true });
-    sync();
-    return () => observer.disconnect();
-  }, []);
+  // Shared, frame-coalesced page state (dom-watch) instead of private
+  // synchronous observers over #root / body.
+  const topbar = useWorkbenchPage(selectTopbar);
+  const selectedCardName = useWorkbenchPage(selectSelectedCardName);
 
   useEffect(() => {
     if (!monaco || !topbar) return;
     const root = topbar.closest(".shell");
     if (!root) return;
     const theme = dark ? "vs-dark" : "vs";
-    const sync = () => {
+    const sync = (batch: { structural: boolean }) => {
+      // Only new nodes can introduce an editor with the wrong theme.
+      if (!batch.structural) return;
       if (root.querySelector(`.monaco-editor:not(.${theme})`)) monaco.editor.setTheme(theme);
     };
-    const observer = new MutationObserver(sync);
-    observer.observe(root, { childList: true, subtree: true });
-    sync();
-    return () => observer.disconnect();
+    return subscribeRootMutations(sync);
   }, [dark, monaco, topbar]);
 
   useEffect(() => {
@@ -75,19 +64,12 @@ export default function Phase3Launcher() {
     }).catch(() => undefined);
   }, []);
 
-  // Track the App's selected connection card by observing class changes.
+  // Track the App's selected connection card (derived by the shared store).
   useEffect(() => {
-    const sync = () => {
-      const name = readSelectedName();
-      if (!name) return;
-      const match = connections.find((item) => name.includes(item.name));
-      if (match) setActiveId((current) => current === match.id ? current : match.id);
-    };
-    sync();
-    const observer = new MutationObserver(sync);
-    observer.observe(document.body, { subtree: true, attributes: true, attributeFilter: ["class"], childList: true });
-    return () => observer.disconnect();
-  }, [connections]);
+    if (!selectedCardName) return;
+    const match = connections.find((item) => selectedCardName.includes(item.name));
+    if (match) setActiveId((current) => current === match.id ? current : match.id);
+  }, [connections, selectedCardName]);
 
   const selected = connections.find((item) => item.id === activeId);
 
