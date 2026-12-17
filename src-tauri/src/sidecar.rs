@@ -191,6 +191,7 @@ impl Sidecar {
                         let target = match event.as_str() {
                             "gis:progress" => "db-studio:gis-progress",
                             "ai:assistant:delta" => "db-studio:ai-delta",
+                            "gis-agent:event" => "db-studio:gis-agent-event",
                             _ => continue,
                         };
                         let _ = app.emit_to("main", target, message.payload);

@@ -1,0 +1,1 @@
+{"version":3,"file":"postgis-executor.js","sourceRoot":"","sources":["../../src/analysis/postgis-executor.ts"],"names":[],"mappings":"AAmBA,MAAM,OAAO,oBAAqB,SAAQ,KAAK;IACP,IAAI;IAA1C,YAAY,OAAe,EAAW,IAAY;QAChD,KAAK,CAAC,OAAO,CAAC,CAAC;oBADqB,IAAI;QAExC,IAAI,CAAC,IAAI,GAAG,sBAAsB,CAAC;IACrC,CAAC;CACF"}

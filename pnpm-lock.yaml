@@ -111,6 +111,9 @@ importers:
       '@db-studio/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@db-studio/gis':
+        specifier: workspace:*
+        version: link:../../packages/gis
       '@db-studio/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -121,6 +124,9 @@ importers:
 
   packages/ai:
     dependencies:
+      '@db-studio/gis':
+        specifier: workspace:*
+        version: link:../gis
       '@db-studio/shared':
         specifier: workspace:*
         version: link:../shared

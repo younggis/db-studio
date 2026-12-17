@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@db-studio/shared": "workspace:*",
-    "node-sql-parser": "5.4.0"
+    "node-sql-parser": "5.4.0",
+    "@db-studio/gis": "workspace:*"
   }
 }

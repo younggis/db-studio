@@ -311,6 +311,83 @@ export declare const ipcArgSchemas: {
     }, z.core.$strip>>], null>;
     readonly "gis:import": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodString, z.ZodRecord<z.ZodString, z.ZodUnknown>, z.ZodOptional<z.ZodString>], null>;
     readonly "gis:export": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodString, z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>, z.ZodOptional<z.ZodString>], null>;
+    readonly "gis-agent:runtime": z.ZodTuple<[], null>;
+    readonly "gis-agent:session:create": z.ZodTuple<[z.ZodObject<{
+        sessionId: z.ZodOptional<z.ZodString>;
+        files: z.ZodOptional<z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodObject<{
+            path: z.ZodString;
+            layerName: z.ZodOptional<z.ZodString>;
+        }, z.core.$strict>]>>>;
+        allowedOutputDir: z.ZodOptional<z.ZodString>;
+        allowOverwrite: z.ZodOptional<z.ZodBoolean>;
+        autoApproveTempSteps: z.ZodOptional<z.ZodBoolean>;
+        authorizedConnections: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodObject<{
+            mode: z.ZodEnum<{
+                read_only: "read_only";
+                read_write: "read_write";
+            }>;
+            allowedSchemas: z.ZodOptional<z.ZodArray<z.ZodString>>;
+        }, z.core.$strict>>>;
+    }, z.core.$strict>], null>;
+    readonly "gis-agent:session:add-files": z.ZodTuple<[z.ZodString, z.ZodArray<z.ZodUnion<readonly [z.ZodString, z.ZodObject<{
+        path: z.ZodString;
+        layerName: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>]>>], null>;
+    readonly "gis-agent:session:add-postgis-table": z.ZodTuple<[z.ZodString, z.ZodObject<{
+        connectionId: z.ZodString;
+        schema: z.ZodOptional<z.ZodString>;
+        tableName: z.ZodString;
+    }, z.core.$strict>], null>;
+    readonly "gis-agent:session:preview-layer": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodObject<{
+        limit: z.ZodOptional<z.ZodNumber>;
+        sourceEncoding: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>>], null>;
+    readonly "gis-agent:session:export-layer": z.ZodTuple<[z.ZodString, z.ZodString], null>;
+    readonly "files:open-gis-files": z.ZodTuple<[], null>;
+    readonly "gis-agent:session:get": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:session:close": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:run:start": z.ZodTuple<[z.ZodObject<{
+        sessionId: z.ZodString;
+        prompt: z.ZodString;
+        modelId: z.ZodOptional<z.ZodString>;
+        autoApproveTempSteps: z.ZodOptional<z.ZodBoolean>;
+        autoApproveAllSteps: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strict>], null>;
+    readonly "gis-agent:run:resolve-checkpoint": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodObject<{
+        checkpointId: z.ZodString;
+        decision: z.ZodEnum<{
+            approved: "approved";
+            modified: "modified";
+            rejected: "rejected";
+        }>;
+        modifiedArgs: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodUnknown>>;
+        optionId: z.ZodOptional<z.ZodString>;
+        reason: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>], null>;
+    readonly "gis-agent:run:pause": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:run:steer": z.ZodTuple<[z.ZodString, z.ZodString], null>;
+    readonly "gis-agent:run:abort": z.ZodTuple<[z.ZodString, z.ZodOptional<z.ZodString>], null>;
+    readonly "gis-agent:run:events": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:run:snapshot": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:run:export-log": z.ZodTuple<[z.ZodString, z.ZodOptional<z.ZodEnum<{
+        json: "json";
+        log: "log";
+    }>>], null>;
+    readonly "gis-agent:template:save": z.ZodTuple<[z.ZodString, z.ZodObject<{
+        name: z.ZodString;
+        description: z.ZodOptional<z.ZodString>;
+        id: z.ZodOptional<z.ZodString>;
+    }, z.core.$strict>], null>;
+    readonly "gis-agent:template:list": z.ZodTuple<[], null>;
+    readonly "gis-agent:template:get": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:template:delete": z.ZodTuple<[z.ZodString], null>;
+    readonly "gis-agent:template:run": z.ZodTuple<[z.ZodObject<{
+        sessionId: z.ZodString;
+        templateId: z.ZodString;
+        inputHandles: z.ZodOptional<z.ZodRecord<z.ZodString, z.ZodString>>;
+        autoApproveTempSteps: z.ZodOptional<z.ZodBoolean>;
+        autoApproveAllSteps: z.ZodOptional<z.ZodBoolean>;
+    }, z.core.$strict>], null>;
 };
 export type IpcChannel = keyof typeof ipcArgSchemas;
 export interface IpcValidationError {

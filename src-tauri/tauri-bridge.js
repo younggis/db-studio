@@ -347,6 +347,34 @@
         return subscribe("db-studio:gis-progress", listener);
       },
     },
+    gisAgent: {
+      runtime: function () { return forward("gis-agent:runtime", []); },
+      createSession: function (input) { return forward("gis-agent:session:create", [input || {}]); },
+      addFiles: function (sessionId, files) { return forward("gis-agent:session:add-files", [sessionId, files || []]); },
+      addPostgisTable: function (sessionId, input) { return forward("gis-agent:session:add-postgis-table", [sessionId, input || {}]); },
+      previewLayer: function (sessionId, handleId, options) { return forward("gis-agent:session:preview-layer", [sessionId, handleId, options || {}]); },
+      exportLayer: function (sessionId, handleId) { return forward("gis-agent:session:export-layer", [sessionId, handleId]); },
+      getSession: function (sessionId) { return forward("gis-agent:session:get", [sessionId]); },
+      closeSession: function (sessionId) { return forward("gis-agent:session:close", [sessionId]); },
+      startRun: function (input) { return forward("gis-agent:run:start", [input || {}]); },
+      resolveCheckpoint: function (runId, checkpointId, decision) {
+        return forward("gis-agent:run:resolve-checkpoint", [runId, checkpointId, decision]);
+      },
+      pauseRun: function (runId) { return forward("gis-agent:run:pause", [runId]); },
+      steerRun: function (runId, guidance) { return forward("gis-agent:run:steer", [runId, guidance]); },
+      abortRun: function (runId, reason) { return forward("gis-agent:run:abort", [runId, reason]); },
+      getRunEvents: function (runId) { return forward("gis-agent:run:events", [runId]); },
+      getRunSnapshot: function (runId) { return forward("gis-agent:run:snapshot", [runId]); },
+      exportRunLog: function (runId, format) { return forward("gis-agent:run:export-log", [runId, format]); },
+      saveTemplate: function (runId, input) { return forward("gis-agent:template:save", [runId, input || {}]); },
+      listTemplates: function () { return forward("gis-agent:template:list", []); },
+      getTemplate: function (templateId) { return forward("gis-agent:template:get", [templateId]); },
+      deleteTemplate: function (templateId) { return forward("gis-agent:template:delete", [templateId]); },
+      runTemplate: function (input) { return forward("gis-agent:template:run", [input || {}]); },
+      onEvent: function (listener) {
+        return subscribe("db-studio:gis-agent-event", listener);
+      },
+    },
     files: {
       ...namespace({
         rememberPath: "files:remember-path",
@@ -354,6 +382,7 @@
         saveSql: "files:save-sql",
         saveResult: "files:save-result",
         openVector: "files:open-vector",
+        openGisFiles: "files:open-gis-files",
         openVectorDirectory: "files:open-vector-directory",
         saveVector: "files:save-vector",
       }),

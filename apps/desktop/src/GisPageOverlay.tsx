@@ -14,6 +14,7 @@
 import { memo, useLayoutEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import GisExchangePage from "./GisExchangePage";
+import GisAgentPanel from "./GisAgentPanel";
 import PanelErrorBoundary from "./PanelErrorBoundary";
 import { selectGis, useWorkbenchPage } from "./dom-watch-react";
 
@@ -37,12 +38,15 @@ function Overlay({ host }: { host: HTMLElement }) {
 
   if (!mounted) return null;
   return (
-    <div
-      className={`gis-exchange-overlay${visible ? "" : " is-hidden"}`}
-      aria-hidden={!visible || undefined}
-    >
-      <StableGisPage />
-    </div>
+    <>
+      <div
+        className={`gis-exchange-overlay${visible ? "" : " is-hidden"}`}
+        aria-hidden={!visible || undefined}
+      >
+        <StableGisPage />
+      </div>
+      <GisAgentPanel active={visible} />
+    </>
   );
 }
 

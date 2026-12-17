@@ -2,8 +2,8 @@ import { pipeline } from "node:stream/promises";
 import { createReadStream, createWriteStream } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { execFile, spawn, spawnSync } from "node:child_process";
-import { constants as fsConstants, existsSync, statSync } from "node:fs";
-import { copyFile, link, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
+import { constants as fsConstants, existsSync, readdirSync, statSync } from "node:fs";
+import { copyFile, link, mkdir, mkdtemp, readdir, rename, rm, unlink, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { delimiter } from "node:path";
@@ -20,10 +20,36 @@ import {
   type PreparedGisInput,
 } from "./encoding.js";
 import { gisPreviewSimplifyTolerance } from "./preview.js";
-import { resolveGdalRuntimeEnvironment } from "./runtime.js";
+import {
+  probeGdalSpatialCapabilities,
+  resolveGdalRuntimeEnvironment,
+  type GdalSpatialCapabilities,
+} from "./runtime.js";
+import {
+  formatGdalCommand,
+  sanitizeGdalArgs,
+  sanitizeGdalLogText,
+  type GdalStructuredLog,
+} from "./logging.js";
+import { compactCrsDefinition } from "./analysis/crs.js";
 
 export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
+export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } from "./encoding.js";
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
+export {
+  formatGdalCommand,
+  sanitizeGdalArgs,
+  sanitizeGdalLogText,
+  type GdalLogLevel,
+  type GdalStructuredLog,
+} from "./logging.js";
+export {
+  clearGdalCapabilityCache,
+  probeGdalSpatialCapabilities,
+  resolveGdalRuntimeEnvironment,
+  type GdalSpatialCapabilities,
+} from "./runtime.js";
+export * from "./analysis/index.js";
 
 const WKT_DIMENSION_GEOMETRY_TYPES = "(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION|CIRCULARSTRING|COMPOUNDCURVE|CURVEPOLYGON|MULTICURVE|MULTISURFACE|TRIANGLE|TIN|POLYHEDRALSURFACE)";
 const WKT_DIMENSION_MARKER = new RegExp(`^\\s*${WKT_DIMENSION_GEOMETRY_TYPES}\\s+(ZM|Z|M)\\b`, "i");
@@ -97,6 +123,41 @@ export interface GisAttributePreview {
   warnings: string[];
   /** True when line/polygon geometry was simplified for the preview map only. */
   geometrySimplified?: boolean;
+}
+
+export interface GisRasterBandInfo {
+  band: number;
+  type: string | null;
+  colorInterpretation: string | null;
+  noDataValue?: number | null;
+}
+
+export interface GisRasterInfo {
+  path: string;
+  driver: string;
+  format: string;
+  width: number;
+  height: number;
+  bandCount: number;
+  bands: GisRasterBandInfo[];
+  crs: string | null;
+  extent: GisSpatialExtent | null;
+  pixelSize: [number, number] | null;
+  warnings?: string[];
+}
+
+export interface GisRasterPreviewResult {
+  dataUrl: string;
+  format: "png";
+  source: GisRasterInfo;
+}
+
+export const GIS_RASTER_EXTENSIONS = [
+  ".tif", ".tiff", ".img", ".dem", ".asc", ".vrt", ".bil", ".hgt", ".nc", ".jp2", ".png", ".jpg", ".jpeg",
+] as const;
+
+export function isRasterFilePath(filePath: string): boolean {
+  return (GIS_RASTER_EXTENSIONS as readonly string[]).includes(path.extname(filePath).toLowerCase());
 }
 
 export interface GisGeometryIssue {
@@ -248,6 +309,14 @@ export interface GdalRuntimeStatus {
   ogrinfo: string | null;
   ogr2ogr: string | null;
   gdalinfo: string | null;
+  /** SQLite/SpatiaLite/GEOS capability probe results. */
+  spatial?: GdalSpatialCapabilities;
+  spatialAnalysisMode?: "full" | "limited";
+}
+
+export interface GdalServiceOptions {
+  /** Receives sanitized structured logs (command args, stderr lines, completion). */
+  onLog?: (entry: GdalStructuredLog) => void;
 }
 
 export interface GdalPostgresConnection {
@@ -309,9 +378,11 @@ const OUTPUT_EXTENSION_COMPANIONS: Record<string, Set<string>> = {
 
 export class GdalService {
   private readonly env: NodeJS.ProcessEnv;
+  private readonly onLog?: (entry: GdalStructuredLog) => void;
 
-  constructor(env: NodeJS.ProcessEnv = process.env) {
+  constructor(env: NodeJS.ProcessEnv = process.env, options: GdalServiceOptions = {}) {
     this.env = resolveGdalRuntimeEnvironment(env);
+    this.onLog = options.onLog;
   }
 
   runtimeStatus(): GdalRuntimeStatus {
@@ -319,13 +390,28 @@ export class GdalService {
     const ogr2ogr = this.resolveExecutable("ogr2ogr");
     const gdalinfo = this.resolveExecutable("gdalinfo");
     const version = gdalinfo ? this.readVersion(gdalinfo) : null;
+    const spatial = probeGdalSpatialCapabilities(this.env);
     return {
       available: Boolean(ogrinfo && ogr2ogr && gdalinfo && version),
       version,
       ogrinfo,
       ogr2ogr,
       gdalinfo,
+      spatial,
+      spatialAnalysisMode: spatial.spatialAnalysisMode,
     };
+  }
+
+  /** Returns the probed SQLite/SpatiaLite/GEOS capabilities for this runtime. */
+  spatialCapabilities(): GdalSpatialCapabilities {
+    return probeGdalSpatialCapabilities(this.env);
+  }
+
+  private emitLog(entry: Omit<GdalStructuredLog, "timestamp" | "source">): void {
+    if (!this.onLog) return;
+    try {
+      this.onLog({ timestamp: new Date().toISOString(), source: "gdal", ...entry });
+    } catch { /* Logging callbacks must never break GIS operations. */ }
   }
 
   async inspect(filePath: string, options: GisInputOptions = {}): Promise<GisDatasetInfo> {
@@ -367,6 +453,109 @@ export class GdalService {
     } finally {
       await prepared.cleanup();
     }
+  }
+
+  async inspectRaster(filePath: string): Promise<GisRasterInfo> {
+    this.assertInputFile(filePath);
+    const executable = this.resolveRasterExecutable("gdalinfo");
+    if (!executable) {
+      throw new Error("未找到 gdalinfo，无法读取栅格文件。请确认随包 GDAL 完整或安装 GDAL/QGIS。");
+    }
+    const resolved = path.resolve(filePath);
+    const { stdout } = await executeFile(executable, ["-json", resolved], this.env, undefined, 16 * 1024 * 1024);
+    let raw: Record<string, unknown>;
+    try {
+      raw = JSON.parse(stdout) as Record<string, unknown>;
+    } catch {
+      throw new Error("gdalinfo returned invalid JSON while inspecting the raster file.");
+    }
+    return normalizeRasterInfo(resolved, raw);
+  }
+
+  async renderRasterPreview(
+    filePath: string,
+    options: { maxSize?: number; signal?: AbortSignal } = {},
+  ): Promise<GisRasterPreviewResult> {
+    const source = await this.inspectRaster(filePath);
+    const executable = this.resolveRasterExecutable("gdal_translate");
+    if (!executable) {
+      throw new Error("未找到 gdal_translate，无法生成栅格预览。请确认随包 GDAL 完整或安装 GDAL/QGIS。");
+    }
+    const maxSize = Math.max(64, Math.min(2_048, Math.trunc(options.maxSize ?? 768)));
+    const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-raster-preview-"));
+    const outputPath = path.join(temporaryDirectory, "preview.png");
+    try {
+      await executeFile(executable, [
+        "-q", "-of", "PNG", "-outsize", String(maxSize), "0", "-scale", "-ot", "Byte",
+        path.resolve(filePath), outputPath,
+      ], this.env, options.signal, 64 * 1024 * 1024);
+      const bytes = await readFile(outputPath);
+      return {
+        dataUrl: `data:image/png;base64,${bytes.toString("base64")}`,
+        format: "png",
+        source,
+      };
+    } finally {
+      await rm(temporaryDirectory, { recursive: true, force: true });
+    }
+  }
+
+  async translateRaster(
+    inputPath: string,
+    outputPath: string,
+    options: { signal?: AbortSignal } = {},
+  ): Promise<GisRasterInfo> {
+    this.assertInputFile(inputPath);
+    const executable = this.resolveRasterExecutable("gdal_translate");
+    if (!executable) {
+      throw new Error("未找到 gdal_translate，无法转换栅格文件。请确认随包 GDAL 完整或安装 GDAL/QGIS。");
+    }
+    const resolvedInput = path.resolve(inputPath);
+    const resolvedOutput = path.resolve(outputPath);
+    await mkdir(path.dirname(resolvedOutput), { recursive: true });
+    const extension = path.extname(resolvedOutput).toLowerCase();
+    const format = extension === ".img" ? "HFA"
+      : extension === ".vrt" ? "VRT"
+        : extension === ".png" ? "PNG"
+          : extension === ".jpg" || extension === ".jpeg" ? "JPEG"
+            : "GTiff";
+    await executeFile(executable, ["-q", "-of", format, resolvedInput, resolvedOutput], this.env, options.signal, 64 * 1024 * 1024);
+    return this.inspectRaster(resolvedOutput);
+  }
+
+  async clipRaster(
+    inputPath: string,
+    maskPath: string | undefined,
+    outputPath: string,
+    options: { maskLayer?: string; extent?: GisSpatialExtent; targetCrs?: string; signal?: AbortSignal } = {},
+  ): Promise<GisRasterInfo> {
+    this.assertInputFile(inputPath);
+    if (!maskPath && !options.extent) throw new Error("栅格裁剪需要矢量掩膜图层或裁剪范围。");
+    const executable = this.resolveRasterExecutable("gdalwarp");
+    if (!executable) {
+      throw new Error("未找到 gdalwarp，无法裁剪栅格。请确认随包 GDAL 完整或安装 GDAL/QGIS。");
+    }
+    const resolvedInput = path.resolve(inputPath);
+    const resolvedOutput = path.resolve(outputPath);
+    await mkdir(path.dirname(resolvedOutput), { recursive: true });
+    const args = [
+      "-q", "-overwrite", "-of", "GTiff", "-multi", "-wo", "NUM_THREADS=ALL_CPUS",
+      "-co", "COMPRESS=DEFLATE", "-co", "TILED=YES",
+    ];
+    if (maskPath) {
+      this.assertInputFile(maskPath);
+      args.push("-cutline", path.resolve(maskPath));
+      if (options.maskLayer) args.push("-cl", options.maskLayer);
+      args.push("-crop_to_cutline");
+    }
+    if (options.extent) {
+      const extent = validateSpatialExtent(options.extent);
+      args.push("-te", String(extent.minX), String(extent.minY), String(extent.maxX), String(extent.maxY));
+    }
+    if (options.targetCrs) args.push("-t_srs", options.targetCrs);
+    args.push(resolvedInput, resolvedOutput);
+    await executeFile(executable, args, this.env, options.signal, 64 * 1024 * 1024);
+    return this.inspectRaster(resolvedOutput);
   }
 
   async previewAttributes(
@@ -752,11 +941,15 @@ export class GdalService {
     const dimensionSuffix = geometryDimensionSuffix(sourceLayer.geometryType);
     const unspecifiedGeometryType = sourceLayer.geometryType === null || isUnspecifiedGeometryType(sourceLayer.geometryType);
     const forceKmlAltitude = unspecifiedGeometryType && path.extname(input).toLowerCase() === ".kml";
+    const geometryResolution = resolvePostgisGeometryColumn(sourceLayer, options.geometryColumn, options.fieldMappings);
     let importWarnings = [
       ...(source.warnings ?? []),
       mode === "append"
         ? "Append preserves the destination geometry column type; a typed column may reject features with a different geometry type."
         : "PostGIS uses a generic geometry column so single and multi-geometry features can coexist without changing their feature geometries.",
+      ...(geometryResolution.renamedFromDefault
+        ? [`PostGIS's default geometry column name "geom" conflicts with a source attribute; the geometry column will be named "${geometryResolution.geometryColumn}" to preserve that attribute.`]
+        : []),
       ...(forceKmlAltitude
         ? ["Generic KML geometry is imported as XYZ to retain altitude values; 2D features may receive a zero Z ordinate."]
         : []),
@@ -801,7 +994,7 @@ export class GdalService {
       );
     }
     if (spatialFilter) args.push("-spat", String(spatialFilter.minX), String(spatialFilter.minY), String(spatialFilter.maxX), String(spatialFilter.maxY));
-    const geometryColumn = options.geometryColumn?.trim() || "geom";
+    const geometryColumn = geometryResolution.geometryColumn;
     args.push("-nln", tableRef.name, "-lco", "SCHEMA=" + tableRef.schema, "-lco", "LAUNDER=NO", "-lco", `GEOMETRY_NAME=${geometryColumn}`);
     if (mode !== "append") {
       // Avoid PostgreSQL COPY failures when a source value exceeds a declared DBF/header
@@ -1349,6 +1542,19 @@ export class GdalService {
     }
   }
 
+  async executeOgr2Ogr(
+    args: string[],
+    operationOptions: GdalOperationOptions = {},
+    onStdout?: (chunk: string) => void,
+  ): Promise<void> {
+    return this.runOgr2Ogr(args, operationOptions, this.env, onStdout);
+  }
+
+  /** Environment resolved with bundled GDAL/PROJ data directories. */
+  resolvedEnvironment(): NodeJS.ProcessEnv {
+    return this.env;
+  }
+
   private async runOgr2Ogr(
     args: string[],
     operationOptions: GdalOperationOptions = {},
@@ -1359,6 +1565,13 @@ export class GdalService {
       throw createOgrProcessFailure(true, "", null);
     }
     const executable = this.requireExecutable("ogr2ogr");
+    const startedAt = Date.now();
+    this.emitLog({
+      level: "debug",
+      event: "ogr2ogr:start",
+      text: formatGdalCommand("ogr2ogr", args),
+      args: sanitizeGdalArgs(args),
+    });
     await new Promise<void>((resolve, reject) => {
       let child;
       try {
@@ -1407,16 +1620,49 @@ export class GdalService {
         stderrDiagnosticTail = diagnosticText.slice(-256);
         stderr = appendTail(stderr, chunk, MAX_STDERR_LENGTH);
         parseProgress(chunk);
+        for (const rawLine of chunk.split(/\r?\n/)) {
+          const line = rawLine.trim();
+          if (!line) continue;
+          const sanitized = sanitizeGdalLogText(line);
+          const level = /^(?:ERROR|FAILURE)\b/i.test(line) ? "error" : "warn";
+          this.emitLog({ level, event: "ogr2ogr:stderr", text: sanitized });
+        }
       });
-      child.once("error", () => finish(() => reject(createOgrProcessFailure(cancelled, stderr, null))));
+      child.once("error", () => {
+        this.emitLog({
+          level: "error", event: "ogr2ogr:done", text: "ogr2ogr failed to start",
+          durationMs: Date.now() - startedAt,
+        });
+        finish(() => reject(createOgrProcessFailure(cancelled, stderr, null)));
+      });
       child.once("close", (code) => {
         finish(() => {
-          if (cancelled) reject(createOgrProcessFailure(true, stderr, code));
-          else if (code === 0 && hasGdalError) reject(createOgrProcessFailure(false, stderr, code));
-          else if (code === 0) {
+          if (cancelled) {
+            this.emitLog({
+              level: "warn", event: "ogr2ogr:done", text: "ogr2ogr cancelled",
+              durationMs: Date.now() - startedAt,
+            });
+            reject(createOgrProcessFailure(true, stderr, code));
+          } else if (code === 0 && hasGdalError) {
+            this.emitLog({
+              level: "error", event: "ogr2ogr:done", text: "ogr2ogr completed with GDAL errors",
+              durationMs: Date.now() - startedAt,
+            });
+            reject(createOgrProcessFailure(false, stderr, code));
+          } else if (code === 0) {
             try { operationOptions.onProgress?.(100); } catch { /* Progress reporting cannot stop the transfer. */ }
+            this.emitLog({
+              level: "info", event: "ogr2ogr:done", text: "ogr2ogr completed",
+              durationMs: Date.now() - startedAt,
+            });
             resolve();
-          } else reject(createOgrProcessFailure(false, stderr, code));
+          } else {
+            this.emitLog({
+              level: "error", event: "ogr2ogr:done", text: `ogr2ogr exited with code ${String(code)}`,
+              durationMs: Date.now() - startedAt,
+            });
+            reject(createOgrProcessFailure(false, stderr, code));
+          }
         });
       });
       operationOptions.signal?.addEventListener("abort", abort, { once: true });
@@ -1464,11 +1710,39 @@ export class GdalService {
     return candidates.find((candidate) => existsSync(candidate)) ?? null;
   }
 
+  private resolveRasterExecutable(name: string): string | null {
+    const direct = this.resolveExecutable(name);
+    if (direct) return direct;
+    if (process.platform !== "win32") return null;
+    const extension = ".exe";
+    const binaries = [name + extension, name];
+    const candidateDirectories: string[] = [];
+    for (const root of [process.env.ProgramFiles || "C:\\Program Files", process.env["ProgramFiles(x86)"] || "C:\\Program Files (x86)"]) {
+      try {
+        const qgisDirectories = readdirSync(root, { withFileTypes: true })
+          .filter((entry) => entry.isDirectory() && /^QGIS/i.test(entry.name))
+          .map((entry) => entry.name)
+          .sort()
+          .reverse();
+        for (const directory of qgisDirectories) candidateDirectories.push(path.join(root, directory, "bin"));
+      } catch { /* optional system installation */ }
+      candidateDirectories.push(path.join(root, "GDAL", "bin"));
+      candidateDirectories.push(path.join(root, "OSGeo4W", "bin"));
+    }
+    for (const directory of candidateDirectories) {
+      for (const fileName of binaries) {
+        const candidate = path.join(directory, fileName);
+        if (existsSync(candidate)) return candidate;
+      }
+    }
+    return null;
+  }
+
   private readVersion(executable: string): string | null {
     const result = spawnSync(executable, ["--version"], {
       encoding: "utf8",
       windowsHide: true,
-      timeout: 5_000,
+      timeout: 15_000,
     });
     return result.status === 0 ? result.stdout.trim() : null;
   }
@@ -2433,7 +2707,35 @@ function appendOutputFormatOptions(
   for (const option of creationOptions.layerCreationOptions) args.push("-lco", `${option.name}=${option.value}`);
 }
 
-function geoPackageGeometryColumnName(sourceLayers: GisLayerInfo[]): string | undefined {
+export function resolvePostgisGeometryColumn(
+  layer: GisLayerInfo,
+  requested: string | undefined,
+  fieldMappings: GisFieldMapping[] = [],
+): { geometryColumn: string; renamedFromDefault: boolean } {
+  const mappings = new Map(fieldMappings.map((mapping) => [mapping.source, mapping]));
+  const attributeNames = new Set<string>();
+  for (const field of layer.fields) {
+    const mapping = mappings.get(field.name);
+    if (mapping?.include === false) continue;
+    attributeNames.add((mapping?.target ?? field.name).toLocaleLowerCase("en-US"));
+  }
+  const requestedName = requested?.trim();
+  const baseName = requestedName || "geom";
+  if (!attributeNames.has(baseName.toLocaleLowerCase("en-US"))) {
+    return { geometryColumn: baseName, renamedFromDefault: false };
+  }
+  if (requestedName) {
+    throw new Error(`Geometry column '${requestedName}' conflicts with a source attribute; rename the source attribute or choose a different geometry column.`);
+  }
+  for (let suffix = 1; ; suffix += 1) {
+    const candidate = suffix === 1 ? "geometry" : `geometry_${suffix}`;
+    if (!attributeNames.has(candidate.toLocaleLowerCase("en-US"))) {
+      return { geometryColumn: candidate, renamedFromDefault: true };
+    }
+  }
+}
+
+export function geoPackageGeometryColumnName(sourceLayers: GisLayerInfo[]): string | undefined {
   const sourceFieldNames = new Set(sourceLayers.flatMap((layer) => layer.fields.map((field) => field.name.toLocaleLowerCase("en-US"))));
   if (!sourceFieldNames.has("geom")) return undefined;
   for (let suffix = 1; ; suffix += 1) {
@@ -2442,7 +2744,7 @@ function geoPackageGeometryColumnName(sourceLayers: GisLayerInfo[]): string | un
   }
 }
 
-function geoPackageFidColumnName(sourceLayers: GisLayerInfo[]): string | undefined {
+export function geoPackageFidColumnName(sourceLayers: GisLayerInfo[]): string | undefined {
   const sourceFieldNames = new Set(sourceLayers.flatMap((layer) => layer.fields.map((field) => field.name.toLocaleLowerCase("en-US"))));
   if (!sourceFieldNames.has("fid")) return undefined;
   for (let suffix = 2; ; suffix += 1) {
@@ -2516,8 +2818,87 @@ function normalizeLayer(input: unknown): GisLayerInfo {
   };
 }
 
+function normalizeRasterInfo(filePath: string, raw: Record<string, unknown>): GisRasterInfo {
+  const size = Array.isArray(raw.size) ? raw.size.map(Number) : [];
+  const width = Number.isFinite(size[0]) ? Math.max(0, Math.trunc(size[0]!)) : 0;
+  const height = Number.isFinite(size[1]) ? Math.max(0, Math.trunc(size[1]!)) : 0;
+  const driver = asString(raw.driverShortName) || "Raster";
+  const format = asString(raw.driverLongName) || driver;
+  const coordinateSystem = recordOf(raw.coordinateSystem);
+  const stac = recordOf(raw.stac);
+  let crs: string | null = null;
+  const stacEpsg = asIdentifier(stac["proj:epsg"]);
+  if (stacEpsg) crs = `EPSG:${stacEpsg}`;
+  if (!crs) {
+    const wkt = asString(coordinateSystem.wkt) ?? asString(raw.coordinateSystem);
+    const epsgMatch = wkt?.match(/ID\s*\[\s*"EPSG"\s*,\s*"?(\d+)"?\s*\]/i);
+    if (epsgMatch) crs = `EPSG:${epsgMatch[1]}`;
+    else crs = normalizeCrs(coordinateSystem) ?? normalizeCrs(raw.coordinateSystem);
+  }
+  const corners = recordOf(raw.cornerCoordinates);
+  const cornerPoints = ["upperLeft", "lowerLeft", "lowerRight", "upperRight"]
+    .map((key) => corners[key])
+    .filter((value): value is unknown[] => Array.isArray(value) && value.length >= 2)
+    .map((value) => ({ x: Number(value[0]), y: Number(value[1]) }))
+    .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y));
+  let extent: GisSpatialExtent | null = null;
+  if (cornerPoints.length > 0) {
+    extent = {
+      minX: Math.min(...cornerPoints.map((point) => point.x)),
+      minY: Math.min(...cornerPoints.map((point) => point.y)),
+      maxX: Math.max(...cornerPoints.map((point) => point.x)),
+      maxY: Math.max(...cornerPoints.map((point) => point.y)),
+    };
+  } else {
+    const transform = Array.isArray(raw.geoTransform) ? raw.geoTransform.map(Number) : [];
+    if (transform.length >= 6 && transform.every(Number.isFinite) && width > 0 && height > 0) {
+      const [originX, pixelWidth, rowRotation, originY, columnRotation, pixelHeight] = transform as [number, number, number, number, number, number];
+      const coordinates = [
+        { x: originX, y: originY },
+        { x: originX + pixelWidth * width, y: originY + columnRotation * width },
+        { x: originX + rowRotation * height, y: originY + pixelHeight * height },
+        { x: originX + pixelWidth * width + rowRotation * height, y: originY + columnRotation * width + pixelHeight * height },
+      ];
+      extent = {
+        minX: Math.min(...coordinates.map((point) => point.x)),
+        minY: Math.min(...coordinates.map((point) => point.y)),
+        maxX: Math.max(...coordinates.map((point) => point.x)),
+        maxY: Math.max(...coordinates.map((point) => point.y)),
+      };
+    }
+  }
+  const transform = Array.isArray(raw.geoTransform) ? raw.geoTransform.map(Number) : [];
+  const pixelSize: [number, number] | null = transform.length >= 6 && Number.isFinite(transform[1]) && Number.isFinite(transform[5])
+    ? [Number(transform[1]), Number(transform[5])]
+    : null;
+  const rawBands = Array.isArray(raw.bands) ? raw.bands : [];
+  const bands: GisRasterBandInfo[] = rawBands.map((entry, index) => {
+    const band = recordOf(entry);
+    return {
+      band: Number.isFinite(Number(band.band)) ? Math.trunc(Number(band.band)) : index + 1,
+      type: asString(band.type),
+      colorInterpretation: asString(band.colorInterpretation),
+      noDataValue: asNumber(band.noDataValue),
+    };
+  });
+  const rawWarnings = Array.isArray(raw.warnings) ? raw.warnings.map((item) => String(item)).filter(Boolean) : [];
+  return {
+    path: path.resolve(filePath),
+    driver,
+    format,
+    width,
+    height,
+    bandCount: bands.length || Math.max(0, Math.trunc(Number(raw["bandCount"] ?? 0)) || 0),
+    bands,
+    crs,
+    extent,
+    pixelSize,
+    ...(rawWarnings.length > 0 ? { warnings: rawWarnings } : {}),
+  };
+}
+
 function normalizeCrs(value: unknown): string | null {
-  if (typeof value === "string") return value;
+  if (typeof value === "string") return compactCrsDefinition(value);
   const outer = recordOf(value);
   const crs = recordOf(outer.projjson ?? outer);
   const id = recordOf(crs.id);
@@ -2525,7 +2906,7 @@ function normalizeCrs(value: unknown): string | null {
   const code = asIdentifier(id.code) || asIdentifier(crs.code);
   if (authority && code) return authority + ":" + code;
   const wkt = asString(outer.wkt) || asString(crs.wkt);
-  return wkt || null;
+  return wkt ? compactCrsDefinition(wkt) : null;
 }
 
 function normalizeExtent(value: unknown): GisLayerInfo["extent"] {

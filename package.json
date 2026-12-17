@@ -52,6 +52,7 @@
     "perf:gis-dimension-scan": "node tests/performance/gis-dimension-scan-benchmark.mjs",
     "test:integration:postgis-multilayer": "node tests/integration/postgis-gis-multilayer.mjs",
     "test:integration:postgis-cancel": "node tests/integration/postgis-gis-cancel.mjs",
+    "test:integration:postgis-pushdown": "node tests/integration/postgis-pushdown-smoke.mjs",
     "test:integration:mongodb": "node tests/integration/mongodb-smoke.mjs",
     "test:integration:mongodb-ai": "pnpm --filter @db-studio/ai build && pnpm --filter @db-studio/database build && node tests/integration/mongodb-ai-assistant-smoke.mjs",
     "test:integration:sqlserver": "node tests/integration/sqlserver-smoke.mjs",

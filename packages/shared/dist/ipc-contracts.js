@@ -148,6 +148,73 @@ export const ipcArgSchemas = {
     "sync:apply": z.tuple([identifier, z.array(z.object({ sql: z.string().min(1).max(100_000) })).max(500)]),
     "gis:import": z.tuple([identifier, z.string().min(1).max(4096), identifier, z.record(z.string(), z.unknown()), identifier.optional()]),
     "gis:export": z.tuple([identifier, identifier, z.string().min(1).max(4096), z.record(z.string(), z.unknown()).optional(), identifier.optional()]),
+    "gis-agent:runtime": z.tuple([]),
+    "gis-agent:session:create": z.tuple([z.object({
+            sessionId: optionalIdentifier,
+            files: z.array(z.union([
+                z.string().min(1).max(4096),
+                z.object({ path: z.string().min(1).max(4096), layerName: optionalIdentifier }).strict(),
+            ])).max(100).optional(),
+            allowedOutputDir: z.string().min(1).max(4096).optional(),
+            allowOverwrite: z.boolean().optional(),
+            autoApproveTempSteps: z.boolean().optional(),
+            authorizedConnections: z.record(z.string(), z.object({
+                mode: z.enum(["read_only", "read_write"]),
+                allowedSchemas: z.array(z.string().min(1).max(128)).max(100).optional(),
+            }).strict()).optional(),
+        }).strict()]),
+    "gis-agent:session:add-files": z.tuple([identifier, z.array(z.union([
+            z.string().min(1).max(4096),
+            z.object({ path: z.string().min(1).max(4096), layerName: optionalIdentifier }).strict(),
+        ])).max(100)]),
+    "gis-agent:session:add-postgis-table": z.tuple([identifier, z.object({
+            connectionId: identifier,
+            schema: optionalIdentifier,
+            tableName: identifier,
+        }).strict()]),
+    "gis-agent:session:preview-layer": z.tuple([identifier, identifier, z.object({
+            limit: z.number().int().min(1).max(2000).optional(),
+            sourceEncoding: z.string().min(1).max(64).optional(),
+        }).strict().optional()]),
+    "gis-agent:session:export-layer": z.tuple([identifier, identifier]),
+    "files:open-gis-files": z.tuple([]),
+    "gis-agent:session:get": z.tuple([identifier]),
+    "gis-agent:session:close": z.tuple([identifier]),
+    "gis-agent:run:start": z.tuple([z.object({
+            sessionId: identifier,
+            prompt: z.string().min(1).max(20_000),
+            modelId: optionalIdentifier,
+            autoApproveTempSteps: z.boolean().optional(),
+            autoApproveAllSteps: z.boolean().optional(),
+        }).strict()]),
+    "gis-agent:run:resolve-checkpoint": z.tuple([identifier, identifier, z.object({
+            checkpointId: identifier,
+            decision: z.enum(["approved", "modified", "rejected"]),
+            modifiedArgs: z.record(z.string(), z.unknown()).optional(),
+            optionId: identifier.optional(),
+            reason: z.string().max(2_000).optional(),
+        }).strict()]),
+    "gis-agent:run:pause": z.tuple([identifier]),
+    "gis-agent:run:steer": z.tuple([identifier, z.string().min(1).max(4_000)]),
+    "gis-agent:run:abort": z.tuple([identifier, z.string().max(2_000).optional()]),
+    "gis-agent:run:events": z.tuple([identifier]),
+    "gis-agent:run:snapshot": z.tuple([identifier]),
+    "gis-agent:run:export-log": z.tuple([identifier, z.enum(["json", "log"]).optional()]),
+    "gis-agent:template:save": z.tuple([identifier, z.object({
+            name: z.string().min(1).max(100),
+            description: z.string().max(500).optional(),
+            id: identifier.optional(),
+        }).strict()]),
+    "gis-agent:template:list": z.tuple([]),
+    "gis-agent:template:get": z.tuple([identifier]),
+    "gis-agent:template:delete": z.tuple([identifier]),
+    "gis-agent:template:run": z.tuple([z.object({
+            sessionId: identifier,
+            templateId: identifier,
+            inputHandles: z.record(identifier, identifier).optional(),
+            autoApproveTempSteps: z.boolean().optional(),
+            autoApproveAllSteps: z.boolean().optional(),
+        }).strict()]),
 };
 export function validateIpcArgs(channel, args) {
     const schema = ipcArgSchemas[channel];

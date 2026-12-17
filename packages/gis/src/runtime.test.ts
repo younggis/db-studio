@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { resolveGdalRuntimeEnvironment } from "./runtime.js";
+import { clearGdalCapabilityCache, probeGdalSpatialCapabilities, resolveGdalRuntimeEnvironment } from "./runtime.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -65,5 +65,18 @@ describe("GDAL runtime environment discovery", () => {
     };
 
     expect(resolveGdalRuntimeEnvironment(configured)).toMatchObject(configured);
+  });
+
+  it("marks spatial analysis as limited when GDAL/SpatiaLite is unavailable", () => {
+    clearGdalCapabilityCache();
+    const capabilities = probeGdalSpatialCapabilities({ PATH: "", DBSTUDIO_GDAL_BIN: "" });
+    expect(capabilities).toMatchObject({
+      sqliteVersion: null,
+      spatialiteVersion: null,
+      geosVersion: null,
+      spatialiteAvailable: false,
+      geosAvailable: false,
+      spatialAnalysisMode: "limited",
+    });
   });
 });

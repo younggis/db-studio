@@ -1,4 +1,5 @@
 import chardet from "chardet";
+import { isUtf8 } from "node:buffer";
 import { createReadStream, createWriteStream } from "node:fs";
 import { copyFile, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -224,14 +225,24 @@ export function encodingForGisDriver(driverShortName, result) {
         return result;
     return encodingResult("format", "UTF-8", 1);
 }
-function normalizeMapInfoFieldNames(header) {
+function normalizeMapInfoFieldNames(header, encoding) {
     const text = header.toString("latin1");
     const usedNames = new Set();
     let changed = false;
     const normalized = text.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (_line, indent, originalName, typeAndTerminator) => {
         // Bytes below 0x40 cannot be trailing bytes in GBK, Big5, or Shift-JIS;
         // preserve 0x40-0x7e because those ranges can occur inside multibyte names.
-        let name = originalName.replace(/[\x20-\x3f]/g, (character) => /[A-Za-z0-9_]/.test(character) ? character : "_");
+        let name = originalName;
+        if (encoding === "UTF-8" && /[\x80-\xff]/.test(originalName)) {
+            const rawBytes = Buffer.from(originalName, "latin1");
+            if (!isUtf8(rawBytes)) {
+                // OGR writes MapInfo field-name bytes verbatim to PostgreSQL, where invalid
+                // UTF-8 is rejected. Keep ASCII letters/digits and use safe placeholders for
+                // undecodable bytes; valid UTF-8 field names stay byte-preserved.
+                name = Array.from(rawBytes, (byte) => byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "_").join("");
+            }
+        }
+        name = name.replace(/[\x20-\x3f]/g, (character) => /[A-Za-z0-9_]/.test(character) ? character : "_");
         if (/^[0-9]/.test(name))
             name = `_${name}`;
         if (name === "")
@@ -373,7 +384,7 @@ export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFi
                 }
             }
         }
-        const normalizedHeader = normalizeMapInfoFieldNames(headerForRewrite);
+        const normalizedHeader = normalizeMapInfoFieldNames(headerForRewrite, normalized);
         if (!normalized && !normalizedHeader.changed)
             return { path: filePath, env, cleanup: async () => undefined };
         const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-"));
@@ -403,7 +414,7 @@ export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFi
                         ? originalText.replace(versionLine, `$1!charset ${charset}\r\n`)
                         : `!charset ${charset}\r\n${originalText}`;
                 }
-                rewritten = normalizeMapInfoFieldNames(Buffer.from(rewritten, "latin1")).header.toString("latin1");
+                rewritten = normalizeMapInfoFieldNames(Buffer.from(rewritten, "latin1"), normalized).header.toString("latin1");
             }
             await writeFile(tabPath, Buffer.from(rewritten, "latin1"));
             return {

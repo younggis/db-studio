@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appendCrsOptions, appendGeometryValidityOptions, buildFieldProjectionSql, buildGeoJsonStringSubtypeSchemaOverride, buildKmlIdAttributeMapping, buildPostgresColumnTypeOverrides, buildPostgresNumericColumnTypeOverrides, companionFileWarnings, formatConversionWarnings, geoJsonJsonSubtypeImportWarning, GdalService, gisPreviewFeatureLimit, gisPreviewSimplifyTolerance, parseGisDriverCreationOptions, parseGisSpatialExtent, normalizeBaseGeometryType } from "./index.js";
+import { appendCrsOptions, appendGeometryValidityOptions, buildFieldProjectionSql, buildGeoJsonStringSubtypeSchemaOverride, buildKmlIdAttributeMapping, buildPostgresColumnTypeOverrides, buildPostgresNumericColumnTypeOverrides, companionFileWarnings, formatConversionWarnings, geoJsonJsonSubtypeImportWarning, GdalService, gisPreviewFeatureLimit, gisPreviewSimplifyTolerance, parseGisDriverCreationOptions, parseGisSpatialExtent, normalizeBaseGeometryType, resolvePostgisGeometryColumn } from "./index.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -1177,6 +1177,28 @@ describe("GIS conversion limitation reports", () => {
       .toContain('geometry column will be named "geometry_3" to preserve that attribute');
     expect(formatConversionWarnings("roads.gpkg", [{ ...layer, fields: [{ name: "description", type: "String" }] }]))
       .toEqual([]);
+  });
+
+  it("renames the PostGIS default geometry column when a source attribute is named geom", () => {
+    const layer = {
+      name: "roads",
+      geometryType: "Multi LineString",
+      crs: "EPSG:4326",
+      featureCount: 1,
+      extent: null,
+      fields: [
+        { name: "geom", type: "String" },
+        { name: "geometry", type: "String" },
+        { name: "geometry_2", type: "String" },
+      ],
+    };
+    expect(resolvePostgisGeometryColumn(layer, undefined)).toEqual({ geometryColumn: "geometry_3", renamedFromDefault: true });
+    expect(resolvePostgisGeometryColumn({ ...layer, fields: [{ name: "name", type: "String" }] }, undefined))
+      .toEqual({ geometryColumn: "geom", renamedFromDefault: false });
+    expect(resolvePostgisGeometryColumn(layer, undefined, [{ source: "geom", target: "shape" }]))
+      .toEqual({ geometryColumn: "geom", renamedFromDefault: false });
+    expect(resolvePostgisGeometryColumn(layer, "shape")).toEqual({ geometryColumn: "shape", renamedFromDefault: false });
+    expect(() => resolvePostgisGeometryColumn(layer, "geom")).toThrow(/conflicts with a source attribute/);
   });
 
   it("warns when a source attribute conflicts with GeoPackage's default feature id column", () => {
