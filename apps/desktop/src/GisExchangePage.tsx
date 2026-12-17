@@ -217,6 +217,27 @@ function useGisDatabaseScope(
   };
 }
 
+const GIS_TARGET_TYPE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "", label: "原类型" },
+  { value: "string", label: "String (文本)" },
+  { value: "integer", label: "Integer (整数)" },
+  { value: "integer64", label: "Integer64 (长整型)" },
+  { value: "real", label: "Real (浮点)" },
+  { value: "date", label: "Date (日期)" },
+  { value: "time", label: "Time (时间)" },
+  { value: "datetime", label: "DateTime (日期时间)" },
+];
+
+function formatSourceFieldType(field?: { type: string; subType?: string; width?: number; precision?: number }): string {
+  if (!field) return "未知";
+  const base = field.type || "未知";
+  const size = field.width && field.width > 0
+    ? (field.precision && field.precision > 0 ? `(${field.width},${field.precision})` : `(${field.width})`)
+    : "";
+  const sub = field.subType && field.subType !== "None" ? `[${field.subType}]` : "";
+  return `${base}${size}${sub}`;
+}
+
 export default function GisExchangePage() {
   const [mode, setMode] = useState<Mode>("import");
   const [connections, setConnections] = useState<ConnectionChoice[]>([]);
@@ -932,36 +953,102 @@ export default function GisExchangePage() {
               key: "advanced",
               label: <span><ChevronDown size={13} /> 高级选项（GDAL / PROJ 参数）</span>,
               children: <div className="gx-row">
-                <div className="gx-field">
+                <div className="gx-field" style={{ gridColumn: "1 / -1" }}>
                   <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, marginBottom: 6 }}>
                     <label style={{ margin: 0 }}>
-                      字段选择与映射（已选 {fieldMappings.filter((m) => m.include !== false).length} / {fieldMappings.length}，未勾选字段不导入）
+                      字段选择、类型与长度映射（已选 {fieldMappings.filter((m) => m.include !== false).length} / {fieldMappings.length}，长度留空默认不限）
                     </label>
                     {fieldMappings.length > 0 && (
-                      <Space size={4}>
+                      <Space size={8}>
                         <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setFieldMappings((cur) => cur.map((x) => ({ ...x, include: true })))}>全选</Button>
                         <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setFieldMappings((cur) => cur.map((x) => ({ ...x, include: false })))}>全不选</Button>
                       </Space>
                     )}
                   </div>
-                  <div style={{ maxHeight: 220, overflowY: "auto", paddingRight: 4 }}>
+                  {fieldMappings.length > 0 && (
+                    <div
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "22px minmax(110px, 1.1fr) 115px 14px minmax(110px, 1.1fr) 132px 78px",
+                        gap: 6,
+                        alignItems: "center",
+                        fontSize: 11,
+                        color: "var(--wb-text-muted, #64748b)",
+                        padding: "0 4px 4px 0",
+                      }}
+                    >
+                      <span />
+                      <span>源字段</span>
+                      <span>源类型</span>
+                      <span />
+                      <span>目标字段</span>
+                      <span>目标类型</span>
+                      <span>字符长度</span>
+                    </div>
+                  )}
+                  <div style={{ maxHeight: 240, overflowY: "auto", paddingRight: 4 }}>
                     {fieldMappings.map((m, i) => {
                       const included = m.include !== false;
+                      const fieldMeta = layer?.fields.find((f) => f.name === m.source);
+                      const isStringEffective = m.targetType === "string"
+                        || (!m.targetType && /^string$/i.test(fieldMeta?.type ?? ""));
                       return (
-                        <Space key={m.source} size={6} style={{ width: "100%", marginBottom: 4, opacity: included ? 1 : 0.55 }}>
+                        <div
+                          key={m.source}
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "22px minmax(110px, 1.1fr) 115px 14px minmax(110px, 1.1fr) 132px 78px",
+                            gap: 6,
+                            alignItems: "center",
+                            marginBottom: 4,
+                            opacity: included ? 1 : 0.55,
+                          }}
+                        >
                           <Checkbox
                             checked={included}
                             onChange={(e) => setFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, include: e.target.checked } : x))}
                           />
-                          <Input size="small" value={m.source} readOnly style={{ width: 120 }} />
-                          <span>→</span>
+                          <Input size="small" value={m.source} readOnly title={m.source} />
+                          <Tag style={{ margin: 0, textAlign: "center", overflow: "hidden", textOverflow: "ellipsis" }} title={formatSourceFieldType(fieldMeta)}>
+                            {formatSourceFieldType(fieldMeta)}
+                          </Tag>
+                          <span style={{ textAlign: "center", color: "var(--wb-text-muted, #94a3b8)" }}>→</span>
                           <Input
                             size="small"
                             value={m.target}
                             disabled={!included}
                             onChange={(e) => setFieldMappings((cur) => cur.map((x, j) => j === i ? { ...x, target: e.target.value } : x))}
                           />
-                        </Space>
+                          <Select
+                            size="small"
+                            disabled={!included}
+                            value={m.targetType ?? ""}
+                            options={GIS_TARGET_TYPE_OPTIONS}
+                            onChange={(nextType) => setFieldMappings((cur) => cur.map((x, j) => {
+                              if (j !== i) return x;
+                              const typed = (nextType || undefined) as GisFieldMapping["targetType"];
+                              const staysString = typed === "string" || (!typed && /^string$/i.test(fieldMeta?.type ?? ""));
+                              return {
+                                ...x,
+                                targetType: typed,
+                                targetWidth: staysString ? x.targetWidth : undefined,
+                              };
+                            }))}
+                          />
+                          <Input
+                            size="small"
+                            disabled={!included || !isStringEffective}
+                            placeholder={isStringEffective ? "不限" : "-"}
+                            value={m.targetWidth !== undefined ? String(m.targetWidth) : ""}
+                            onChange={(e) => {
+                              const raw = e.target.value.replace(/[^\d]/g, "");
+                              const parsed = raw ? Number(raw) : undefined;
+                              setFieldMappings((cur) => cur.map((x, j) => j === i
+                                ? { ...x, targetWidth: parsed && parsed > 0 ? parsed : undefined }
+                                : x));
+                            }}
+                          />
+                        </div>
                       );
                     })}
                   </div>

@@ -1063,6 +1063,32 @@ describe("PostGIS numeric precision mapping", () => {
       stringFields: ["grid_id"],
     });
   });
+
+  it("supports explicit string targetWidth and skips excluded fields", () => {
+    const textLayer = {
+      ...layer,
+      fields: [
+        { name: "name", type: "String", width: 50 },
+        { name: "code", type: "Integer" },
+        { name: "ignored", type: "String", width: 20 },
+      ],
+    };
+    expect(buildPostgresColumnTypeOverrides(textLayer, [
+      { source: "name", target: "name", targetWidth: 500 },
+      { source: "code", target: "code_str", targetType: "string", targetWidth: 64 },
+      { source: "ignored", target: "ignored", targetType: "string", include: false },
+    ])).toEqual({
+      option: "COLUMN_TYPES=name=VARCHAR(500),code_str=VARCHAR(64)",
+      skippedFields: [],
+      numericFields: [],
+      stringFields: ["name", "code_str"],
+    });
+    expect(buildFieldProjectionSql(textLayer, [
+      { source: "name", target: "name", targetWidth: 500 },
+      { source: "code", target: "code_str", targetType: "string", targetWidth: 64 },
+      { source: "ignored", target: "ignored", include: false },
+    ])).toBe('SELECT CAST("name" AS character(500)) AS "name", CAST("code" AS character(64)) AS "code_str" FROM "source layer"');
+  });
 });
 
 describe("GIS CRS arguments", () => {

@@ -14,6 +14,8 @@ export interface GisFieldMapping {
     source: string;
     target: string;
     targetType?: GisFieldTargetType;
+    /** Optional positive integer string length when mapping a string field. Omit for unconstrained VARCHAR/TEXT. */
+    targetWidth?: number;
     /** When false, omit this attribute from the projected import/export output. Defaults to true. */
     include?: boolean;
 }

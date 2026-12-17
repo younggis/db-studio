@@ -587,6 +587,11 @@ export class GdalService {
             args.push("-spat", String(spatialFilter.minX), String(spatialFilter.minY), String(spatialFilter.maxX), String(spatialFilter.maxY));
         const geometryColumn = options.geometryColumn?.trim() || "geom";
         args.push("-nln", tableRef.name, "-lco", "SCHEMA=" + tableRef.schema, "-lco", "LAUNDER=NO", "-lco", `GEOMETRY_NAME=${geometryColumn}`);
+        if (mode !== "append") {
+            // Avoid PostgreSQL COPY failures when a source value exceeds a declared DBF/header
+            // VARCHAR(N) or NUMERIC(W,P) width; explicit user targetWidth overrides still apply via COLUMN_TYPES.
+            args.push("-lco", "PRECISION=NO");
+        }
         if (mode !== "append" && options.createSpatialIndex !== undefined) {
             args.push("-lco", `SPATIAL_INDEX=${options.createSpatialIndex ? "GIST" : "NONE"}`);
         }
@@ -675,7 +680,27 @@ export class GdalService {
                     onProgress: (percent) => operationOptions.onProgress?.(20 + percent * 0.8),
                 };
             }
-            await this.runOgr2Ogr(args, transferOptions, connectionEnvironment);
+            try {
+                await this.runOgr2Ogr(args, transferOptions, connectionEnvironment);
+            }
+            catch (firstError) {
+                const firstStderr = firstError && typeof firstError === "object" && typeof firstError.stderr === "string"
+                    ? firstError.stderr
+                    : firstError instanceof Error ? firstError.message : String(firstError);
+                const isCancelled = Boolean(operationOptions.signal?.aborted || (isOgrProcessFailure(firstError) && firstError.cancelled));
+                const isCopyFailure = !isCancelled
+                    && /CONTEXT:\s*COPY\b|missing data for column|extra data after last expected column|COPY\s+.*line\s+\d+/i.test(firstStderr);
+                if (!isCopyFailure)
+                    throw firstError;
+                // GDAL's PostgreSQL COPY writer can leave embedded tab/newline characters unescaped in
+                // string fields; retry cleanly in transactional INSERT mode (PG_USE_COPY=NO).
+                transferOptions.onProgress?.(0);
+                await this.runOgr2Ogr([...args, "--config", "PG_USE_COPY", "NO"], transferOptions, connectionEnvironment);
+                importWarnings = [
+                    ...importWarnings,
+                    "PostgreSQL COPY mode failed on a record containing special characters (such as tab or newline); automatically retried and succeeded using transactional INSERT mode (PG_USE_COPY=NO).",
+                ];
+            }
             return {
                 operation: "import",
                 status: "completed",
@@ -1430,6 +1455,9 @@ export function buildFieldProjectionSql(layer, mappings = [], options = {}) {
         if (mapping.targetType && !Object.hasOwn(FIELD_TYPE_CASTS, mapping.targetType)) {
             throw new Error(`GIS target field type is not supported: ${String(mapping.targetType)}`);
         }
+        if (mapping.targetWidth !== undefined && (!Number.isInteger(mapping.targetWidth) || mapping.targetWidth <= 0 || mapping.targetWidth > 10_485_760)) {
+            throw new Error(`GIS target field width must be a positive integer: ${mapping.source}`);
+        }
         bySource.set(mapping.source, mapping);
     }
     const includedFields = layer.fields.filter((field) => bySource.get(field.name)?.include !== false);
@@ -1441,7 +1469,7 @@ export function buildFieldProjectionSql(layer, mappings = [], options = {}) {
             throw new Error(`GIS target field name is duplicated: ${target}`);
         targets.add(normalizedTarget);
     }
-    const hasChanges = [...bySource.values()].some((mapping) => mapping.include === false || mapping.source !== mapping.target || mapping.targetType !== undefined);
+    const hasChanges = [...bySource.values()].some((mapping) => mapping.include === false || mapping.source !== mapping.target || mapping.targetType !== undefined || mapping.targetWidth !== undefined);
     const hasNarrowStringFields = options.stringWidth !== undefined && includedFields.some((field) => field.type.toLocaleLowerCase("en-US") === "string" && (field.width === undefined || field.width < options.stringWidth));
     if (!hasChanges && !hasNarrowStringFields && !options.includeGeometry)
         return undefined;
@@ -1449,12 +1477,17 @@ export function buildFieldProjectionSql(layer, mappings = [], options = {}) {
         const mapping = bySource.get(field.name);
         const target = mapping?.target ?? field.name;
         const source = quoteIdentifier(field.name);
+        const isSourceString = field.type.toLocaleLowerCase("en-US") === "string";
         const widenString = options.stringWidth !== undefined
-            && field.type.toLocaleLowerCase("en-US") === "string"
+            && isSourceString
             && (field.width === undefined || field.width < options.stringWidth);
-        const cast = mapping?.targetType
-            ? FIELD_TYPE_CASTS[mapping.targetType]
-            : widenString ? `character(${options.stringWidth})` : undefined;
+        const cast = mapping?.targetType === "string"
+            ? `character(${mapping.targetWidth ?? 0})`
+            : mapping?.targetType
+                ? FIELD_TYPE_CASTS[mapping.targetType]
+                : mapping?.targetWidth !== undefined && isSourceString
+                    ? `character(${mapping.targetWidth})`
+                    : widenString ? `character(${options.stringWidth})` : undefined;
         const expression = cast ? `CAST(${source} AS ${cast})` : source;
         return target === field.name && !cast ? expression : `${expression} AS ${quoteIdentifier(target)}`;
     });
@@ -1514,9 +1547,11 @@ export function buildPostgresNumericColumnTypeOverrides(layer, mappings = []) {
     const overrides = [];
     const skippedFields = [];
     for (const field of layer.fields) {
+        const mapping = mappingBySource.get(field.name);
+        if (mapping?.include === false)
+            continue;
         if (field.type.toLocaleLowerCase() !== "real" || !Number.isFinite(field.precision) || (field.precision ?? 0) <= 0)
             continue;
-        const mapping = mappingBySource.get(field.name);
         if (mapping?.targetType)
             continue;
         const target = mapping?.target ?? field.name;
@@ -1542,15 +1577,20 @@ export function buildPostgresColumnTypeOverrides(layer, mappings = []) {
     const skippedFields = [...numeric.skippedFields];
     for (const field of layer.fields) {
         const mapping = mappingBySource.get(field.name);
-        if (mapping?.targetType !== "string")
+        if (mapping?.include === false)
             continue;
-        const target = mapping.target || field.name;
+        const isSourceString = field.type.toLocaleLowerCase() === "string";
+        const wantsStringOverride = mapping?.targetType === "string"
+            || (!mapping?.targetType && isSourceString && mapping?.targetWidth !== undefined);
+        if (!wantsStringOverride)
+            continue;
+        const target = mapping?.target || field.name;
         if (!target || /[,=\u0000-\u001f\u007f]/.test(target)) {
             skippedFields.push(target || field.name);
             continue;
         }
         stringFields.push(target);
-        overrides.push(`${target}=VARCHAR`);
+        overrides.push(mapping?.targetWidth ? `${target}=VARCHAR(${mapping.targetWidth})` : `${target}=VARCHAR`);
     }
     return {
         ...(overrides.length ? { option: `COLUMN_TYPES=${overrides.join(",")}` } : {}),
@@ -1573,10 +1613,23 @@ function makeOperationError(operation, input, output, featureCount, error, signa
         .map((line) => line.trim())
         .map(sanitizeGdalDiagnostic)
         .filter((line) => Boolean(line) && !/^(?:\d{1,3}(?:\.\d+)?\.\.\s*)+\d{0,3}\.?(?:\.\s*)*$/.test(line));
-    const primaryDiagnostic = errorLines.find((line) => /^(?:ERROR|FAILURE|Warning)\b/i.test(line))
+    // Prioritize concrete database/GDAL ERROR lines over early Warning lines and generic tail lines
+    // so root-cause COPY/type/encoding errors are never truncated out of failedSamples.
+    const concreteErrors = errorLines.filter((line) => /^(?:ERROR|FAILURE)\b/i.test(line)
+        && !/Terminating translation prematurely|Transaction not established/i.test(line));
+    const contextLines = errorLines.filter((line) => /^(?:CONTEXT|DETAIL|HINT)\s*:/i.test(line));
+    const primaryDiagnostic = concreteErrors[0]
+        ?? errorLines.find((line) => /^(?:ERROR|FAILURE)\b/i.test(line))
+        ?? errorLines.find((line) => /^Warning\b/i.test(line))
         ?? errorLines.find((line) => !/^Usage:/i.test(line));
-    const failedSamples = [...new Set([...(primaryDiagnostic ? [primaryDiagnostic] : []), ...errorLines.slice(-MAX_FAILURE_SAMPLES)])]
-        .slice(0, MAX_FAILURE_SAMPLES);
+    const failedSamples = [
+        ...new Set([
+            ...concreteErrors.slice(0, 3),
+            ...contextLines.slice(0, 2),
+            ...(primaryDiagnostic ? [primaryDiagnostic] : []),
+            ...errorLines.slice(-MAX_FAILURE_SAMPLES),
+        ]),
+    ].slice(0, MAX_FAILURE_SAMPLES);
     const cancelled = Boolean(signal?.aborted || processFailure?.cancelled);
     const actionableWarnings = (warnings ?? []).filter((warning) => /^DBF record \d+, field .+ contains bytes that are invalid UTF-8\./i.test(warning));
     const report = {
