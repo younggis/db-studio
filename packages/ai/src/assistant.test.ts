@@ -1249,4 +1249,35 @@ describe("AI SQL provider and validation", () => {
     expect(fnResponse.result.sql).toContain("CREATE OR REPLACE FUNCTION");
     expect(fnResponse.validation).toBeUndefined();
   });
+
+  it("accepts the shorthand postgres dialect label for PostgreSQL connections", async () => {
+    await listen(() => JSON.stringify({ choices: [{ message: { content: JSON.stringify({
+      task: "generate",
+      dialect: "postgres",
+      sql: "SELECT COUNT(*) AS total FROM public.sample_points",
+      explanation: "统计表中记录数。",
+      referencedObjects: ["public.sample_points"],
+      assumptions: [],
+      warnings: [],
+    }) } }] }));
+    const response = await runSqlAssistant(config(baseURL), {
+      task: "generate",
+      request: "统计 public.sample_points 总行数",
+      context: {
+        engine: "postgres",
+        serverVersion: "16",
+        database: "app",
+        schema: "public",
+        tables: [{
+          schema: "public",
+          name: "sample_points",
+          type: "table",
+          columns: [{ name: "ogc_fid", dataType: "integer", nullable: false, primaryKey: true }],
+        }],
+      },
+    });
+    expect(response.result.dialect).toBe("postgres");
+    expect(response.validation?.valid).toBe(true);
+    expect(response.result.warnings ?? []).not.toContain("模型返回的方言标签与当前连接不一致，需人工核对。");
+  });
 });

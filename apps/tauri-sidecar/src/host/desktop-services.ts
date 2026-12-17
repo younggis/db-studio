@@ -18,6 +18,7 @@ import { finishAiOperation, handleAiCancellationRequest, registerAiOperation, th
 import { assertConnectionStoreShape, backupAndResetUnreadableConnectionStore, ConnectionStoreUnreadableError } from "./connection-store-recovery.js";
 import { commitConnectionRemoval } from "./connection-store-mutations.js";
 import { dialogDefaultPath, loadFileDialogState, rememberDialogPath } from "./file-dialog-store.js";
+import { GisAgentSessionManager } from "./gis-agent-session.js";
 export interface DesktopDialogOptions {
     title?: string;
     defaultPath?: string;
@@ -51,9 +52,10 @@ interface DesktopServicesOptions {
         encryptStringAsync(value: string): Promise<Buffer>;
         decryptStringAsync(ciphertext: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>;
     };
+    emitEvent?: (channel: string, payload: unknown) => void;
 }
 
-export function createDesktopServices({ dataDirectory, legacyConnectionsPath, ipcMain, dialog, safeStorage }: DesktopServicesOptions) {
+export function createDesktopServices({ dataDirectory, legacyConnectionsPath, ipcMain, dialog, safeStorage, emitEvent }: DesktopServicesOptions) {
 const desktopEngines = new Set(["postgres", "mysql", "sqlite", "mariadb", "mongodb", "sqlserver", "oracle"]);
 const sshTunnelManager = new SshTunnelManager();
 const activeGisOperations = new OperationRegistry();
@@ -889,6 +891,66 @@ function mongoFor(connection) {
         connectTimeoutMS: 8_000,
     });
 }
+const gisAgentSessions = new GisAgentSessionManager({
+    dataDirectory,
+    env: process.env,
+    resolveConnection: async (connectionId) => {
+        const connection = await connectionFor(connectionId);
+        if (connection.engine !== "postgres") {
+            throw new Error("GIS Agent 数据库工具当前仅支持 PostgreSQL/PostGIS 连接。");
+        }
+        return {
+            host: connection.host,
+            port: connection.port,
+            database: connection.database,
+            user: connection.user,
+            password: connection.password,
+            ssl: connection.trustServerCertificate ? { rejectUnauthorized: false } : (connection.ssl ? true : undefined),
+        };
+    },
+    modelConfigProvider: async (modelId) => {
+        const settings = await readAiModelSettings();
+        if (!settings.enabled)
+            return undefined;
+        const selectedId = typeof modelId === "string" && modelId ? modelId : settings.defaultChatModelId;
+        const model = settings.chatModels.find((candidate) => candidate.id === selectedId && candidate.enabled)
+            ?? settings.chatModels.find((candidate) => candidate.id === settings.defaultChatModelId && candidate.enabled);
+        return model ? { ...model, provider: "openai-compatible", enabled: true } : undefined;
+    },
+    createPostgisExecutor: async (connection) => {
+        const ssl = connection.ssl;
+        const tlsMode = ssl && typeof ssl === "object"
+            ? (ssl.rejectUnauthorized === false ? "require" : "verify-full")
+            : (ssl ? "verify-full" : undefined);
+        const config = connection.connectionString
+            ? { connectionString: connection.connectionString }
+            : {
+                host: connection.host ?? "localhost",
+                port: connection.port ?? 5432,
+                database: connection.database,
+                user: connection.user,
+                password: connection.password,
+            };
+        const adapter = new PostgresAdapter({
+            ...config,
+            connectionTimeoutMillis: 5000,
+            ...(tlsMode ? { tlsMode } : {}),
+        });
+        return {
+            query: async (sql, options = {}) => {
+                const result = await adapter.query(sql, [], { signal: options.signal });
+                return { columns: result.columns, rows: result.rows, rowCount: result.rowCount };
+            },
+            close: async () => {
+                await adapter.close();
+            },
+        };
+    },
+    onEvent: (sessionId, event) => {
+        if (emitEvent)
+            emitEvent("gis-agent:event", { sessionId, event });
+    },
+});
 function registerHandlers() {
     ipcMain.on("ai:cancel", (event, requestId) => {
         handleAiCancellationRequest(activeAiOperations, requestId, event.sender.id);
@@ -898,6 +960,59 @@ function registerHandlers() {
             return;
         activeGisOperations.cancel(operationId, event.sender.id);
     });
+    ipcMain.handle("gis-agent:runtime", async () => gisAgentSessions.runtimeInfo());
+    ipcMain.handle("gis-agent:session:create", async (_event, input = {}) => gisAgentSessions.createSession(input ?? {}));
+    ipcMain.handle("gis-agent:session:add-files", async (_event, sessionId, files) => gisAgentSessions.addInputFiles(sessionId, files ?? []));
+    ipcMain.handle("gis-agent:session:add-postgis-table", async (_event, sessionId, input = {}) => gisAgentSessions.addPostgisTable(sessionId, input ?? {}));
+    ipcMain.handle("gis-agent:session:preview-layer", async (_event, sessionId, handleId, options = {}) => gisAgentSessions.previewLayer(sessionId, handleId, options ?? {}));
+    ipcMain.handle("gis-agent:session:export-layer", async (_event, sessionId, handleId) => {
+        const descriptor = gisAgentSessions.describeLayer(sessionId, handleId);
+        const result = await dialog.showSaveDialog({
+            defaultPath: dialogDefaultPath(descriptor.displayName),
+            filters: descriptor.kind === "raster"
+                ? [
+                    { name: "GeoTIFF / 栅格文件", extensions: ["tif", "tiff", "img", "vrt"] },
+                    { name: "所有文件", extensions: ["*"] },
+                ]
+                : [
+                    { name: "GeoPackage（保留字段与几何）", extensions: ["gpkg"] },
+                    { name: "GeoJSON", extensions: ["geojson"] },
+                    { name: "Shapefile", extensions: ["shp"] },
+                    { name: "所有文件", extensions: ["*"] },
+                ],
+        });
+        if (result.canceled || !result.filePath)
+            return null;
+        await rememberDialogSelection(result.filePath);
+        return gisAgentSessions.exportLayer(sessionId, handleId, result.filePath);
+    });
+    ipcMain.handle("gis-agent:session:get", async (_event, sessionId) => gisAgentSessions.getSession(sessionId));
+    ipcMain.handle("gis-agent:session:close", async (_event, sessionId) => gisAgentSessions.closeSession(sessionId));
+    ipcMain.handle("gis-agent:run:start", async (_event, input = {}) => gisAgentSessions.startRun(input ?? {}));
+    ipcMain.handle("gis-agent:run:resolve-checkpoint", async (_event, runId, checkpointId, decision) => {
+        await gisAgentSessions.resolveCheckpoint(runId, checkpointId, decision);
+        return true;
+    });
+    ipcMain.handle("gis-agent:run:pause", async (_event, runId) => {
+        await gisAgentSessions.pauseRun(runId);
+        return true;
+    });
+    ipcMain.handle("gis-agent:run:steer", async (_event, runId, guidance) => {
+        await gisAgentSessions.steerRun(runId, guidance);
+        return true;
+    });
+    ipcMain.handle("gis-agent:run:abort", async (_event, runId, reason) => {
+        await gisAgentSessions.abortRun(runId, reason);
+        return true;
+    });
+    ipcMain.handle("gis-agent:run:events", async (_event, runId) => gisAgentSessions.getRunEvents(runId));
+    ipcMain.handle("gis-agent:run:snapshot", async (_event, runId) => gisAgentSessions.getRunSnapshot(runId));
+    ipcMain.handle("gis-agent:run:export-log", async (_event, runId, format) => gisAgentSessions.exportRunLog(runId, format === "log" ? "log" : "json"));
+    ipcMain.handle("gis-agent:template:save", async (_event, runId, input = {}) => gisAgentSessions.saveRunTemplate(runId, input ?? {}));
+    ipcMain.handle("gis-agent:template:list", async () => gisAgentSessions.listTemplates());
+    ipcMain.handle("gis-agent:template:get", async (_event, templateId) => gisAgentSessions.getTemplate(templateId));
+    ipcMain.handle("gis-agent:template:delete", async (_event, templateId) => gisAgentSessions.deleteTemplate(templateId));
+    ipcMain.handle("gis-agent:template:run", async (_event, input = {}) => gisAgentSessions.startTemplateRun(input ?? {}));
     ipcMain.handle("database:query:cancel", async (event, operationId) => {
         if (typeof operationId !== "string")
             return false;
@@ -2759,6 +2874,23 @@ function registerHandlers() {
             throw new Error("文件路径无效。");
         await rememberDialogSelection(filePath);
     });
+    ipcMain.handle("files:open-gis-files", async () => {
+        const result = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
+            properties: ["openFile", "multiSelections"],
+            title: "选择矢量或栅格文件（DEM / GeoTIFF / Shapefile / GeoJSON 等，可多选）",
+            filters: [
+                { name: "矢量与栅格数据", extensions: ["shp", "geojson", "json", "geojsonl", "kml", "kmz", "gml", "gpx", "tab", "mif", "mid", "gpkg", "sqlite", "db", "fgb", "parquet", "arrow", "feather", "dxf", "dwg", "csv", "tsv", "osm", "pbf", "mvt", "zip", "tif", "tiff", "img", "dem", "asc", "vrt", "bil", "hgt", "nc", "jp2", "png", "jpg", "jpeg"] },
+                { name: "栅格文件（DEM / GeoTIFF / IMG / VRT）", extensions: ["tif", "tiff", "img", "dem", "asc", "vrt", "bil", "hgt", "nc", "jp2", "png", "jpg", "jpeg"] },
+                { name: "矢量文件（SHP / GeoJSON / GPKG / TAB 等）", extensions: ["shp", "geojson", "json", "geojsonl", "kml", "kmz", "gml", "gpx", "tab", "mif", "mid", "gpkg", "sqlite", "db", "fgb", "parquet", "arrow", "feather", "dxf", "dwg", "csv", "tsv", "osm", "pbf", "mvt", "zip"] },
+                { name: "所有文件", extensions: ["*"] },
+            ],
+        });
+        if (result.canceled || result.filePaths.length === 0)
+            return null;
+        for (const file of result.filePaths) await rememberDialogSelection(file);
+        return result.filePaths;
+    });
     ipcMain.handle("files:open-vector", async () => {
         const result = await dialog.showOpenDialog({
             defaultPath: dialogDefaultPath(),
@@ -2814,7 +2946,9 @@ function registerHandlers() {
             for (const registry of [activeGisOperations, activeAiOperations, activeDatabaseQueries]) {
                 for (const operation of registry.list()) operation.controller.abort();
             }
+            void gisAgentSessions.dispose();
         },
+        gisAgentSessions,
         sshTunnelManager,
     };
 }

@@ -115,6 +115,7 @@ export async function serve(): Promise<void> {
       encryptStringAsync: async () => secureStorageUnavailable(),
       decryptStringAsync: async () => secureStorageUnavailable(),
     },
+    emitEvent: (channel, payload) => send({ event: channel, payload }),
   });
   services.registerHandlers();
   await services.initialize();

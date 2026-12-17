@@ -18,6 +18,13 @@ describe("IPC argument contracts", () => {
     expect(channels).toContain("connections:save");
     expect(channels).toContain("ai:assistant:run");
     expect(channels).toContain("gis:import");
+    expect(channels).toContain("gis-agent:runtime");
+    expect(channels).toContain("gis-agent:session:create");
+    expect(channels).toContain("gis-agent:run:start");
+    expect(channels).toContain("gis-agent:run:resolve-checkpoint");
+    expect(channels).toContain("gis-agent:run:export-log");
+    expect(channels).toContain("gis-agent:template:save");
+    expect(channels).toContain("gis-agent:template:run");
   });
 
   it("accepts valid arguments for representative channels", () => {
@@ -34,6 +41,22 @@ describe("IPC argument contracts", () => {
     expect(validateIpcArgs("mongo:aggregate", ["conn-1", "db", "c", [{ $limit: 10 }], 100])).toBeUndefined();
     expect(validateIpcArgs("mongo:delete-document", ["conn-1", "db", "c", '{"_id":1}'])).toBeUndefined();
     expect(validateIpcArgs("mongo:replace-document", ["conn-1", "db", "c", '{"_id":1}', '{"name":"x"}'])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:session:create", [{ files: ["C:/data/roads.geojson"], autoApproveTempSteps: true }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:session:add-postgis-table", ["gs-1", { connectionId: "pg-1", schema: "public", tableName: "roads" }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:run:start", [{ sessionId: "gs-1", prompt: "裁剪道路", modelId: "deepseek" }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:run:resolve-checkpoint", [
+      "run-1", "cp-1", { checkpointId: "cp-1", decision: "modified", modifiedArgs: { outputFilename: "out.gpkg" } },
+    ])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:run:export-log", ["run-1", "log"])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:template:save", ["run-1", { name: "裁剪模板", description: "复用" }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:template:run", [{ sessionId: "gs-1", templateId: "tpl-1", inputHandles: { L1: "L2" } }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:template:list", [])).toBeUndefined();
+  });
+
+  it("rejects invalid GIS agent IPC payloads", () => {
+    expect(validateIpcArgs("gis-agent:run:start", [{ sessionId: "gs-1", prompt: "" }])).toBeDefined();
+    expect(validateIpcArgs("gis-agent:run:resolve-checkpoint", ["run-1", "cp-1", { checkpointId: "cp-1", decision: "maybe" }])).toBeDefined();
+    expect(validateIpcArgs("gis-agent:run:start", [{ sessionId: "gs-1", prompt: "检查", connectionString: "postgres://u:p@h/db" }])).toBeDefined();
   });
 
   it("rejects invalid identifiers, engines and unknown fields with structured issues", () => {

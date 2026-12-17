@@ -377,7 +377,11 @@ export async function runSqlAssistant(config, request, options = {}) {
         }
     }
     const expectedDialect = dialectLabel(context.engine).split(" / ")[0].toLowerCase();
-    if (!result.dialect.toLowerCase().includes(expectedDialect) && !(context.engine === "postgres" && result.dialect.toLowerCase().includes("postgis"))) {
+    const declaredDialect = result.dialect.toLowerCase();
+    const dialectMatches = context.engine === "postgres"
+        ? /postgres(?:ql)?|postgis/.test(declaredDialect)
+        : declaredDialect.includes(expectedDialect);
+    if (!dialectMatches) {
         result.warnings = [...(result.warnings ?? []), "模型返回的方言标签与当前连接不一致，需人工核对。"];
     }
     result.warnings = [...new Set([...(result.warnings ?? []), ...(context.metadataWarnings ?? [])])];

@@ -27,6 +27,13 @@ pub enum DialogKind {
     Save,
 }
 
+fn collect_paths(paths: impl IntoIterator<Item = FilePath>) -> Result<Vec<PathBuf>, String> {
+    paths
+        .into_iter()
+        .map(|selected| selected.into_path().map_err(|error| error.to_string()))
+        .collect()
+}
+
 pub fn select(
     app: &AppHandle,
     kind: DialogKind,
@@ -56,18 +63,21 @@ pub fn select(
         let extensions: Vec<_> = filter.extensions.iter().map(String::as_str).collect();
         dialog = dialog.add_filter(filter.name, &extensions);
     }
-    let complete = move |path: Option<FilePath>| {
-        let result = path
-            .into_iter()
-            .map(|selected| selected.into_path().map_err(|error| error.to_string()))
-            .collect();
-        respond(result);
-    };
+    let multi = options.properties.iter().any(|item| item == "multiSelections");
     match kind {
-        DialogKind::Save => dialog.save_file(complete),
+        DialogKind::Save => dialog.save_file(move |path| {
+            respond(collect_paths(path));
+        }),
         DialogKind::Open if options.properties.iter().any(|item| item == "openDirectory") => {
-            dialog.pick_folder(complete)
+            dialog.pick_folder(move |path| {
+                respond(collect_paths(path));
+            })
         }
-        DialogKind::Open => dialog.pick_file(complete),
+        DialogKind::Open if multi => dialog.pick_files(move |paths| {
+            respond(collect_paths(paths.into_iter().flatten()));
+        }),
+        DialogKind::Open => dialog.pick_file(move |path| {
+            respond(collect_paths(path));
+        }),
     }
 }

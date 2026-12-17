@@ -5,7 +5,9 @@
   "executables": [
     "ogrinfo.exe",
     "ogr2ogr.exe",
-    "gdalinfo.exe"
+    "gdalinfo.exe",
+    "gdalwarp.exe",
+    "gdal_translate.exe"
   ],
   "systemDllsResolvedFromWindows": [
     "advapi32.dll",
@@ -1316,6 +1318,16 @@
       "path": "proj/README.DATA",
       "size": 5159,
       "sha256": "e0995ff3baab1e050e0ca37e485710f3e8cf961ecfe08b510b99cbc2a8b34a55"
+    },
+    {
+      "path": "bin/gdalwarp.exe",
+      "size": 583168,
+      "sha256": "fd841d15ba66a712ee1d33835a31e1b37b5b7c56586b295e6bbab5affc5d93e2"
+    },
+    {
+      "path": "bin/gdal_translate.exe",
+      "size": 867840,
+      "sha256": "e543187d4e9a30565a1e3b6607a608ffd64ff47e4228292ed64384f28a8dda62"
     }
   ]
 }

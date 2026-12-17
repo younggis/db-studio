@@ -10,6 +10,7 @@ import "./object-tree.css";
 import "./design-system.css";
 import "./gis-layout-fix.css";
 import "./gis-page.css";
+import "./gis-agent.css";
 import "./mongo-page.css";
 import "./db-tools.css";
 import "./workbench-theme.css";

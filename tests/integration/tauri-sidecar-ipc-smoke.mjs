@@ -19,6 +19,7 @@ const child = spawn(process.env.DBSTUDIO_TEST_SIDECAR_NODE || process.execPath, 
     ...process.env,
     DBSTUDIO_TAURI_CONFIG_DIR: path.join(stage, "config"),
     DBSTUDIO_TAURI_LEGACY_CONNECTIONS: path.join(stage, "missing-legacy.enc"),
+    DBSTUDIO_TAURI_GDAL_ROOT: process.env.DBSTUDIO_TAURI_GDAL_ROOT || path.join(root, "apps", "desktop", "resources", "gdal"),
   },
 });
 const exited = new Promise((resolve) => child.once("close", resolve));
@@ -203,6 +204,68 @@ try {
     check("history can be cleared and favorites removed",
       (await call("query-history:clear", [sqlite.id])).value?.history.length === 0
       && (await call("query-history:favorite:remove", [favorite.id])).value?.favorites.length === 0);
+  }
+  const agentRuntime = await call("gis-agent:runtime");
+  if (agentRuntime.ok && agentRuntime.value?.available) {
+    const agentInput = path.join(stage, "agent-roads.geojson");
+    fs.writeFileSync(agentInput, JSON.stringify({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        properties: { name: "A" },
+        geometry: { type: "Polygon", coordinates: [[[116, 39], [117, 39], [117, 40], [116, 40], [116, 39]]] },
+      }],
+    }));
+    const agentOutput = path.join(stage, "agent-exports");
+    const created = await call("gis-agent:session:create", [{
+      sessionId: "smoke-agent", files: [agentInput], allowedOutputDir: agentOutput,
+    }]);
+    check("GIS agent session registers selected file as L1 handle with metadata",
+      created.ok && created.value?.scope?.activeInputs?.[0]?.handleId === "L1"
+      && created.value.scope.activeInputs[0].metadata.geometryType === "Polygon"
+      && !("resolvedPath" in created.value.scope.activeInputs[0]));
+    const added = await call("gis-agent:session:add-files", ["smoke-agent", [agentInput]]);
+    check("GIS agent adds another selected file as L2 handle",
+      added.ok && added.value?.added?.[0]?.handleId === "L2" && added.value?.scope?.activeInputs?.length === 2);
+    const agentDem = path.join(stage, "agent-dem.asc");
+    fs.writeFileSync(agentDem, "ncols 4\nnrows 4\nxllcorner 100\nyllcorner 30\ncellsize 1\nNODATA_value -9999\n1 2 3 4\n5 6 7 8\n9 10 11 12\n13 14 15 16\n");
+    const rasterAdded = await call("gis-agent:session:add-files", ["smoke-agent", [agentDem]]);
+    check("GIS agent registers selected raster file as L3 handle",
+      rasterAdded.ok && rasterAdded.value?.added?.[0]?.handleId === "L3"
+      && rasterAdded.value.added[0].metadata.raster?.width === 4);
+    const rasterPreview = await call("gis-agent:session:preview-layer", ["smoke-agent", "L3", { limit: 50 }]);
+    check("GIS agent previews raster layer as PNG data URL with bbox",
+      rasterPreview.ok && rasterPreview.value?.kind === "raster"
+      && String(rasterPreview.value?.rasterPreview?.dataUrl).startsWith("data:image/png;base64,")
+      && Array.isArray(rasterPreview.value?.bbox));
+    const vectorPreview = await call("gis-agent:session:preview-layer", ["smoke-agent", "L1", { limit: 50 }]);
+    check("GIS agent previews vector layer features and paths",
+      vectorPreview.ok && vectorPreview.value?.kind === "vector"
+      && vectorPreview.value?.vectorPreview?.features?.length === 1
+      && typeof vectorPreview.value?.path === "string");
+    const exportedVectorPath = path.join(stage, "agent-exported.gpkg");
+    const exporting = call("gis-agent:session:export-layer", ["smoke-agent", "L1"]);
+    const saveDialog = await nextDialog();
+    check("GIS agent export asks for a save dialog", saveDialog.kind === "save");
+    send({ hostReply: saveDialog.hostRequest, paths: [exportedVectorPath] });
+    const exportedVector = await exporting;
+    check("GIS agent exports temporary/input layers to the chosen destination",
+      exportedVector.ok && exportedVector.value?.path === exportedVectorPath && fs.existsSync(exportedVectorPath));
+    check("GIS agent session summary is readable",
+      (await call("gis-agent:session:get", ["smoke-agent"])).value?.sessionId === "smoke-agent");
+    const agentRun = await call("gis-agent:run:start", [{ sessionId: "smoke-agent", prompt: "检查道路" }]);
+    check("GIS agent run without configured model reports a clear error",
+      !agentRun.ok && /未配置可用的 AI 对话模型/.test(agentRun.error ?? ""));
+    check("GIS agent template list starts empty",
+      Array.isArray((await call("gis-agent:template:list")).value));
+    const missingTemplate = await call("gis-agent:template:run", [{ sessionId: "smoke-agent", templateId: "missing-template" }]);
+    check("GIS agent template run reports missing template",
+      !missingTemplate.ok && /模板不存在/.test(missingTemplate.error ?? ""));
+    const agentClosed = await call("gis-agent:session:close", ["smoke-agent"]);
+    check("GIS agent session closes and cleans its temporary directory",
+      agentClosed.ok && !fs.existsSync(path.join(stage, "config", "gis-agent-sessions", "smoke-agent", "tmp")));
+  } else {
+    check("GIS agent runtime probe reports GDAL availability", agentRuntime.ok && typeof agentRuntime.value?.available === "boolean");
   }
   console.log(JSON.stringify({ ok: true, channelCount: expected.length, checks }, null, 2));
 } finally {

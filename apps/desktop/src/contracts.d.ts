@@ -1,4 +1,12 @@
-import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
+import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisRasterInfo, GisSpatialExtent } from "@db-studio/gis";
+import type {
+  AgentRunEvent,
+  CheckpointDecision,
+  DatasetHandle,
+  GisPipelineTemplate,
+  PlanStepSummary,
+  SessionScopeSummary,
+} from "@db-studio/ai";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange, TlsCaCertificate, TlsMode } from "@db-studio/shared";
 import type { QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
@@ -44,6 +52,55 @@ export interface SshConnectionMetadata {
   hasCredentials: boolean;
   hasPassphrase: boolean;
 }
+
+export interface GisAgentRuntimeInfo {
+  available: boolean;
+  version: string | null;
+  spatialAnalysisMode: "full" | "limited";
+  sqliteVersion: string | null;
+  spatialiteVersion: string | null;
+  geosVersion: string | null;
+}
+
+export interface GisAgentSessionState {
+  sessionId: string;
+  scope: SessionScopeSummary;
+  runs: Array<{ runId: string; status: string; startedAt: number }>;
+}
+
+export interface GisAgentEventPayload {
+  sessionId: string;
+  event: AgentRunEvent;
+}
+
+export type GisAgentLayerPreview = {
+  handle: DatasetHandle;
+  path: string;
+  directory: string;
+} & (
+  | {
+    kind: "vector";
+    vectorPreview: {
+      layer: string;
+      fields: GisAttributePreview["fields"];
+      features: GisAttributePreview["features"];
+      featureCount: number | null;
+      encoding: GisAttributePreview["encoding"];
+      requiresUserChoice: boolean;
+      warnings: string[];
+      geometrySimplified: boolean;
+    };
+  }
+  | {
+    kind: "raster";
+    rasterPreview: {
+      dataUrl: string;
+      format: "png";
+      source: GisRasterInfo;
+    };
+    bbox: [number, number, number, number] | null;
+  }
+);
 
 export interface DbStudioApi {
   windowMenu?: {
@@ -236,6 +293,37 @@ export interface DbStudioApi {
     cancel(operationId: string): void;
     onProgress(listener: (event: { operationId: string; percent: number }) => void): () => void;
   };
+  gisAgent: {
+    runtime(): Promise<GisAgentRuntimeInfo>;
+    createSession(input: {
+      sessionId?: string;
+      files?: Array<string | { path: string; layerName?: string }>;
+      allowedOutputDir?: string;
+      allowOverwrite?: boolean;
+      autoApproveTempSteps?: boolean;
+      authorizedConnections?: Record<string, { mode: "read_only" | "read_write"; allowedSchemas?: string[] }>;
+    }): Promise<{ sessionId: string; scope: SessionScopeSummary; engineId: "builtin-ts" }>;
+    addFiles(sessionId: string, files: Array<string | { path: string; layerName?: string }>): Promise<{ added: DatasetHandle[]; scope: SessionScopeSummary }>;
+    addPostgisTable(sessionId: string, input: { connectionId: string; schema?: string; tableName: string }): Promise<{ added: DatasetHandle; scope: SessionScopeSummary }>;
+    previewLayer(sessionId: string, handleId: string, options?: { limit?: number; sourceEncoding?: string }): Promise<GisAgentLayerPreview>;
+    exportLayer(sessionId: string, handleId: string): Promise<{ path: string; handleId: string } | null>;
+    getSession(sessionId: string): Promise<GisAgentSessionState>;
+    closeSession(sessionId: string): Promise<{ closed: true; sessionId: string }>;
+    startRun(input: { sessionId: string; prompt: string; modelId?: string; autoApproveTempSteps?: boolean; autoApproveAllSteps?: boolean }): Promise<{ runId: string; sessionId: string }>;
+    resolveCheckpoint(runId: string, checkpointId: string, decision: CheckpointDecision): Promise<boolean>;
+    pauseRun(runId: string): Promise<boolean>;
+    steerRun(runId: string, guidance: string): Promise<boolean>;
+    abortRun(runId: string, reason?: string): Promise<boolean>;
+    getRunEvents(runId: string): Promise<AgentRunEvent[]>;
+    getRunSnapshot(runId: string): Promise<{ status: string; plan: PlanStepSummary[]; logs: Array<{ timestamp: string; level: string; source: string; text: string }>; finalOutputs: DatasetHandle[] }>;
+    exportRunLog(runId: string, format?: "json" | "log"): Promise<{ runId: string; format: "json" | "log"; filename: string; content: string }>;
+    saveTemplate(runId: string, input: { name: string; description?: string; id?: string }): Promise<GisPipelineTemplate>;
+    listTemplates(): Promise<Array<{ id: string; name: string; description?: string; createdAt: string; sourceRunId: string; stepCount: number; inputHandles: string[]; outputs: string[] }>>;
+    getTemplate(templateId: string): Promise<GisPipelineTemplate>;
+    deleteTemplate(templateId: string): Promise<{ deleted: true; templateId: string }>;
+    runTemplate(input: { sessionId: string; templateId: string; inputHandles?: Record<string, string>; autoApproveTempSteps?: boolean; autoApproveAllSteps?: boolean }): Promise<{ runId: string; sessionId: string; template: GisPipelineTemplate }>;
+    onEvent(listener: (payload: GisAgentEventPayload) => void): () => void;
+  };
   files: {
     onDrop?(listener: (event: { paths: string[]; position: { x: number; y: number } }) => void): () => void;
     pathForFile(file: File): string;
@@ -244,6 +332,7 @@ export interface DbStudioApi {
     saveSql(initial: string | null, content: string): Promise<string | null>;
     saveResult(format: "csv" | "tsv" | "txt" | "json", content: string): Promise<string | null>;
     openVector(): Promise<string | null>;
+    openGisFiles(): Promise<string[] | null>;
     openVectorDirectory(): Promise<string | null>;
     saveVector(): Promise<string | null>;
   };

@@ -6,3 +6,5 @@ export * from "./mongo-assistant.js";
 export * from "./sql-validator.js";
 export * from "./schema-index.js";
 export * from "./schema-tools.js";
+export * from "./gis-agent/index.js";
+export * from "./mcp/index.js";

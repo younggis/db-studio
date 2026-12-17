@@ -33,3 +33,11 @@ const to = path.join(root, "src-tauri", "target", "release", "sidecar");
 fs.rmSync(to, { recursive: true, force: true });
 fs.cpSync(from, to, { recursive: true, dereference: true });
 console.log(`tauri app: sidecar staged at ${to}`);
+
+// Keep the packaged GDAL runtime in sync for unpackaged runs/tests; a full
+// `tauri build` copies the same resources through tauri.windows.conf.json.
+const gdalFrom = path.join(root, "apps", "desktop", "resources", "gdal");
+const gdalTo = path.join(root, "src-tauri", "target", "release", "gdal");
+fs.rmSync(gdalTo, { recursive: true, force: true });
+fs.cpSync(gdalFrom, gdalTo, { recursive: true, dereference: true });
+console.log(`tauri app: gdal runtime staged at ${gdalTo}`);

@@ -30,6 +30,7 @@ import {
 import type { OutputFormat } from "./format.js";
 import { formatQueryResult, writeQueryResultNdjsonStream } from "./format.js";
 import { readDesktopAiModelSettings } from "./model-settings.js";
+import { runGisAgentCli, runGisMcpCli } from "./gis-agent-cli.js";
 
 const VERSION = "0.1.0";
 
@@ -449,6 +450,63 @@ export function createProgram(): Command {
     );
 
   const ai = program.command("ai").description("Generate, repair, and explain SQL with a configured AI model");
+  const aiGis = ai.command("gis").description("Controlled GIS agent: select vector files first, then converse")
+    .option("--files <files>", "Comma-separated vector files explicitly selected for this session")
+    .option("--file <path>", "Vector file to select (repeatable)", (value: string, previous: string[]) => [...previous, value], [])
+    .option("--prompt <text>", "Natural-language GIS instruction")
+    .option("--output-dir <dir>", "Allowed export output directory")
+    .option("--model <id>", "Chat model ID")
+    .option("--yes", "Auto-approve confirmation checkpoints (non-interactive)")
+    .option("--auto-approve-temp", "Auto-approve temporary L2 analysis steps only")
+    .option("--stream", "Emit AgentRunEvent NDJSON logs to stdout instead of human logs on stderr")
+    .action(async (options: {
+      files?: string; file?: string[]; prompt?: string; outputDir?: string; model?: string;
+      yes?: boolean; autoApproveTemp?: boolean; stream?: boolean;
+    }) => {
+      const files = [
+        ...(options.file ?? []),
+        ...(typeof options.files === "string"
+          ? options.files.split(",").map((file) => file.trim()).filter(Boolean)
+          : []),
+      ];
+      if (files.length === 0) {
+        throw new Error("请先通过 --files 或 --file 选择至少一个矢量文件（Active Layers）。");
+      }
+      const modelConfig = await cliChatModelConfig(options.model);
+      const result = await runGisAgentCli({
+        files,
+        prompt: options.prompt,
+        yes: options.yes === true,
+        autoApproveTempSteps: options.autoApproveTemp === true,
+        outputDir: options.outputDir,
+        modelConfig,
+        streamJson: options.stream === true,
+      });
+      if (result.status === "aborted") process.exitCode = 130;
+      else if (result.status === "failed") throw new Error(result.error ?? "GIS Agent 运行失败");
+    });
+  void aiGis;
+  const mcp = program.command("mcp").description("Expose controlled tools to external agents over MCP");
+  mcp.command("gis").description("Serve the controlled GIS tool registry over local stdio MCP (for Codex CLI/SDK)")
+    .option("--files <files>", "Comma-separated vector files explicitly selected for this session")
+    .option("--file <path>", "Vector file to select (repeatable)", (value: string, previous: string[]) => [...previous, value], [])
+    .option("--output-dir <dir>", "Allowed export output directory")
+    .option("--yes", "Auto-approve L2/L3 confirmation checkpoints (non-interactive)")
+    .option("--auto-approve-temp", "Auto-approve temporary L2 analysis steps only")
+    .action(async (options: { files?: string; file?: string[]; outputDir?: string; yes?: boolean; autoApproveTemp?: boolean }) => {
+      const files = [
+        ...(options.file ?? []),
+        ...(typeof options.files === "string"
+          ? options.files.split(",").map((file) => file.trim()).filter(Boolean)
+          : []),
+      ];
+      await runGisMcpCli({
+        files,
+        outputDir: options.outputDir,
+        yes: options.yes === true,
+        autoApproveTempSteps: options.autoApproveTemp === true,
+      });
+    });
   const aiModels = ai.command("models").description("Inspect and test the configured AI model");
   aiModels.command("list").description("Show non-secret AI model configuration").action(async () => {
     const settings = await readDesktopAiModelSettings();

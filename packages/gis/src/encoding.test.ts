@@ -646,6 +646,33 @@ describe("GIS source encoding", () => {
     }
   });
 
+  it("replaces invalid UTF-8 TAB field names only when UTF-8 is explicit", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const header = Buffer.from(
+      "!table\r\n!version 300\r\n!charset Neutral\r\nDefinition Table\r\n  Type NATIVE Charset \"Neutral\"\r\n  Fields 2\r\n    ",
+      "ascii",
+    );
+    const invalidName = Buffer.from([0xe5, 0x5f, 0x5f]);
+    const separator = Buffer.from(" Char (80) ;\r\n    ", "ascii");
+    const validUtf8Name = Buffer.from("名称", "utf8");
+    const suffix = Buffer.from(" Char (80) ;\r\n", "ascii");
+    const original = Buffer.concat([header, invalidName, separator, validUtf8Name, suffix]);
+    await writeFile(tab, original);
+    await writeFile(path.join(directory, "roads.dat"), Buffer.from([1, 2, 3]));
+
+    const prepared = await prepareGisInput(tab, "UTF-8", process.env);
+    try {
+      expect(prepared.path).not.toBe(tab);
+      const staged = await readFile(prepared.path, "latin1");
+      expect(staged).toContain(Buffer.from("___ Char (80) ;", "ascii").toString("latin1"));
+      expect(staged).toContain(Buffer.concat([validUtf8Name, Buffer.from(" Char (80) ;", "ascii")]).toString("latin1"));
+      expect(await readFile(tab)).toEqual(original);
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
   it("normalizes common encoding aliases and rejects unsupported labels", () => {
     expect(normalizeTextEncoding("GBK")).toBe("CP936");
     expect(normalizeTextEncoding("936")).toBe("CP936");

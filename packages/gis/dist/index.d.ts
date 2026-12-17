@@ -1,6 +1,12 @@
 import { type EncodingDetectionResult } from "./encoding.js";
+import { type GdalSpatialCapabilities } from "./runtime.js";
+import { type GdalStructuredLog } from "./logging.js";
 export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
+export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } from "./encoding.js";
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
+export { formatGdalCommand, sanitizeGdalArgs, sanitizeGdalLogText, type GdalLogLevel, type GdalStructuredLog, } from "./logging.js";
+export { clearGdalCapabilityCache, probeGdalSpatialCapabilities, resolveGdalRuntimeEnvironment, type GdalSpatialCapabilities, } from "./runtime.js";
+export * from "./analysis/index.js";
 export interface GisFieldInfo {
     name: string;
     type: string;
@@ -72,6 +78,32 @@ export interface GisAttributePreview {
     /** True when line/polygon geometry was simplified for the preview map only. */
     geometrySimplified?: boolean;
 }
+export interface GisRasterBandInfo {
+    band: number;
+    type: string | null;
+    colorInterpretation: string | null;
+    noDataValue?: number | null;
+}
+export interface GisRasterInfo {
+    path: string;
+    driver: string;
+    format: string;
+    width: number;
+    height: number;
+    bandCount: number;
+    bands: GisRasterBandInfo[];
+    crs: string | null;
+    extent: GisSpatialExtent | null;
+    pixelSize: [number, number] | null;
+    warnings?: string[];
+}
+export interface GisRasterPreviewResult {
+    dataUrl: string;
+    format: "png";
+    source: GisRasterInfo;
+}
+export declare const GIS_RASTER_EXTENSIONS: readonly [".tif", ".tiff", ".img", ".dem", ".asc", ".vrt", ".bil", ".hgt", ".nc", ".jp2", ".png", ".jpg", ".jpeg"];
+export declare function isRasterFilePath(filePath: string): boolean;
 export interface GisGeometryIssue {
     reason: string;
     locations: Array<{
@@ -157,6 +189,13 @@ export interface GdalRuntimeStatus {
     ogrinfo: string | null;
     ogr2ogr: string | null;
     gdalinfo: string | null;
+    /** SQLite/SpatiaLite/GEOS capability probe results. */
+    spatial?: GdalSpatialCapabilities;
+    spatialAnalysisMode?: "full" | "limited";
+}
+export interface GdalServiceOptions {
+    /** Receives sanitized structured logs (command args, stderr lines, completion). */
+    onLog?: (entry: GdalStructuredLog) => void;
 }
 export interface GdalPostgresConnection {
     connectionString?: string;
@@ -172,9 +211,27 @@ export interface GdalPostgresConnection {
 export type OgrProgress = (percent: number) => void;
 export declare class GdalService {
     private readonly env;
-    constructor(env?: NodeJS.ProcessEnv);
+    private readonly onLog?;
+    constructor(env?: NodeJS.ProcessEnv, options?: GdalServiceOptions);
     runtimeStatus(): GdalRuntimeStatus;
+    /** Returns the probed SQLite/SpatiaLite/GEOS capabilities for this runtime. */
+    spatialCapabilities(): GdalSpatialCapabilities;
+    private emitLog;
     inspect(filePath: string, options?: GisInputOptions): Promise<GisDatasetInfo>;
+    inspectRaster(filePath: string): Promise<GisRasterInfo>;
+    renderRasterPreview(filePath: string, options?: {
+        maxSize?: number;
+        signal?: AbortSignal;
+    }): Promise<GisRasterPreviewResult>;
+    translateRaster(inputPath: string, outputPath: string, options?: {
+        signal?: AbortSignal;
+    }): Promise<GisRasterInfo>;
+    clipRaster(inputPath: string, maskPath: string | undefined, outputPath: string, options?: {
+        maskLayer?: string;
+        extent?: GisSpatialExtent;
+        targetCrs?: string;
+        signal?: AbortSignal;
+    }): Promise<GisRasterInfo>;
     previewAttributes(filePath: string, options?: GisInputOptions & {
         sourceLayer?: string;
         limit?: number;
@@ -220,10 +277,14 @@ export declare class GdalService {
     }, operationOptions?: GdalOperationOptions): Promise<GisOperationReport>;
     private initializeSpatialiteMetadata;
     exportFromSqlite(databasePath: string, table: string, output: string, options?: GisExportOptions, operationOptions?: GdalOperationOptions): Promise<GisDatasetInfo>;
+    executeOgr2Ogr(args: string[], operationOptions?: GdalOperationOptions, onStdout?: (chunk: string) => void): Promise<void>;
+    /** Environment resolved with bundled GDAL/PROJ data directories. */
+    resolvedEnvironment(): NodeJS.ProcessEnv;
     private runOgr2Ogr;
     private assertInputFile;
     private requireExecutable;
     private resolveExecutable;
+    private resolveRasterExecutable;
     private readVersion;
 }
 export declare function companionFileWarnings(filePath: string, directoryEntries: readonly string[]): string[];
@@ -262,4 +323,10 @@ export declare function formatConversionWarnings(output: string, sourceLayers?: 
  *   "TIN"                 → "TIN"
  */
 export declare function normalizeBaseGeometryType(geometryType: string | null): string | null;
+export declare function resolvePostgisGeometryColumn(layer: GisLayerInfo, requested: string | undefined, fieldMappings?: GisFieldMapping[]): {
+    geometryColumn: string;
+    renamedFromDefault: boolean;
+};
+export declare function geoPackageGeometryColumnName(sourceLayers: GisLayerInfo[]): string | undefined;
+export declare function geoPackageFidColumnName(sourceLayers: GisLayerInfo[]): string | undefined;
 //# sourceMappingURL=index.d.ts.map

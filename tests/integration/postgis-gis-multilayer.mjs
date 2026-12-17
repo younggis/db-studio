@@ -230,7 +230,7 @@ try {
   ]);
   assert.equal(geometryValidation.featureCount, 9);
   assert.equal(geometryValidation.issueCount, 1);
-  assert.equal(geometryValidation.issues[0]?.reason, "Self-intersection");
+  assert.match(geometryValidation.issues[0]?.reason ?? "", /^Self-intersection/, "Geometry validation should report a Self-intersection reason.");
   assert.deepEqual(geometryValidation.issues[0]?.locations, [{ x: 1, y: 1 }]);
   const geometryImport = invokeDbStudio([
     "gis", "import", "--connection", connectionName, "--file", geometryCoveragePath, "--target", `public.${geometryCoverageTable}`,

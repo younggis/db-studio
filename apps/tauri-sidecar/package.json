@@ -15,7 +15,8 @@
   "dependencies": {
     "@db-studio/ai": "workspace:*",
     "@db-studio/core": "workspace:*",
-    "@db-studio/shared": "workspace:*"
+    "@db-studio/shared": "workspace:*",
+    "@db-studio/gis": "workspace:*"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"
