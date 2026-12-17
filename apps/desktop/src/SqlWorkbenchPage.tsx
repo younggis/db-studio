@@ -2674,6 +2674,7 @@ export default function SqlWorkbenchPage() {
               })}
             />
             <SqlCodeEditor
+              documentId={activeQueryId}
               textareaRef={sqlRef}
               value={sql}
               onChange={handleEditorChange}

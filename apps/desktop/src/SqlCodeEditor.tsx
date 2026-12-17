@@ -1,8 +1,16 @@
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { CheckSquare, ChevronDown, ChevronUp, Clipboard, Copy, Eraser, MessageSquareCode, Play, Replace, Scissors, Search, Type, Wand2, X } from "lucide-react";
+import { CheckSquare, ChevronDown, ChevronUp, Clipboard, Copy, Eraser, MessageSquareCode, Play, Redo2, Replace, Scissors, Search, Type, Undo2, Wand2, X } from "lucide-react";
 import { copyTextWithFallback } from "./crash-guard";
 import { buildCompletionIndex, queryCompletionIndex, type SqlCompletionSuggestion } from "./sql-completion";
+import {
+  createEditorHistory,
+  recordEditorChange,
+  redoEditorHistory,
+  trimDoubleClickSelection,
+  undoEditorHistory,
+  type EditorHistoryState,
+} from "./sql-editor-history";
 import { HIGHLIGHT_KEYWORDS, tokenizeSqlIncremental, type HighlightLineCache } from "./sql-highlight";
 
 export type { SqlCompletionSuggestion };
@@ -35,6 +43,7 @@ const COMPLETION_KIND_LABEL: Record<SqlCompletionSuggestion["kind"], string> = {
 };
 
 interface SqlCodeEditorProps {
+  documentId?: string;
   value: string;
   onChange: (next: string) => void;
   textareaRef: RefObject<HTMLTextAreaElement | null>;
@@ -47,6 +56,7 @@ interface SqlCodeEditorProps {
 }
 
 function SqlCodeEditor({
+  documentId = "__default__",
   value: propValue,
   onChange,
   textareaRef,
@@ -73,6 +83,14 @@ function SqlCodeEditor({
   const [value, setValue] = useState(propValue);
   const valueRef = useRef(propValue);
   const lastSyncedRef = useRef(propValue);
+  const activeDocIdRef = useRef(documentId);
+  const historyMapRef = useRef<Map<string, EditorHistoryState>>(
+    new Map([[documentId, createEditorHistory(propValue)]]),
+  );
+  const lastSelectionRef = useRef<{ start: number; end: number }>({
+    start: propValue.length,
+    end: propValue.length,
+  });
   const onChangeRef = useRef(onChange);
   onChangeRef.current = onChange;
   const syncTimerRef = useRef<number | null>(null);
@@ -126,9 +144,37 @@ function SqlCodeEditor({
     }, DRAFT_SYNC_DEBOUNCE_MS);
   };
 
+  const getDocHistory = (docId: string, fallbackValue: string): EditorHistoryState => {
+    let entry = historyMapRef.current.get(docId);
+    if (!entry) {
+      entry = createEditorHistory(fallbackValue);
+      historyMapRef.current.set(docId, entry);
+    }
+    return entry;
+  };
+
+  const recordHistoryStep = (
+    nextValue: string,
+    nextStart: number,
+    nextEnd: number,
+    discrete: boolean,
+  ) => {
+    const docId = activeDocIdRef.current;
+    const currentHistory = getDocHistory(docId, valueRef.current);
+    const updated = recordEditorChange(currentHistory, nextValue, nextStart, nextEnd, {
+      discrete,
+      prevSelectionStart: lastSelectionRef.current.start,
+      prevSelectionEnd: lastSelectionRef.current.end,
+    });
+    historyMapRef.current.set(docId, updated);
+    lastSelectionRef.current = { start: nextStart, end: nextEnd };
+  };
+
   // Sync external updates (tab switches, opening files, formatting, AI insert) into local draft.
   useEffect(() => {
-    if (propValue !== lastSyncedRef.current) {
+    const switchedDoc = documentId !== activeDocIdRef.current;
+    if (switchedDoc) {
+      activeDocIdRef.current = documentId;
       if (syncTimerRef.current !== null) {
         window.clearTimeout(syncTimerRef.current);
         syncTimerRef.current = null;
@@ -136,9 +182,40 @@ function SqlCodeEditor({
       lastSyncedRef.current = propValue;
       valueRef.current = propValue;
       setValue(propValue);
+      const existing = historyMapRef.current.get(documentId);
+      if (!existing || existing.current.value !== propValue) {
+        historyMapRef.current.set(documentId, createEditorHistory(propValue));
+      }
+      lastSelectionRef.current = { start: propValue.length, end: propValue.length };
+      pointerMayBeHiddenRef.current = true;
+      return;
+    }
+
+    if (propValue !== lastSyncedRef.current) {
+      if (syncTimerRef.current !== null) {
+        window.clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
+      // Same document updated externally (e.g. Format SQL, AI insert, replace all):
+      // push a discrete undo step so Ctrl+Z can revert it.
+      const prev = getDocHistory(documentId, valueRef.current);
+      if (prev.current.value !== propValue) {
+        const nextPos = Math.min(lastSelectionRef.current.end, propValue.length);
+        historyMapRef.current.set(
+          documentId,
+          recordEditorChange(prev, propValue, nextPos, nextPos, {
+            discrete: true,
+            prevSelectionStart: lastSelectionRef.current.start,
+            prevSelectionEnd: lastSelectionRef.current.end,
+          }),
+        );
+      }
+      lastSyncedRef.current = propValue;
+      valueRef.current = propValue;
+      setValue(propValue);
     }
     pointerMayBeHiddenRef.current = true;
-  }, [propValue]);
+  }, [documentId, propValue]);
 
   useEffect(() => () => {
     if (cursorWakeRafRef.current !== null) {
@@ -247,6 +324,7 @@ function SqlCodeEditor({
       cursor = match.end;
     }
     out += value.slice(cursor);
+    recordHistoryStep(out, out.length, out.length, true);
     commitValue(out, true);
     setActiveMatchIndex(0);
   };
@@ -417,6 +495,7 @@ function SqlCodeEditor({
     selStart: number,
     selEnd: number,
   ) => {
+    recordHistoryStep(nextText, selStart, selEnd, true);
     commitValue(nextText, true);
     window.requestAnimationFrame(() => {
       const el = textareaRef.current;
@@ -424,7 +503,43 @@ function SqlCodeEditor({
       el.focus();
       el.selectionStart = selStart;
       el.selectionEnd = selEnd;
+      lastSelectionRef.current = { start: selStart, end: selEnd };
+      syncScroll();
     });
+  };
+
+  const applyHistorySnapshot = (snapshot: { value: string; selectionStart: number; selectionEnd: number }) => {
+    commitValue(snapshot.value, true);
+    setCompletionState(null);
+    lastSelectionRef.current = { start: snapshot.selectionStart, end: snapshot.selectionEnd };
+    window.requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      const clampedStart = Math.max(0, Math.min(snapshot.selectionStart, snapshot.value.length));
+      const clampedEnd = Math.max(clampedStart, Math.min(snapshot.selectionEnd, snapshot.value.length));
+      el.setSelectionRange(clampedStart, clampedEnd);
+      lastSelectionRef.current = { start: clampedStart, end: clampedEnd };
+      syncScroll();
+    });
+  };
+
+  const performUndo = () => {
+    const docId = activeDocIdRef.current;
+    const currentHistory = getDocHistory(docId, valueRef.current);
+    const result = undoEditorHistory(currentHistory);
+    if (!result) return;
+    historyMapRef.current.set(docId, result.state);
+    applyHistorySnapshot(result.snapshot);
+  };
+
+  const performRedo = () => {
+    const docId = activeDocIdRef.current;
+    const currentHistory = getDocHistory(docId, valueRef.current);
+    const result = redoEditorHistory(currentHistory);
+    if (!result) return;
+    historyMapRef.current.set(docId, result.state);
+    applyHistorySnapshot(result.snapshot);
   };
 
   const indentLines = (unindent: boolean) => {
@@ -547,6 +662,19 @@ function SqlCodeEditor({
       onRun?.();
       return;
     }
+    if ((event.ctrlKey || event.metaKey) && !event.altKey) {
+      const lowerKey = event.key.toLowerCase();
+      if (lowerKey === "z" && !event.shiftKey) {
+        event.preventDefault();
+        performUndo();
+        return;
+      }
+      if (lowerKey === "y" || (lowerKey === "z" && event.shiftKey)) {
+        event.preventDefault();
+        performRedo();
+        return;
+      }
+    }
     if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "s") {
       event.preventDefault();
       flushDraft();
@@ -651,17 +779,48 @@ function SqlCodeEditor({
           value={value}
           onChange={(event) => {
             const next = event.target.value;
+            const nextStart = event.target.selectionStart ?? next.length;
+            const nextEnd = event.target.selectionEnd ?? nextStart;
+            recordHistoryStep(next, nextStart, nextEnd, false);
             commitValue(next, false);
-            scheduleCompletionFromCaret(next, event.target.selectionStart ?? next.length);
+            scheduleCompletionFromCaret(next, nextStart);
             syncScroll();
+          }}
+          onDoubleClick={(event) => {
+            const target = event.currentTarget;
+            const start = target.selectionStart ?? 0;
+            const end = target.selectionEnd ?? start;
+            const trimmed = trimDoubleClickSelection(target.value, start, end);
+            if (trimmed.start !== start || trimmed.end !== end) {
+              target.setSelectionRange(trimmed.start, trimmed.end);
+            }
+            lastSelectionRef.current = { start: trimmed.start, end: trimmed.end };
           }}
           onScroll={() => {
             syncScroll();
             setCompletionState(null);
           }}
-          onSelect={syncScroll}
-          onMouseUp={syncScroll}
-          onKeyUp={syncScroll}
+          onSelect={(event) => {
+            lastSelectionRef.current = {
+              start: event.currentTarget.selectionStart ?? 0,
+              end: event.currentTarget.selectionEnd ?? 0,
+            };
+            syncScroll();
+          }}
+          onMouseUp={(event) => {
+            lastSelectionRef.current = {
+              start: event.currentTarget.selectionStart ?? 0,
+              end: event.currentTarget.selectionEnd ?? 0,
+            };
+            syncScroll();
+          }}
+          onKeyUp={(event) => {
+            lastSelectionRef.current = {
+              start: event.currentTarget.selectionStart ?? 0,
+              end: event.currentTarget.selectionEnd ?? 0,
+            };
+            syncScroll();
+          }}
           onBlur={() => {
             flushDraft();
             window.setTimeout(() => setCompletionState(null), 140);
@@ -846,6 +1005,29 @@ function SqlCodeEditor({
           >
             <span className="wb-result-context-icon"><Type size={13} /></span>
             <span className="wb-result-context-label">选中转为小写</span>
+          </button>
+          <div className="wb-result-context-divider" role="separator" />
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-result-context-item"
+            disabled={(historyMapRef.current.get(activeDocIdRef.current)?.undoStack.length ?? 0) === 0}
+            onClick={() => { setMenuPos(null); performUndo(); }}
+          >
+            <span className="wb-result-context-icon"><Undo2 size={13} /></span>
+            <span className="wb-result-context-label">撤销</span>
+            <span className="wb-result-context-shortcut">Ctrl+Z</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            className="wb-result-context-item"
+            disabled={(historyMapRef.current.get(activeDocIdRef.current)?.redoStack.length ?? 0) === 0}
+            onClick={() => { setMenuPos(null); performRedo(); }}
+          >
+            <span className="wb-result-context-icon"><Redo2 size={13} /></span>
+            <span className="wb-result-context-label">重做</span>
+            <span className="wb-result-context-shortcut">Ctrl+Y</span>
           </button>
           <div className="wb-result-context-divider" role="separator" />
           <button
