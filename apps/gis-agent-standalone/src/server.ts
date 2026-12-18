@@ -6,6 +6,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createToolChatCompletion, type ChatModelConfig } from "@db-studio/ai";
+import { PostgresAdapter } from "@db-studio/database";
+import type { GdalPostgresConnection } from "@db-studio/gis";
 import {
   createGisAgentPlugin,
   type AgentModelClient,
@@ -13,6 +15,31 @@ import {
   type CheckpointDecision,
   type DatasetHandleId,
 } from "@db-studio/gis-agent";
+
+export interface StandaloneDatabaseConnection {
+  id: string;
+  name: string;
+  engine: "postgres";
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  password: string;
+  ssl?: boolean;
+}
+
+export interface PublicStandaloneDatabaseConnection {
+  id: string;
+  name: string;
+  engine: "postgres";
+  host: string;
+  port: number;
+  database: string;
+  user: string;
+  ssl: boolean;
+  passwordSet: boolean;
+  endpoint: string;
+}
 
 export interface StandaloneModelConfig {
   baseURL: string;
@@ -134,6 +161,51 @@ function toPublicConfig(config: StandaloneModelConfig): PublicStandaloneModelCon
   };
 }
 
+function toPublicConnection(conn: StandaloneDatabaseConnection): PublicStandaloneDatabaseConnection {
+  return {
+    id: conn.id,
+    name: conn.name,
+    engine: "postgres",
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: conn.user,
+    ssl: Boolean(conn.ssl),
+    passwordSet: Boolean(conn.password),
+    endpoint: `${conn.host}:${conn.port}/${conn.database}`,
+  };
+}
+
+async function loadConnections(connectionsPath: string): Promise<StandaloneDatabaseConnection[]> {
+  if (!existsSync(connectionsPath)) return [];
+  try {
+    const raw = await readFile(connectionsPath, "utf8");
+    const parsed = JSON.parse(raw) as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is StandaloneDatabaseConnection =>
+        Boolean(item) && typeof item === "object" && typeof (item as StandaloneDatabaseConnection).id === "string")
+      .map((item) => ({
+        id: item.id,
+        name: String(item.name || item.id),
+        engine: "postgres",
+        host: String(item.host || "127.0.0.1"),
+        port: Number(item.port) || 5432,
+        database: String(item.database || "postgres"),
+        user: String(item.user || "postgres"),
+        password: String(item.password || ""),
+        ssl: Boolean(item.ssl),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function saveConnections(connectionsPath: string, list: StandaloneDatabaseConnection[]): Promise<void> {
+  await mkdir(path.dirname(connectionsPath), { recursive: true });
+  await writeFile(connectionsPath, JSON.stringify(list, null, 2), "utf8");
+}
+
 function sanitizeFilename(raw: string): string {
   const base = path.basename(raw || "upload.geojson");
   return base.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "upload.geojson";
@@ -213,6 +285,7 @@ export async function createStandaloneGisAgentServer(
   const uploadsDirectory = path.join(baseDir, "uploads");
   const exportsDirectory = path.join(baseDir, "exports");
   const configPath = options.configPath || path.join(baseDir, "config.json");
+  const connectionsPath = path.join(baseDir, "connections.json");
   const here = path.dirname(fileURLToPath(import.meta.url));
   const staticDir = options.staticDir || path.resolve(here, "../web");
   const env = resolveGdalEnv(options.env ?? process.env);
@@ -222,7 +295,34 @@ export async function createStandaloneGisAgentServer(
   await mkdir(exportsDirectory, { recursive: true });
 
   let modelConfig = await loadModelConfig(configPath, env);
+  let savedConnections = await loadConnections(connectionsPath);
   const sseClients = new Set<ServerResponse>();
+
+  const resolveScopedConnection = (rawId: string): StandaloneDatabaseConnection | undefined => {
+    const [baseId, overrideDb] = rawId.split("::");
+    const found = savedConnections.find((item) => item.id === baseId);
+    if (!found) return undefined;
+    return overrideDb ? { ...found, database: overrideDb } : found;
+  };
+
+  const toGdalPostgres = (conn: StandaloneDatabaseConnection): GdalPostgresConnection => ({
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: conn.user,
+    password: conn.password,
+    ...(conn.ssl ? { ssl: { rejectUnauthorized: false } } : {}),
+  });
+
+  const openPostgresAdapter = (conn: StandaloneDatabaseConnection) => new PostgresAdapter({
+    host: conn.host,
+    port: conn.port,
+    database: conn.database,
+    user: conn.user,
+    password: conn.password,
+    connectionTimeoutMillis: 5_000,
+    ...(conn.ssl ? { tlsMode: "require" as const } : {}),
+  });
 
   const broadcastEvent = (sessionId: string, event: AgentRunEvent) => {
     const payload = `data: ${JSON.stringify({ sessionId, event })}\n\n`;
@@ -272,6 +372,38 @@ export async function createStandaloneGisAgentServer(
     version: "0.1.0",
     dataDirectory,
     env,
+    resolveConnection: async (connectionId) => {
+      const conn = resolveScopedConnection(connectionId);
+      return conn ? toGdalPostgres(conn) : undefined;
+    },
+    createPostgisExecutor: async (connection) => {
+      const ssl = connection.ssl;
+      const tlsMode = ssl && typeof ssl === "object"
+        ? (ssl.rejectUnauthorized === false ? "require" : "verify-full")
+        : (ssl ? "verify-full" : undefined);
+      const adapter = new PostgresAdapter({
+        ...(connection.connectionString
+          ? { connectionString: connection.connectionString }
+          : {
+              host: connection.host ?? "127.0.0.1",
+              port: connection.port ?? 5432,
+              database: connection.database,
+              user: connection.user,
+              password: connection.password,
+            }),
+        connectionTimeoutMillis: 5_000,
+        ...(tlsMode ? { tlsMode } : {}),
+      });
+      return {
+        query: async (sql, opts = {}) => {
+          const result = await adapter.query(sql, [], { signal: opts.signal });
+          return { columns: result.columns, rows: result.rows, rowCount: result.rowCount };
+        },
+        close: async () => {
+          await adapter.close();
+        },
+      };
+    },
     resolveModelClient,
     onEvent: broadcastEvent,
   });
@@ -343,6 +475,119 @@ export async function createStandaloneGisAgentServer(
         return;
       }
 
+      if (pathname === "/api/connections" && method === "GET") {
+        sendJson(res, 200, savedConnections.map(toPublicConnection));
+        return;
+      }
+
+      if (pathname === "/api/connections" && method === "POST") {
+        const body = await readJsonBody<Partial<StandaloneDatabaseConnection>>(req);
+        const name = (body.name || "").trim();
+        const hostName = (body.host || "").trim();
+        const database = (body.database || "").trim();
+        const user = (body.user || "").trim();
+        if (!name || !hostName || !database || !user) {
+          sendJson(res, 400, { error: "连接名称、主机、数据库和用户名不能为空。" });
+          return;
+        }
+        const existing = body.id ? savedConnections.find((item) => item.id === body.id) : undefined;
+        const entry: StandaloneDatabaseConnection = {
+          id: existing?.id || body.id?.trim() || `pg-${randomUUID().slice(0, 8)}`,
+          name,
+          engine: "postgres",
+          host: hostName,
+          port: Number(body.port) || 5432,
+          database,
+          user,
+          password: typeof body.password === "string" && body.password.length > 0
+            ? body.password
+            : (existing?.password ?? ""),
+          ssl: Boolean(body.ssl),
+        };
+        savedConnections = existing
+          ? savedConnections.map((item) => (item.id === existing.id ? entry : item))
+          : [...savedConnections, entry];
+        await saveConnections(connectionsPath, savedConnections);
+        sendJson(res, 200, toPublicConnection(entry));
+        return;
+      }
+
+      const connDeleteMatch = /^\/api\/connections\/([^/]+)$/.exec(pathname);
+      if (connDeleteMatch && method === "DELETE") {
+        const id = decodeURIComponent(connDeleteMatch[1]!);
+        savedConnections = savedConnections.filter((item) => item.id !== id);
+        await saveConnections(connectionsPath, savedConnections);
+        sendJson(res, 200, { deleted: true, id });
+        return;
+      }
+
+      const connTestMatch = /^\/api\/connections\/([^/]+)\/test$/.exec(pathname);
+      if (connTestMatch && method === "POST") {
+        const conn = resolveScopedConnection(decodeURIComponent(connTestMatch[1]!));
+        if (!conn) {
+          sendJson(res, 404, { error: "未找到对应的数据库连接。" });
+          return;
+        }
+        const adapter = openPostgresAdapter(conn);
+        try {
+          const info = await adapter.testConnection();
+          sendJson(res, 200, { ok: true, ...info });
+        } finally {
+          await adapter.close().catch(() => undefined);
+        }
+        return;
+      }
+
+      const connDbsMatch = /^\/api\/connections\/([^/]+)\/databases$/.exec(pathname);
+      if (connDbsMatch && method === "GET") {
+        const conn = resolveScopedConnection(decodeURIComponent(connDbsMatch[1]!));
+        if (!conn) {
+          sendJson(res, 404, { error: "未找到对应的数据库连接。" });
+          return;
+        }
+        const adapter = openPostgresAdapter(conn);
+        try {
+          sendJson(res, 200, await adapter.listDatabases());
+        } finally {
+          await adapter.close().catch(() => undefined);
+        }
+        return;
+      }
+
+      const connSchemasMatch = /^\/api\/connections\/([^/]+)\/schemas$/.exec(pathname);
+      if (connSchemasMatch && method === "GET") {
+        const conn = resolveScopedConnection(decodeURIComponent(connSchemasMatch[1]!));
+        if (!conn) {
+          sendJson(res, 404, { error: "未找到对应的数据库连接。" });
+          return;
+        }
+        const adapter = openPostgresAdapter(conn);
+        try {
+          sendJson(res, 200, await adapter.listSchemas());
+        } finally {
+          await adapter.close().catch(() => undefined);
+        }
+        return;
+      }
+
+      const connTablesMatch = /^\/api\/connections\/([^/]+)\/tables$/.exec(pathname);
+      if (connTablesMatch && method === "GET") {
+        const conn = resolveScopedConnection(decodeURIComponent(connTablesMatch[1]!));
+        if (!conn) {
+          sendJson(res, 404, { error: "未找到对应的数据库连接。" });
+          return;
+        }
+        const schema = url.searchParams.get("schema") || "public";
+        const adapter = openPostgresAdapter(conn);
+        try {
+          const tables = await adapter.listTables(schema);
+          sendJson(res, 200, tables.map((item) => item.name));
+        } finally {
+          await adapter.close().catch(() => undefined);
+        }
+        return;
+      }
+
       if (pathname === "/api/events" && method === "GET") {
         res.writeHead(200, {
           "Content-Type": "text/event-stream; charset=utf-8",
@@ -408,6 +653,37 @@ export async function createStandaloneGisAgentServer(
         const sessionId = decodeURIComponent(sessionFilesMatch[1]!);
         const body = await readJsonBody<{ files?: Array<string | { path: string; layerName?: string }> }>(req);
         const result = await plugin.sessions.addInputFiles(sessionId, body.files ?? []);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const sessionConnectionsMatch = /^\/api\/sessions\/([^/]+)\/connections$/.exec(pathname);
+      if (sessionConnectionsMatch && method === "POST") {
+        const sessionId = decodeURIComponent(sessionConnectionsMatch[1]!);
+        const body = await readJsonBody<{
+          connectionId: string;
+          mode: "read_only" | "read_write";
+          allowedSchemas?: string[];
+        }>(req);
+        const result = plugin.sessions.authorizeConnection(sessionId, body);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const sessionConnRevokeMatch = /^\/api\/sessions\/([^/]+)\/connections\/([^/]+)$/.exec(pathname);
+      if (sessionConnRevokeMatch && method === "DELETE") {
+        const sessionId = decodeURIComponent(sessionConnRevokeMatch[1]!);
+        const connectionId = decodeURIComponent(sessionConnRevokeMatch[2]!);
+        const result = plugin.sessions.revokeConnection(sessionId, connectionId);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const sessionPostgisMatch = /^\/api\/sessions\/([^/]+)\/postgis-tables$/.exec(pathname);
+      if (sessionPostgisMatch && method === "POST") {
+        const sessionId = decodeURIComponent(sessionPostgisMatch[1]!);
+        const body = await readJsonBody<{ connectionId: string; schema?: string; tableName: string }>(req);
+        const result = await plugin.sessions.addPostgisTable(sessionId, body);
         sendJson(res, 200, result);
         return;
       }

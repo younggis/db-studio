@@ -16,6 +16,7 @@
   },
   "dependencies": {
     "@db-studio/ai": "workspace:*",
+    "@db-studio/database": "workspace:*",
     "@db-studio/gis": "workspace:*",
     "@db-studio/gis-agent": "workspace:*",
     "@db-studio/gis-agent-ui": "workspace:*",

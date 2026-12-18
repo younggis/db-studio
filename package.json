@@ -101,8 +101,11 @@
     "test:integration:oracle-table-listing": "pnpm --filter @db-studio/database build && node tests/integration/oracle-table-listing-smoke.mjs",
     "test:integration:all": "node tests/integration/run-all.mjs",
     "build:tauri-assets:legacy": "node scripts/build-tauri-assets.mjs --legacy",
+    "package:test": "pnpm --filter @db-studio/desktop run tauri:build:app",
     "package:modern": "node scripts/package-tauri.mjs --channel modern",
-    "package:legacy": "node scripts/package-tauri.mjs --channel legacy"
+    "package:legacy": "node scripts/package-tauri.mjs --channel legacy",
+    "package:gis-agent": "node scripts/package-gis-agent-standalone.mjs",
+    "package:gis-agent:docker": "docker build -f apps/gis-agent-standalone/Dockerfile -t db-studio/gis-agent-standalone:latest ."
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.13.0",

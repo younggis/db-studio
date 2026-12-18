@@ -167,11 +167,21 @@ export const ipcArgSchemas = {
             z.string().min(1).max(4096),
             z.object({ path: z.string().min(1).max(4096), layerName: optionalIdentifier }).strict(),
         ])).max(100)]),
+    "gis-agent:session:add-geojson": z.tuple([identifier, z.object({
+            filename: z.string().min(1).max(256),
+            content: z.string().min(2).max(40 * 1024 * 1024),
+        }).strict()]),
     "gis-agent:session:add-postgis-table": z.tuple([identifier, z.object({
             connectionId: identifier,
             schema: optionalIdentifier,
             tableName: identifier,
         }).strict()]),
+    "gis-agent:session:authorize-connection": z.tuple([identifier, z.object({
+            connectionId: identifier,
+            mode: z.enum(["read_only", "read_write"]),
+            allowedSchemas: z.array(z.string().min(1).max(128)).max(100).optional(),
+        }).strict()]),
+    "gis-agent:session:revoke-connection": z.tuple([identifier, identifier]),
     "gis-agent:session:preview-layer": z.tuple([identifier, identifier, z.object({
             limit: z.number().int().min(1).max(2000).optional(),
             sourceEncoding: z.string().min(1).max(64).optional(),

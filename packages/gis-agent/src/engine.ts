@@ -39,6 +39,7 @@ import {
   GisToolRegistry,
   datasetHandleFromAnalysisResult,
   type AgentToolLog,
+  type GisDatabaseTransferBridge,
   type GisToolRuntime,
   type ToolOutcome,
 } from "./tools.js";
@@ -95,6 +96,7 @@ export interface BuiltinTsAgentEngineOptions {
   modelClient?: AgentModelClient;
   resolveConnection?: (connectionId: string) => Promise<GdalPostgresConnection | undefined>;
   createPostgisExecutor?: PostgisExecutorFactory;
+  databaseTransfer?: GisDatabaseTransferBridge;
   /** Host adapter for the local GDAL/Spatialite runtime (defaults to bundled GDAL). */
   createRuntime?: AgentRuntimeFactory;
   /** Optional host customization for branding/domain prompt; receives the default prompt. */
@@ -160,6 +162,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
   private readonly modelClient?: AgentModelClient;
   private readonly resolveConnection?: (connectionId: string) => Promise<GdalPostgresConnection | undefined>;
   private readonly createPostgisExecutor?: PostgisExecutorFactory;
+  private readonly databaseTransfer?: GisDatabaseTransferBridge;
   private readonly createRuntime: AgentRuntimeFactory;
   private readonly systemPromptBuilder?: AgentSystemPromptBuilder;
   private readonly now: () => Date;
@@ -173,6 +176,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
     this.modelClient = options.modelClient;
     this.resolveConnection = options.resolveConnection;
     this.createPostgisExecutor = options.createPostgisExecutor;
+    this.databaseTransfer = options.databaseTransfer;
     this.createRuntime = options.createRuntime ?? defaultRuntimeFactory;
     this.systemPromptBuilder = options.systemPrompt;
     this.now = options.now ?? (() => new Date());
@@ -802,6 +806,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
         emitLog: (entry) => this.log(run, entry.level, entry.source, entry.text, stepId),
         resolveConnection: this.resolveConnection,
         createPostgisExecutor: this.createPostgisExecutor,
+        databaseTransfer: this.databaseTransfer,
       };
       let outcome: ToolOutcome;
       try {

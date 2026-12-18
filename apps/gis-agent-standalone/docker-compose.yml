@@ -1,0 +1,22 @@
+services:
+  gis-agent:
+    build:
+      context: ../..
+      dockerfile: apps/gis-agent-standalone/Dockerfile
+    image: db-studio/gis-agent-standalone:latest
+    container_name: db-studio-gis-agent
+    restart: unless-stopped
+    ports:
+      - "${GIS_AGENT_PORT:-4173}:4173"
+    environment:
+      GIS_AGENT_HOST: "0.0.0.0"
+      GIS_AGENT_PORT: "4173"
+      GIS_AGENT_DATA_DIR: "/data"
+      GIS_AGENT_BASE_URL: "${GIS_AGENT_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}"
+      GIS_AGENT_MODEL: "${GIS_AGENT_MODEL:-qwen3.6-flash}"
+      GIS_AGENT_API_KEY: "${GIS_AGENT_API_KEY:-}"
+    volumes:
+      - gis_agent_data:/data
+
+volumes:
+  gis_agent_data:

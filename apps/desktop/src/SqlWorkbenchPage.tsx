@@ -6,8 +6,17 @@ import { createPortal } from "react-dom";
 import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
 import {
-  Braces, Database, Download, FolderOpen, History, Loader2, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2, Wand2,
+  Braces, Database, Download, FolderOpen, History, Loader2, Lock, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2, Unlock, Wand2,
 } from "lucide-react";
+import {
+  ENVIRONMENT_META,
+  analyzeDangerousSql,
+  appendAuditLog,
+  getConnectionSafety,
+  setConnectionSafety,
+  subscribeConnectionSafety,
+  type ConnectionEnvironment,
+} from "./production-safety";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableInfo } from "@db-studio/shared";
 import {
   formatSelectionAsPlainText,
@@ -839,9 +848,71 @@ export default function SqlWorkbenchPage() {
     } catch (cause) { message.error(String(cause)); }
   }
 
+  const [safetyRevision, setSafetyRevision] = useState(0);
+  useEffect(() => subscribeConnectionSafety(() => setSafetyRevision((v) => v + 1)), []);
+  const activeSafety = useMemo(
+    () => getConnectionSafety(profileId || connectionId),
+    [profileId, connectionId, safetyRevision],
+  );
+
   async function runQuery(sqlText = sql, queryId = activeQueryId, exportResult = false) {
     if (!connectionId || !sqlText.trim()) return;
     if (queryTabs.some((tab) => tab.id === queryId && tab.busy)) return;
+    const safetyTargetId = profileId || connectionId;
+    const safety = getConnectionSafety(safetyTargetId);
+    const danger = analyzeDangerousSql(sqlText);
+    if (safety.readOnly && danger.isWriteOrDdl) {
+      message.error("当前连接已开启「只读保护锁」，禁止执行写入或 DDL 语句。");
+      appendAuditLog({
+        connectionId: safetyTargetId,
+        connectionName: activeConnection?.name,
+        environment: safety.environment,
+        category: "sql",
+        action: "只读保护拦截",
+        summary: sqlText.trim().slice(0, 160),
+        status: "blocked",
+      });
+      return;
+    }
+    if (danger.dangerous || (safety.environment === "prod" && danger.isWriteOrDdl)) {
+      const reasons = [
+        ...(safety.environment === "prod" && danger.isWriteOrDdl ? ["当前连接标记为「生产环境」，即将执行写入/结构变更语句"] : []),
+        ...danger.reasons,
+      ];
+      const confirmed = await new Promise<boolean>((resolve) => {
+        Modal.confirm({
+          title: safety.environment === "prod" ? "生产环境高危 SQL 确认" : "高危 SQL 执行确认",
+          okText: "确认继续执行",
+          cancelText: "取消",
+          okButtonProps: { danger: true },
+          content: (
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12 }}>
+              <div>目标连接：<b>{activeConnection?.name ?? safetyTargetId}</b>（{ENVIRONMENT_META[safety.environment].label}）</div>
+              <ul style={{ margin: "4px 0 0 18px", padding: 0, color: "#b91c1c" }}>
+                {reasons.map((item) => <li key={item}>{item}</li>)}
+              </ul>
+              <pre style={{ margin: "6px 0 0", padding: 8, background: "#f8fafc", border: "1px solid #e2e8f0", borderRadius: 4, maxHeight: 120, overflow: "auto", fontSize: 11 }}>
+                {sqlText.trim().slice(0, 400)}
+              </pre>
+            </div>
+          ),
+          onOk: () => resolve(true),
+          onCancel: () => resolve(false),
+        });
+      });
+      if (!confirmed) {
+        appendAuditLog({
+          connectionId: safetyTargetId,
+          connectionName: activeConnection?.name,
+          environment: safety.environment,
+          category: "sql",
+          action: "用户取消高危 SQL",
+          summary: sqlText.trim().slice(0, 160),
+          status: "blocked",
+        });
+        return;
+      }
+    }
     // The query belongs to the window where it was started, even if the user
     // switches windows while it is running.
     const operationId = crypto.randomUUID();
@@ -947,6 +1018,15 @@ export default function SqlWorkbenchPage() {
       const wasCancelled = cancellationRequests.current.has(operationId);
       cancellationRequests.current.delete(operationId);
       if (activeConnection && !wasCancelled) {
+        appendAuditLog({
+          connectionId: profileId || connectionId,
+          connectionName: activeConnection.name,
+          environment: safety.environment,
+          category: "sql",
+          action: command || (danger.isWriteOrDdl ? "SQL 写入/DDL" : "SQL 查询"),
+          summary: sqlText.trim().slice(0, 160),
+          status: outcome,
+        });
         void window.dbStudio.queryHistory.record({
           id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`,
           connectionId: profileId || connectionId,
@@ -2521,6 +2601,29 @@ export default function SqlWorkbenchPage() {
               onChange={(value) => patchActive({ schema: value, inspected: undefined, columns: [] })}
               style={{ width: 160 }}
               options={schemas.map((s) => ({ value: s, label: s }))} />
+            {profileId ? (
+              <>
+                <Select<ConnectionEnvironment>
+                  size="small"
+                  aria-label="连接环境标签"
+                  value={activeSafety.environment}
+                  style={{ width: 78 }}
+                  onChange={(env) => setConnectionSafety(profileId, { ...activeSafety, environment: env })}
+                  options={[
+                    { value: "default", label: "默认" },
+                    { value: "dev", label: "开发" },
+                    { value: "staging", label: "测试" },
+                    { value: "prod", label: "生产" },
+                  ]}
+                />
+                <WbToolButton
+                  icon={activeSafety.readOnly ? <Lock size={13} /> : <Unlock size={13} />}
+                  label={activeSafety.readOnly ? "只读锁" : undefined}
+                  tooltip={activeSafety.readOnly ? "已开启只读保护锁（点击解锁）" : "点击开启只读保护锁，阻止写入/DDL"}
+                  onClick={() => setConnectionSafety(profileId, { ...activeSafety, readOnly: !activeSafety.readOnly })}
+                />
+              </>
+            ) : null}
           </WbToolbarGroup>
           <span className="toolbar-actions"><WbToolbarGroup>
             <WbToolButton icon={<Plus size={14} />} label="新建查询" tooltip="再开一个 SQL 编辑窗口" onClick={newQuery} />

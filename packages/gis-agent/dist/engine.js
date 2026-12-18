@@ -40,6 +40,7 @@ export class BuiltinTsAgentEngine {
     modelClient;
     resolveConnection;
     createPostgisExecutor;
+    databaseTransfer;
     createRuntime;
     systemPromptBuilder;
     now;
@@ -52,6 +53,7 @@ export class BuiltinTsAgentEngine {
         this.modelClient = options.modelClient;
         this.resolveConnection = options.resolveConnection;
         this.createPostgisExecutor = options.createPostgisExecutor;
+        this.databaseTransfer = options.databaseTransfer;
         this.createRuntime = options.createRuntime ?? defaultRuntimeFactory;
         this.systemPromptBuilder = options.systemPrompt;
         this.now = options.now ?? (() => new Date());
@@ -651,6 +653,7 @@ export class BuiltinTsAgentEngine {
                 emitLog: (entry) => this.log(run, entry.level, entry.source, entry.text, stepId),
                 resolveConnection: this.resolveConnection,
                 createPostgisExecutor: this.createPostgisExecutor,
+                databaseTransfer: this.databaseTransfer,
             };
             let outcome;
             try {

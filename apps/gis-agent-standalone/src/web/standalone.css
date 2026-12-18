@@ -94,3 +94,49 @@ body,
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
+
+.standalone-conn-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.standalone-conn-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid #e2e7e1;
+  border-radius: 8px;
+  background: #fafbf9;
+}
+
+.standalone-conn-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.standalone-conn-meta span {
+  font-size: 11px;
+  color: #66736a;
+}
+
+.standalone-conn-add {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border-top: 1px solid #e2e7e1;
+  padding-top: 10px;
+}
+
+.standalone-conn-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}

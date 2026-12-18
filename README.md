@@ -20,9 +20,13 @@ Oracle 默认使用 Thin 模式连接 Oracle Database 12.1 或更新版本。连
 
 ```powershell
 pnpm install
-pnpm run package:modern    # 标准版 → release-tauri/modern/
-pnpm run package:legacy    # Server 2012 R2 → release-tauri/legacy/
+pnpm run package:test        # 本地测试包（快速验证）→ 或双击 build_test_package.bat
+pnpm run package:modern      # 现代版部署包 → release-tauri/modern/（或双击 build_modern_package.bat）
+pnpm run package:legacy      # Server 2012 R2 兼容包 → release-tauri/legacy/（或双击 build_legacy_package.bat）
+pnpm run package:gis-agent   # 独立 GIS AI 助手部署包 → release-gis-agent/（或双击 build_gis_agent_standalone.bat）
 ```
+
+根目录也提供统一交互菜单 `package.bat` 与各通道独立 `.bat` 快捷脚本，详见 [打包与发布指南](docs/packaging-guide.md)。
 
 每条命令同时产出 NSIS 安装包、MSI 安装包和免安装 zip，并把 SHA-256 记录在 `manifest.json`：
 
@@ -130,7 +134,7 @@ pnpm run gis-agent:build
 pnpm run gis-agent:start
 ```
 
-详见 [GIS AI 助手独立运行说明](apps/gis-agent-standalone/README.md) 与 [GIS AI Agent 架构设计](db_studio_gis_ai_agent.md)。
+详见 [GIS AI 助手独立运行说明](apps/gis-agent-standalone/README.md) 与 [GIS AI Agent 架构设计](docs/gis-ai-agent-design.md)。
 
 ## 本地开发与测试
 
@@ -152,13 +156,9 @@ pnpm --filter @db-studio/desktop run dev
 
 ## 文档
 
-- [功能筛选](docs/feature-evaluation.md)
-- [架构](docs/architecture.md)
-- [数据库适配器与能力](docs/database-adapters.md)、[数据库能力矩阵](docs/database-capability-matrix.md)
-- [GIS 设计](docs/gis-design.md)、[GIS 格式矩阵](docs/gis-format-matrix.md)
-- [GDAL 运行时](docs/gdal-runtime.md)
-- [QGIS 安装研究](docs/qgis-installation-analysis.md)、[矢量格式分析](docs/qgis-vector-format-analysis.md)、[编码分析](docs/qgis-encoding-analysis.md)、[CRS 分析](docs/qgis-crs-analysis.md)、[Geometry 分析](docs/qgis-geometry-analysis.md)、[GDAL 架构](docs/qgis-gdal-architecture.md)
-- [GIS 实现差异](docs/gis-implementation-gaps.md)、[GIS 兼容性测试报告](docs/gis-compatibility-test-report.md)
-- [AI SQL 助手](docs/ai-sql-assistant.md)、[AI 研究与架构](docs/ai-sql-research.md)、[Provider 设计](docs/ai-provider-design.md)、[模型配置](docs/ai-model-config.md)、[Schema 上下文](docs/ai-schema-context.md)、[Embedding 与 RAG](docs/ai-embedding-rag.md)、[安全设计](docs/ai-sql-security.md)、[实现计划](docs/ai-sql-implementation-plan.md)、[测试报告](docs/ai-sql-test-report.md)
-- [GIS AI 助手架构设计](db_studio_gis_ai_agent.md)、[GIS AI 助手独立运行说明](apps/gis-agent-standalone/README.md)
-- [进度](docs/progress.md)、[测试报告](docs/test-report.md)
+全部归档文档索引见 [docs/README.md](docs/README.md)：
+
+- [打包与发布指南](docs/packaging-guide.md)（测试包 / 现代版 / Server 2012 R2 / 独立 GIS AI 助手 / Docker）
+- [GIS AI 助手架构与设计](docs/gis-ai-agent-design.md)、[独立运行说明](apps/gis-agent-standalone/README.md)、[核心包说明](packages/gis-agent/README.md)
+- [产品优化规划设计文档](docs/optimization-roadmap.md)
+- [测试数据导入说明](docs/test-data-import.md)、[数据库测试容器说明](docker/README.md)

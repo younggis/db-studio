@@ -1,6 +1,9 @@
 export interface PreviewPoint { x: number; y: number }
 export interface PreviewExtent { minX: number; minY: number; maxX: number; maxY: number }
-export interface PreviewMapFeature { geometry?: unknown }
+export interface PreviewMapFeature {
+  geometry?: unknown;
+  properties?: Record<string, unknown>;
+}
 export interface PreviewMapShape { kind: "point" | "line" | "polygon"; featureIndex: number; paths: PreviewPoint[][] }
 export interface PreviewProjection {
   scale: number;

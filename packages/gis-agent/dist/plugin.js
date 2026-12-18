@@ -34,6 +34,7 @@ export class GisAgentPlugin {
             modelClient: this.options.modelClient,
             resolveConnection: this.options.resolveConnection,
             createPostgisExecutor: this.options.createPostgisExecutor,
+            databaseTransfer: this.options.databaseTransfer,
             createRuntime: this.options.createRuntime,
             systemPrompt: this.options.systemPrompt,
             now: this.options.now,

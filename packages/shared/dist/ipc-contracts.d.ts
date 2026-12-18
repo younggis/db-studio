@@ -333,11 +333,24 @@ export declare const ipcArgSchemas: {
         path: z.ZodString;
         layerName: z.ZodOptional<z.ZodString>;
     }, z.core.$strict>]>>], null>;
+    readonly "gis-agent:session:add-geojson": z.ZodTuple<[z.ZodString, z.ZodObject<{
+        filename: z.ZodString;
+        content: z.ZodString;
+    }, z.core.$strict>], null>;
     readonly "gis-agent:session:add-postgis-table": z.ZodTuple<[z.ZodString, z.ZodObject<{
         connectionId: z.ZodString;
         schema: z.ZodOptional<z.ZodString>;
         tableName: z.ZodString;
     }, z.core.$strict>], null>;
+    readonly "gis-agent:session:authorize-connection": z.ZodTuple<[z.ZodString, z.ZodObject<{
+        connectionId: z.ZodString;
+        mode: z.ZodEnum<{
+            read_only: "read_only";
+            read_write: "read_write";
+        }>;
+        allowedSchemas: z.ZodOptional<z.ZodArray<z.ZodString>>;
+    }, z.core.$strict>], null>;
+    readonly "gis-agent:session:revoke-connection": z.ZodTuple<[z.ZodString, z.ZodString], null>;
     readonly "gis-agent:session:preview-layer": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodObject<{
         limit: z.ZodOptional<z.ZodNumber>;
         sourceEncoding: z.ZodOptional<z.ZodString>;

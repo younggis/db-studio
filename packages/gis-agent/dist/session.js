@@ -114,6 +114,7 @@ export class GisAgentSessionManager {
             modelClient: this.options.modelClient,
             resolveConnection: this.options.resolveConnection,
             createPostgisExecutor: this.options.createPostgisExecutor,
+            databaseTransfer: this.options.databaseTransfer,
             createRuntime: this.options.createRuntime,
             systemPrompt: this.options.systemPrompt,
             now: this.options.now,
@@ -245,6 +246,55 @@ export class GisAgentSessionManager {
         for (const handle of added)
             record.scope.activeInputs.set(handle.handleId, handle);
         return { added: added.map(publicHandle), scope: this.summarizeSession(sessionId) };
+    }
+    /** Writes an in-memory GeoJSON payload (e.g. SQL spatial result or built-in sample) into the session temp dir and registers it as L*. */
+    async addGeoJson(sessionId, input) {
+        const record = this.requireSession(sessionId);
+        const rawName = (input?.filename || "layer.geojson").trim();
+        const safeBase = path.basename(rawName).replace(/[<>:"/\\|?*\x00-\x1f]/g, "_") || "layer.geojson";
+        const finalName = safeBase.toLowerCase().endsWith(".geojson") || safeBase.toLowerCase().endsWith(".json")
+            ? safeBase
+            : `${safeBase}.geojson`;
+        const filePath = path.join(record.tempDir, `${Date.now().toString(36)}_${finalName}`);
+        await mkdir(record.tempDir, { recursive: true });
+        await writeFile(filePath, input.content, "utf8");
+        const handleId = this.nextInputHandle(record);
+        const handle = await this.inspectInputFile({ path: filePath }, handleId);
+        handle.displayName = finalName;
+        record.scope.activeInputs.set(handle.handleId, handle);
+        return { added: publicHandle(handle), scope: this.summarizeSession(sessionId) };
+    }
+    /** Grants or updates database connection authorization on an active session. */
+    authorizeConnection(sessionId, input) {
+        const record = this.requireSession(sessionId);
+        const connectionId = input?.connectionId?.trim();
+        if (!connectionId)
+            throw new Error("授权数据库连接需要有效的 connectionId。");
+        const mode = input.mode === "read_write" ? "read_write" : "read_only";
+        const cleanedSchemas = Array.isArray(input.allowedSchemas)
+            ? [...new Set(input.allowedSchemas.map((item) => item.trim()).filter(Boolean))]
+            : undefined;
+        if (cleanedSchemas) {
+            for (const schema of cleanedSchemas) {
+                if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schema)) {
+                    throw new Error(`非法 Schema 名称：${schema}`);
+                }
+            }
+        }
+        record.scope.authorizedConnections[connectionId] = {
+            mode,
+            ...(cleanedSchemas && cleanedSchemas.length > 0 ? { allowedSchemas: cleanedSchemas } : {}),
+        };
+        return { scope: this.summarizeSession(sessionId) };
+    }
+    /** Revokes database connection authorization from an active session. */
+    revokeConnection(sessionId, connectionId) {
+        const record = this.requireSession(sessionId);
+        const id = connectionId?.trim();
+        if (id && id in record.scope.authorizedConnections) {
+            delete record.scope.authorizedConnections[id];
+        }
+        return { scope: this.summarizeSession(sessionId) };
     }
     /** Registers an authorized PostGIS table as a read-only workspace handle (L2…). */
     async addPostgisTable(sessionId, input) {
@@ -443,6 +493,77 @@ export class GisAgentSessionManager {
         };
     }
     async previewLayer(sessionId, handleId, options = {}) {
+        const record = this.requireSession(sessionId);
+        if (!/^[LT]\d+$/.test(handleId))
+            throw new Error(`无效的图层句柄：${handleId}`);
+        const id = handleId;
+        const rawHandle = record.scope.activeInputs.get(id) ?? record.scope.tempLayers.get(id);
+        if (!rawHandle)
+            throw new Error(`会话中不存在图层句柄：${handleId}`);
+        const limit = Math.min(2_000, Math.max(1, Math.trunc(Number(options.limit ?? 500))));
+        if (rawHandle.kind === "postgis_table") {
+            if (!rawHandle.connectionId || !rawHandle.tableName) {
+                throw new Error(`PostGIS 图层 ${handleId} 缺少连接或表信息。`);
+            }
+            const schema = rawHandle.schema || "public";
+            record.guard.authorizeConnection(rawHandle.connectionId, "read_only", schema);
+            if (!this.options.resolveConnection || !this.options.createPostgisExecutor) {
+                throw new Error("当前宿主未配置 PostGIS 查询执行器，无法直接预览空间表。");
+            }
+            const connection = await this.options.resolveConnection(rawHandle.connectionId);
+            if (!connection)
+                throw new Error(`无法解析已授权连接 '${rawHandle.connectionId}' 的凭据。`);
+            const executor = await this.options.createPostgisExecutor(connection);
+            try {
+                const quoteIdent = (name) => `"${name.replaceAll("\"", "\"\"")}"`;
+                const geomCol = rawHandle.metadata.geometryColumn || "geom";
+                const scalarFields = rawHandle.metadata.fields
+                    .filter((f) => f.name !== geomCol)
+                    .slice(0, 12);
+                const selectCols = [
+                    ...scalarFields.map((f) => quoteIdent(f.name)),
+                    `ST_AsGeoJSON(CASE WHEN ST_SRID(${quoteIdent(geomCol)}) > 0 AND ST_SRID(${quoteIdent(geomCol)}) <> 4326 THEN ST_Transform(${quoteIdent(geomCol)}, 4326) ELSE ${quoteIdent(geomCol)} END) AS "__dbstudio_geojson"`,
+                ].join(", ");
+                const sql = `SELECT ${selectCols} FROM ${quoteIdent(schema)}.${quoteIdent(rawHandle.tableName)} WHERE ${quoteIdent(geomCol)} IS NOT NULL LIMIT ${limit}`;
+                const queried = await executor.query(sql);
+                const features = [];
+                for (const row of queried.rows) {
+                    const rawJson = row.__dbstudio_geojson;
+                    if (typeof rawJson !== "string" || !rawJson)
+                        continue;
+                    let geometry;
+                    try {
+                        geometry = JSON.parse(rawJson);
+                    }
+                    catch {
+                        continue;
+                    }
+                    const properties = {};
+                    for (const field of scalarFields) {
+                        if (field.name in row)
+                            properties[field.name] = row[field.name];
+                    }
+                    features.push({ geometry, properties });
+                }
+                return {
+                    handle: publicHandle(rawHandle),
+                    path: `postgis://${rawHandle.connectionId}/${schema}.${rawHandle.tableName}`,
+                    directory: schema,
+                    kind: "vector",
+                    vectorPreview: {
+                        layer: `${schema}.${rawHandle.tableName}`,
+                        fields: scalarFields.map((f) => ({ name: f.name, type: f.type })),
+                        features,
+                        featureCount: rawHandle.metadata.featureCount ?? features.length,
+                        warnings: [],
+                        geometrySimplified: false,
+                    },
+                };
+            }
+            finally {
+                await executor.close?.().catch(() => undefined);
+            }
+        }
         const { handle, resolvedPath } = this.requireLayerHandle(sessionId, handleId);
         const base = {
             handle: publicHandle(handle),
@@ -464,7 +585,6 @@ export class GisAgentSessionManager {
                     : handle.metadata.bbox,
             };
         }
-        const limit = Math.min(2_000, Math.max(1, Math.trunc(Number(options.limit ?? 500))));
         const preview = await this.inspector.previewAttributes(resolvedPath, {
             sourceLayer: handle.layerName,
             sourceEncoding: options.sourceEncoding ?? handle.metadata.encoding,

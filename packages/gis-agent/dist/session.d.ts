@@ -1,7 +1,7 @@
 import { type GdalPostgresConnection, type GisLayerInfo, type PostgisExecutorFactory } from "@db-studio/gis";
 import { BuiltinTsAgentEngine, type AgentRuntimeFactory, type AgentSystemPromptBuilder } from "./engine.js";
 import { templateSummary, type GisPipelineTemplate } from "./templates.js";
-import type { GisToolRegistry } from "./tools.js";
+import type { GisDatabaseTransferBridge, GisToolRegistry } from "./tools.js";
 import type { AgentModelClient, AgentRunEvent, CheckpointDecision, DatasetHandleId, SessionScope, SessionScopeSummary } from "./types.js";
 import { publicHandle } from "./types.js";
 export interface GisAgentSessionFileInput {
@@ -28,6 +28,7 @@ export interface GisAgentSessionManagerOptions {
     env?: NodeJS.ProcessEnv;
     resolveConnection?: (connectionId: string) => Promise<GdalPostgresConnection | undefined>;
     createPostgisExecutor?: PostgisExecutorFactory;
+    databaseTransfer?: GisDatabaseTransferBridge;
     inspectPostgresTable?: (table: string, connection: GdalPostgresConnection) => Promise<GisLayerInfo>;
     /** Test hook / host override for the model transport used by session runs. */
     modelClient?: AgentModelClient;
@@ -93,6 +94,26 @@ export declare class GisAgentSessionManager {
         added: ReturnType<typeof publicHandle>[];
         scope: SessionScopeSummary;
     }>;
+    /** Writes an in-memory GeoJSON payload (e.g. SQL spatial result or built-in sample) into the session temp dir and registers it as L*. */
+    addGeoJson(sessionId: string, input: {
+        filename: string;
+        content: string;
+    }): Promise<{
+        added: ReturnType<typeof publicHandle>;
+        scope: SessionScopeSummary;
+    }>;
+    /** Grants or updates database connection authorization on an active session. */
+    authorizeConnection(sessionId: string, input: {
+        connectionId: string;
+        mode: "read_only" | "read_write";
+        allowedSchemas?: string[];
+    }): {
+        scope: SessionScopeSummary;
+    };
+    /** Revokes database connection authorization from an active session. */
+    revokeConnection(sessionId: string, connectionId: string): {
+        scope: SessionScopeSummary;
+    };
     /** Registers an authorized PostGIS table as a read-only workspace handle (L2…). */
     addPostgisTable(sessionId: string, input: {
         connectionId: string;

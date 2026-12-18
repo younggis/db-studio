@@ -1,20 +1,28 @@
 import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
-  Alert, Button, Checkbox, Input, InputNumber, Progress, Select, Space, Tag, Tooltip, Typography, message,
+  Alert, Button, Checkbox, Input, InputNumber, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
-  Bot, ChevronDown, ChevronUp, CircleStop, Copy, Download, FilePlus2, History, Layers3, Maximize2, Minimize2, Pause, Play,
+  Bot, ChevronDown, ChevronUp, CircleStop, Copy, Database, Download, FilePlus2, History, Layers3, Maximize2, Minimize2, Pause, Play,
   Search, Send, Sparkles, SquareTerminal, X,
 } from "lucide-react";
 import type { AgentRunEvent, SessionScopeSummary } from "@db-studio/gis-agent";
 import type { CheckpointDecision, EditableFieldSpec } from "@db-studio/gis-agent";
 import type {
+  GisAgentDatabaseConnectionSummary,
   GisAgentLayerPreview,
   GisAgentRuntimeInfo,
   GisAgentTransport,
   GisTemplateSummary,
 } from "./transport";
 import GisAgentMapPreview, { type GisAgentMapLayer } from "./GisAgentMapPreview";
+import { SAMPLE_GIS_LAYERS, SAMPLE_GIS_PROMPTS } from "./sample-workspace";
+import {
+  deleteSavedAgentSession,
+  loadSavedAgentSessions,
+  upsertSavedAgentSession,
+  type SavedGisAgentSessionSnapshot,
+} from "./gis-agent-sessions";
 import {
   MAX_LOG_LINES,
   activeHandleSummary,
@@ -148,17 +156,26 @@ function ActiveLayersBar({
   scope,
   disabled,
   transport,
+  connectionLabels,
   onAddFiles,
+  onLoadSample,
+  onOpenDatabaseModal,
+  onRevokeConnection,
   onClose,
 }: {
   scope?: SessionScopeSummary;
   disabled: boolean;
   transport: GisAgentTransport;
+  connectionLabels: Record<string, string>;
   onAddFiles: (paths: string[]) => void;
+  onLoadSample?: () => void;
+  onOpenDatabaseModal?: () => void;
+  onRevokeConnection?: (connectionId: string) => void;
   onClose: () => void;
 }) {
   const inputs = scope?.activeInputs ?? [];
   const temps = scope?.tempLayers ?? [];
+  const authorizedEntries = Object.entries(scope?.authorizedConnections ?? {});
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const handleSelectFiles = async () => {
     if (transport.openGisFiles) {
@@ -199,7 +216,15 @@ function ActiveLayersBar({
           ) : null}
         </span>
         <Space size={6}>
-          <Button size="small" className="gis-agent-file-btn" icon={<FilePlus2 size={12} />} disabled={disabled} onClick={() => void handleSelectFiles()}>选择文件（可多选）</Button>
+          <Button size="small" className="gis-agent-file-btn" icon={<FilePlus2 size={12} />} disabled={disabled} onClick={() => void handleSelectFiles()}>选择文件</Button>
+          {onLoadSample && inputs.length === 0 && temps.length === 0 ? (
+            <Tooltip title="加载内置示范行政区与路网 GeoJSON，零配置立即体验 GIS AI 助手">
+              <Button size="small" icon={<Sparkles size={12} />} disabled={disabled} onClick={onLoadSample}>加载示例</Button>
+            </Tooltip>
+          ) : null}
+          {onOpenDatabaseModal ? (
+            <Button size="small" icon={<Database size={12} />} disabled={disabled} onClick={onOpenDatabaseModal}>关联数据库</Button>
+          ) : null}
           {scope && (
             <Tooltip title="关闭会话并清理临时目录">
               <Button size="small" icon={<X size={12} />} disabled={disabled} onClick={onClose} aria-label="关闭工作集" />
@@ -207,7 +232,7 @@ function ActiveLayersBar({
           )}
         </Space>
       </div>
-      {inputs.length === 0 && temps.length === 0 ? (
+      {inputs.length === 0 && temps.length === 0 && authorizedEntries.length === 0 ? (
         <div
           className="gis-agent-layers-empty"
           onDragOver={(event) => event.preventDefault()}
@@ -219,7 +244,7 @@ function ActiveLayersBar({
         >
           <span className="gis-agent-layers-empty-icon"><FilePlus2 size={18} /></span>
           <div>
-            <b>选择或拖入矢量 / 栅格文件</b>
+            <b>选择或拖入矢量 / 栅格文件{onOpenDatabaseModal ? "，或关联 PostGIS 数据库" : ""}</b>
             <span>支持 SHP、GeoJSON、GPKG、DEM、GeoTIFF 等，可多选叠加预览</span>
           </div>
         </div>
@@ -237,9 +262,349 @@ function ActiveLayersBar({
               <span className="gis-agent-layer-chip-name">{handle.displayName}</span>
             </span>
           ))}
+          {authorizedEntries.map(([connectionId, access]) => {
+            const label = connectionLabels[connectionId] || connectionId;
+            const modeText = access.mode === "read_write" ? "读写" : "只读";
+            const schemaText = access.allowedSchemas?.length ? ` · ${access.allowedSchemas.join(",")}` : " · 全部 Schema";
+            return (
+              <span
+                key={`db-${connectionId}`}
+                className={`gis-agent-db-chip${access.mode === "read_write" ? " is-rw" : ""}`}
+                title={`已授权 PostGIS 连接：${label} (${modeText}${schemaText})`}
+              >
+                <Database size={11} />
+                <span>{label} · {modeText}{schemaText}</span>
+                {onRevokeConnection ? (
+                  <button
+                    type="button"
+                    className="gis-agent-db-chip-close"
+                    disabled={disabled}
+                    onClick={() => onRevokeConnection(connectionId)}
+                    aria-label={`取消授权 ${label}`}
+                    title="取消数据库授权"
+                  >
+                    ×
+                  </button>
+                ) : null}
+              </span>
+            );
+          })}
         </div>
       )}
     </section>
+  );
+}
+
+function DatabaseConnectModal({
+  open,
+  transport,
+  onClose,
+  onAuthorize,
+  onAddTable,
+}: {
+  open: boolean;
+  transport: GisAgentTransport;
+  onClose: () => void;
+  onAuthorize: (input: {
+    connectionId: string;
+    label: string;
+    mode: "read_only" | "read_write";
+    allowedSchemas?: string[];
+  }) => Promise<boolean>;
+  onAddTable: (input: {
+    connectionId: string;
+    label: string;
+    mode: "read_only" | "read_write";
+    allowedSchemas?: string[];
+    schema: string;
+    tableName: string;
+  }) => Promise<boolean>;
+}) {
+  const [connections, setConnections] = useState<GisAgentDatabaseConnectionSummary[]>([]);
+  const [loadingConnections, setLoadingConnections] = useState(false);
+  const [selectedConnectionId, setSelectedConnectionId] = useState<string>();
+  const [databases, setDatabases] = useState<string[]>([]);
+  const [selectedDatabase, setSelectedDatabase] = useState<string>();
+  const [effectiveConnectionId, setEffectiveConnectionId] = useState<string>();
+  const [schemas, setSchemas] = useState<string[]>([]);
+  const [loadingSchemas, setLoadingSchemas] = useState(false);
+  const [mode, setMode] = useState<"read_only" | "read_write">("read_write");
+  const [allowedSchemas, setAllowedSchemas] = useState<string[]>([]);
+  const [tableSchema, setTableSchema] = useState<string>("public");
+  const [tables, setTables] = useState<string[]>([]);
+  const [loadingTables, setLoadingTables] = useState(false);
+  const [selectedTable, setSelectedTable] = useState<string>();
+  const [submitting, setSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!open || !transport.listDatabaseConnections) return;
+    setLoadingConnections(true);
+    void transport.listDatabaseConnections()
+      .then((list) => {
+        setConnections(list);
+        if (list.length > 0 && !selectedConnectionId) {
+          setSelectedConnectionId(list[0]!.id);
+        }
+      })
+      .catch((error) => message.error(errorText(error)))
+      .finally(() => setLoadingConnections(false));
+  }, [open, transport]);
+
+  useEffect(() => {
+    if (!open || !selectedConnectionId) {
+      setDatabases([]);
+      setSelectedDatabase(undefined);
+      setEffectiveConnectionId(undefined);
+      return;
+    }
+    const conn = connections.find((item) => item.id === selectedConnectionId);
+    setEffectiveConnectionId(selectedConnectionId);
+    setSelectedDatabase(conn?.database);
+    if (!transport.listDatabaseDatabases) {
+      setDatabases(conn?.database ? [conn.database] : []);
+      return;
+    }
+    void transport.listDatabaseDatabases(selectedConnectionId)
+      .then((list) => {
+        setDatabases(list);
+        if (conn?.database && list.includes(conn.database)) {
+          setSelectedDatabase(conn.database);
+        } else if (list.length > 0) {
+          setSelectedDatabase(list[0]);
+        }
+      })
+      .catch(() => setDatabases(conn?.database ? [conn.database] : []));
+  }, [open, selectedConnectionId, connections, transport]);
+
+  useEffect(() => {
+    if (!open || !selectedConnectionId) return;
+    let cancelled = false;
+    const resolveAndLoadSchemas = async () => {
+      setLoadingSchemas(true);
+      try {
+        let scopedId = selectedConnectionId;
+        const conn = connections.find((item) => item.id === selectedConnectionId);
+        if (selectedDatabase && conn?.database && selectedDatabase !== conn.database && transport.openDatabaseScope) {
+          scopedId = await transport.openDatabaseScope(selectedConnectionId, selectedDatabase);
+        }
+        if (cancelled) return;
+        setEffectiveConnectionId(scopedId);
+        if (transport.listDatabaseSchemas) {
+          const schemaList = await transport.listDatabaseSchemas(scopedId);
+          if (cancelled) return;
+          setSchemas(schemaList);
+          const defaultSchema = schemaList.includes("public") ? "public" : (schemaList[0] ?? "public");
+          setTableSchema(defaultSchema);
+        }
+      } catch (error) {
+        if (!cancelled) message.error(errorText(error));
+      } finally {
+        if (!cancelled) setLoadingSchemas(false);
+      }
+    };
+    void resolveAndLoadSchemas();
+    return () => { cancelled = true; };
+  }, [open, selectedConnectionId, selectedDatabase, connections, transport]);
+
+  useEffect(() => {
+    if (!open || !effectiveConnectionId || !tableSchema || !transport.listDatabaseTables) {
+      setTables([]);
+      setSelectedTable(undefined);
+      return;
+    }
+    let cancelled = false;
+    setLoadingTables(true);
+    void transport.listDatabaseTables(effectiveConnectionId, tableSchema)
+      .then((list) => {
+        if (cancelled) return;
+        setTables(list);
+        setSelectedTable(list[0]);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setTables([]);
+          setSelectedTable(undefined);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingTables(false);
+      });
+    return () => { cancelled = true; };
+  }, [open, effectiveConnectionId, tableSchema, transport]);
+
+  const activeConnection = connections.find((item) => item.id === selectedConnectionId);
+  const connectionLabel = activeConnection
+    ? `${activeConnection.name}${selectedDatabase ? ` / ${selectedDatabase}` : ""}`
+    : (effectiveConnectionId ?? "");
+
+  const handleAuthorizeOnly = async () => {
+    if (!effectiveConnectionId) {
+      message.warning("请先选择一个 PostgreSQL/PostGIS 连接。");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const ok = await onAuthorize({
+        connectionId: effectiveConnectionId,
+        label: connectionLabel,
+        mode,
+        ...(allowedSchemas.length > 0 ? { allowedSchemas } : {}),
+      });
+      if (ok) onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleAddTable = async () => {
+    if (!effectiveConnectionId || !tableSchema || !selectedTable) {
+      message.warning("请选择要加入工作集的 Schema 与空间表。");
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const mergedSchemas = allowedSchemas.length > 0
+        ? [...new Set([...allowedSchemas, tableSchema])]
+        : undefined;
+      const ok = await onAddTable({
+        connectionId: effectiveConnectionId,
+        label: connectionLabel,
+        mode,
+        ...(mergedSchemas ? { allowedSchemas: mergedSchemas } : {}),
+        schema: tableSchema,
+        tableName: selectedTable,
+      });
+      if (ok) onClose();
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="关联空间数据库（受控读写授权）"
+      open={open}
+      onCancel={onClose}
+      footer={null}
+      width={580}
+      centered
+      destroyOnHidden
+    >
+      <div className="gis-agent-db-modal-form">
+        <Alert
+          type="info"
+          showIcon
+          message="支持 PostgreSQL/PostGIS、MySQL、MariaDB、SQL Server、Oracle 与 SQLite/SpatiaLite；密码仅在服务端执行前注入，写入前需 L3 审批。"
+        />
+        <div className="gis-agent-db-modal-row">
+          <div className="gis-agent-db-modal-field">
+            <label>数据库连接</label>
+            <Select
+              loading={loadingConnections}
+              value={selectedConnectionId}
+              onChange={(val) => {
+                setSelectedConnectionId(val);
+                setAllowedSchemas([]);
+              }}
+              placeholder={connections.length ? "选择已保存的空间数据库连接" : "暂无可用的空间数据库连接"}
+              options={connections.map((conn) => ({
+                value: conn.id,
+                label: `[${conn.engine.toUpperCase()}] ${conn.name}${conn.endpoint ? ` (${conn.endpoint})` : ""}`,
+              }))}
+            />
+          </div>
+          <div className="gis-agent-db-modal-field">
+            <label>数据库</label>
+            <Select
+              value={selectedDatabase}
+              onChange={(val) => {
+                setSelectedDatabase(val);
+                setAllowedSchemas([]);
+              }}
+              disabled={!selectedConnectionId || databases.length === 0}
+              placeholder="默认数据库"
+              options={databases.map((db) => ({ value: db, label: db }))}
+            />
+          </div>
+        </div>
+
+        <div className="gis-agent-db-modal-row">
+          <div className="gis-agent-db-modal-field">
+            <label>授权模式</label>
+            <Select
+              value={mode}
+              onChange={(val) => setMode(val)}
+              options={[
+                { value: "read_write", label: "读写（可读取表 & 导入文件/中间产物）" },
+                { value: "read_only", label: "只读（仅允许读取表与导出，禁止写入）" },
+              ]}
+            />
+          </div>
+          <div className="gis-agent-db-modal-field">
+            <label>允许访问的 Schema（留空表示全部）</label>
+            <Select
+              mode="multiple"
+              allowClear
+              loading={loadingSchemas}
+              value={allowedSchemas}
+              onChange={setAllowedSchemas}
+              placeholder="全部 Schema"
+              options={schemas.map((s) => ({ value: s, label: s }))}
+            />
+          </div>
+        </div>
+
+        <div>
+          <Button
+            type="primary"
+            icon={<Database size={13} />}
+            loading={submitting}
+            disabled={!effectiveConnectionId}
+            onClick={() => void handleAuthorizeOnly()}
+          >
+            仅授权此连接（支持直接导入文件 / 中间产物）
+          </Button>
+        </div>
+
+        {transport.addPostgisTable && activeConnection?.engine === "postgres" ? (
+          <div className="gis-agent-db-modal-section">
+            <b>将 PostGIS 空间表加入当前工作集（可选）</b>
+            <div className="gis-agent-db-modal-row">
+              <div className="gis-agent-db-modal-field">
+                <label>Schema</label>
+                <Select
+                  loading={loadingSchemas}
+                  value={tableSchema}
+                  onChange={setTableSchema}
+                  options={schemas.map((s) => ({ value: s, label: s }))}
+                />
+              </div>
+              <div className="gis-agent-db-modal-field">
+                <label>表名</label>
+                <Select
+                  showSearch
+                  loading={loadingTables}
+                  value={selectedTable}
+                  onChange={setSelectedTable}
+                  placeholder="选择空间表"
+                  options={tables.map((t) => ({ value: t, label: t }))}
+                />
+              </div>
+            </div>
+            <div>
+              <Button
+                icon={<FilePlus2 size={13} />}
+                loading={submitting}
+                disabled={!effectiveConnectionId || !selectedTable}
+                onClick={() => void handleAddTable()}
+              >
+                授权并加入工作集（注册为 L* 图层）
+              </Button>
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </Modal>
   );
 }
 
@@ -544,8 +909,21 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
   });
   const [templates, setTemplates] = useState<GisTemplateSummary[]>([]);
   const [templateName, setTemplateName] = useState("");
+  const [dbModalOpen, setDbModalOpen] = useState(false);
+  const [connectionLabels, setConnectionLabels] = useState<Record<string, string>>({});
+  const [savedSessions, setSavedSessions] = useState<SavedGisAgentSessionSnapshot[]>(loadSavedAgentSessions);
+  const [sampleLoaded, setSampleLoaded] = useState(false);
+  const [batchStatus, setBatchStatus] = useState<{
+    running: boolean;
+    templateName: string;
+    total: number;
+    completed: number;
+    results: Array<{ file: string; status: "success" | "failed"; detail: string }>;
+  } | null>(null);
+  const batchWaiterRef = useRef<{ runId: string; resolve: (outcome: { ok: boolean; detail: string }) => void } | null>(null);
   const sessionRef = useRef<string | undefined>(undefined);
   const runRef = useRef<string | undefined>(undefined);
+  const canConnectDatabase = Boolean(transport.listDatabaseConnections && transport.authorizeConnection);
 
   const refreshTemplates = () => {
     void transport.listTemplates().then(setTemplates).catch(() => undefined);
@@ -592,6 +970,19 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
 
   useEffect(() => {
     const unsubscribe = transport.onEvent(({ sessionId, event }) => {
+      const waiter = batchWaiterRef.current;
+      if (waiter && "runId" in event && event.runId === waiter.runId) {
+        if (event.type === "run_completed") {
+          batchWaiterRef.current = null;
+          waiter.resolve({ ok: true, detail: `产出 ${event.finalOutputs?.length ?? 0} 个图层` });
+        } else if (event.type === "run_failed") {
+          batchWaiterRef.current = null;
+          waiter.resolve({ ok: false, detail: event.error || "执行失败" });
+        } else if (event.type === "run_aborted") {
+          batchWaiterRef.current = null;
+          waiter.resolve({ ok: false, detail: event.reason || "已中止" });
+        }
+      }
       if (sessionRef.current && sessionId !== sessionRef.current) return;
       if (event.type === "run_started") runRef.current = event.runId;
       setState((previous) => reduceGisAgentEvent(previous, event));
@@ -606,6 +997,55 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
     });
     return unsubscribe;
   }, [transport]);
+
+  // Persist completed/updated session snapshot so users can restore past runs across restarts.
+  useEffect(() => {
+    if (state.running || !state.runId) return;
+    if (!state.lastMessage && state.plan.length === 0) return;
+    const files = [...new Set(Object.values(sessionFilePathsRef.current).filter(Boolean))];
+    const title = (lastPrompt || state.lastMessage || "GIS 分析会话").slice(0, 48);
+    const updated = upsertSavedAgentSession({
+      id: state.runId,
+      updatedAt: new Date().toISOString(),
+      title,
+      files,
+      state: {
+        plan: state.plan,
+        lastMessage: state.lastMessage,
+        finalOutputs: state.finalOutputs,
+        runId: state.runId,
+      },
+    });
+    setSavedSessions(updated);
+  }, [state.running, state.runId, state.lastMessage, state.plan.length]);
+
+  // Listen for SQL Spatial Result -> GIS AI Agent one-click handoff.
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ filename?: string; content?: string }>).detail;
+      if (!detail?.content || !transport.addGeoJson) return;
+      if (!isStandalone) setOpen(true);
+      void (async () => {
+        setBusy(true);
+        try {
+          const sessionId = await ensureActiveSession();
+          if (!sessionId) return;
+          const added = await transport.addGeoJson!(sessionId, {
+            filename: detail.filename || "sql_spatial_result.geojson",
+            content: detail.content!,
+          });
+          setState((previous) => ({ ...previous, scope: added.scope, error: undefined }));
+          message.success(`已接收 SQL 空间结果：${added.added.handleId} · ${added.added.displayName}`);
+        } catch (error) {
+          pushLocalError(error);
+        } finally {
+          setBusy(false);
+        }
+      })();
+    };
+    window.addEventListener("db-studio:gis-agent-ingest-geojson", handler);
+    return () => window.removeEventListener("db-studio:gis-agent-ingest-geojson", handler);
+  }, [transport, isStandalone]);
 
   const pushLocalError = (error: unknown) => {
     setState((previous) => ({ ...previous, error: errorText(error) }));
@@ -659,7 +1099,9 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
   const previewHandleKey = useMemo(() => [
     ...(state.scope?.activeInputs ?? []),
     ...(state.scope?.tempLayers ?? []),
-  ].map((handle) => handle.handleId).join(","), [state.scope]);
+  ]
+    .map((handle) => handle.handleId)
+    .join(","), [state.scope]);
 
   useEffect(() => {
     const sessionId = sessionRef.current ?? state.sessionId;
@@ -781,6 +1223,196 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
         if (current) saveDragPosition(current);
         return current;
       });
+    }
+  };
+
+  const handleLoadSampleWorkspace = async () => {
+    if (!transport.addGeoJson || running || busy) return;
+    setBusy(true);
+    try {
+      const sessionId = await ensureActiveSession();
+      if (!sessionId) return;
+      let latestScope = state.scope;
+      for (const sample of SAMPLE_GIS_LAYERS) {
+        const added = await transport.addGeoJson(sessionId, {
+          filename: sample.filename,
+          content: sample.content,
+        });
+        latestScope = added.scope;
+      }
+      setSampleLoaded(true);
+      setState((previous) => ({ ...previous, scope: latestScope, error: undefined }));
+      message.success("已加载内置示范空间数据（行政区 L1 + 路网 L2），可点击下方示例指令直接体验！");
+    } catch (error) {
+      pushLocalError(error);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restoreSavedSession = async (snapshot: SavedGisAgentSessionSnapshot) => {
+    if (running || busy) return;
+    setBusy(true);
+    try {
+      if (snapshot.files.length > 0 && !sessionRef.current) {
+        await ensureSession(snapshot.files);
+      }
+      setState((previous) => ({
+        ...previous,
+        plan: snapshot.state.plan,
+        lastMessage: snapshot.state.lastMessage,
+        finalOutputs: snapshot.state.finalOutputs,
+        runId: snapshot.state.runId,
+        error: undefined,
+      }));
+      setHistoryOpen(false);
+      message.success(`已恢复历史会话：${snapshot.title}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const runTemplateBatch = async (template: GisTemplateSummary) => {
+    if (running || busy || batchStatus?.running) return;
+    let paths: string[] | null = null;
+    if (transport.openGisFiles) {
+      paths = await transport.openGisFiles();
+    } else {
+      message.info("请先在桌面端使用原生多文件选择，或在独立版逐批上传文件后复用模板。");
+      return;
+    }
+    if (!paths || paths.length === 0) return;
+    setBatchStatus({
+      running: true,
+      templateName: template.name,
+      total: paths.length,
+      completed: 0,
+      results: [],
+    });
+    const results: Array<{ file: string; status: "success" | "failed"; detail: string }> = [];
+    for (let i = 0; i < paths.length; i++) {
+      const filePath = paths[i]!;
+      let tempSessionId: string | undefined;
+      try {
+        const created = await transport.createSession({ files: [filePath], autoApproveTempSteps: true });
+        tempSessionId = created.sessionId;
+        const started = await transport.runTemplate({
+          sessionId: tempSessionId,
+          templateId: template.id,
+          autoApproveTempSteps: true,
+          autoApproveAllSteps: true,
+        });
+        const outcome = await new Promise<{ ok: boolean; detail: string }>((resolve) => {
+          batchWaiterRef.current = { runId: started.runId, resolve };
+        });
+        results.push({
+          file: fileBaseName(filePath),
+          status: outcome.ok ? "success" : "failed",
+          detail: outcome.detail,
+        });
+      } catch (error) {
+        results.push({
+          file: fileBaseName(filePath),
+          status: "failed",
+          detail: errorText(error),
+        });
+      } finally {
+        batchWaiterRef.current = null;
+        if (tempSessionId) {
+          await transport.closeSession(tempSessionId).catch(() => undefined);
+        }
+      }
+      setBatchStatus({
+        running: i + 1 < paths.length,
+        templateName: template.name,
+        total: paths.length,
+        completed: i + 1,
+        results: [...results],
+      });
+    }
+    const okCount = results.filter((r) => r.status === "success").length;
+    message.success(`批量作业完成：${okCount}/${paths.length} 个文件成功`);
+  };
+
+  const ensureActiveSession = async (): Promise<string | undefined> => {
+    if (sessionRef.current) return sessionRef.current;
+    try {
+      const created = await transport.createSession({});
+      sessionRef.current = created.sessionId;
+      setState((previous) => ({ ...previous, sessionId: created.sessionId, scope: created.scope, error: undefined }));
+      return created.sessionId;
+    } catch (error) {
+      pushLocalError(error);
+      return undefined;
+    }
+  };
+
+  const handleAuthorizeConnection = async (input: {
+    connectionId: string;
+    label: string;
+    mode: "read_only" | "read_write";
+    allowedSchemas?: string[];
+  }): Promise<boolean> => {
+    if (!transport.authorizeConnection) return false;
+    try {
+      const sessionId = await ensureActiveSession();
+      if (!sessionId) return false;
+      const result = await transport.authorizeConnection(sessionId, {
+        connectionId: input.connectionId,
+        mode: input.mode,
+        ...(input.allowedSchemas?.length ? { allowedSchemas: input.allowedSchemas } : {}),
+      });
+      setConnectionLabels((prev) => ({ ...prev, [input.connectionId]: input.label || input.connectionId }));
+      setState((previous) => ({ ...previous, scope: result.scope, error: undefined }));
+      message.success(`已授权数据库连接：${input.label || input.connectionId}`);
+      return true;
+    } catch (error) {
+      pushLocalError(error);
+      return false;
+    }
+  };
+
+  const handleRevokeConnection = async (connectionId: string) => {
+    const sessionId = sessionRef.current ?? state.sessionId;
+    if (!sessionId || !transport.revokeConnection) return;
+    try {
+      const result = await transport.revokeConnection(sessionId, connectionId);
+      setState((previous) => ({ ...previous, scope: result.scope, error: undefined }));
+      message.info("已取消该数据库连接授权");
+    } catch (error) {
+      pushLocalError(error);
+    }
+  };
+
+  const handleAddPostgisTable = async (input: {
+    connectionId: string;
+    label: string;
+    mode: "read_only" | "read_write";
+    allowedSchemas?: string[];
+    schema: string;
+    tableName: string;
+  }): Promise<boolean> => {
+    if (!transport.authorizeConnection || !transport.addPostgisTable) return false;
+    try {
+      const sessionId = await ensureActiveSession();
+      if (!sessionId) return false;
+      await transport.authorizeConnection(sessionId, {
+        connectionId: input.connectionId,
+        mode: input.mode,
+        ...(input.allowedSchemas?.length ? { allowedSchemas: input.allowedSchemas } : {}),
+      });
+      const added = await transport.addPostgisTable(sessionId, {
+        connectionId: input.connectionId,
+        schema: input.schema,
+        tableName: input.tableName,
+      });
+      setConnectionLabels((prev) => ({ ...prev, [input.connectionId]: input.label || input.connectionId }));
+      setState((previous) => ({ ...previous, scope: added.scope, error: undefined }));
+      message.success(`已添加 PostGIS 表 ${input.schema}.${input.tableName}（${added.added.handleId}）`);
+      return true;
+    } catch (error) {
+      pushLocalError(error);
+      return false;
     }
   };
 
@@ -1053,7 +1685,8 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
     };
   }), [allHandles, layerPreviews, layerVisibility]);
   const outputHandles = temps.length > 0 ? temps : state.finalOutputs;
-  const locked = activeInputs.length === 0 && temps.length === 0;
+  const authorizedConnectionCount = Object.keys(state.scope?.authorizedConnections ?? {}).length;
+  const locked = activeInputs.length === 0 && temps.length === 0 && authorizedConnectionCount === 0;
   const running = state.running;
   const totalLogCount = state.logs.length;
 
@@ -1145,9 +1778,28 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
             scope={state.scope}
             disabled={running || busy}
             transport={transport}
+            connectionLabels={connectionLabels}
             onAddFiles={(paths) => void ensureSession(paths)}
-            onClose={() => void closeSession()}
+            onLoadSample={transport.addGeoJson ? () => void handleLoadSampleWorkspace() : undefined}
+            onOpenDatabaseModal={canConnectDatabase ? () => setDbModalOpen(true) : undefined}
+            onRevokeConnection={transport.revokeConnection ? (connId) => void handleRevokeConnection(connId) : undefined}
+            onClose={() => { setSampleLoaded(false); void closeSession(); }}
           />
+          {sampleLoaded && activeInputs.length > 0 && !running ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 12px 0", alignItems: "center" }}>
+              <Text type="secondary" style={{ fontSize: 11 }}>示例指令：</Text>
+              {SAMPLE_GIS_PROMPTS.map((preset) => (
+                <Button
+                  key={preset.title}
+                  size="small"
+                  type="dashed"
+                  onClick={() => setState((prev) => ({ ...prev, prompt: preset.prompt }))}
+                >
+                  {preset.title}
+                </Button>
+              ))}
+            </div>
+          ) : null}
 
           {!runtimeLoading && runtime && runtime.available && runtime.spatialAnalysisMode === "limited" ? (
             <Alert
@@ -1258,6 +1910,33 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                   <div className="gis-agent-placeholder">暂无历史记录。执行指令后会自动记录本次指令与所选文件。</div>
                 ) : (
                   <div className="gis-agent-history-list">
+                    {savedSessions.length > 0 ? (
+                      <div style={{ marginBottom: 8, paddingBottom: 8, borderBottom: "1px solid #e6ebe6" }}>
+                        <Text strong style={{ fontSize: 11, display: "block", marginBottom: 4 }}>已保存会话（可跨重启恢复结果）</Text>
+                        {savedSessions.slice(0, 6).map((snap) => (
+                          <div key={snap.id} className="gis-agent-history-row">
+                            <div className="gis-agent-history-main">
+                              <div className="gis-agent-history-meta">
+                                <span>{formatHistoryTime(snap.updatedAt)}</span>
+                                <span>{snap.state.plan.length} 步</span>
+                              </div>
+                              <div className="gis-agent-history-prompt">{snap.title}</div>
+                            </div>
+                            <Space size={4}>
+                              <Button size="small" disabled={running || busy} onClick={() => void restoreSavedSession(snap)}>恢复</Button>
+                              <Button
+                                size="small"
+                                type="text"
+                                danger
+                                onClick={() => setSavedSessions(deleteSavedAgentSession(snap.id))}
+                              >
+                                删
+                              </Button>
+                            </Space>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
                     {history.map((entry) => (
                       <div key={entry.id} className="gis-agent-history-row">
                         <div className="gis-agent-history-main">
@@ -1468,13 +2147,53 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                     </div>
                   </div>
                   <Space size={4}>
-                    <Tooltip title="使用当前会话工作集按模板批量执行（L3 步骤仍需确认）">
+                    <Tooltip title="使用当前会话工作集按模板执行（L3 步骤仍需确认）">
                       <Button size="small" disabled={running || busy || !sessionRef.current} onClick={() => void runTemplate(template.id)}>复用</Button>
                     </Tooltip>
+                    {transport.openGisFiles ? (
+                      <Tooltip title="一次选择多个矢量文件，自动按该模板逐个批量处理并生成汇总报告">
+                        <Button size="small" disabled={running || busy || Boolean(batchStatus?.running)} onClick={() => void runTemplateBatch(template)}>批量文件</Button>
+                      </Tooltip>
+                    ) : null}
                     <Button size="small" danger onClick={() => void deleteTemplate(template.id)}>删除</Button>
                   </Space>
                 </div>
               ))}
+              {batchStatus ? (
+                <div style={{ marginTop: 8, padding: 8, borderRadius: 8, border: "1px solid #dbe4ee", background: "#f8fafc", fontSize: 11 }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                    <b>批量作业 · {batchStatus.templateName}（{batchStatus.completed}/{batchStatus.total}）</b>
+                    <Space size={4}>
+                      {!batchStatus.running ? (
+                        <Button
+                          size="small"
+                          onClick={() => downloadText(
+                            `gis-batch-report-${Date.now()}.json`,
+                            JSON.stringify(batchStatus, null, 2),
+                            "application/json",
+                          )}
+                        >
+                          导出报告
+                        </Button>
+                      ) : null}
+                      {!batchStatus.running ? (
+                        <Button size="small" type="text" icon={<X size={12} />} onClick={() => setBatchStatus(null)} />
+                      ) : null}
+                    </Space>
+                  </div>
+                  <Progress percent={Math.round((batchStatus.completed / Math.max(1, batchStatus.total)) * 100)} size="small" />
+                  <div style={{ display: "flex", flexDirection: "column", gap: 3, marginTop: 6, maxHeight: 120, overflowY: "auto" }}>
+                    {batchStatus.results.map((item, idx) => (
+                      <div key={`${item.file}-${idx}`} style={{ display: "flex", justifyContent: "space-between", gap: 8 }}>
+                        <span>{item.file}</span>
+                        <Tag color={item.status === "success" ? "green" : "red"} style={{ marginInlineEnd: 0 }}>
+                          {item.status === "success" ? `成功 · ${item.detail}` : `失败 · ${item.detail}`}
+                        </Tag>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
             </section>
 
             <section className={`gis-agent-console${consoleOpen ? " is-open" : ""}`} aria-label="实时日志控制台">
@@ -1565,6 +2284,15 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
           </div>
         </aside>
       )}
+      {canConnectDatabase ? (
+        <DatabaseConnectModal
+          open={dbModalOpen}
+          transport={transport}
+          onClose={() => setDbModalOpen(false)}
+          onAuthorize={handleAuthorizeConnection}
+          onAddTable={handleAddPostgisTable}
+        />
+      ) : null}
     </div>
   );
 }

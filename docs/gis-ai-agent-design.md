@@ -398,10 +398,12 @@ sequenceDiagram
 | `@db-studio/gis-agent-ui` | `packages/gis-agent-ui` | 宿主无关 React 交互面板（`GisAgentPanel`、`GisAgentMapPreview`、状态机与样式），通过 `GisAgentTransport` 接口与任意后端解耦，并内置 `createHttpSseGisAgentTransport` |
 | `@db-studio/gis-agent-standalone` | `apps/gis-agent-standalone` | 独立运行壳：原生 `node:http` REST + SSE 服务端（复用 `createGisAgentPlugin` 与 `@db-studio/ai`）+ 全屏 Web UI（`mode="standalone"`）与独立模型配置弹窗（持久化到 `~/.gis-agent/config.json`） |
 
-### 9.1 DB Studio 宿主插拔机制
+### 9.1 DB Studio 宿主插拔与多空间数据库读写
 
-- `apps/desktop/src/gis-agent-plugin.ts` 提供 `createDesktopGisAgentTransport()`（将 `window.dbStudio.gisAgent` 与文件选择 IPC 适配为 `GisAgentTransport`）以及插件开关状态管理（`db-studio:plugin:gis-agent:enabled`）。
+- `apps/desktop/src/gis-agent-plugin.ts` 提供 `createDesktopGisAgentTransport()`（将 `window.dbStudio.gisAgent`、文件选择及空间数据库授权/表查询 IPC 适配为 `GisAgentTransport`）以及插件开关状态管理（`db-studio:plugin:gis-agent:enabled`）。
 - `apps/desktop/src/GisAgentPanel.tsx` 退化为薄适配层：根据插件开关决定是否挂载 `@db-studio/gis-agent-ui` 的 `GisAgentPanel`（`mode="drawer"`）。
+- 工作集栏内置「关联数据库」入口：用户可按会话授权已保存的空间数据库连接（支持 **PostgreSQL/PostGIS、MySQL、MariaDB、SQL Server、Oracle、SQLite/SpatiaLite** 的只读/读写权限与 Schema 白名单），可将 PostGIS 空间表直接注册为 `L*` 句柄，也可通过通用 L3 工具 `gis_import_database` / `gis_export_database` 将选中文件或分析中间产物（`T*`）直接导入/导出上述任意空间数据库。
+- 独立运行版（`apps/gis-agent-standalone`）内置轻量 PostGIS 连接管理器（持久化至 `~/.gis-agent/connections.json`）与 `/api/connections`、`/api/sessions/:id/connections`、`/api/sessions/:id/postgis-tables` 接口，同样支持直连 PostGIS 读表、分析与导入。
 - 用户可在 DB Studio「AI 模型设置」弹窗中实时开启或关闭「启用 GIS AI 助手插件」，关闭后不影响数据库查询、SQL 编辑器或传统 GIS 数据交换功能。
 
 ### 9.2 独立运行方式

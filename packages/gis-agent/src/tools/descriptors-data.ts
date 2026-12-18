@@ -351,6 +351,191 @@ export function appendDataTools(tools: GisToolDescriptor[]): void {
     },
   });
   tools.push({
+    name: "gis_import_database",
+    description: "将矢量图层导入任意已授权的空间数据库（支持 PostgreSQL/PostGIS、MySQL、MariaDB、SQL Server、Oracle、SQLite/SpatiaLite；L3，需审批）。",
+    risk: "L3",
+    inputSchema: schema({
+      sourceHandle: handleSchema,
+      connectionId: { type: "string" },
+      schema: { type: "string" },
+      tableName: { type: "string" },
+      mode: { type: "string", enum: ["create", "append", "overwrite"] },
+      targetCrs: { type: "string" },
+      sourceEncoding: { type: "string" },
+      replaceIncompleteUtf8Tails: { type: "boolean" },
+      fieldMappings: fieldMappingsSchema,
+      makeValid: { type: "boolean" },
+      createSpatialIndex: { type: "boolean" },
+    }, ["sourceHandle", "connectionId", "tableName"]),
+    editableFields: (args) => [
+      { key: "schema", label: "目标 Schema / 数据库（可选）", type: "text", value: args.schema ?? "" },
+      { key: "tableName", label: "目标表名", type: "text", value: args.tableName ?? "", required: true },
+      { key: "mode", label: "写入模式", type: "select", value: args.mode ?? "create", options: [
+        { label: "新建表", value: "create" },
+        { label: "追加", value: "append" },
+        { label: "覆盖", value: "overwrite" },
+      ] },
+    ],
+    async execute(args, ctx) {
+      const source = resolveLocalHandle(ctx, requireString(args, "sourceHandle"));
+      const connectionId = requireString(args, "connectionId");
+      const schemaName = optionalString(args, "schema");
+      const tableName = requireString(args, "tableName");
+      if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(tableName) || (schemaName && !/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schemaName))) {
+        throw new Error("schema and tableName must be plain SQL identifiers.");
+      }
+      ctx.guard.authorizeConnection(connectionId, "read_write", schemaName);
+      if (ctx.databaseTransfer) {
+        const result = await ctx.databaseTransfer.importToDatabase({
+          connectionId,
+          sourceFile: source.filePath,
+          schema: schemaName,
+          tableName,
+          mode: optionalString(args, "mode") as "create" | "append" | "overwrite" | undefined,
+          sourceLayer: source.handle.layerName,
+          sourceEncoding: optionalString(args, "sourceEncoding") ?? source.handle.metadata.encoding,
+          targetCrs: optionalString(args, "targetCrs"),
+          replaceIncompleteUtf8Tails: optionalBoolean(args, "replaceIncompleteUtf8Tails"),
+          fieldMappings: fieldMappings(args),
+          makeValid: optionalBoolean(args, "makeValid"),
+          createSpatialIndex: optionalBoolean(args, "createSpatialIndex"),
+          signal: ctx.signal,
+          onProgress: ctx.onProgress ? (percent) => ctx.onProgress?.(percent) : undefined,
+        });
+        const warnings = result.warnings ?? [];
+        return {
+          summary: `已导入 ${result.engine} 表 ${result.table}：${result.successfulFeatures ?? result.featureCount ?? "?"} 要素（模式 ${optionalString(args, "mode") ?? "create"}）`,
+          data: {
+            connectionId,
+            engine: result.engine,
+            schema: schemaName ?? null,
+            tableName,
+            table: result.table,
+            status: result.status ?? "completed",
+            featureCount: result.featureCount ?? null,
+            successfulFeatures: result.successfulFeatures ?? null,
+            failedFeatures: result.failedFeatures ?? null,
+            warnings,
+          },
+          warnings,
+        };
+      }
+      const pgSchema = schemaName ?? "public";
+      const connection = await resolvePostgresConnection(ctx, connectionId, pgSchema);
+      const report = await ctx.gdal.importToPostgres(source.filePath, `${pgSchema}.${tableName}`, connection, {
+        mode: optionalString(args, "mode") as "create" | "append" | "overwrite" | undefined,
+        sourceLayer: source.handle.layerName,
+        sourceEncoding: optionalString(args, "sourceEncoding") ?? source.handle.metadata.encoding,
+        targetCrs: optionalString(args, "targetCrs"),
+        replaceIncompleteUtf8Tails: optionalBoolean(args, "replaceIncompleteUtf8Tails"),
+        fieldMappings: fieldMappings(args),
+        makeValid: optionalBoolean(args, "makeValid"),
+        createSpatialIndex: optionalBoolean(args, "createSpatialIndex"),
+      }, operationOptions(ctx));
+      const warnings = report.warnings ?? [];
+      return {
+        summary: `已导入 PostGIS 表 ${pgSchema}.${tableName}：${report.successfulFeatures ?? report.featureCount ?? "?"} 要素（模式 ${optionalString(args, "mode") ?? "create"}）`,
+        data: {
+          connectionId,
+          engine: "postgres",
+          schema: pgSchema,
+          tableName,
+          table: `${pgSchema}.${tableName}`,
+          status: report.status,
+          featureCount: report.featureCount,
+          successfulFeatures: report.successfulFeatures,
+          failedFeatures: report.failedFeatures,
+          warnings,
+        },
+        warnings,
+      };
+    },
+  });
+  tools.push({
+    name: "gis_export_database",
+    description: "从任意已授权的空间数据库（PostgreSQL/PostGIS、MySQL、MariaDB、SQL Server、Oracle、SQLite/SpatiaLite）导出矢量文件到允许输出目录（L3，需审批）。",
+    risk: "L3",
+    inputSchema: schema({
+      connectionId: { type: "string" },
+      schema: { type: "string" },
+      table: { type: "string" },
+      outputFilename: { type: "string" },
+      targetFormat: { type: "string" },
+      targetCrs: { type: "string" },
+      targetLayerName: { type: "string" },
+      fieldMappings: fieldMappingsSchema,
+    }, ["connectionId", "table", "outputFilename"]),
+    editableFields: (args) => [
+      { key: "schema", label: "源 Schema / 数据库（可选）", type: "text", value: args.schema ?? "" },
+      { key: "table", label: "源表名", type: "text", value: args.table ?? "", required: true },
+      { key: "outputFilename", label: "输出文件名", type: "text", value: args.outputFilename ?? "", required: true },
+      { key: "targetCrs", label: "目标 CRS", type: "text", value: args.targetCrs ?? "" },
+    ],
+    async execute(args, ctx) {
+      const connectionId = requireString(args, "connectionId");
+      const schemaName = optionalString(args, "schema");
+      const table = requireString(args, "table");
+      if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(table) || (schemaName && !/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schemaName))) {
+        throw new Error("schema and table must be plain SQL identifiers.");
+      }
+      ctx.guard.authorizeConnection(connectionId, "read_only", schemaName);
+      const { outputFilename } = convertFormat({ outputFilename: requireString(args, "outputFilename"), targetFormat: optionalString(args, "targetFormat") }, "database");
+      const outputPath = ctx.guard.resolveExportPath(outputFilename);
+      await mkdir(path.dirname(outputPath), { recursive: true });
+      if (ctx.databaseTransfer) {
+        const result = await ctx.databaseTransfer.exportFromDatabase({
+          connectionId,
+          schema: schemaName,
+          table,
+          outputPath,
+          targetCrs: optionalString(args, "targetCrs"),
+          targetLayerName: optionalString(args, "targetLayerName"),
+          fieldMappings: fieldMappings(args),
+          signal: ctx.signal,
+          onProgress: ctx.onProgress ? (percent) => ctx.onProgress?.(percent) : undefined,
+        });
+        const warnings = result.warnings ?? [];
+        const qualified = schemaName ? `${schemaName}.${table}` : table;
+        return {
+          summary: `已从 ${result.engine} 表 ${qualified} 导出 ${path.basename(result.outputPath)}（${result.featureCount ?? "?"} 要素）`,
+          data: {
+            engine: result.engine,
+            outputPath: result.outputPath,
+            outputFilename: path.basename(result.outputPath),
+            featureCount: result.featureCount ?? null,
+            crs: result.crs ?? null,
+            warnings,
+          },
+          warnings,
+          outputPath: result.outputPath,
+        };
+      }
+      const pgSchema = schemaName ?? "public";
+      const connection = await ctx.resolveConnection?.(connectionId);
+      if (!connection) throw new Error("凭据注入器不可用：无法解析数据库连接。");
+      const info = await ctx.gdal.exportFromPostgres(`${pgSchema}.${table}`, outputPath, connection, {
+        targetCrs: optionalString(args, "targetCrs"),
+        targetLayerName: optionalString(args, "targetLayerName"),
+        fieldMappings: fieldMappings(args),
+      }, operationOptions(ctx));
+      const report = info.operationReport;
+      const warnings = report?.warnings ?? [];
+      return {
+        summary: `已从 ${pgSchema}.${table} 导出 ${path.basename(outputPath)}（${report?.successfulFeatures ?? "?"} 要素）`,
+        data: {
+          engine: "postgres",
+          outputPath,
+          outputFilename: path.basename(outputPath),
+          featureCount: report?.successfulFeatures ?? null,
+          crs: info.layers[0]?.crs ?? null,
+          warnings,
+        },
+        warnings,
+        outputPath,
+      };
+    },
+  });
+  tools.push({
     name: "gis_import_sqlite",
     description: "将矢量图层写入 GeoPackage/SpatiaLite 文件到允许输出目录（L3，需审批）。",
     risk: "L3",

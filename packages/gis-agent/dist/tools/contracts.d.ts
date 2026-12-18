@@ -8,6 +8,59 @@ export interface AgentToolLog {
     text: string;
     sql?: string;
 }
+export interface GisDatabaseTransferBridge {
+    importToDatabase(input: {
+        connectionId: string;
+        sourceFile: string;
+        schema?: string;
+        tableName: string;
+        mode?: "create" | "append" | "overwrite";
+        sourceLayer?: string;
+        sourceEncoding?: string;
+        targetCrs?: string;
+        replaceIncompleteUtf8Tails?: boolean;
+        fieldMappings?: Array<{
+            source: string;
+            target: string;
+            targetType?: string;
+            targetWidth?: number;
+        }>;
+        makeValid?: boolean;
+        createSpatialIndex?: boolean;
+        signal?: AbortSignal;
+        onProgress?: (percent: number) => void;
+    }): Promise<{
+        engine: string;
+        table: string;
+        status?: string;
+        featureCount?: number | null;
+        successfulFeatures?: number | null;
+        failedFeatures?: number | null;
+        warnings?: string[];
+    }>;
+    exportFromDatabase(input: {
+        connectionId: string;
+        schema?: string;
+        table: string;
+        outputPath: string;
+        targetCrs?: string;
+        targetLayerName?: string;
+        fieldMappings?: Array<{
+            source: string;
+            target: string;
+            targetType?: string;
+            targetWidth?: number;
+        }>;
+        signal?: AbortSignal;
+        onProgress?: (percent: number) => void;
+    }): Promise<{
+        engine: string;
+        outputPath: string;
+        featureCount?: number | null;
+        crs?: string | null;
+        warnings?: string[];
+    }>;
+}
 export interface GisToolRuntime {
     scope: SessionScope;
     guard: ScopeGuard;
@@ -22,6 +75,8 @@ export interface GisToolRuntime {
     resolveConnection?: (connectionId: string) => Promise<GdalPostgresConnection | undefined>;
     /** Host-injected factory creating a credential-bound PostGIS query executor. */
     createPostgisExecutor?: PostgisExecutorFactory;
+    /** Host-injected multi-engine spatial DB import/export bridge (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, SQLite). */
+    databaseTransfer?: GisDatabaseTransferBridge;
 }
 export interface ToolOutcome {
     summary: string;

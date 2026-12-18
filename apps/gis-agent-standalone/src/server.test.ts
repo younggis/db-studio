@@ -83,6 +83,41 @@ describe("gis-agent-standalone HTTP+SSE server", () => {
     expect(session.sessionId).toBeTruthy();
     expect(session.engineId).toBe("builtin-ts");
 
+    // Standalone PostGIS connection CRUD & session authorization
+    const savedConn = await fetch(`${handle.url}/api/connections`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name: "Local PostGIS",
+        host: "127.0.0.1",
+        port: 5432,
+        database: "gis",
+        user: "postgres",
+        password: "secret-db-password",
+      }),
+    }).then((r) => r.json()) as { id: string; name: string; passwordSet: boolean; password?: string };
+    expect(savedConn.id).toBeTruthy();
+    expect(savedConn.passwordSet).toBe(true);
+    expect(savedConn.password).toBeUndefined();
+
+    const connList = await fetch(`${handle.url}/api/connections`).then((r) => r.json()) as Array<{ id: string }>;
+    expect(connList.some((c) => c.id === savedConn.id)).toBe(true);
+
+    const authorized = await fetch(`${handle.url}/api/sessions/${encodeURIComponent(session.sessionId)}/connections`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ connectionId: savedConn.id, mode: "read_write", allowedSchemas: ["public"] }),
+    }).then((r) => r.json()) as { scope: { authorizedConnections: Record<string, { mode: string }> } };
+    expect(authorized.scope.authorizedConnections[savedConn.id]?.mode).toBe("read_write");
+
+    const revoked = await fetch(
+      `${handle.url}/api/sessions/${encodeURIComponent(session.sessionId)}/connections/${encodeURIComponent(savedConn.id)}`,
+      { method: "DELETE" },
+    ).then((r) => r.json()) as { scope: { authorizedConnections: Record<string, unknown> } };
+    expect(revoked.scope.authorizedConnections[savedConn.id]).toBeUndefined();
+
+    await fetch(`${handle.url}/api/connections/${encodeURIComponent(savedConn.id)}`, { method: "DELETE" });
+
     const sseController = new AbortController();
     const sseResponse = await fetch(`${handle.url}/api/events`, { signal: sseController.signal });
     expect(sseResponse.status).toBe(200);

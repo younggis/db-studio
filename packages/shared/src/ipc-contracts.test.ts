@@ -43,6 +43,8 @@ describe("IPC argument contracts", () => {
     expect(validateIpcArgs("mongo:replace-document", ["conn-1", "db", "c", '{"_id":1}', '{"name":"x"}'])).toBeUndefined();
     expect(validateIpcArgs("gis-agent:session:create", [{ files: ["C:/data/roads.geojson"], autoApproveTempSteps: true }])).toBeUndefined();
     expect(validateIpcArgs("gis-agent:session:add-postgis-table", ["gs-1", { connectionId: "pg-1", schema: "public", tableName: "roads" }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:session:authorize-connection", ["gs-1", { connectionId: "pg-1", mode: "read_write", allowedSchemas: ["public"] }])).toBeUndefined();
+    expect(validateIpcArgs("gis-agent:session:revoke-connection", ["gs-1", "pg-1"])).toBeUndefined();
     expect(validateIpcArgs("gis-agent:run:start", [{ sessionId: "gs-1", prompt: "裁剪道路", modelId: "deepseek" }])).toBeUndefined();
     expect(validateIpcArgs("gis-agent:run:resolve-checkpoint", [
       "run-1", "cp-1", { checkpointId: "cp-1", decision: "modified", modifiedArgs: { outputFilename: "out.gpkg" } },

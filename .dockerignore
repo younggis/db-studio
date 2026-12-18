@@ -1,0 +1,17 @@
+**/node_modules
+.git
+.cache
+.learnings
+.codebase-memory
+release-tauri
+release-gis-agent
+src-tauri/target
+src-tauri/webview2-runtime
+apps/desktop/dist
+apps/desktop/resources
+apps/tauri-sidecar/dist
+apps/gis-agent-standalone/dist
+test-results
+playwright-report
+coverage
+*.log

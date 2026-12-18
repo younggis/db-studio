@@ -946,6 +946,138 @@ const gisAgentSessions = new GisAgentSessionManager({
             },
         };
     },
+    databaseTransfer: {
+        importToDatabase: async (input) => {
+            const connection = await connectionFor(input.connectionId);
+            const core = coreFor(connection);
+            const opOptions = {
+                signal: input.signal,
+                onProgress: input.onProgress,
+            };
+            const common = {
+                mode: input.mode,
+                sourceLayer: input.sourceLayer,
+                sourceEncoding: input.sourceEncoding,
+                targetCrs: input.targetCrs,
+                replaceIncompleteUtf8Tails: input.replaceIncompleteUtf8Tails,
+                fieldMappings: input.fieldMappings,
+                makeValid: input.makeValid,
+                createSpatialIndex: input.createSpatialIndex,
+            };
+            if (connection.engine === "sqlite") {
+                const report = await core.importGisToSqlite(input.sourceFile, input.tableName, common, opOptions);
+                return {
+                    engine: "sqlite",
+                    table: input.tableName,
+                    status: report.status,
+                    featureCount: report.featureCount,
+                    successfulFeatures: report.successfulFeatures,
+                    failedFeatures: report.failedFeatures,
+                    warnings: report.warnings,
+                };
+            }
+            if (connection.engine === "mysql" || connection.engine === "mariadb") {
+                const targetDb = input.schema || connection.database || "";
+                if (!targetDb) throw new Error("MySQL/MariaDB 导入需要指定目标数据库（schema）。");
+                const report = await core.importGisToMysqlFamily(input.sourceFile, input.tableName, targetDb, common, opOptions);
+                return {
+                    engine: connection.engine,
+                    table: `${targetDb}.${input.tableName}`,
+                    status: report.status,
+                    featureCount: report.featureCount,
+                    successfulFeatures: report.successfulFeatures,
+                    failedFeatures: report.failedFeatures,
+                    warnings: report.warnings,
+                };
+            }
+            if (connection.engine === "sqlserver") {
+                const targetSchema = input.schema || "dbo";
+                const report = await core.importGisToSqlServer(input.sourceFile, input.tableName, targetSchema, common, opOptions);
+                return {
+                    engine: "sqlserver",
+                    table: `${targetSchema}.${input.tableName}`,
+                    status: report.status,
+                    featureCount: report.featureCount,
+                    successfulFeatures: report.successfulFeatures,
+                    failedFeatures: report.failedFeatures,
+                    warnings: report.warnings,
+                };
+            }
+            if (connection.engine === "oracle") {
+                const targetSchema = input.schema || connection.user || "";
+                if (!targetSchema) throw new Error("Oracle 导入需要指定目标 Schema。");
+                const report = await core.importGisToOracle(input.sourceFile, input.tableName, targetSchema, common, opOptions);
+                return {
+                    engine: "oracle",
+                    table: `${targetSchema}.${input.tableName}`,
+                    status: report.status,
+                    featureCount: report.featureCount,
+                    successfulFeatures: report.successfulFeatures,
+                    failedFeatures: report.failedFeatures,
+                    warnings: report.warnings,
+                };
+            }
+            if (connection.engine === "postgres") {
+                const targetSchema = input.schema || "public";
+                const report = await core.importGisToPostgres(input.sourceFile, `${targetSchema}.${input.tableName}`, common, opOptions);
+                return {
+                    engine: "postgres",
+                    table: `${targetSchema}.${input.tableName}`,
+                    status: report.status,
+                    featureCount: report.featureCount,
+                    successfulFeatures: report.successfulFeatures,
+                    failedFeatures: report.failedFeatures,
+                    warnings: report.warnings,
+                };
+            }
+            throw new Error(`GIS Agent 暂不支持导入到 ${connection.engine} 数据库。`);
+        },
+        exportFromDatabase: async (input) => {
+            const connection = await connectionFor(input.connectionId);
+            const core = coreFor(connection);
+            const opOptions = {
+                signal: input.signal,
+                onProgress: input.onProgress,
+            };
+            const exportOptions = {
+                targetCrs: input.targetCrs,
+                targetLayerName: input.targetLayerName,
+                fieldMappings: input.fieldMappings,
+            };
+            let info;
+            if (connection.engine === "sqlite") {
+                info = await core.exportGisFromSqlite(input.table, input.outputPath, exportOptions, opOptions);
+            }
+            else if (connection.engine === "mysql" || connection.engine === "mariadb") {
+                const sourceDb = input.schema || connection.database || "";
+                if (!sourceDb) throw new Error("MySQL/MariaDB 导出需要指定源数据库（schema）。");
+                info = await core.exportGisFromMysqlFamily(input.table, sourceDb, input.outputPath, exportOptions, opOptions);
+            }
+            else if (connection.engine === "sqlserver") {
+                const sourceSchema = input.schema || "dbo";
+                info = await core.exportGisFromSqlServer(input.table, sourceSchema, input.outputPath, exportOptions, opOptions);
+            }
+            else if (connection.engine === "oracle") {
+                const sourceSchema = input.schema || connection.user || "";
+                if (!sourceSchema) throw new Error("Oracle 导出需要指定源 Schema。");
+                info = await core.exportGisFromOracle(input.table, sourceSchema, input.outputPath, exportOptions, opOptions);
+            }
+            else if (connection.engine === "postgres") {
+                const sourceSchema = input.schema || "public";
+                info = await core.exportGisFromPostgres(`${sourceSchema}.${input.table}`, input.outputPath, exportOptions, opOptions);
+            }
+            else {
+                throw new Error(`GIS Agent 暂不支持从 ${connection.engine} 数据库导出。`);
+            }
+            return {
+                engine: connection.engine,
+                outputPath: input.outputPath,
+                featureCount: info.operationReport?.successfulFeatures ?? info.layers[0]?.featureCount ?? null,
+                crs: info.layers[0]?.crs ?? null,
+                warnings: info.operationReport?.warnings ?? [],
+            };
+        },
+    },
     onEvent: (sessionId, event) => {
         if (emitEvent)
             emitEvent("gis-agent:event", { sessionId, event });
@@ -963,7 +1095,10 @@ function registerHandlers() {
     ipcMain.handle("gis-agent:runtime", async () => gisAgentSessions.runtimeInfo());
     ipcMain.handle("gis-agent:session:create", async (_event, input = {}) => gisAgentSessions.createSession(input ?? {}));
     ipcMain.handle("gis-agent:session:add-files", async (_event, sessionId, files) => gisAgentSessions.addInputFiles(sessionId, files ?? []));
+    ipcMain.handle("gis-agent:session:add-geojson", async (_event, sessionId, input = {}) => gisAgentSessions.addGeoJson(sessionId, input ?? {}));
     ipcMain.handle("gis-agent:session:add-postgis-table", async (_event, sessionId, input = {}) => gisAgentSessions.addPostgisTable(sessionId, input ?? {}));
+    ipcMain.handle("gis-agent:session:authorize-connection", async (_event, sessionId, input = {}) => gisAgentSessions.authorizeConnection(sessionId, input ?? {}));
+    ipcMain.handle("gis-agent:session:revoke-connection", async (_event, sessionId, connectionId) => gisAgentSessions.revokeConnection(sessionId, connectionId));
     ipcMain.handle("gis-agent:session:preview-layer", async (_event, sessionId, handleId, options = {}) => gisAgentSessions.previewLayer(sessionId, handleId, options ?? {}));
     ipcMain.handle("gis-agent:session:export-layer", async (_event, sessionId, handleId) => {
         const descriptor = gisAgentSessions.describeLayer(sessionId, handleId);

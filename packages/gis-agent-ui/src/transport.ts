@@ -60,6 +60,14 @@ export interface GisAgentEventEnvelope {
   event: AgentRunEvent;
 }
 
+export interface GisAgentDatabaseConnectionSummary {
+  id: string;
+  name: string;
+  engine: string;
+  database?: string;
+  endpoint?: string;
+}
+
 /**
  * Host-neutral transport boundary between the GIS AI Agent UI and any backend
  * runtime (Tauri/Electron IPC, local HTTP+SSE server, or embedded host).
@@ -78,6 +86,10 @@ export interface GisAgentTransport {
     sessionId: string,
     files: Array<string | { path: string; layerName?: string }>,
   ): Promise<{ added: DatasetHandle[]; scope: SessionScopeSummary }>;
+  addGeoJson?: (
+    sessionId: string,
+    input: { filename: string; content: string },
+  ) => Promise<{ added: DatasetHandle; scope: SessionScopeSummary }>;
   closeSession(sessionId: string): Promise<{ closed: true; sessionId: string }>;
   startRun(input: {
     sessionId: string;
@@ -118,6 +130,22 @@ export interface GisAgentTransport {
   openGisFiles?: () => Promise<string[] | null>;
   /** Optional browser/desktop File[] resolver (maps dropped or selected File objects to server paths). */
   resolveFiles?: (files: File[]) => Promise<string[]>;
+
+  /** Optional host database hooks (e.g. DB Studio PostGIS authorization & table selection). */
+  authorizeConnection?: (
+    sessionId: string,
+    input: { connectionId: string; mode: "read_only" | "read_write"; allowedSchemas?: string[] },
+  ) => Promise<{ scope: SessionScopeSummary }>;
+  revokeConnection?: (sessionId: string, connectionId: string) => Promise<{ scope: SessionScopeSummary }>;
+  addPostgisTable?: (
+    sessionId: string,
+    input: { connectionId: string; schema?: string; tableName: string },
+  ) => Promise<{ added: DatasetHandle; scope: SessionScopeSummary }>;
+  listDatabaseConnections?: () => Promise<GisAgentDatabaseConnectionSummary[]>;
+  listDatabaseDatabases?: (connectionId: string) => Promise<string[]>;
+  openDatabaseScope?: (connectionId: string, database: string) => Promise<string>;
+  listDatabaseSchemas?: (connectionId: string) => Promise<string[]>;
+  listDatabaseTables?: (connectionId: string, schema: string) => Promise<string[]>;
 }
 
 async function readJsonResponse<T>(response: Response): Promise<T> {
@@ -176,6 +204,18 @@ export function createHttpSseGisAgentTransport(baseUrl = ""): GisAgentTransport 
         method: "POST",
         body: JSON.stringify({ files }),
       }),
+    addGeoJson: async (sessionId, input) => {
+      const contentBase64 = btoa(unescape(encodeURIComponent(input.content)));
+      const uploaded = await request<{ path: string }>("/api/uploads", {
+        method: "POST",
+        body: JSON.stringify({ filename: input.filename, contentBase64 }),
+      });
+      const res = await request<{ added: DatasetHandle[]; scope: SessionScopeSummary }>(
+        `/api/sessions/${encodeURIComponent(sessionId)}/files`,
+        { method: "POST", body: JSON.stringify({ files: [uploaded.path] }) },
+      );
+      return { added: res.added[0]!, scope: res.scope };
+    },
     closeSession: (sessionId) =>
       request(`/api/sessions/${encodeURIComponent(sessionId)}`, { method: "DELETE" }),
     startRun: (input) => request("/api/runs", { method: "POST", body: JSON.stringify(input) }),
@@ -251,5 +291,27 @@ export function createHttpSseGisAgentTransport(baseUrl = ""): GisAgentTransport 
       }
       return uploaded;
     },
+    authorizeConnection: (sessionId, input) =>
+      request(`/api/sessions/${encodeURIComponent(sessionId)}/connections`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    revokeConnection: (sessionId, connectionId) =>
+      request(`/api/sessions/${encodeURIComponent(sessionId)}/connections/${encodeURIComponent(connectionId)}`, {
+        method: "DELETE",
+      }),
+    addPostgisTable: (sessionId, input) =>
+      request(`/api/sessions/${encodeURIComponent(sessionId)}/postgis-tables`, {
+        method: "POST",
+        body: JSON.stringify(input),
+      }),
+    listDatabaseConnections: () => request("/api/connections"),
+    listDatabaseDatabases: (connectionId) =>
+      request(`/api/connections/${encodeURIComponent(connectionId)}/databases`),
+    openDatabaseScope: async (connectionId, database) => `${connectionId.split("::")[0]}::${database}`,
+    listDatabaseSchemas: (connectionId) =>
+      request(`/api/connections/${encodeURIComponent(connectionId)}/schemas`),
+    listDatabaseTables: (connectionId, schema) =>
+      request(`/api/connections/${encodeURIComponent(connectionId)}/tables?schema=${encodeURIComponent(schema)}`),
   };
 }

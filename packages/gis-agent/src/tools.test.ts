@@ -140,6 +140,59 @@ describe("PostGIS tool credential isolation and authorization", () => {
     }, ctx)).rejects.toThrow(/plain SQL identifiers/);
     expect(resolveSpy).not.toHaveBeenCalled();
   });
+
+  it("supports multi-engine gis_import_database and gis_export_database through databaseTransfer with ScopeGuard", async () => {
+    const scope = createSessionScope({
+      sessionId: "tools-multi-db",
+      allowedOutputDir: path.join(root, "exports"),
+      sessionTempDir: path.join(root, "temp"),
+      authorizedConnections: {
+        "mysql-rw": { mode: "read_write", allowedSchemas: ["gis_db"] },
+        "oracle-ro": { mode: "read_only", allowedSchemas: ["GIS_USER"] },
+      },
+    });
+    scope.activeInputs.set("L1", handle);
+    const { ctx } = runtimeWith(scope);
+    const importSpy = vi.fn(async (input) => ({
+      engine: "mysql",
+      table: `${input.schema}.${input.tableName}`,
+      status: "completed",
+      featureCount: 12,
+      successfulFeatures: 12,
+      failedFeatures: 0,
+      warnings: [],
+    }));
+    const exportSpy = vi.fn(async (input) => ({
+      engine: "oracle",
+      outputPath: input.outputPath,
+      featureCount: 8,
+      crs: "EPSG:4326",
+      warnings: [],
+    }));
+    ctx.databaseTransfer = { importToDatabase: importSpy, exportFromDatabase: exportSpy };
+
+    const registry = createGisToolRegistry();
+    await expect(registry.execute("gis_import_database", {
+      sourceHandle: "L1", connectionId: "oracle-ro", schema: "GIS_USER", tableName: "ROADS",
+    }, ctx)).rejects.toMatchObject({ code: "CONNECTION_READ_ONLY" });
+    await expect(registry.execute("gis_import_database", {
+      sourceHandle: "L1", connectionId: "mysql-rw", schema: "forbidden_db", tableName: "roads",
+    }, ctx)).rejects.toMatchObject({ code: "SCHEMA_NOT_AUTHORIZED" });
+
+    const imported = await registry.execute("gis_import_database", {
+      sourceHandle: "L1", connectionId: "mysql-rw", schema: "gis_db", tableName: "roads", mode: "overwrite",
+    }, ctx);
+    expect(importSpy).toHaveBeenCalledTimes(1);
+    expect(imported.data.engine).toBe("mysql");
+    expect(imported.summary).toContain("gis_db.roads");
+
+    const exported = await registry.execute("gis_export_database", {
+      connectionId: "oracle-ro", schema: "GIS_USER", table: "ROADS", outputFilename: "oracle_roads.geojson",
+    }, ctx);
+    expect(exportSpy).toHaveBeenCalledTimes(1);
+    expect(exported.data.engine).toBe("oracle");
+    expect(exported.outputPath).toContain("oracle_roads.geojson");
+  });
 });
 
 describe.skipIf(!realGdalBin)("local raster agent tools (no PostGIS)", () => {

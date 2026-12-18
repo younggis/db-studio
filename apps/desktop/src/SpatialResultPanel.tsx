@@ -3,7 +3,7 @@
 // geometry-aware row sampling and a hard vertex budget for responsive rendering.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Drawer, Input, Modal, Select, Spin, Tag, message } from "antd";
-import { Crosshair, Download, Maximize2, Minimize2, Ruler, Scan, ZoomIn, ZoomOut } from "lucide-react";
+import { Crosshair, Download, Maximize2, Minimize2, Ruler, Scan, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import {
   extractTileZxyFromSql,
   isMvtPreviewValue,
@@ -1013,6 +1013,36 @@ function SpatialResultPanel({
     setMeasurementFinished(false);
   }
 
+  function buildGeoJsonPayload(): { defaultName: string; content: string } {
+    const sanitizeProps = (props: Record<string, unknown>) => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(props)) {
+        if (typeof v === "bigint") out[k] = v.toString();
+        else if (v !== undefined) out[k] = v;
+      }
+      return out;
+    };
+    const collection = {
+      type: "FeatureCollection",
+      features: features.map((feature) => ({
+        type: "Feature",
+        geometry: feature.geometry,
+        properties: sanitizeProps(feature.properties),
+      })),
+    };
+    const defaultName = `${(column || "spatial_result").replace(/[^a-zA-Z0-9_-]/g, "_")}_${Date.now()}.geojson`;
+    return { defaultName, content: JSON.stringify(collection, null, 2) };
+  }
+
+  function sendToGisAgent() {
+    if (features.length === 0) return;
+    const { defaultName, content } = buildGeoJsonPayload();
+    window.dispatchEvent(new CustomEvent("db-studio:gis-agent-ingest-geojson", {
+      detail: { filename: defaultName, content },
+    }));
+    message.success(`已发送 ${features.length} 个空间要素到 GIS AI 助手`);
+  }
+
   async function exportGeoJson() {
     if (features.length === 0) return;
     try {
@@ -1178,6 +1208,7 @@ function SpatialResultPanel({
           )}
           {!isMvtColumn && sourceRows > previewLimit && <Tag color="warning">按{PREVIEW_CLASS_LABEL[geometryClass]}上限显示 {previewLimit.toLocaleString()} 行</Tag>}
           <Button size="small" icon={<Download size={12} />} disabled={features.length === 0} onClick={() => void exportGeoJson()}>导出 GeoJSON</Button>
+          <Button size="small" icon={<Sparkles size={12} />} disabled={features.length === 0} onClick={sendToGisAgent}>发送到 GIS AI 助手</Button>
           {canSaveLayer && <Button size="small" disabled={!result || !onSaveLayer} onClick={saveAsLayer}>保存为命名图层…</Button>}
           {geometryTruncated && <Tag color="warning">部分超大几何已被源端截断</Tag>}
           {renderer === "heatmap" && heatPoints.length === 0 && <Tag color="warning">热力图需要点几何</Tag>}

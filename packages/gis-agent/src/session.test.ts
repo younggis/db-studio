@@ -335,6 +335,25 @@ describe.skipIf(!gdalAvailable)("GisAgentSessionManager", () => {
       connectionId: "pg-ro", schema: "secret", tableName: "roads",
     })).rejects.toMatchObject({ code: "SCHEMA_NOT_AUTHORIZED" });
 
+    // Dynamic authorization update & revoke on active session.
+    const upgraded = manager.authorizeConnection("postgis-session", {
+      connectionId: "pg-ro",
+      mode: "read_write",
+      allowedSchemas: ["gis", "public"],
+    });
+    expect(upgraded.scope.authorizedConnections["pg-ro"]).toEqual({
+      mode: "read_write",
+      allowedSchemas: ["gis", "public"],
+    });
+    const revoked = manager.revokeConnection("postgis-session", "pg-ro");
+    expect(revoked.scope.authorizedConnections["pg-ro"]).toBeUndefined();
+    // Re-authorize read_only for the subsequent pushdown run test.
+    manager.authorizeConnection("postgis-session", {
+      connectionId: "pg-ro",
+      mode: "read_only",
+      allowedSchemas: ["gis"],
+    });
+
     const { runId } = await manager.startRun({
       sessionId: "postgis-session",
       prompt: "在数据库内裁剪",

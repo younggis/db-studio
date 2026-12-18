@@ -2,7 +2,7 @@ import { GdalService, SpatialAnalysisService, type GdalPostgresConnection, type 
 import { ApprovalGate } from "./approval.js";
 import { ScopeGuard, buildScopeSummary } from "./scope.js";
 import { type GisPipelineTemplate } from "./templates.js";
-import { GisToolRegistry, type AgentToolLog } from "./tools.js";
+import { GisToolRegistry, type AgentToolLog, type GisDatabaseTransferBridge } from "./tools.js";
 import { type AgentModelClient, type AgentToolMessage, type AgentRunEvent, type CheckpointDecision, type DatasetHandle, type DatasetHandleId, type GisAgentEngine, type PlanStepSummary, type SessionScope, type StartRunInput } from "./types.js";
 export type { AgentModelClient, AgentModelRequest } from "./types.js";
 export interface AgentRuntimeContext {
@@ -29,6 +29,7 @@ export interface BuiltinTsAgentEngineOptions {
     modelClient?: AgentModelClient;
     resolveConnection?: (connectionId: string) => Promise<GdalPostgresConnection | undefined>;
     createPostgisExecutor?: PostgisExecutorFactory;
+    databaseTransfer?: GisDatabaseTransferBridge;
     /** Host adapter for the local GDAL/Spatialite runtime (defaults to bundled GDAL). */
     createRuntime?: AgentRuntimeFactory;
     /** Optional host customization for branding/domain prompt; receives the default prompt. */
@@ -74,6 +75,7 @@ export declare class BuiltinTsAgentEngine implements GisAgentEngine {
     private readonly modelClient?;
     private readonly resolveConnection?;
     private readonly createPostgisExecutor?;
+    private readonly databaseTransfer?;
     private readonly createRuntime;
     private readonly systemPromptBuilder?;
     private readonly now;

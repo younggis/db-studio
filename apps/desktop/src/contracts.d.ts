@@ -304,7 +304,10 @@ export interface DbStudioApi {
       authorizedConnections?: Record<string, { mode: "read_only" | "read_write"; allowedSchemas?: string[] }>;
     }): Promise<{ sessionId: string; scope: SessionScopeSummary; engineId: "builtin-ts" }>;
     addFiles(sessionId: string, files: Array<string | { path: string; layerName?: string }>): Promise<{ added: DatasetHandle[]; scope: SessionScopeSummary }>;
+    addGeoJson(sessionId: string, input: { filename: string; content: string }): Promise<{ added: DatasetHandle; scope: SessionScopeSummary }>;
     addPostgisTable(sessionId: string, input: { connectionId: string; schema?: string; tableName: string }): Promise<{ added: DatasetHandle; scope: SessionScopeSummary }>;
+    authorizeConnection(sessionId: string, input: { connectionId: string; mode: "read_only" | "read_write"; allowedSchemas?: string[] }): Promise<{ scope: SessionScopeSummary }>;
+    revokeConnection(sessionId: string, connectionId: string): Promise<{ scope: SessionScopeSummary }>;
     previewLayer(sessionId: string, handleId: string, options?: { limit?: number; sourceEncoding?: string }): Promise<GisAgentLayerPreview>;
     exportLayer(sessionId: string, handleId: string): Promise<{ path: string; handleId: string } | null>;
     getSession(sessionId: string): Promise<GisAgentSessionState>;

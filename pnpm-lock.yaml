@@ -120,6 +120,9 @@ importers:
       '@db-studio/ai':
         specifier: workspace:*
         version: link:../../packages/ai
+      '@db-studio/database':
+        specifier: workspace:*
+        version: link:../../packages/database
       '@db-studio/gis':
         specifier: workspace:*
         version: link:../../packages/gis

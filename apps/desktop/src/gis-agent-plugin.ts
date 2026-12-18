@@ -50,6 +50,7 @@ export function createDesktopGisAgentTransport(): GisAgentTransport {
     createSession: (input) => window.dbStudio.gisAgent.createSession(input),
     getSession: (sessionId) => window.dbStudio.gisAgent.getSession(sessionId),
     addFiles: (sessionId, files) => window.dbStudio.gisAgent.addFiles(sessionId, files),
+    addGeoJson: (sessionId, input) => window.dbStudio.gisAgent.addGeoJson(sessionId, input),
     closeSession: (sessionId) => window.dbStudio.gisAgent.closeSession(sessionId),
     startRun: (input) => window.dbStudio.gisAgent.startRun(input),
     resolveCheckpoint: (runId, checkpointId, decision) =>
@@ -70,5 +71,28 @@ export function createDesktopGisAgentTransport(): GisAgentTransport {
     resolveFiles: async (files) => files
       .map((file) => window.dbStudio.files.pathForFile(file))
       .filter((filePath): filePath is string => Boolean(filePath)),
+    authorizeConnection: (sessionId, input) => window.dbStudio.gisAgent.authorizeConnection(sessionId, input),
+    revokeConnection: (sessionId, connectionId) => window.dbStudio.gisAgent.revokeConnection(sessionId, connectionId),
+    addPostgisTable: (sessionId, input) => window.dbStudio.gisAgent.addPostgisTable(sessionId, input),
+    listDatabaseConnections: async () => {
+      const connections = await window.dbStudio.connections.list();
+      const supportedEngines = new Set(["postgres", "mysql", "mariadb", "sqlserver", "oracle", "sqlite"]);
+      return connections
+        .filter((conn) => supportedEngines.has(conn.engine))
+        .map((conn) => ({
+          id: conn.id,
+          name: conn.name,
+          engine: conn.engine,
+          database: conn.database,
+          endpoint: conn.endpoint,
+        }));
+    },
+    listDatabaseDatabases: (connectionId) => window.dbStudio.database.databases(connectionId),
+    openDatabaseScope: (connectionId, database) => window.dbStudio.database.openScope(connectionId, database),
+    listDatabaseSchemas: (connectionId) => window.dbStudio.database.schemas(connectionId),
+    listDatabaseTables: async (connectionId, schema) => {
+      const tables = await window.dbStudio.database.tables(connectionId, schema);
+      return tables.map((item) => item.name);
+    },
   };
 }

@@ -11,11 +11,11 @@ coverage/
 项目任务.md
 项目任务二.md
 项目任务三.md
-docs/
 
 CLAUDE.md
 AGENTS.md
-DB Studio 优化规划设计文档.md
+llm.md
+.codebase-memory/
 
 # Build/installer outputs are large, regenerable binaries.
 apps/desktop/release/
@@ -45,6 +45,8 @@ apps/tauri-sidecar/dist/bundle/
 apps/desktop/dist/
 # Packaged Tauri output (installers and portable archives).
 release-tauri/
+release-gis-agent/
+apps/gis-agent-standalone/dist/
 
 apps/tauri-sidecar/dist/bundle-legacy/
 .acl-recovery/

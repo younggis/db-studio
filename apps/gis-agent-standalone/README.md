@@ -33,6 +33,17 @@ pnpm run gis-agent:start
 
 构建后后端会自动托管 `dist/web` 静态资源，直接浏览器访问 `http://127.0.0.1:4173` 即可使用。
 
+### 3. Docker 一键容器化部署（含 GDAL / SpatiaLite）
+
+适合团队内网服务器部署，多人通过浏览器直接使用：
+
+```bash
+# 在仓库根目录构建并启动
+docker compose -f apps/gis-agent-standalone/docker-compose.yml up -d --build
+```
+
+容器内置 `gdal-bin` + `libsqlite3-mod-spatialite`，会话、上传文件、导出产物与配置持久化到 Docker 命名卷 `gis_agent_data`（挂载 `/data`）。可通过环境变量传入 `GIS_AGENT_API_KEY`、`GIS_AGENT_BASE_URL`、`GIS_AGENT_MODEL`，或在网页右上角「模型设置」「数据库管理」中配置。
+
 ## 模型与 GDAL 配置
 
 支持两种方式配置 OpenAI-compatible 大模型（网页设置优先于环境变量，并持久化至 `~/.gis-agent/config.json`）：
@@ -57,11 +68,15 @@ pnpm run gis-agent:start
 | `GET /api/health` | 健康检查与插件能力描述 |
 | `GET /api/runtime` | 探测 GDAL / SQLite / SpatiaLite / GEOS 状态 |
 | `GET / PUT /api/config` | 读取 / 保存独立模式模型配置（不回传明文 `apiKey`） |
+| `GET / POST /api/connections`、`DELETE /api/connections/:id`、`POST /api/connections/:id/test` | 管理本地 PostGIS 连接配置（持久化至 `~/.gis-agent/connections.json`，不回传明文密码） |
+| `GET /api/connections/:id/{databases,schemas,tables}` | 查询已保存 PostGIS 连接的数据库、Schema 与表清单 |
 | `GET /api/events` | SSE 实时事件流（`AgentRunEvent`） |
 | `POST /api/uploads` | 浏览器拖拽/选择的本地 GIS 文件上传到沙箱目录 |
 | `POST /api/sessions` | 创建受控会话（`SessionScope`） |
 | `GET / DELETE /api/sessions/:id` | 查询会话作用域 / 关闭并清理临时目录 |
 | `POST /api/sessions/:id/files` | 向会话工作集追加图层 |
+| `POST /api/sessions/:id/connections`、`DELETE /api/sessions/:id/connections/:connId` | 对当前会话动态授予/撤销 PostGIS 连接读写权限 |
+| `POST /api/sessions/:id/postgis-tables` | 将已授权 PostGIS 空间表注册为工作集 `L*` 句柄 |
 | `GET /api/sessions/:id/layers/:handleId/preview` | 获取矢量或栅格图层预览 |
 | `POST /api/sessions/:id/layers/:handleId/export` | 导出临时图层至 `~/.gis-agent/exports` |
 | `POST /api/runs` | 启动自然语言 Agent Run |
