@@ -1,5 +1,6 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
 
 export type ChinaCrsKind = "WGS84" | "GCJ02" | "BD09";
 export type ChinaCustomCrsKind = "GCJ02" | "BD09";
@@ -285,6 +286,22 @@ export async function transformGeoJsonSeqFile(
   signal?: AbortSignal,
 ): Promise<void> {
   if (signal?.aborted) throw new Error("GIS operation cancelled.");
+  const native = loadGisNativeAddon();
+  if (native?.transformGeoJsonSeqFileAsync) {
+    try {
+      await native.transformGeoJsonSeqFileAsync(JSON.stringify({
+        inputPath,
+        outputPath,
+        from,
+        to,
+      }));
+      if (signal?.aborted) throw new Error("GIS operation cancelled.");
+      return;
+    } catch (error) {
+      if (signal?.aborted || resolveGisEngineMode() === "rust") throw error;
+      // Graceful fallback to JS streaming path in auto mode.
+    }
+  }
   const readStream = createReadStream(inputPath, { encoding: "utf8" });
   const writeStream = createWriteStream(outputPath, { encoding: "utf8" });
   const rl = createInterface({ input: readStream, crlfDelay: Infinity });

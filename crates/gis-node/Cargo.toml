@@ -1,0 +1,17 @@
+[package]
+name = "gis-node"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Node-API v8 native addon exposing gis-core to Node 18 (Win2012R2) and Node 20-26 (Modern)"
+license = "MIT"
+
+[lib]
+name = "gis_node"
+crate-type = ["cdylib"]
+
+[dependencies]
+gis-core = { path = "../gis-core" }
+libc = "0.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

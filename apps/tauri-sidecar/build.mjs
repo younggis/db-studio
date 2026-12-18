@@ -150,6 +150,18 @@ const searchRoots = [
 for (const name of nativeDrivers) copyPackage(name, searchRoots);
 console.log(`sidecar runtime dependencies: ${[...copied].sort().join(", ") || "none"}`);
 
+// Copy the Rust GIS native addon (`packages/gis/native/*.node`) when built so
+// both modern (Node 22+) and legacy (Win2012R2 Node 18) bundles load it directly.
+const gisNativeSource = path.join(root, "packages", "gis", "native");
+if (fs.existsSync(gisNativeSource)) {
+  const gisNativeTarget = path.join(outDir, "native");
+  fs.mkdirSync(gisNativeTarget, { recursive: true });
+  for (const entry of fs.readdirSync(gisNativeSource)) {
+    if (!entry.endsWith(".node")) continue;
+    fs.copyFileSync(path.join(gisNativeSource, entry), path.join(gisNativeTarget, entry));
+  }
+}
+
 // Node decides whether a file is an ES module from the nearest
 // package.json. Without one next to the bundle it reparses the file as
 // CommonJS on every start, which prints a warning and costs time.

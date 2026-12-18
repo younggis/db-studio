@@ -14,6 +14,7 @@
 //! when its recorded cases match the original.
 
 pub mod commands;
+pub mod gis_commands;
 pub mod menu;
 pub mod sidecar;
 mod desktop_dialog;
@@ -197,6 +198,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::tls_mode_for_profile,
+            gis_commands::gis_native_engine_info,
+            gis_commands::gis_native_inspect,
+            gis_commands::gis_native_preview,
             menu::window_menu_popup,
             sidecar::invoke_ipc,
         ])

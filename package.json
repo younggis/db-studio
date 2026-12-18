@@ -8,6 +8,8 @@
     "node": ">=22.13"
   },
   "scripts": {
+    "build:gis-native": "node scripts/build-gis-native.mjs",
+    "check:win2012": "node scripts/check-win2012-compat.mjs",
     "build:tauri-assets": "node scripts/build-tauri-assets.mjs",
     "build": "pnpm --recursive --sort --if-present run build",
     "test": "pnpm --recursive --sort --if-present run test",

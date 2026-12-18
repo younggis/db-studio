@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
+import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
 
 export type EncodingSource = "metadata" | "format" | "user" | "heuristic" | "ascii-compatible" | "unknown";
 
@@ -1325,6 +1326,17 @@ export interface InvalidDbfUtf8Field {
 export async function findInvalidDbfUtf8Field(shapefilePath: string): Promise<InvalidDbfUtf8Field | undefined> {
   const dbfPath = await findCompanion(shapefilePath, ".dbf");
   if (!dbfPath) return undefined;
+  const native = loadGisNativeAddon();
+  if (native?.findInvalidDbfUtf8Json) {
+    try {
+      const parsed = JSON.parse(native.findInvalidDbfUtf8Json(JSON.stringify({ path: dbfPath }))) as
+        | { recordNumber: number; fieldName: string }
+        | null;
+      return parsed ? { recordNumber: parsed.recordNumber, fieldName: parsed.fieldName } : undefined;
+    } catch (error) {
+      if (resolveGisEngineMode() === "rust") throw error;
+    }
+  }
   let handle;
   try {
     handle = await open(dbfPath, "r");

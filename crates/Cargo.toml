@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "gis-core",
+    "gis-node",
+]
+
+[profile.release]
+# Windows Server 2012 R2 compatibility: match src-tauri/Cargo.toml so LLVM
+# does not pull in newer import-library requirements while optimizing hot loops.
+lto = false
+codegen-units = 16
+opt-level = 3

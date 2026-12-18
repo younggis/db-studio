@@ -1,0 +1,14 @@
+[package]
+name = "gis-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "High-performance native GIS core (Rust hot paths + in-process GDAL/GEOS FFI) for DB Studio"
+license = "MIT"
+
+[dependencies]
+libloading = "0.9"
+memchr = "2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"

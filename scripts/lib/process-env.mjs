@@ -9,14 +9,84 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-export function withRustToolchain(env = process.env) {
-  const name = process.platform === "win32" ? "cargo.exe" : "cargo";
-  const directories = (env.PATH ?? "").split(path.delimiter);
-  if (directories.some((directory) => directory && fs.existsSync(path.join(directory, name)))) {
-    return env;
+function findNewestDir(base) {
+  if (!fs.existsSync(base)) return undefined;
+  const entries = fs.readdirSync(base, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => entry.name)
+    .sort()
+    .reverse();
+  return entries[0] ? path.join(base, entries[0]) : undefined;
+}
+
+function withMsvcLinker(env) {
+  if (process.platform !== "win32") return env;
+  const pathEntries = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const hasLink = pathEntries.some((dir) => fs.existsSync(path.join(dir, "link.exe")));
+  if (hasLink && env.LIB) return env;
+
+  const vsRoots = [
+    "C:\\Program Files (x86)\\Microsoft Visual Studio",
+    "C:\\Program Files\\Microsoft Visual Studio",
+  ];
+  let msvcVersionDir;
+  for (const vsRoot of vsRoots) {
+    if (!fs.existsSync(vsRoot)) continue;
+    for (const year of fs.readdirSync(vsRoot).sort().reverse()) {
+      const yearDir = path.join(vsRoot, year);
+      if (!fs.statSync(yearDir).isDirectory()) continue;
+      for (const edition of ["BuildTools", "Community", "Professional", "Enterprise"]) {
+        const candidate = findNewestDir(path.join(yearDir, edition, "VC", "Tools", "MSVC"));
+        if (candidate && fs.existsSync(path.join(candidate, "bin", "Hostx64", "x64", "link.exe"))) {
+          msvcVersionDir = candidate;
+          break;
+        }
+      }
+      if (msvcVersionDir) break;
+    }
+    if (msvcVersionDir) break;
   }
-  const cargoHome = env.CARGO_HOME || path.join(os.homedir(), ".cargo");
-  const bin = path.join(cargoHome, "bin");
-  if (!fs.existsSync(path.join(bin, name))) return env;
-  return { ...env, PATH: `${bin}${path.delimiter}${env.PATH ?? ""}` };
+  if (!msvcVersionDir) return env;
+
+  const linkBin = path.join(msvcVersionDir, "bin", "Hostx64", "x64");
+  const msvcLib = path.join(msvcVersionDir, "lib", "x64");
+  const msvcInclude = path.join(msvcVersionDir, "include");
+  const sdkLibVersion = findNewestDir("C:\\Program Files (x86)\\Windows Kits\\10\\Lib");
+  const sdkIncVersion = findNewestDir("C:\\Program Files (x86)\\Windows Kits\\10\\Include");
+  const libDirs = [msvcLib];
+  if (sdkLibVersion) {
+    for (const sub of ["ucrt", "um"]) {
+      const dir = path.join(sdkLibVersion, sub, "x64");
+      if (fs.existsSync(dir)) libDirs.push(dir);
+    }
+  }
+  const incDirs = fs.existsSync(msvcInclude) ? [msvcInclude] : [];
+  if (sdkIncVersion) {
+    for (const sub of ["ucrt", "um", "shared"]) {
+      const dir = path.join(sdkIncVersion, sub);
+      if (fs.existsSync(dir)) incDirs.push(dir);
+    }
+  }
+  const existingLib = env.LIB ? env.LIB.split(path.delimiter).filter(Boolean) : [];
+  const existingInc = env.INCLUDE ? env.INCLUDE.split(path.delimiter).filter(Boolean) : [];
+  return {
+    ...env,
+    PATH: hasLink ? (env.PATH ?? "") : `${linkBin}${path.delimiter}${env.PATH ?? ""}`,
+    LIB: [...new Set([...libDirs, ...existingLib])].join(path.delimiter),
+    INCLUDE: [...new Set([...incDirs, ...existingInc])].join(path.delimiter),
+  };
+}
+
+export function withRustToolchain(env = process.env) {
+  let resolved = { ...env };
+  const name = process.platform === "win32" ? "cargo.exe" : "cargo";
+  const directories = (resolved.PATH ?? "").split(path.delimiter);
+  if (!directories.some((directory) => directory && fs.existsSync(path.join(directory, name)))) {
+    const cargoHome = resolved.CARGO_HOME || path.join(os.homedir(), ".cargo");
+    const bin = path.join(cargoHome, "bin");
+    if (fs.existsSync(path.join(bin, name))) {
+      resolved = { ...resolved, PATH: `${bin}${path.delimiter}${resolved.PATH ?? ""}` };
+    }
+  }
+  return withMsvcLinker(resolved);
 }

@@ -3,6 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import {
   GdalService,
+  loadGisNativeAddon,
+  resolveGisEngineMode,
   type GdalOperationOptions,
   type GisDatasetInfo,
   type GisFieldInfo,
@@ -10,6 +12,7 @@ import {
   type GisRasterInfo,
   type GisSpatialExtent,
 } from "../index.js";
+import { pickGdalEnvMap, resolveNativeGdalBin } from "../native.js";
 import { crsCodesEqual, crsEpsgCode, crsUnitOf } from "./crs.js";
 
 const MAX_RAW_RASTER_PIXELS = 8_000_000;
@@ -861,14 +864,52 @@ export class RasterAnalysisService {
       if (rule.min !== undefined && rule.max !== undefined && rule.min >= rule.max) throw new Error("Reclassify rule requires min < max.");
     }
     const band = options.band ?? 1;
+    const outputType = options.outputType ?? "Float32";
+    if (!["Float32", "Float64"].includes(outputType)) throw new Error("Reclassify outputType must be Float32 or Float64.");
+    if (options.nodataValue !== undefined && !Number.isFinite(options.nodataValue)) {
+      throw new Error("Reclassify nodataValue must be finite.");
+    }
+    if (options.unmatchedValue !== undefined && !Number.isFinite(options.unmatchedValue)) {
+      throw new Error("Reclassify unmatchedValue must be finite.");
+    }
+
+    // Phase 2 native streaming path: strip-based GDALRasterIO + multi-core Rust,
+    // lifting the 8M pixel Node.js heap ceiling with pixel-exact parity.
+    const runtimeEnv = this.gdal.getRuntimeEnv();
+    const native = loadGisNativeAddon(runtimeEnv);
+    const nativeGdalBin = native?.gdalRasterReclassifyAsync ? resolveNativeGdalBin(runtimeEnv) : null;
+    if (native?.gdalRasterReclassifyAsync && nativeGdalBin && !options.signal?.aborted) {
+      try {
+        const sourceInfo = await this.gdal.inspectRaster(inputPath);
+        const sourceNoData = rasterBandNoData(sourceInfo, band);
+        const outputNoData = options.nodataValue !== undefined
+          ? options.nodataValue
+          : sourceNoData !== null ? sourceNoData : -9999;
+        const unmatched = options.unmatchedValue !== undefined ? options.unmatchedValue : outputNoData;
+        await mkdir(path.dirname(path.resolve(outputPath)), { recursive: true });
+        await native.gdalRasterReclassifyAsync(JSON.stringify({
+          inputPath: path.resolve(inputPath),
+          outputPath: path.resolve(outputPath),
+          band,
+          rules,
+          nodataValue: outputNoData,
+          unmatchedValue: unmatched,
+          outputFloat64: outputType === "Float64",
+          gdalBin: nativeGdalBin,
+          env: pickGdalEnvMap(runtimeEnv),
+        }));
+        return this.gdal.inspectRaster(outputPath);
+      } catch (nativeError) {
+        if (resolveGisEngineMode(runtimeEnv) === "rust") throw nativeError;
+      }
+    }
+
     const raw = await this.readBandRaw(inputPath, band, options);
     const sourceNoData = rasterBandNoData(raw.info, band);
     const outputNoData = options.nodataValue !== undefined
       ? options.nodataValue
       : sourceNoData !== null ? sourceNoData : -9999;
     if (!Number.isFinite(outputNoData)) throw new Error("Reclassify nodataValue must be finite.");
-    const outputType = options.outputType ?? "Float32";
-    if (!["Float32", "Float64"].includes(outputType)) throw new Error("Reclassify outputType must be Float32 or Float64.");
     const unmatched = options.unmatchedValue !== undefined ? options.unmatchedValue : outputNoData;
     if (!Number.isFinite(unmatched)) throw new Error("Reclassify unmatchedValue must be finite.");
     const exactRules = rules.filter((rule) => rule.value !== undefined);
