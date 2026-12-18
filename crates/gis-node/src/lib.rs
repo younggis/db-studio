@@ -12,15 +12,18 @@ use serde::Deserialize;
 
 use gis_core::china_crs::{transform_china_coordinate, transform_geojsonseq_file, ChinaCrsKind};
 use gis_core::encoding::{find_invalid_dbf_utf8_field, scan_text_file_utf8};
+use gis_core::export::{export_rows_to_file, ExportRowsRequest};
 use gis_core::gdal_ffi::{
-    gdal_china_crs_direct_shift, gdal_inspect, gdal_preview_attributes, gdal_raster_extract_points,
-    gdal_raster_reclassify, gdal_scan_dimensions, gdal_vector_translate, ChinaCrsDirectShiftRequest,
+    gdal_china_crs_direct_shift, gdal_inspect, gdal_inspect_raster, gdal_preview_attributes,
+    gdal_raster_extract_points, gdal_raster_reclassify, gdal_scan_dimensions,
+    gdal_vector_translate, ChinaCrsDirectShiftRequest, GdalInspectRasterRequest,
     GdalInspectRequest, GdalPreviewRequest, GdalScanDimensionsRequest, GdalVectorTranslateRequest,
     RasterExtractPointsRequest, RasterReclassifyRequest,
 };
 use gis_core::spatial_ops::{
     geos_single_layer_op, geos_spatial_filter, GeosSingleLayerOpRequest, GeosSpatialFilterRequest,
 };
+use gis_core::wkb::{batch_wkb_hex_to_geojson, BatchWkbRequest};
 
 unsafe extern "C" fn engine_info_sync(env: napi_env, _info: napi_callback_info) -> napi_value {
     let info = gis_core::engine_info();
@@ -271,6 +274,52 @@ unsafe extern "C" fn geos_spatial_filter_async(
     })
 }
 
+unsafe extern "C" fn gdal_inspect_raster_async(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    spawn_async_json(env, "gis_gdal_inspect_raster", move || {
+        let req: GdalInspectRasterRequest =
+            serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let res = gdal_inspect_raster(&req).map_err(|e| e.to_string())?;
+        serde_json::to_string(&res).map_err(|e| e.to_string())
+    })
+}
+
+unsafe extern "C" fn batch_wkb_to_geojson_async(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    spawn_async_json(env, "gis_batch_wkb_to_geojson", move || {
+        let req: BatchWkbRequest = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let res = batch_wkb_hex_to_geojson(&req);
+        serde_json::to_string(&res).map_err(|e| e.to_string())
+    })
+}
+
+unsafe extern "C" fn export_rows_to_file_async(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    spawn_async_json(env, "gis_export_rows_to_file", move || {
+        let req: ExportRowsRequest = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        let res = export_rows_to_file(&req).map_err(|e| e.to_string())?;
+        serde_json::to_string(&res).map_err(|e| e.to_string())
+    })
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn napi_register_module_v1(
     env: napi_env,
@@ -339,6 +388,24 @@ pub unsafe extern "C" fn napi_register_module_v1(
         exports,
         "geosSpatialFilterAsync",
         geos_spatial_filter_async,
+    );
+    export_fn(
+        env,
+        exports,
+        "gdalInspectRasterAsync",
+        gdal_inspect_raster_async,
+    );
+    export_fn(
+        env,
+        exports,
+        "batchWkbToGeoJsonAsync",
+        batch_wkb_to_geojson_async,
+    );
+    export_fn(
+        env,
+        exports,
+        "exportRowsToFileAsync",
+        export_rows_to_file_async,
     );
     exports
 }

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -156,6 +156,8 @@ impl Sidecar {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             let mut line = String::new();
+            let mut last_gis_progress_emit: Option<Instant> = None;
+            const PROGRESS_THROTTLE: Duration = Duration::from_millis(40);
             loop {
                 if line.capacity() > 4 * 1024 * 1024 {
                     line = String::new();
@@ -191,7 +193,26 @@ impl Sidecar {
                     }
                     (None, None, Some(event), None) => {
                         let target = match event.as_str() {
-                            "gis:progress" => "db-studio:gis-progress",
+                            "gis:progress" => {
+                                // Throttle intermediate progress ticks to ~25fps to prevent
+                                // WebView2 repaint storms while always forwarding 0% / 100% / terminal ticks.
+                                let percent = message
+                                    .payload
+                                    .as_ref()
+                                    .and_then(|p| p.get("percent"))
+                                    .and_then(|v| v.as_f64());
+                                let is_boundary = percent.map_or(true, |p| p <= 0.0 || p >= 100.0);
+                                let now = Instant::now();
+                                if !is_boundary {
+                                    if let Some(prev) = last_gis_progress_emit {
+                                        if now.duration_since(prev) < PROGRESS_THROTTLE {
+                                            continue;
+                                        }
+                                    }
+                                }
+                                last_gis_progress_emit = Some(now);
+                                "db-studio:gis-progress"
+                            }
                             "ai:assistant:delta" => "db-studio:ai-delta",
                             "gis-agent:event" => "db-studio:gis-agent-event",
                             _ => continue,

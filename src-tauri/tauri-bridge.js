@@ -343,6 +343,20 @@
         convert: "gis:convert",
         cancel: "gis:cancel",
       }),
+      nativeEngineInfo: function () {
+        return tauriInvoke("gis_native_engine_info", {});
+      },
+      nativeInspect: function (path, openOptions) {
+        return tauriInvoke("gis_native_inspect", { path: path, openOptions: openOptions || null });
+      },
+      nativePreview: function (path, layerName, limit, openOptions) {
+        return tauriInvoke("gis_native_preview", {
+          path: path,
+          layerName: layerName,
+          limit: limit || 20,
+          openOptions: openOptions || null,
+        });
+      },
       onProgress: function (listener) {
         return subscribe("db-studio:gis-progress", listener);
       },

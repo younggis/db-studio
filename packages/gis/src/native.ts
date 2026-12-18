@@ -25,6 +25,7 @@ export interface GisNativeAddon {
   gdalScanDimensionsAsync?(requestJson: string): Promise<string>;
   gdalPreviewAttributesAsync?(requestJson: string): Promise<string>;
   // Phase 2
+  gdalInspectRasterAsync?(requestJson: string): Promise<string>;
   gdalConvertVectorAsync?(requestJson: string): Promise<string>;
   gdalChinaCrsDirectShiftAsync?(requestJson: string): Promise<string>;
   gdalRasterReclassifyAsync?(requestJson: string): Promise<string>;
@@ -32,6 +33,9 @@ export interface GisNativeAddon {
   // Phase 3
   geosSingleLayerOpAsync?(requestJson: string): Promise<string>;
   geosSpatialFilterAsync?(requestJson: string): Promise<string>;
+  // Batch 2 & 3
+  batchWkbToGeoJsonAsync?(requestJson: string): Promise<string>;
+  exportRowsToFileAsync?(requestJson: string): Promise<string>;
 }
 
 export interface GisNativeStatus {

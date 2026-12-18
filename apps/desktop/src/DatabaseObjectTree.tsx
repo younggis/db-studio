@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { Key } from "react";
 import { Space } from "antd";
 import TreeContextMenu, { type ContextMenuItem } from "./TreeContextMenu";
@@ -67,6 +67,7 @@ function DatabaseObjectTree({
   const [partitionErrors, setPartitionErrors] = useState<Record<string, string>>({});
   const [expandedKeys, setExpandedKeys] = useState<Key[]>([]);
   const [filter, setFilter] = useState("");
+  const deferredFilter = useDeferredValue(filter);
   const [contextMenu, setContextMenu] = useState<{
     x: number;
     y: number;
@@ -147,19 +148,25 @@ function DatabaseObjectTree({
   }, [onRefresh]);
 
   // Filter tree by table/schema name; keep ancestors of matches.
+  // Uses deferredFilter + direct loop (no per-node flatMap array allocations)
+  // so typing in a 10,000-table schema stays responsive.
   const treeData = useMemo(() => {
-    const term = filter.trim().toLowerCase();
+    const term = deferredFilter.trim().toLowerCase();
     if (!term) return rawTreeData;
-    const filterNodes = (nodes: DataNode[]): DataNode[] => nodes.flatMap((node) => {
-      const label = typeof node.title === "string" ? node.title.toLowerCase() : "";
-      const children = node.children ? filterNodes(node.children) : undefined;
-      if (label.includes(term) || (children && children.length)) {
-        return [{ ...node, children }];
+    const filterNodes = (nodes: DataNode[]): DataNode[] => {
+      const out: DataNode[] = [];
+      for (let i = 0; i < nodes.length; i += 1) {
+        const node = nodes[i]!;
+        const label = typeof node.title === "string" ? node.title.toLowerCase() : "";
+        const children = node.children ? filterNodes(node.children) : undefined;
+        if (label.includes(term) || (children && children.length > 0)) {
+          out.push(children !== node.children ? { ...node, children } : node);
+        }
       }
-      return [];
-    });
+      return out;
+    };
     return filterNodes(rawTreeData);
-  }, [rawTreeData, filter]);
+  }, [rawTreeData, deferredFilter]);
 
   const loadData = useCallback(async (node: DataNode) => {
     const key = String(node.key ?? "");

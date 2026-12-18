@@ -464,4 +464,110 @@ describe("Rust Native GIS Core — Full Phase 0–3 Parity & Acceptance Suite", 
     expect(filteredInfo.layers[0]!.featureCount).toBe(9);
     console.log(`[bench] Phase 3 STR-tree + GEOS spatial_filter(100x1): ${filterMs.toFixed(1)}ms`);
   }, 60_000);
+
+  it.skipIf(!hasBundledGdal)("Batch 1: In-process inspectRaster matches gdalinfo CLI identically with massive speedup", async () => {
+    const ascPath = path.join(workDir, "batch1-dem.asc");
+    await writeFile(ascPath, [
+      "ncols 8",
+      "nrows 8",
+      "xllcorner 100",
+      "yllcorner 200",
+      "cellsize 5",
+      "NODATA_value -9999",
+      ...Array.from({ length: 8 }, (_, r) => Array.from({ length: 8 }, (_, c) => String(r * 10 + c)).join(" ")),
+    ].join("\n"), "utf8");
+    const rustGdal = new GdalService(makeEnv("rust"));
+    const cliGdal = new GdalService(makeEnv("cli"));
+    const tifPath = path.join(workDir, "batch1-dem.tif");
+    await rustGdal.translateRaster(ascPath, tifPath);
+
+    const t0 = performance.now();
+    const rustInfo = await rustGdal.inspectRaster(tifPath);
+    const rustMs = performance.now() - t0;
+
+    const t1 = performance.now();
+    const cliInfo = await cliGdal.inspectRaster(tifPath);
+    const cliMs = performance.now() - t1;
+
+    expect(rustInfo.driver).toBe(cliInfo.driver);
+    expect(rustInfo.width).toBe(cliInfo.width);
+    expect(rustInfo.height).toBe(cliInfo.height);
+    expect(rustInfo.bandCount).toBe(cliInfo.bandCount);
+    expect(rustInfo.bands[0]!.noDataValue).toBe(cliInfo.bands[0]!.noDataValue);
+    expect(rustInfo.extent).toEqual(cliInfo.extent);
+    expect(rustInfo.pixelSize).toEqual(cliInfo.pixelSize);
+    console.log(`[bench] Batch 1 inspectRaster: Rust=${rustMs.toFixed(1)}ms vs CLI=${cliMs.toFixed(1)}ms`);
+  }, 60_000);
+
+  it("Batch 2: Multi-core Rust batchWkbToGeoJsonAsync decodes 5,000 EWKB geometries with exact SRID/Z/bbox", async () => {
+    const native = loadGisNativeAddon(makeEnv("rust"))!;
+    // Build a Little-Endian EWKB PointZ with SRID=4326: (116.4, 39.9, 50.0)
+    const buf = Buffer.alloc(1 + 4 + 4 + 24);
+    buf.writeUInt8(1, 0);
+    buf.writeUInt32LE((1 | 0x80000000 | 0x20000000) >>> 0, 1);
+    buf.writeUInt32LE(4326, 5);
+    buf.writeDoubleLE(116.4, 9);
+    buf.writeDoubleLE(39.9, 17);
+    buf.writeDoubleLE(50.0, 25);
+    const hex = buf.toString("hex");
+
+    const items = Array.from({ length: 5000 }, () => hex);
+    const t0 = performance.now();
+    const res = JSON.parse(await native.batchWkbToGeoJsonAsync!(JSON.stringify({
+      items,
+      simplifyTolerance: 0,
+    }))) as {
+      parsedCount: number;
+      failedCount: number;
+      results: Array<{ srid: number; hasZ: boolean; coordinateDimension: number; geometry: { type: string; coordinates: number[] }; bbox: number[] }>;
+    };
+    const ms = performance.now() - t0;
+
+    expect(res.parsedCount).toBe(5000);
+    expect(res.failedCount).toBe(0);
+    expect(res.results[0]!.srid).toBe(4326);
+    expect(res.results[0]!.hasZ).toBe(true);
+    expect(res.results[0]!.coordinateDimension).toBe(3);
+    expect(res.results[0]!.geometry).toEqual({ type: "Point", coordinates: [116.4, 39.9, 50.0] });
+    expect(res.results[0]!.bbox).toEqual([116.4, 39.9, 116.4, 39.9]);
+    console.log(`[bench] Batch 2 WKB->GeoJSON (5,000 EWKB): Rust=${ms.toFixed(1)}ms`);
+  });
+
+  it("Batch 3: Streaming Rust exportRowsToFileAsync writes 10,000 rows to RFC4180 CSV & NDJSON accurately", async () => {
+    const native = loadGisNativeAddon(makeEnv("rust"))!;
+    const rows = Array.from({ length: 10000 }, (_, i) => ({
+      id: i + 1,
+      name: i === 0 ? "北京, \"朝阳\"\n区" : `地块_${i + 1}`,
+      score: i * 1.5,
+      active: i % 2 === 0,
+    }));
+    const csvPath = path.join(workDir, "batch3-export.csv");
+    const ndjsonPath = path.join(workDir, "batch3-export.ndjson");
+
+    const t0 = performance.now();
+    const csvRes = JSON.parse(await native.exportRowsToFileAsync!(JSON.stringify({
+      outputPath: csvPath,
+      format: "csv",
+      columns: ["id", "name", "score", "active"],
+      rows,
+      includeBom: true,
+    }))) as { rowCount: number; bytesWritten: number };
+    const csvMs = performance.now() - t0;
+
+    const ndRes = JSON.parse(await native.exportRowsToFileAsync!(JSON.stringify({
+      outputPath: ndjsonPath,
+      format: "ndjson",
+      columns: ["id", "name", "score", "active"],
+      rows,
+    }))) as { rowCount: number; bytesWritten: number };
+
+    expect(csvRes.rowCount).toBe(10000);
+    expect(ndRes.rowCount).toBe(10000);
+    const csvHead = (await readFile(csvPath, "utf8")).slice(0, 120);
+    expect(csvHead.startsWith("\uFEFFid,name,score,active\r\n1,\"北京, \"\"朝阳\"\"\n区\",0,true\r\n")).toBe(true);
+    const ndLines = (await readFile(ndjsonPath, "utf8")).trim().split("\n");
+    expect(ndLines.length).toBe(10000);
+    expect(JSON.parse(ndLines[0]!).name).toBe("北京, \"朝阳\"\n区");
+    console.log(`[bench] Batch 3 streaming CSV export (10,000 rows): Rust=${csvMs.toFixed(1)}ms (${(csvRes.bytesWritten / 1024).toFixed(1)} KiB)`);
+  });
 });

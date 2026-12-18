@@ -523,11 +523,46 @@ export class GdalService {
 
   async inspectRaster(filePath: string): Promise<GisRasterInfo> {
     this.assertInputFile(filePath);
+    const resolved = path.resolve(filePath);
+    const native = loadGisNativeAddon(this.env);
+    const nativeGdalBin = native?.gdalInspectRasterAsync ? resolveNativeGdalBin(this.env) : null;
+    if (native?.gdalInspectRasterAsync && nativeGdalBin) {
+      try {
+        const parsed = JSON.parse(await native.gdalInspectRasterAsync(JSON.stringify({
+          path: resolved,
+          gdalBin: nativeGdalBin,
+          env: pickGdalEnvMap(this.env),
+        }))) as {
+          driverShortName: string;
+          driverLongName: string;
+          width: number;
+          height: number;
+          bandCount: number;
+          bands: GisRasterBandInfo[];
+          crs: string | null;
+          extent: GisSpatialExtent | null;
+          pixelSize: [number, number] | null;
+        };
+        return {
+          path: resolved,
+          driver: parsed.driverShortName || "Unknown",
+          format: formatLabel(parsed.driverShortName || "Unknown", parsed.driverLongName || null),
+          width: parsed.width,
+          height: parsed.height,
+          bandCount: parsed.bandCount,
+          bands: parsed.bands,
+          crs: parsed.crs ? compactCrsDefinition(parsed.crs) : null,
+          extent: parsed.extent,
+          pixelSize: parsed.pixelSize,
+        };
+      } catch (nativeError) {
+        if (resolveGisEngineMode(this.env) === "rust") throw nativeError;
+      }
+    }
     const executable = this.resolveRasterExecutable("gdalinfo");
     if (!executable) {
       throw new Error("未找到 gdalinfo，无法读取栅格文件。请确认随包 GDAL 完整或安装 GDAL/QGIS。");
     }
-    const resolved = path.resolve(filePath);
     const { stdout } = await executeFile(executable, ["-json", resolved], this.env, undefined, 16 * 1024 * 1024);
     let raw: Record<string, unknown>;
     try {

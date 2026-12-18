@@ -10,6 +10,7 @@ import type { QueryResult } from "@db-studio/shared";
 
 export const DEFAULT_MAX_INACTIVE_ROWS = 4_000;
 export const DEFAULT_TRIM_PREVIEW_ROWS = 200;
+export const DEFAULT_MAX_RETAINED_INACTIVE_TABS = 20;
 
 export function trimQueryResultToPreview(result: QueryResult, maxRows: number): QueryResult {
   if (result.rows.length <= maxRows) return result;
@@ -42,10 +43,11 @@ export function enforceInactiveTabResultBudget<
   tabs: T[],
   activeId: string,
   recentTabIds: readonly string[],
-  options: { maxInactiveRows?: number; trimToRows?: number } = {},
+  options: { maxInactiveRows?: number; trimToRows?: number; maxRetainedInactiveTabs?: number } = {},
 ): T[] {
   const maxInactiveRows = options.maxInactiveRows ?? DEFAULT_MAX_INACTIVE_ROWS;
   const trimToRows = options.trimToRows ?? DEFAULT_TRIM_PREVIEW_ROWS;
+  const maxRetainedInactiveTabs = options.maxRetainedInactiveTabs ?? DEFAULT_MAX_RETAINED_INACTIVE_TABS;
 
   // Order inactive tabs by recency (most recently viewed first).
   const recencyRank = new Map<string, number>();
@@ -65,20 +67,23 @@ export function enforceInactiveTabResultBudget<
   let mutated = false;
   let nextTabs: T[] | null = null;
 
-  for (const { tab, index } of inactiveIndices) {
+  for (let order = 0; order < inactiveIndices.length; order++) {
+    const { tab, index } = inactiveIndices[order]!;
     const tabRows = countTabRows(tab);
-    if (tabRows <= remainingBudget) {
+    if (order < maxRetainedInactiveTabs && tabRows <= remainingBudget) {
       remainingBudget -= tabRows;
       continue;
     }
-    // Over budget: trim this tab's cached result(s) down to preview size.
-    const nextResult = tab.result ? trimQueryResultToPreview(tab.result, trimToRows) : tab.result;
+    // Over budget: keep a compact preview for recent inactive tabs, and evict
+    // cached rows beyond `maxRetainedInactiveTabs` so 100+ open tabs stay O(1) RAM.
+    const targetRows = order >= maxRetainedInactiveTabs ? 0 : trimToRows;
+    const nextResult = tab.result ? trimQueryResultToPreview(tab.result, targetRows) : tab.result;
     let nextResults = tab.results;
     let resultsChanged = false;
     if (tab.results && tab.results.length > 0) {
       nextResults = tab.results.map((item) => {
         if (!item.result) return item;
-        const trimmed = trimQueryResultToPreview(item.result, trimToRows);
+        const trimmed = trimQueryResultToPreview(item.result, targetRows);
         if (trimmed !== item.result) {
           resultsChanged = true;
           return { ...item, result: trimmed };
@@ -95,7 +100,7 @@ export function enforceInactiveTabResultBudget<
       };
       mutated = true;
     }
-    remainingBudget = Math.max(0, remainingBudget - Math.min(tabRows, trimToRows));
+    remainingBudget = Math.max(0, remainingBudget - Math.min(tabRows, targetRows));
   }
 
   return mutated && nextTabs ? nextTabs : tabs;

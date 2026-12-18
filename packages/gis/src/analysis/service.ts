@@ -7,6 +7,8 @@ import {
   formatGdalCommand,
   geoPackageFidColumnName,
   geoPackageGeometryColumnName,
+  loadGisNativeAddon,
+  resolveGisEngineMode,
   type GdalOperationOptions,
   type GdalStructuredLog,
   type GisDatasetInfo,
@@ -14,6 +16,7 @@ import {
   type GisLayerInfo,
   type GisSpatialExtent,
 } from "../index.js";
+import { pickGdalEnvMap, resolveNativeGdalBin } from "../native.js";
 import { crsCodesEqual, crsEpsgCode, crsUnitOf, normalizeCrsCode } from "./crs.js";
 import {
   SqlSafetyError,
@@ -524,6 +527,28 @@ export class SpatialAnalysisService {
     const resolved = await this.prepareOutput(outputPath);
     const layerName = sanitizeLayerName(options.outputLayerName, source.layer.name);
     const startedAt = Date.now();
+    const runtimeEnv = this.gdal.getRuntimeEnv();
+    const native = loadGisNativeAddon(runtimeEnv);
+    const nativeGdalBin = native?.geosSingleLayerOpAsync ? resolveNativeGdalBin(runtimeEnv) : null;
+    if (native?.geosSingleLayerOpAsync && nativeGdalBin && !options.signal?.aborted && !this.externalLog) {
+      try {
+        await native.geosSingleLayerOpAsync(JSON.stringify({
+          operation: "fix_geometry",
+          inputPath: path.resolve(sourcePath),
+          outputPath: resolved,
+          driverName: driverForPath(resolved),
+          layerName: source.layer.name,
+          outputLayerName: layerName,
+          gdalBin: nativeGdalBin,
+          env: pickGdalEnvMap(runtimeEnv),
+        }));
+        options.onProgress?.(100);
+        return this.inspectOutput(resolved, layerName, startedAt);
+      } catch (nativeError) {
+        if (resolveGisEngineMode(runtimeEnv) === "rust") throw nativeError;
+        if (existsSync(resolved)) await rm(resolved, { force: true }).catch(() => undefined);
+      }
+    }
     const args = [
       "-f", driverForPath(resolved), resolved, sourcePath,
       ...(options.sourceLayer ? [options.sourceLayer] : []),
@@ -1582,6 +1607,43 @@ export class SpatialAnalysisService {
     const predicate = options.predicate;
     if (predicate === "dwithin" && (options.distanceMeters === undefined || !Number.isFinite(options.distanceMeters) || options.distanceMeters < 0)) {
       throw new AnalysisError("dwithin spatial filter requires a non-negative distanceMeters.", "INVALID_ARGUMENT");
+    }
+    // Batch 1 fast-path: in-memory STR-tree + multi-core GEOS when both layers share
+    // the same CRS and no custom SQL logging is required.
+    const runtimeEnv = this.gdal.getRuntimeEnv();
+    const native = loadGisNativeAddon(runtimeEnv);
+    const nativeGdalBin = native?.geosSpatialFilterAsync ? resolveNativeGdalBin(runtimeEnv) : null;
+    if (native?.geosSpatialFilterAsync && nativeGdalBin && !options.signal?.aborted && !this.externalLog) {
+      try {
+        const targetInfo = await this.selectLayer(targetPath, options.sourceLayer);
+        const predInfo = await this.selectLayer(predicatePath, options.predicateLayer);
+        if (crsCodesEqual(targetInfo.layer.crs, predInfo.layer.crs)) {
+          const resolved = await this.prepareOutput(outputPath);
+          const layerName = sanitizeLayerName(options.outputLayerName, targetInfo.layer.name);
+          const startedAt = Date.now();
+          try {
+            await native.geosSpatialFilterAsync(JSON.stringify({
+              targetPath: path.resolve(targetPath),
+              targetLayer: targetInfo.layer.name,
+              predicatePath: path.resolve(predicatePath),
+              predicateLayer: predInfo.layer.name,
+              predicate,
+              distance: options.distanceMeters,
+              outputPath: resolved,
+              driverName: driverForPath(resolved),
+              outputLayerName: layerName,
+              gdalBin: nativeGdalBin,
+            }));
+            options.onProgress?.(100);
+            return this.inspectOutput(resolved, layerName, startedAt);
+          } catch (innerError) {
+            if (existsSync(resolved)) await rm(resolved, { force: true }).catch(() => undefined);
+            throw innerError;
+          }
+        }
+      } catch (nativeError) {
+        if (resolveGisEngineMode(runtimeEnv) === "rust") throw nativeError;
+      }
     }
     return this.withWorkspace(async (workspace) => {
       const target = await workspace.importLayer(targetPath, {

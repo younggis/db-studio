@@ -11,11 +11,13 @@
 
 pub mod china_crs;
 pub mod encoding;
+pub mod export;
 pub mod gdal_ffi;
 pub mod geos_ffi;
 pub mod parallel;
 pub mod spatial_ops;
 pub mod strtree;
+pub mod wkb;
 
 use serde::Serialize;
 
