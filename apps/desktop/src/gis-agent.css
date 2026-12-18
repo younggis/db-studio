@@ -17,7 +17,7 @@
   --ga-mono: var(--wb-font-mono, "JetBrains Mono", Consolas, monospace);
   position: fixed;
   right: 16px;
-  bottom: 16px;
+  bottom: 40px;
   z-index: 540;
   font-family: var(--wb-font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif);
   font-size: 12px;
@@ -47,8 +47,15 @@
   font-weight: 600;
   font-size: 12px;
   box-shadow: 0 8px 22px rgba(49, 94, 135, 0.28);
-  cursor: pointer;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
   transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+.gis-agent-root.is-dragging,
+.gis-agent-root.is-dragging .gis-agent-launcher {
+  cursor: grabbing;
+  user-select: none;
 }
 .gis-agent-launcher:hover {
   background: var(--ga-brand-hover);
@@ -83,6 +90,17 @@
   padding: 10px 12px 10px 14px;
   border-bottom: 1px solid var(--ga-border);
   background: linear-gradient(135deg, var(--ga-surface) 0%, var(--ga-brand-soft) 100%);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.gis-agent-root.is-dragging .gis-agent-head {
+  cursor: grabbing;
+}
+.gis-agent-head-actions,
+.gis-agent-head-actions .ant-checkbox-wrapper,
+.gis-agent-head-actions .ant-btn {
+  cursor: pointer;
 }
 .gis-agent-head-title {
   display: flex;
@@ -181,6 +199,11 @@
 .gis-agent-head-actions .ant-btn:hover {
   border-color: var(--ga-border) !important;
   background: var(--ga-surface) !important;
+  color: var(--ga-brand) !important;
+}
+.gis-agent-head-actions .ant-btn.gis-agent-history-btn.is-active {
+  border-color: var(--ga-border) !important;
+  background: var(--ga-brand-soft) !important;
   color: var(--ga-brand) !important;
 }
 .gis-agent-layers {
@@ -391,6 +414,53 @@
   color: var(--ga-text-3) !important;
   font-size: 10.5px !important;
   font-weight: 500;
+}
+.gis-agent-section-title.is-collapsible {
+  padding: 2px 4px;
+  margin: -2px -4px;
+  width: calc(100% + 8px);
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ga-text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+.gis-agent-section-title.is-collapsible:hover {
+  background: var(--ga-subtle);
+  color: var(--ga-brand);
+}
+.gis-agent-section-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gis-agent-section-caret {
+  flex: none;
+  color: var(--ga-text-3);
+  transition: transform 0.16s ease, color 0.12s ease;
+}
+.gis-agent-section-title.is-collapsible:hover .gis-agent-section-caret {
+  color: var(--ga-brand);
+}
+.gis-agent-section-title.is-collapsible[aria-expanded="false"] .gis-agent-section-caret {
+  transform: rotate(-90deg);
+}
+.gis-agent-section-count {
+  color: var(--ga-text-3);
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.gis-agent-preview-section.is-collapsed,
+.gis-agent-plan-wrap.is-collapsed,
+.gis-agent-outputs.is-collapsed {
+  gap: 0;
 }
 .gis-agent-preview-map {
   overflow: hidden;
@@ -919,6 +989,126 @@
 }
 .gis-agent-templates {
   gap: 8px;
+}
+.gis-agent-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--ga-border);
+  border-radius: 10px;
+  background: var(--ga-surface);
+  box-shadow: 0 1px 2px rgba(25, 38, 54, 0.03);
+}
+.gis-agent-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gis-agent-history-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--ga-text);
+  font-size: 12px;
+  font-weight: 650;
+}
+.gis-agent-history-title svg {
+  color: var(--ga-brand);
+}
+.gis-agent-history-title em {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 650;
+  line-height: 1;
+}
+.gis-agent-history-head .ant-btn {
+  height: 22px;
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+.gis-agent-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.gis-agent-history-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--ga-border);
+  border-radius: 8px;
+  background: var(--ga-subtle);
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.gis-agent-history-row:hover {
+  border-color: var(--ga-border-strong);
+  background: var(--ga-surface);
+}
+.gis-agent-history-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.gis-agent-history-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--ga-text-3);
+  font-size: 10px;
+}
+.gis-agent-history-main > b {
+  color: var(--ga-text);
+  font-size: 11.5px;
+  font-weight: 550;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.gis-agent-history-files {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.gis-agent-history-file {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.gis-agent-history-apply.ant-btn {
+  flex: none;
+  border-color: var(--ga-border) !important;
+  background: var(--ga-brand-soft) !important;
+  color: var(--ga-brand) !important;
+  font-weight: 600;
+}
+.gis-agent-history-apply.ant-btn:hover:not(:disabled) {
+  border-color: var(--ga-brand) !important;
+  background: var(--ga-brand-soft) !important;
+  color: var(--ga-brand-hover) !important;
 }
 .gis-agent-template-save {
   display: flex;

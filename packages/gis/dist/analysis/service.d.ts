@@ -47,6 +47,20 @@ export interface GroupStatsResult {
     rowCount: number;
     durationMs: number;
 }
+export type TopologyRuleName = "duplicate_geometry" | "duplicate_attributes" | "overlap" | "dangling";
+export interface TopologyCheckResult {
+    layer: string;
+    featureCount: number;
+    invalidGeometryIssues: number;
+    duplicateGeometryGroups: number;
+    duplicateGeometryExtra: number;
+    duplicateAttributeGroups: number;
+    duplicateAttributeExtra: number;
+    overlappingPairs: number;
+    danglingEndpoints: number;
+    rulesChecked: TopologyRuleName[];
+    warnings: string[];
+}
 type LayerRef = string | {
     path: string;
     sourceLayer?: string;
@@ -116,6 +130,63 @@ export declare class SpatialAnalysisService {
     }): Promise<AnalysisResult>;
     splitLinesByLength(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
         segmentLengthMeters: number;
+    }): Promise<AnalysisResult>;
+    defineProjection(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        crs: string;
+    }): Promise<AnalysisResult>;
+    attributeJoin(targetPath: string, joinPath: string, outputPath: string, options: AnalysisOperationOptions & {
+        joinLayer?: string;
+        targetField: string;
+        joinField: string;
+        joinFields?: string[];
+        joinFieldPrefix?: string;
+        joinType?: "left" | "inner";
+    }): Promise<AnalysisResult>;
+    calculateField(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        fieldName: string;
+        expression: string;
+    }): Promise<AnalysisResult>;
+    xyToPoints(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        xField: string;
+        yField: string;
+        targetCrs?: string;
+    }): Promise<AnalysisResult>;
+    pointsAlongLines(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        intervalMeters: number;
+        includeEndpoints?: boolean;
+        distanceFieldName?: string;
+        indexFieldName?: string;
+    }): Promise<AnalysisResult>;
+    createGrid(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        cellSizeMeters?: number;
+        cellWidthMeters?: number;
+        cellHeightMeters?: number;
+    }): Promise<AnalysisResult>;
+    findDuplicates(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        fields: string[];
+    }): Promise<AnalysisResult>;
+    deleteDuplicates(sourcePath: string, outputPath: string, options: AnalysisOperationOptions & {
+        fields: string[];
+        keep?: "first" | "last";
+    }): Promise<AnalysisResult>;
+    splitLineAtPoint(linePath: string, pointPath: string, outputPath: string, options?: AnalysisOperationOptions & {
+        pointLayer?: string;
+    }): Promise<AnalysisResult>;
+    splitPolygonByLine(polygonPath: string, linePath: string, outputPath: string, options?: AnalysisOperationOptions & {
+        lineLayer?: string;
+    }): Promise<AnalysisResult>;
+    topologyCheck(sourcePath: string, options?: AnalysisOperationOptions & {
+        rules?: TopologyRuleName[];
+        fields?: string[];
+    }): Promise<TopologyCheckResult>;
+    identity(inputPath: string, identityPath: string, outputPath: string, options?: AnalysisOperationOptions & {
+        identityLayer?: string;
+        identityFields?: string[];
+        joinFieldPrefix?: string;
+    }): Promise<AnalysisResult>;
+    symDifference(leftPath: string, rightPath: string, outputPath: string, options?: AnalysisOperationOptions & {
+        rightLayer?: string;
+        joinFieldPrefix?: string;
     }): Promise<AnalysisResult>;
     centroid(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions & {
         pointOnSurface?: boolean;

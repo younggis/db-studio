@@ -6,7 +6,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { PostgresAdapter } from "../../packages/database/dist/index.js";
 import { GdalService } from "../../packages/gis/dist/index.js";
-import { BuiltinTsAgentEngine, createSessionScope } from "../../packages/ai/dist/index.js";
+import { BuiltinTsAgentEngine, createSessionScope } from "../../packages/gis-agent/dist/index.js";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const envPath = path.join(root, "docker", ".env");

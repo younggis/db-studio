@@ -5,7 +5,7 @@ import type {
   EditableFieldSpec,
   PlanStepSummary,
   SessionScopeSummary,
-} from "@db-studio/ai";
+} from "@db-studio/gis-agent";
 
 /** Ring buffer limit for live logs (per run) to keep legacy WebView2 responsive. */
 export const MAX_LOG_LINES = 5_000;

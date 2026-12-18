@@ -1,6 +1,6 @@
 {
   "name": "@db-studio/desktop",
-  "version": "0.1.43",
+  "version": "0.1.44",
   "private": true,
   "author": {
     "name": "DB Studio"
@@ -37,7 +37,8 @@
     "react": "^19.2.0",
     "react-dom": "^19.2.0",
     "sql-formatter": "15.9.0",
-    "zustand": "^5.0.8"
+    "zustand": "^5.0.8",
+    "@db-studio/gis-agent": "workspace:*"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -112,6 +112,101 @@ export declare function buildGroupStatsSql(options: {
         alias?: string;
     }>;
 }): string;
+export interface AttributeJoinSqlOptions {
+    targetLayer: string;
+    targetGeometry: string;
+    targetFields: string[];
+    joinLayer: string;
+    joinGeometry: string;
+    joinFields: string[];
+    targetField: string;
+    joinField: string;
+    joinFieldPrefix?: string;
+    joinType?: "left" | "inner";
+}
+export declare function buildAttributeJoinSql(options: AttributeJoinSqlOptions): BuiltSql;
+export declare function buildCalculateFieldSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+    fieldName: string;
+    expression: string;
+}): BuiltSql;
+export declare function buildXyToPointsSql(options: {
+    layer: string;
+    fields: string[];
+    xField: string;
+    yField: string;
+    srid: number;
+}): BuiltSql;
+export declare function buildPointsAlongLinesSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+    fidColumn: string;
+    intervalMeters: number;
+    includeEndpoints?: boolean;
+    distanceFieldName: string;
+    indexFieldName: string;
+}): BuiltSql;
+export declare function buildCreateGridSql(options: {
+    rows: number;
+    columns: number;
+    minX: number;
+    minY: number;
+    maxX: number;
+    maxY: number;
+    cellWidth: number;
+    cellHeight: number;
+    srid: number;
+}): BuiltSql;
+export declare function buildFindDuplicatesSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+    outputFields?: string[];
+    countField: string;
+}): BuiltSql;
+export declare function buildDeleteDuplicatesSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+    outputFields?: string[];
+    fidColumn: string;
+    keep?: "first" | "last";
+}): BuiltSql;
+export declare function buildIdentitySql(options: {
+    inputLayer: string;
+    inputGeometry: string;
+    inputFields: string[];
+    identityLayer: string;
+    identityGeometry: string;
+    identityFields: string[];
+    joinFieldPrefix?: string;
+}): BuiltSql;
+export declare function buildSymDifferenceSql(options: {
+    leftLayer: string;
+    leftGeometry: string;
+    leftFields: string[];
+    rightLayer: string;
+    rightGeometry: string;
+    rightFields: string[];
+    joinFieldPrefix?: string;
+}): BuiltSql;
+export declare function buildSplitLineAtPointSql(options: {
+    lineLayer: string;
+    lineGeometry: string;
+    lineFields: string[];
+    pointLayer: string;
+    pointGeometry: string;
+}): BuiltSql;
+export declare function buildSplitPolygonByLineSql(options: {
+    polygonLayer: string;
+    polygonGeometry: string;
+    polygonFields: string[];
+    lineLayer: string;
+    lineGeometry: string;
+}): BuiltSql;
 export declare function buildPostgisClipSql(options: {
     schema: string;
     table: string;

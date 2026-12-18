@@ -1,0 +1,684 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { appendFile, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { GdalService, crsUnitOf, isRasterFilePath, } from "@db-studio/gis";
+import { BuiltinTsAgentEngine } from "./engine.js";
+import { ScopeGuard, buildScopeSummary, createSessionScope, datasetHandleFromInfo, datasetHandleFromRasterInfo, defaultAllowedOutputDir, isRasterHandle, } from "./scope.js";
+import { compilePipelineTemplate, defaultTemplateInputMapping, templateSummary, validatePipelineTemplate, validateTemplateMapping, } from "./templates.js";
+import { publicHandle } from "./types.js";
+function publicError(error) {
+    return error instanceof Error ? error : new Error(String(error));
+}
+/**
+ * Sidecar-owned lifecycle manager for GIS Agent sessions. It registers the
+ * explicitly selected files as read-only handles, isolates temporary files,
+ * persists every run event to NDJSON, and batches high-frequency log/progress
+ * events before forwarding them to the UI over IPC.
+ */
+export class GisAgentSessionManager {
+    options;
+    dataDirectory;
+    env;
+    inspector;
+    sessions = new Map();
+    runIndex = new Map();
+    deliveryBuffer = new Map();
+    runSessionIndex = new Map();
+    throttleTimer;
+    persistQueue = Promise.resolve();
+    disposed = false;
+    constructor(options) {
+        this.options = options;
+        this.dataDirectory = path.resolve(options.dataDirectory);
+        this.env = options.env ?? process.env;
+        this.inspector = new GdalService(this.env);
+    }
+    newSessionId() {
+        return `gis-session-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`;
+    }
+    nextInputHandle(record) {
+        let max = 0;
+        for (const key of record.scope.activeInputs.keys()) {
+            const match = /^L(\d+)$/.exec(key);
+            if (match)
+                max = Math.max(max, Number(match[1]));
+        }
+        return `L${max + 1}`;
+    }
+    normalizeFiles(files) {
+        return (files ?? []).map((entry) => {
+            if (typeof entry === "string")
+                return { path: entry };
+            if (!entry || typeof entry.path !== "string" || !entry.path.trim()) {
+                throw new Error("每个输入文件必须提供非空路径。");
+            }
+            return { path: entry.path, layerName: entry.layerName };
+        });
+    }
+    async inspectInputFile(input, handleId) {
+        const resolved = path.resolve(input.path);
+        if (!existsSync(resolved))
+            throw new Error(`所选文件不存在：${resolved}`);
+        if (isRasterFilePath(resolved)) {
+            const info = await this.inspector.inspectRaster(resolved);
+            return datasetHandleFromRasterInfo(handleId, "local_file", resolved, info);
+        }
+        const info = await this.inspector.inspect(resolved);
+        return datasetHandleFromInfo(handleId, "local_file", resolved, info, input.layerName);
+    }
+    async createSession(input = {}) {
+        if (this.disposed)
+            throw new Error("GIS Agent 会话管理器已关闭。");
+        const files = this.normalizeFiles(input.files);
+        const sessionId = input.sessionId?.trim() || this.newSessionId();
+        if (this.sessions.has(sessionId))
+            throw new Error(`会话 '${sessionId}' 已存在。`);
+        if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(sessionId)) {
+            throw new Error("sessionId 只能包含字母、数字、下划线、点、冒号和短横线。");
+        }
+        const sessionDir = path.join(this.dataDirectory, "gis-agent-sessions", sessionId);
+        const tempDir = path.join(sessionDir, "tmp");
+        const logsDir = path.join(sessionDir, "logs");
+        await Promise.all([mkdir(tempDir, { recursive: true }), mkdir(logsDir, { recursive: true })]);
+        const activeInputs = [];
+        for (let index = 0; index < files.length; index += 1) {
+            const handleId = `L${index + 1}`;
+            activeInputs.push(await this.inspectInputFile(files[index], handleId));
+        }
+        const allowedOutputDir = path.resolve(input.allowedOutputDir?.trim()
+            ? input.allowedOutputDir
+            : defaultAllowedOutputDir(files.map((file) => file.path)));
+        await mkdir(allowedOutputDir, { recursive: true });
+        const scope = createSessionScope({
+            sessionId,
+            activeInputs,
+            allowedOutputDir,
+            sessionTempDir: tempDir,
+            authorizedConnections: input.authorizedConnections ?? {},
+            allowOverwrite: input.allowOverwrite === true,
+        });
+        const record = await this.attachSession(scope, sessionDir, tempDir, logsDir);
+        if (input.autoApproveTempSteps) {
+            // Stored on the session for default startRun behavior via metadata map.
+            this.autoApproveDefaults.set(sessionId, true);
+        }
+        return { sessionId, scope: buildScopeSummary(scope, { autoApproveTempSteps: input.autoApproveTempSteps }), engineId: "builtin-ts" };
+    }
+    autoApproveDefaults = new Map();
+    async attachSession(scope, sessionDir, tempDir, logsDir) {
+        let record;
+        const engine = new BuiltinTsAgentEngine({
+            env: this.env,
+            registry: this.options.registry,
+            modelClient: this.options.modelClient,
+            resolveConnection: this.options.resolveConnection,
+            createPostgisExecutor: this.options.createPostgisExecutor,
+            createRuntime: this.options.createRuntime,
+            systemPrompt: this.options.systemPrompt,
+            now: this.options.now,
+        });
+        const unsubscribe = engine.onEvent((event) => {
+            record.eventsByRun.get(event.runId)?.push(event) ?? record.eventsByRun.set(event.runId, [event]);
+            const events = record.eventsByRun.get(event.runId);
+            if (events.length > 100_000)
+                events.splice(0, events.length - 100_000);
+            const logFile = record.runFiles.get(event.runId) ?? path.join(record.logsDir, `${event.runId}.jsonl`);
+            record.runFiles.set(event.runId, logFile);
+            this.runSessionIndex.set(event.runId, record);
+            const line = JSON.stringify(event) + "\n";
+            this.persistQueue = this.persistQueue
+                .then(() => appendFile(logFile, line, "utf8"))
+                .catch(() => undefined);
+            const runStatus = record.runStatuses.get(event.runId) ?? { status: "running", startedAt: Date.now() };
+            if (event.type === "run_completed")
+                runStatus.status = "completed";
+            else if (event.type === "run_aborted")
+                runStatus.status = "aborted";
+            else if (event.type === "run_failed")
+                runStatus.status = "failed";
+            record.runStatuses.set(event.runId, runStatus);
+            this.enqueueDelivery(record, event);
+            if (event.type === "run_completed" || event.type === "run_aborted" || event.type === "run_failed") {
+                this.flushDeliveryForRun(event.runId);
+            }
+        });
+        record = {
+            sessionId: scope.sessionId,
+            scope,
+            guard: new ScopeGuard(scope),
+            engine,
+            unsubscribe,
+            sessionDir,
+            tempDir,
+            logsDir,
+            createdAt: Date.now(),
+            eventsByRun: new Map(),
+            runFiles: new Map(),
+            runStatuses: new Map(),
+        };
+        this.sessions.set(scope.sessionId, record);
+        return record;
+    }
+    enqueueDelivery(record, event) {
+        if (event.type === "log_chunk" || event.type === "step_progress") {
+            const list = this.deliveryBuffer.get(event.runId) ?? [];
+            list.push(event);
+            this.deliveryBuffer.set(event.runId, list);
+            if (!this.throttleTimer) {
+                this.throttleTimer = setTimeout(() => {
+                    this.throttleTimer = undefined;
+                    this.flushAllDelivery();
+                }, this.options.throttleMs ?? 100);
+                this.throttleTimer.unref?.();
+            }
+            return;
+        }
+        // Lifecycle events flush buffered logs first to preserve ordering.
+        this.flushDeliveryForRun(event.runId);
+        this.deliver(record, event);
+    }
+    flushDeliveryForRun(runId) {
+        const buffered = this.deliveryBuffer.get(runId);
+        if (!buffered?.length) {
+            this.deliveryBuffer.delete(runId);
+            return;
+        }
+        this.deliveryBuffer.delete(runId);
+        const record = this.runSessionIndex.get(runId);
+        if (!record)
+            return;
+        for (const event of buffered)
+            this.deliver(record, event);
+    }
+    flushAllDelivery() {
+        for (const runId of [...this.deliveryBuffer.keys()])
+            this.flushDeliveryForRun(runId);
+    }
+    deliver(record, event) {
+        try {
+            this.options.onEvent?.(record.sessionId, event);
+        }
+        catch { /* Delivery sinks must not break runs. */ }
+    }
+    /** Test/UI helper: flush any throttled log/progress events immediately. */
+    flushEvents() {
+        if (this.throttleTimer) {
+            clearTimeout(this.throttleTimer);
+            this.throttleTimer = undefined;
+        }
+        this.flushAllDelivery();
+    }
+    requireSession(sessionId) {
+        const record = this.sessions.get(sessionId);
+        if (!record)
+            throw new Error(`GIS Agent 会话不存在或已关闭：${sessionId}`);
+        return record;
+    }
+    requireRun(runId) {
+        const sessionId = this.runIndex.get(runId);
+        const record = sessionId ? this.sessions.get(sessionId) : undefined;
+        if (!record)
+            throw new Error(`GIS Agent 运行不存在或会话已关闭：${runId}`);
+        return record;
+    }
+    getSession(sessionId) {
+        const record = this.requireSession(sessionId);
+        return {
+            sessionId,
+            scope: buildScopeSummary(record.scope, { autoApproveTempSteps: this.autoApproveDefaults.get(sessionId) }),
+            runs: [...record.runStatuses.entries()].map(([runId, status]) => ({ runId, ...status })),
+        };
+    }
+    summarizeSession(sessionId) {
+        const record = this.requireSession(sessionId);
+        return buildScopeSummary(record.scope, { autoApproveTempSteps: this.autoApproveDefaults.get(sessionId) });
+    }
+    async addInputFiles(sessionId, files) {
+        const record = this.requireSession(sessionId);
+        const normalized = this.normalizeFiles(files);
+        const added = [];
+        for (const file of normalized) {
+            const handleId = this.nextInputHandle(record);
+            added.push(await this.inspectInputFile(file, handleId));
+        }
+        for (const handle of added)
+            record.scope.activeInputs.set(handle.handleId, handle);
+        return { added: added.map(publicHandle), scope: this.summarizeSession(sessionId) };
+    }
+    /** Registers an authorized PostGIS table as a read-only workspace handle (L2…). */
+    async addPostgisTable(sessionId, input) {
+        const record = this.requireSession(sessionId);
+        const connectionId = input?.connectionId?.trim();
+        const schema = input?.schema?.trim() || "public";
+        const tableName = input?.tableName?.trim();
+        if (!connectionId || !tableName)
+            throw new Error("添加 PostGIS 表需要 connectionId 与 tableName。");
+        if (!/^[A-Za-z_][A-Za-z0-9_$]*$/.test(schema) || !/^[A-Za-z_][A-Za-z0-9_$]*$/.test(tableName)) {
+            throw new Error("PostGIS schema/table 必须是合法 SQL 标识符。");
+        }
+        record.guard.authorizeConnection(connectionId, "read_only", schema);
+        if (!this.options.resolveConnection) {
+            throw new Error("凭据注入器不可用：Sidecar 未配置加密凭据解析器。");
+        }
+        const connection = await this.options.resolveConnection(connectionId);
+        if (!connection)
+            throw new Error(`无法解析已授权连接 '${connectionId}' 的凭据。`);
+        const table = `${schema}.${tableName}`;
+        const inspect = this.options.inspectPostgresTable
+            ?? ((tableNameToInspect, conn) => this.inspector.inspectPostgresTable(tableNameToInspect, conn));
+        const layer = await inspect(table, connection);
+        const handleId = this.nextInputHandle(record);
+        const extent = layer.extent;
+        const geometryColumn = layer.geometryFields?.[0]?.name ?? "geom";
+        const handle = {
+            handleId,
+            kind: "postgis_table",
+            displayName: table,
+            connectionId,
+            schema,
+            tableName,
+            layerName: layer.name || tableName,
+            metadata: {
+                driver: "PostgreSQL",
+                geometryType: layer.geometryType ?? "Unknown",
+                featureCount: layer.featureCount ?? 0,
+                crsCode: layer.crs,
+                crsUnit: crsUnitOf(layer.crs),
+                bbox: extent ? [extent.minX, extent.minY, extent.maxX, extent.maxY] : null,
+                geometryColumn,
+                fields: layer.fields.map((field) => ({
+                    name: field.name,
+                    type: field.type,
+                    ...(field.width !== undefined ? { width: field.width } : {}),
+                })),
+            },
+        };
+        record.scope.activeInputs.set(handleId, handle);
+        return { added: publicHandle(handle), scope: this.summarizeSession(sessionId) };
+    }
+    async startRun(input) {
+        const record = this.requireSession(input.sessionId);
+        const prompt = typeof input.prompt === "string" ? input.prompt.trim() : "";
+        if (!prompt)
+            throw new Error("请输入 GIS 处理指令。");
+        if (prompt.length > 20_000)
+            throw new Error("GIS 处理指令不能超过 20,000 个字符。");
+        const modelClient = this.options.modelClient
+            ?? (this.options.resolveModelClient ? await this.options.resolveModelClient(input.modelId) : undefined);
+        if (!modelClient) {
+            throw new Error("未配置可用的 AI 对话模型，请先在设置中配置并启用 Chat 模型。");
+        }
+        const autoApproveAllSteps = input.autoApproveAllSteps === true;
+        const autoApproveTempSteps = input.autoApproveTempSteps ?? this.autoApproveDefaults.get(input.sessionId) ?? false;
+        const { runId } = await record.engine.startRun({
+            sessionId: input.sessionId,
+            userPrompt: prompt,
+            scopeSnapshot: buildScopeSummary(record.scope, { autoApproveTempSteps: autoApproveTempSteps || autoApproveAllSteps }),
+            scope: record.scope,
+            modelClient,
+            autoApproveTempSteps,
+            autoApproveAllSteps,
+        });
+        this.runIndex.set(runId, input.sessionId);
+        this.runSessionIndex.set(runId, record);
+        return { runId, sessionId: input.sessionId };
+    }
+    async resolveCheckpoint(runId, checkpointId, decision) {
+        const record = this.requireRun(runId);
+        await record.engine.resolveCheckpoint(runId, checkpointId, decision);
+    }
+    async pauseRun(runId) {
+        await this.requireRun(runId).engine.pauseAfterCurrentStep(runId);
+    }
+    async steerRun(runId, guidance) {
+        await this.requireRun(runId).engine.steerRun(runId, guidance);
+    }
+    async abortRun(runId, reason) {
+        const sessionId = this.runIndex.get(runId);
+        const record = sessionId ? this.sessions.get(sessionId) : undefined;
+        if (!record)
+            return;
+        await record.engine.abortRun(runId, reason);
+    }
+    async waitForRun(runId) {
+        await this.requireRun(runId).engine.waitForRun(runId);
+    }
+    getRunEvents(runId) {
+        const record = this.requireRun(runId);
+        return [...(record.eventsByRun.get(runId) ?? [])];
+    }
+    getRunSnapshot(runId) {
+        return this.requireRun(runId).engine.getRunSnapshot(runId);
+    }
+    async exportRunLog(runId, format = "json") {
+        const record = this.requireRun(runId);
+        await this.persistQueue;
+        const events = record.eventsByRun.get(runId) ?? [];
+        if (format === "json") {
+            return {
+                runId,
+                format,
+                filename: `${runId}.json`,
+                content: JSON.stringify({ runId, sessionId: record.sessionId, events }, null, 2),
+            };
+        }
+        const lines = [];
+        for (const event of events) {
+            switch (event.type) {
+                case "log_chunk":
+                    lines.push(`[${event.timestamp}] [${event.source.toUpperCase()}]${event.level === "debug" ? " [DEBUG]" : event.level === "warn" ? " [WARN]" : event.level === "error" ? " [ERROR]" : ""} ${event.text}`);
+                    break;
+                case "step_started":
+                    lines.push(`[${event.timestamp}] [STEP] ${event.stepId} START ${event.toolName} ${event.title}`);
+                    break;
+                case "step_progress":
+                    lines.push(`[${event.timestamp}] [STEP] ${event.stepId} ${event.percent}%${event.message ? ` ${event.message}` : ""}`);
+                    break;
+                case "tool_called":
+                    lines.push(`[${event.timestamp}] [CALL] ${event.stepId} ${event.toolName} ${JSON.stringify(event.sanitizedArgs)}`);
+                    break;
+                case "tool_result":
+                    lines.push(`[${event.timestamp}] [RESULT] ${event.stepId}${event.outputHandle ? ` -> ${event.outputHandle}` : ""} ${event.summary}${event.warnings.length ? ` warnings=${event.warnings.join(" | ")}` : ""} (${event.durationMs}ms)`);
+                    break;
+                case "checkpoint_requested":
+                    lines.push(`[${event.timestamp}] [CHECKPOINT] ${event.checkpointId} ${event.kind} ${event.title}${event.warnings?.length ? ` warnings=${event.warnings.join(" | ")}` : ""}`);
+                    break;
+                case "checkpoint_resolved":
+                    lines.push(`[${event.timestamp}] [CHECKPOINT] ${event.checkpointId} RESOLVED ${event.decision}`);
+                    break;
+                case "run_started":
+                    lines.push(`[${event.timestamp}] [RUN] started ${event.runId} session=${event.sessionId}`);
+                    break;
+                case "run_completed":
+                    lines.push(`[${event.timestamp}] [RUN] completed ${event.runId} outputs=${event.finalOutputs.map((handle) => handle.handleId).join(",") || "(none)"} (${event.durationMs}ms)`);
+                    break;
+                case "run_aborted":
+                    lines.push(`[${event.timestamp}] [RUN] aborted ${event.runId}: ${event.reason}`);
+                    break;
+                case "run_failed":
+                    lines.push(`[${event.timestamp}] [RUN] failed ${event.runId}: ${event.error}`);
+                    break;
+                case "plan_updated":
+                    lines.push(`[${event.timestamp}] [PLAN] ${event.steps.map((step) => `${step.stepId}:${step.toolName}:${step.status}`).join(", ")}`);
+                    break;
+                default:
+                    break;
+            }
+        }
+        return { runId, format, filename: `${runId}.log`, content: lines.join("\n") + "\n" };
+    }
+    async readPersistedRunLog(runId) {
+        const record = this.requireRun(runId);
+        await this.persistQueue;
+        const file = record.runFiles.get(runId);
+        if (!file || !existsSync(file))
+            return "";
+        return readFile(file, "utf8");
+    }
+    requireLayerHandle(sessionId, handleId) {
+        const record = this.requireSession(sessionId);
+        if (!/^[LT]\d+$/.test(handleId))
+            throw new Error(`无效的图层句柄：${handleId}`);
+        const id = handleId;
+        const handle = record.scope.activeInputs.get(id) ?? record.scope.tempLayers.get(id);
+        if (!handle)
+            throw new Error(`会话中不存在图层句柄：${handleId}`);
+        if (!handle.resolvedPath)
+            throw new Error(`图层 ${handleId} 不是本地文件或临时图层，无法直接预览/导出。`);
+        const resolvedPath = path.resolve(handle.resolvedPath);
+        if (!existsSync(resolvedPath))
+            throw new Error(`图层文件不存在：${resolvedPath}`);
+        return { record, handle, resolvedPath };
+    }
+    describeLayer(sessionId, handleId) {
+        const { handle, resolvedPath } = this.requireLayerHandle(sessionId, handleId);
+        const extension = path.extname(resolvedPath).toLowerCase();
+        return {
+            handleId: handle.handleId,
+            displayName: handle.displayName || path.basename(resolvedPath),
+            extension,
+            path: resolvedPath,
+            kind: isRasterHandle(handle) ? "raster" : "vector",
+        };
+    }
+    async previewLayer(sessionId, handleId, options = {}) {
+        const { handle, resolvedPath } = this.requireLayerHandle(sessionId, handleId);
+        const base = {
+            handle: publicHandle(handle),
+            path: resolvedPath,
+            directory: path.dirname(resolvedPath),
+        };
+        if (isRasterHandle(handle)) {
+            const preview = await this.inspector.renderRasterPreview(resolvedPath, { maxSize: 768 });
+            return {
+                ...base,
+                kind: "raster",
+                rasterPreview: {
+                    dataUrl: preview.dataUrl,
+                    format: preview.format,
+                    source: preview.source,
+                },
+                bbox: preview.source.extent
+                    ? [preview.source.extent.minX, preview.source.extent.minY, preview.source.extent.maxX, preview.source.extent.maxY]
+                    : handle.metadata.bbox,
+            };
+        }
+        const limit = Math.min(2_000, Math.max(1, Math.trunc(Number(options.limit ?? 500))));
+        const preview = await this.inspector.previewAttributes(resolvedPath, {
+            sourceLayer: handle.layerName,
+            sourceEncoding: options.sourceEncoding ?? handle.metadata.encoding,
+            limit,
+        });
+        return {
+            ...base,
+            kind: "vector",
+            vectorPreview: {
+                layer: preview.layer,
+                fields: preview.fields,
+                features: preview.features,
+                featureCount: preview.featureCount,
+                encoding: preview.encoding,
+                requiresUserChoice: preview.requiresUserChoice,
+                warnings: preview.warnings,
+                geometrySimplified: preview.geometrySimplified ?? false,
+            },
+        };
+    }
+    async exportLayer(sessionId, handleId, targetPath) {
+        const { handle, resolvedPath } = this.requireLayerHandle(sessionId, handleId);
+        if (typeof targetPath !== "string" || !targetPath.trim())
+            throw new Error("导出目标路径不能为空。");
+        const sourceExtension = path.extname(resolvedPath).toLowerCase();
+        const requestedPath = path.resolve(targetPath);
+        const requestedExtension = path.extname(requestedPath).toLowerCase();
+        const destination = requestedExtension ? requestedPath : `${requestedPath}${sourceExtension}`;
+        const targetExtension = path.extname(destination).toLowerCase();
+        await mkdir(path.dirname(destination), { recursive: true });
+        if (targetExtension === sourceExtension) {
+            await copyFile(resolvedPath, destination);
+        }
+        else if (isRasterHandle(handle)) {
+            await this.inspector.translateRaster(resolvedPath, destination);
+        }
+        else {
+            await this.inspector.convert(resolvedPath, destination, {
+                sourceLayer: handle.layerName,
+                sourceEncoding: handle.metadata.encoding,
+                targetLayerName: path.basename(destination, targetExtension),
+            });
+        }
+        return { path: destination, handleId: handle.handleId };
+    }
+    async closeSession(sessionId) {
+        const record = this.sessions.get(sessionId);
+        if (!record)
+            return { closed: true, sessionId };
+        const activeRuns = [...record.runStatuses.entries()]
+            .filter(([, status]) => status.status === "running" || status.status === "waiting")
+            .map(([runId]) => runId);
+        for (const runId of activeRuns) {
+            await record.engine.abortRun(runId, "会话关闭");
+        }
+        await Promise.allSettled(activeRuns.map((runId) => record.engine.waitForRun(runId)));
+        this.flushAllDelivery();
+        record.unsubscribe();
+        await this.persistQueue;
+        await rm(record.tempDir, { recursive: true, force: true }).catch(() => undefined);
+        this.sessions.delete(sessionId);
+        this.autoApproveDefaults.delete(sessionId);
+        for (const [runId, sessionIdForKey] of [...this.runIndex.entries()]) {
+            if (sessionIdForKey === sessionId) {
+                this.runIndex.delete(runId);
+                this.runSessionIndex.delete(runId);
+            }
+        }
+        return { closed: true, sessionId };
+    }
+    async dispose() {
+        this.disposed = true;
+        if (this.throttleTimer) {
+            clearTimeout(this.throttleTimer);
+            this.throttleTimer = undefined;
+        }
+        await Promise.all([...this.sessions.keys()].map((sessionId) => this.closeSession(sessionId)));
+        this.flushAllDelivery();
+        await this.persistQueue;
+    }
+    templatesDirectory() {
+        return path.join(this.dataDirectory, "gis-agent-templates");
+    }
+    templatePath(templateId) {
+        if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(templateId)) {
+            throw new Error("模板 ID 只能包含字母、数字、下划线、点、冒号和短横线。");
+        }
+        return path.join(this.templatesDirectory(), `${templateId}.json`);
+    }
+    /** Saves a completed run's plan as a reusable ETL pipeline template. */
+    async saveRunTemplate(runId, input) {
+        const record = this.requireRun(runId);
+        const snapshot = record.engine.getRunSnapshot(runId);
+        if (snapshot.status !== "completed") {
+            throw new Error("只有已完成的运行才能保存为可复用模板。");
+        }
+        const template = compilePipelineTemplate({
+            name: input?.name ?? "",
+            description: input?.description,
+            sourceRunId: runId,
+            plan: snapshot.plan,
+            scope: record.scope,
+            id: input?.id,
+        });
+        await mkdir(this.templatesDirectory(), { recursive: true });
+        const file = this.templatePath(template.id);
+        await writeFile(file, JSON.stringify(template, null, 2), "utf8");
+        return template;
+    }
+    async listTemplates() {
+        let entries;
+        try {
+            entries = await readdir(this.templatesDirectory());
+        }
+        catch (error) {
+            if (error.code === "ENOENT")
+                return [];
+            throw error;
+        }
+        const templates = [];
+        for (const entry of entries) {
+            if (!entry.endsWith(".json"))
+                continue;
+            try {
+                const content = await readFile(path.join(this.templatesDirectory(), entry), "utf8");
+                templates.push(validatePipelineTemplate(JSON.parse(content)));
+            }
+            catch {
+                // Ignore unreadable/corrupted template files instead of breaking the picker.
+            }
+        }
+        return templates
+            .sort((a, b) => (a.createdAt < b.createdAt ? 1 : a.createdAt > b.createdAt ? -1 : 0))
+            .map(templateSummary);
+    }
+    async getTemplate(templateId) {
+        const file = this.templatePath(templateId);
+        let content;
+        try {
+            content = await readFile(file, "utf8");
+        }
+        catch (error) {
+            if (error.code === "ENOENT") {
+                throw new Error(`模板不存在：${templateId}`);
+            }
+            throw error;
+        }
+        return validatePipelineTemplate(JSON.parse(content));
+    }
+    async deleteTemplate(templateId) {
+        await rm(this.templatePath(templateId), { force: true });
+        return { deleted: true, templateId };
+    }
+    /** Replays a saved template deterministically in a session without calling the LLM. */
+    async startTemplateRun(input) {
+        const record = this.requireSession(input.sessionId);
+        const template = await this.getTemplate(input.templateId);
+        const mapping = input.inputHandles
+            ? { ...input.inputHandles }
+            : defaultTemplateInputMapping(template, record.scope);
+        validateTemplateMapping(template, record.scope, mapping);
+        const autoApproveAllSteps = input.autoApproveAllSteps === true;
+        const autoApproveTempSteps = input.autoApproveTempSteps ?? this.autoApproveDefaults.get(input.sessionId) ?? false;
+        const started = await record.engine.startTemplateRun({
+            sessionId: input.sessionId,
+            template,
+            scope: record.scope,
+            inputHandles: mapping,
+            autoApproveTempSteps,
+            autoApproveAllSteps,
+        });
+        this.runIndex.set(started.runId, input.sessionId);
+        this.runSessionIndex.set(started.runId, record);
+        return { runId: started.runId, sessionId: input.sessionId, template };
+    }
+    runtimeInfo() {
+        const build = (gdal) => {
+            try {
+                const status = gdal.runtimeStatus();
+                return {
+                    available: status.available,
+                    version: status.version,
+                    spatialAnalysisMode: status.spatialAnalysisMode ?? "limited",
+                    sqliteVersion: status.spatial?.sqliteVersion ?? null,
+                    spatialiteVersion: status.spatial?.spatialiteVersion ?? null,
+                    geosVersion: status.spatial?.geosVersion ?? null,
+                };
+            }
+            catch {
+                return {
+                    available: false,
+                    version: null,
+                    spatialAnalysisMode: "limited",
+                    sqliteVersion: null,
+                    spatialiteVersion: null,
+                    geosVersion: null,
+                };
+            }
+        };
+        const first = build(this.inspector);
+        if (first.available)
+            return first;
+        // The runtime environment may be configured just after the service is
+        // created (or the first cold probe may time out while binaries are being
+        // scanned). Re-probe with the current process environment and keep the
+        // fresh inspector if it succeeds.
+        const refreshed = new GdalService({ ...this.env, ...process.env });
+        const second = build(refreshed);
+        if (second.available) {
+            this.inspector = refreshed;
+            return second;
+        }
+        return second;
+    }
+}
+export { publicError };
+//# sourceMappingURL=session.js.map

@@ -1,0 +1,29 @@
+{
+  "name": "@db-studio/gis-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone, host-agnostic GIS Agent runtime: controlled tools, sessions, guardrails and MCP server.",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/index.d.ts",
+      "import": "./dist/mcp/index.js"
+    }
+  },
+  "bin": {
+    "dbstudio-gis-mcp": "./bin/dbstudio-gis-mcp.mjs"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run --dir src",
+    "mcp": "node ./bin/dbstudio-gis-mcp.mjs"
+  },
+  "dependencies": {
+    "@db-studio/gis": "workspace:*"
+  }
+}

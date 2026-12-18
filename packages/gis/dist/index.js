@@ -1241,6 +1241,92 @@ export class GdalService {
     resolvedEnvironment() {
         return this.env;
     }
+    /** Runs a whitelisted local GDAL utility (gdaldem, gdal_rasterize, ...). */
+    async runGdalUtility(name, args, options = {}) {
+        if (!/^[A-Za-z0-9_]+$/.test(name))
+            throw new Error(`Invalid GDAL utility name: ${name}`);
+        const executable = this.resolveRasterExecutable(name);
+        if (!executable) {
+            throw new Error(`未找到 GDAL 工具 ${name}。请确认随包 GDAL 完整或安装 GDAL/QGIS。`);
+        }
+        if (options.signal?.aborted) {
+            const error = new Error("GDAL operation was cancelled.");
+            error.name = "AbortError";
+            throw error;
+        }
+        const startedAt = Date.now();
+        this.emitLog({
+            level: "debug",
+            event: `${name}:start`,
+            text: formatGdalCommand(name, args),
+            args: sanitizeGdalArgs(args),
+        });
+        const maxBuffer = options.maxBuffer ?? 16 * 1024 * 1024;
+        return new Promise((resolveProcess, rejectProcess) => {
+            let child;
+            try {
+                child = spawn(executable, args, { env: this.env, windowsHide: true });
+            }
+            catch (error) {
+                rejectProcess(error instanceof Error ? error : new Error(String(error)));
+                return;
+            }
+            let stdout = "";
+            let stderr = "";
+            let cancelled = false;
+            let settled = false;
+            const finish = (action) => {
+                if (settled)
+                    return;
+                settled = true;
+                options.signal?.removeEventListener("abort", abort);
+                action();
+            };
+            const abort = () => {
+                cancelled = true;
+                try {
+                    child.kill();
+                }
+                catch { /* process may have exited */ }
+            };
+            options.signal?.addEventListener("abort", abort, { once: true });
+            child.stdout?.setEncoding("utf8");
+            child.stderr?.setEncoding("utf8");
+            child.stdout?.on("data", (chunk) => {
+                if (stdout.length < maxBuffer)
+                    stdout += chunk;
+            });
+            child.stderr?.on("data", (chunk) => {
+                stderr = `${stderr}${chunk}`.slice(-8 * 1024 * 1024);
+            });
+            child.on("error", (error) => {
+                finish(() => rejectProcess(error));
+            });
+            child.on("close", (code) => {
+                const ms = Date.now() - startedAt;
+                if (cancelled) {
+                    const error = new Error("GDAL operation was cancelled.");
+                    error.name = "AbortError";
+                    finish(() => rejectProcess(error));
+                    return;
+                }
+                if (code !== 0 || hasGdalErrorDiagnostic(stderr)) {
+                    const detail = stderr.trim() || `${name} exited with code ${code ?? "unknown"}.`;
+                    this.emitLog({ level: "error", event: `${name}:failed`, text: sanitizeGdalLogText(detail) });
+                    finish(() => rejectProcess(new Error(detail)));
+                    return;
+                }
+                this.emitLog({ level: "debug", event: `${name}:done`, text: `${name} completed in ${ms}ms` });
+                finish(() => resolveProcess(stdout));
+            });
+            if (options.stdin !== undefined) {
+                child.stdin?.end(options.stdin, "utf8");
+            }
+            else {
+                child.stdin?.end();
+            }
+        });
+    }
     async runOgr2Ogr(args, operationOptions = {}, env = this.env, onStdout) {
         if (operationOptions.signal?.aborted) {
             throw createOgrProcessFailure(true, "", null);

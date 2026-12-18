@@ -3,11 +3,20 @@
   "sourceDistribution": "QGIS 3.44.8",
   "gdalVersion": "3.12.2",
   "executables": [
-    "ogrinfo.exe",
-    "ogr2ogr.exe",
+    "gdal_contour.exe",
+    "gdal_create.exe",
+    "gdal_grid.exe",
+    "gdal_rasterize.exe",
+    "gdal_translate.exe",
+    "gdal_viewshed.exe",
+    "gdalbuildvrt.exe",
+    "gdaldem.exe",
     "gdalinfo.exe",
+    "gdallocationinfo.exe",
+    "gdaltransform.exe",
     "gdalwarp.exe",
-    "gdal_translate.exe"
+    "ogr2ogr.exe",
+    "ogrinfo.exe"
   ],
   "systemDllsResolvedFromWindows": [
     "advapi32.dll",
@@ -85,14 +94,69 @@
       "sha256": "f313ab8bf7f05fe02973e4877f51f325c085317f9188ef8f4251c3b19bb0764d"
     },
     {
+      "path": "bin/gdal_contour.exe",
+      "size": 568832,
+      "sha256": "0f8eb990108c709347881597247adfd8b65107cb86e6c2db14be34628cc962da"
+    },
+    {
+      "path": "bin/gdal_create.exe",
+      "size": 905728,
+      "sha256": "c6cb6e72cfdced58f1a7b6053038dba39f36b6f851e2a7b26aa2c09a21df8ddc"
+    },
+    {
+      "path": "bin/gdal_grid.exe",
+      "size": 568320,
+      "sha256": "9bf43b502ab70f1417268865439d4f6ff63ef2ee7b08bb3158d86a8c9039bcec"
+    },
+    {
+      "path": "bin/gdal_rasterize.exe",
+      "size": 860672,
+      "sha256": "847408768a8f3592898009513e8d4932fc1115a23b93b1183ab327a8324bf221"
+    },
+    {
+      "path": "bin/gdal_translate.exe",
+      "size": 867840,
+      "sha256": "e543187d4e9a30565a1e3b6607a608ffd64ff47e4228292ed64384f28a8dda62"
+    },
+    {
+      "path": "bin/gdal_viewshed.exe",
+      "size": 901632,
+      "sha256": "2b30ae181a8745abe3117e31f6e4e6186bd655c3cc523f9b26985527d2762d11"
+    },
+    {
       "path": "bin/gdal312.dll",
       "size": 43103232,
       "sha256": "aa1fbfb9492fb6cb4d2c8ec609514247636363ec5ec30dfd6f126984cffaf354"
     },
     {
+      "path": "bin/gdalbuildvrt.exe",
+      "size": 568320,
+      "sha256": "66afdc5934cfc62265ab108e15da4e20eeddd4ebef05d16bc8ae8b31b3fa8c4c"
+    },
+    {
+      "path": "bin/gdaldem.exe",
+      "size": 860160,
+      "sha256": "13ce09504030605534c5b1c6c335f50a547be7beeea33a46fe809988563712cc"
+    },
+    {
       "path": "bin/gdalinfo.exe",
       "size": 580096,
       "sha256": "c16b1048a52576aca2a3d49515c13e1d99316c53150dafc063b84148ea1c6ed9"
+    },
+    {
+      "path": "bin/gdallocationinfo.exe",
+      "size": 916480,
+      "sha256": "dbb394d29c5900a962bf0546bf86ca2ab7d60a341d0f137cf9377e657746a647"
+    },
+    {
+      "path": "bin/gdaltransform.exe",
+      "size": 582656,
+      "sha256": "97f3fc3e8a9b14c2f4086e62d2f553e39efe3b2f1f1ef2df0c788ce3211aa494"
+    },
+    {
+      "path": "bin/gdalwarp.exe",
+      "size": 583168,
+      "sha256": "fd841d15ba66a712ee1d33835a31e1b37b5b7c56586b295e6bbab5affc5d93e2"
     },
     {
       "path": "bin/geos_c.dll",
@@ -1318,16 +1382,6 @@
       "path": "proj/README.DATA",
       "size": 5159,
       "sha256": "e0995ff3baab1e050e0ca37e485710f3e8cf961ecfe08b510b99cbc2a8b34a55"
-    },
-    {
-      "path": "bin/gdalwarp.exe",
-      "size": 583168,
-      "sha256": "fd841d15ba66a712ee1d33835a31e1b37b5b7c56586b295e6bbab5affc5d93e2"
-    },
-    {
-      "path": "bin/gdal_translate.exe",
-      "size": 867840,
-      "sha256": "e543187d4e9a30565a1e3b6607a608ffd64ff47e4228292ed64384f28a8dda62"
     }
   ]
 }

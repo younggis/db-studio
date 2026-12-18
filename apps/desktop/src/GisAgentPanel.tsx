@@ -1,13 +1,13 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import {
   Alert, Button, Checkbox, Input, InputNumber, Progress, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
-  Bot, ChevronDown, ChevronUp, CircleStop, Copy, Download, FilePlus2, Layers3, Maximize2, Minimize2, Pause, Play,
+  Bot, ChevronDown, ChevronUp, CircleStop, Copy, Download, FilePlus2, History, Layers3, Maximize2, Minimize2, Pause, Play,
   Search, Send, Sparkles, SquareTerminal, X,
 } from "lucide-react";
-import type { AgentRunEvent, SessionScopeSummary } from "@db-studio/ai";
-import type { CheckpointDecision, EditableFieldSpec } from "@db-studio/ai";
+import type { AgentRunEvent, SessionScopeSummary } from "@db-studio/gis-agent";
+import type { CheckpointDecision, EditableFieldSpec } from "@db-studio/gis-agent";
 import type { GisAgentLayerPreview } from "./contracts";
 import GisAgentMapPreview, { type GisAgentMapLayer } from "./GisAgentMapPreview";
 
@@ -65,6 +65,65 @@ function formatLogTimestamp(timestamp: string): string {
   if (Number.isNaN(date.getTime())) return timestamp.slice(11, 19) || timestamp;
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+interface GisAgentHistoryEntry {
+  id: string;
+  timestamp: string;
+  prompt: string;
+  files: string[];
+}
+
+const HISTORY_STORAGE_KEY = "dbstudio.gisAgent.history";
+const MAX_HISTORY_ENTRIES = 40;
+
+function loadGisAgentHistory(): GisAgentHistoryEntry[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(HISTORY_STORAGE_KEY) ?? "[]") as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((entry): entry is GisAgentHistoryEntry =>
+        Boolean(entry)
+        && typeof entry === "object"
+        && typeof (entry as GisAgentHistoryEntry).id === "string"
+        && typeof (entry as GisAgentHistoryEntry).timestamp === "string"
+        && typeof (entry as GisAgentHistoryEntry).prompt === "string"
+        && Array.isArray((entry as GisAgentHistoryEntry).files))
+      .map((entry) => ({
+        id: entry.id,
+        timestamp: entry.timestamp,
+        prompt: entry.prompt,
+        files: entry.files.filter((file): file is string => typeof file === "string" && file.length > 0),
+      }))
+      .slice(0, MAX_HISTORY_ENTRIES);
+  } catch {
+    return [];
+  }
+}
+
+function fileBaseName(filePath: string): string {
+  return filePath.split(/[\\/]/).pop() || filePath;
+}
+
+function formatHistoryTime(timestamp: string): string {
+  const date = new Date(timestamp);
+  if (Number.isNaN(date.getTime())) return timestamp;
+  return date.toLocaleString("zh-CN", {
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  });
+}
+
+function getGisPageBounds(): { left: number; top: number; right: number; bottom: number } {
+  const host = document.getElementById("gis-page-overlay-root");
+  const rect = host?.getBoundingClientRect();
+  if (rect && rect.width > 0 && rect.height > 0) {
+    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+  }
+  return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight - 24 };
 }
 type LayerPreviewState = { status: "loading" | "ready" | "error"; data?: GisAgentLayerPreview; error?: string };
 
@@ -421,6 +480,19 @@ function PlanTimeline({ plan }: { plan: GisAgentUiState["plan"] }) {
 export default function GisAgentPanel({ active }: { active: boolean }) {
   const [open, setOpen] = useState(false);
   const [maximized, setMaximized] = useState(false);
+  const [dragPosition, setDragPosition] = useState<{ left: number; top: number } | null>(() => {
+    try {
+      const saved = JSON.parse(window.localStorage.getItem("dbstudio.gisAgent.position") ?? "null") as { left?: unknown; top?: unknown } | null;
+      if (saved && typeof saved.left === "number" && Number.isFinite(saved.left) && typeof saved.top === "number" && Number.isFinite(saved.top)) {
+        return { left: saved.left, top: saved.top };
+      }
+    } catch { /* ignore malformed saved position */ }
+    return null;
+  });
+  const [dragging, setDragging] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{ pointerId: number; startX: number; startY: number; originLeft: number; originTop: number; moved: boolean; source: "launcher" | "panel" } | null>(null);
+  const suppressLauncherClickRef = useRef(false);
   const [autoApproveAll, setAutoApproveAll] = useState(() => {
     try {
       return window.localStorage.getItem("dbstudio.gisAgent.autoApproveAll") === "1";
@@ -433,10 +505,18 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
   const [runtimeLoading, setRuntimeLoading] = useState(true);
   const runtimeRequestRef = useRef(0);
   const checkpointsRef = useRef<HTMLDivElement | null>(null);
+  const historySectionRef = useRef<HTMLElement | null>(null);
+  const sessionFilePathsRef = useRef<Record<string, string>>({});
+  const [history, setHistory] = useState<GisAgentHistoryEntry[]>(loadGisAgentHistory);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [layerPreviews, setLayerPreviews] = useState<Record<string, LayerPreviewState>>({});
   const [layerVisibility, setLayerVisibility] = useState<Record<string, boolean>>({});
   const previewRequestsRef = useRef<Set<string>>(new Set());
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [collapsedSections, setCollapsedSections] = useState({ preview: false, timeline: false, outputs: false });
+  const toggleSection = (key: keyof typeof collapsedSections) => {
+    setCollapsedSections((previous) => ({ ...previous, [key]: !previous[key] }));
+  };
   const [busy, setBusy] = useState(false);
   const [lastPrompt, setLastPrompt] = useState("");
   const [steerText, setSteerText] = useState("");
@@ -521,7 +601,11 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
       [handleId]: { status: "loading", data: previous[handleId]?.data },
     }));
     try {
-      const preview = await window.dbStudio.gisAgent.previewLayer(sessionId, handleId, { limit: 500 });
+      const targetHandle = [...(state.scope?.activeInputs ?? []), ...(state.scope?.tempLayers ?? [])]
+        .find((handle) => handle.handleId === handleId);
+      const totalFeatures = targetHandle?.metadata.featureCount ?? 0;
+      const limit = Math.min(2_000, Math.max(500, totalFeatures));
+      const preview = await window.dbStudio.gisAgent.previewLayer(sessionId, handleId, { limit });
       setLayerPreviews((previous) => ({ ...previous, [handleId]: { status: "ready", data: preview } }));
     } catch (error) {
       setLayerPreviews((previous) => ({
@@ -576,6 +660,17 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
     checkpointsRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [pendingCheckpointKey]);
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(HISTORY_STORAGE_KEY, JSON.stringify(history.slice(0, MAX_HISTORY_ENTRIES)));
+    } catch { /* localStorage may be disabled */ }
+  }, [history]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    historySectionRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [historyOpen]);
+
   const toggleAutoApproveAll = (checked: boolean) => {
     setAutoApproveAll(checked);
     try {
@@ -583,22 +678,144 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
     } catch { /* localStorage may be disabled */ }
   };
 
+  const saveDragPosition = (position: { left: number; top: number } | null) => {
+    try {
+      if (position) window.localStorage.setItem("dbstudio.gisAgent.position", JSON.stringify(position));
+      else window.localStorage.removeItem("dbstudio.gisAgent.position");
+    } catch { /* localStorage may be disabled */ }
+  };
+
+  const clampRootPosition = (left: number, top: number) => {
+    const rect = rootRef.current?.getBoundingClientRect();
+    const width = rect?.width && rect.width > 0 ? rect.width : 460;
+    const height = rect?.height && rect.height > 0 ? rect.height : 600;
+    const bounds = getGisPageBounds();
+    const margin = 12;
+    const minLeft = bounds.left + margin;
+    const minTop = bounds.top + margin;
+    const maxLeft = Math.max(minLeft, bounds.right - width - margin);
+    const maxTop = Math.max(minTop, bounds.bottom - height - margin);
+    return {
+      left: Math.min(Math.max(minLeft, left), maxLeft),
+      top: Math.min(Math.max(minTop, top), maxTop),
+    };
+  };
+
+  useEffect(() => {
+    if (!dragPosition || maximized) return;
+    const clamped = clampRootPosition(dragPosition.left, dragPosition.top);
+    if (clamped.left !== dragPosition.left || clamped.top !== dragPosition.top) setDragPosition(clamped);
+  }, [open, maximized, dragPosition]);
+
+  useEffect(() => {
+    const handleResize = () => {
+      if (!dragPosition || maximized) return;
+      setDragPosition(clampRootPosition(dragPosition.left, dragPosition.top));
+    };
+    window.addEventListener("resize", handleResize);
+    return () => window.removeEventListener("resize", handleResize);
+  }, [dragPosition, maximized]);
+
+  const startRootDrag = (event: ReactPointerEvent<HTMLElement>, source: "launcher" | "panel") => {
+    if (event.button !== 0 || maximized) return;
+    if (source === "panel") {
+      const target = event.target as HTMLElement | null;
+      if (target?.closest("button,input,label,textarea,.ant-checkbox-wrapper,.ant-tag,.ant-select,.ant-input,a")) return;
+    }
+    const rect = rootRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragStateRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      originLeft: dragPosition?.left ?? rect.left,
+      originTop: dragPosition?.top ?? rect.top,
+      moved: false,
+      source,
+    };
+    setDragging(true);
+  };
+
+  const moveRootDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    const dx = event.clientX - drag.startX;
+    const dy = event.clientY - drag.startY;
+    if (!drag.moved && Math.hypot(dx, dy) < 3) return;
+    drag.moved = true;
+    event.preventDefault();
+    setDragPosition(clampRootPosition(drag.originLeft + dx, drag.originTop + dy));
+  };
+
+  const endRootDrag = (event: ReactPointerEvent<HTMLElement>) => {
+    const drag = dragStateRef.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    dragStateRef.current = null;
+    setDragging(false);
+    if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    if (drag.moved) {
+      if (drag.source === "launcher") suppressLauncherClickRef.current = true;
+      setDragPosition((current) => {
+        if (current) saveDragPosition(current);
+        return current;
+      });
+    }
+  };
+
   const ensureSession = async (paths: string[]): Promise<string | undefined> => {
     try {
       if (!paths.length) return sessionRef.current;
       if (sessionRef.current) {
         const result = await window.dbStudio.gisAgent.addFiles(sessionRef.current, paths);
+        result.added.forEach((handle, index) => {
+          const filePath = paths[index];
+          if (filePath) sessionFilePathsRef.current[handle.handleId] = filePath;
+        });
         setState((previous) => ({ ...previous, scope: result.scope, error: undefined }));
         return sessionRef.current;
       }
       const created = await window.dbStudio.gisAgent.createSession({ files: paths });
       sessionRef.current = created.sessionId;
+      created.scope.activeInputs.forEach((handle, index) => {
+        const filePath = paths[index];
+        if (filePath) sessionFilePathsRef.current[handle.handleId] = filePath;
+      });
       setState((previous) => ({ ...previous, sessionId: created.sessionId, scope: created.scope, error: undefined }));
       return created.sessionId;
     } catch (error) {
       pushLocalError(error);
       return undefined;
     }
+  };
+
+  const applyHistoryEntry = async (entry: GisAgentHistoryEntry) => {
+    if (state.running || busy) return;
+    const existingPaths = new Set(Object.values(sessionFilePathsRef.current));
+    const pathsToLoad = sessionRef.current
+      ? entry.files.filter((filePath) => !existingPaths.has(filePath))
+      : entry.files;
+    setBusy(true);
+    try {
+      if (pathsToLoad.length > 0) {
+        const sessionId = await ensureSession(pathsToLoad);
+        if (!sessionId) return;
+      }
+      setState((previous) => ({ ...previous, prompt: entry.prompt, error: undefined }));
+      setHistoryOpen(false);
+      message.success(pathsToLoad.length > 0
+        ? `已回填 ${pathsToLoad.length} 个历史文件并填入指令`
+        : "已填入历史指令");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const clearHistory = () => {
+    setHistory([]);
+    setHistoryOpen(false);
   };
 
   const closeSession = async () => {
@@ -611,6 +828,7 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
     } finally {
       sessionRef.current = undefined;
       runRef.current = undefined;
+      sessionFilePathsRef.current = {};
       previewRequestsRef.current.clear();
       setLayerPreviews({});
       setLayerVisibility({});
@@ -642,6 +860,15 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
       });
       runRef.current = started.runId;
       setLastPrompt(prompt);
+      const historyFiles = [...new Set(Object.values(sessionFilePathsRef.current)
+        .filter((filePath): filePath is string => typeof filePath === "string" && filePath.length > 0))];
+      const historyEntry: GisAgentHistoryEntry = {
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
+        timestamp: new Date().toISOString(),
+        prompt,
+        files: historyFiles,
+      };
+      setHistory((previous) => [historyEntry, ...previous].slice(0, MAX_HISTORY_ENTRIES));
       setState((previous) => ({ ...previous, prompt: "", error: undefined }));
     } catch (error) {
       pushLocalError(error);
@@ -812,15 +1039,44 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
   const totalLogCount = state.logs.length;
 
   return (
-    <div className={`gis-agent-root${active ? "" : " is-inactive"}${open ? " is-open" : ""}${maximized ? " is-maximized" : ""}`}>
+    <div
+      ref={rootRef}
+      className={`gis-agent-root${active ? "" : " is-inactive"}${open ? " is-open" : ""}${maximized ? " is-maximized" : ""}${dragging ? " is-dragging" : ""}`}
+      style={!maximized && dragPosition
+        ? { left: `${dragPosition.left}px`, top: `${dragPosition.top}px`, right: "auto", bottom: "auto" }
+        : undefined}
+    >
       {!open ? (
-        <button type="button" className="gis-agent-launcher" onClick={() => { setMaximized(false); setOpen(true); }} aria-label="打开 GIS AI 助手">
+        <button
+          type="button"
+          className="gis-agent-launcher"
+          onPointerDown={(event) => startRootDrag(event, "launcher")}
+          onPointerMove={moveRootDrag}
+          onPointerUp={endRootDrag}
+          onPointerCancel={endRootDrag}
+          onClick={() => {
+            if (suppressLauncherClickRef.current) {
+              suppressLauncherClickRef.current = false;
+              return;
+            }
+            setMaximized(false);
+            setOpen(true);
+          }}
+          aria-label="打开 GIS AI 助手"
+        >
           <Sparkles size={16} />
           <span>GIS AI 助手</span>
         </button>
       ) : (
         <aside className="gis-agent-panel" aria-label="GIS AI 助手面板">
-          <header className="gis-agent-head">
+          <header
+            className="gis-agent-head"
+            title={maximized ? undefined : "按住标题栏拖动面板"}
+            onPointerDown={(event) => startRootDrag(event, "panel")}
+            onPointerMove={moveRootDrag}
+            onPointerUp={endRootDrag}
+            onPointerCancel={endRootDrag}
+          >
             <div className="gis-agent-head-title">
               <span className="gis-agent-head-icon"><Bot size={16} /></span>
               <b>GIS AI 助手</b>
@@ -835,6 +1091,15 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
                 >
                   自动批准全部
                 </Checkbox>
+              </Tooltip>
+              <Tooltip title="历史记录（可回填文件与指令）">
+                <Button
+                  size="small"
+                  className={`gis-agent-history-btn${historyOpen ? " is-active" : ""}`}
+                  icon={<History size={12} />}
+                  onClick={() => setHistoryOpen((value) => !value)}
+                  aria-label="查看历史记录"
+                />
               </Tooltip>
               <Tooltip title={maximized ? "还原面板" : "最大化"}>
                 <Button
@@ -883,14 +1148,24 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
           <div className={`gis-agent-body${allHandles.length > 0 ? " has-preview" : ""}`}>
             {allHandles.length > 0 ? (
               <div className="gis-agent-preview-column">
-                <section className="gis-agent-preview-section" aria-label="图层叠加预览">
-                  <div className="gis-agent-section-title">
-                    <span>图层预览（可叠加）</span>
-                    <Text type="secondary" style={{ fontSize: 11 }}>{allHandles.length} 层</Text>
-                  </div>
-                  <GisAgentMapPreview layers={previewLayers} />
-                  <div className="gis-agent-preview-layer-list">
-                    {allHandles.map((handle, index) => {
+                <section className={`gis-agent-preview-section${collapsedSections.preview ? " is-collapsed" : ""}`} aria-label="图层叠加预览">
+                  <button
+                    type="button"
+                    className="gis-agent-section-title is-collapsible"
+                    onClick={() => toggleSection("preview")}
+                    aria-expanded={!collapsedSections.preview}
+                  >
+                    <span className="gis-agent-section-label">
+                      <ChevronDown size={14} className="gis-agent-section-caret" />
+                      图层预览（可叠加）
+                    </span>
+                    <span className="gis-agent-section-count">{allHandles.length} 层</span>
+                  </button>
+                  {!collapsedSections.preview ? (
+                    <>
+                      <GisAgentMapPreview layers={previewLayers} />
+                      <div className="gis-agent-preview-layer-list">
+                        {allHandles.map((handle, index) => {
                       const color = layerPalette[index % layerPalette.length]!;
                       const statePreview = layerPreviews[handle.handleId];
                       const isTemp = handle.kind === "temp_layer";
@@ -916,6 +1191,14 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
                             {statePreview?.status === "error" ? (
                               <div className="gis-agent-preview-layer-meta">预览失败：{statePreview.error}</div>
                             ) : null}
+                            {statePreview?.status === "ready"
+                              && statePreview.data?.kind === "vector"
+                              && statePreview.data.vectorPreview.featureCount !== null
+                              && statePreview.data.vectorPreview.features.length < statePreview.data.vectorPreview.featureCount ? (
+                                <div className="gis-agent-preview-layer-meta">
+                                  预览显示 {statePreview.data.vectorPreview.features.length.toLocaleString("en-US")} / 共 {statePreview.data.vectorPreview.featureCount.toLocaleString("en-US")} 要素，完整数据在导出文件中
+                                </div>
+                              ) : null}
                             {pathText ? <div className="gis-agent-preview-layer-path" title={pathText}>{pathText}</div> : null}
                             {statePreview?.status === "error" ? (
                               <Button type="link" size="small" onClick={() => void loadLayerPreview(handle.handleId)}>重试预览</Button>
@@ -924,14 +1207,67 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
                           {isTemp ? (
                             <Button size="small" className="gis-agent-export-btn" icon={<Download size={12} />} onClick={() => void exportTempLayer(handle.handleId)}>导出</Button>
                           ) : null}
-                        </div>
-                      );
-                    })}
-                  </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </>
+                  ) : null}
                 </section>
               </div>
             ) : null}
             <div className="gis-agent-main-column">
+            {historyOpen ? (
+              <section className="gis-agent-history" ref={historySectionRef} aria-label="历史记录">
+                <div className="gis-agent-history-head">
+                  <span className="gis-agent-history-title">
+                    <History size={14} />
+                    历史记录
+                    <em>{history.length}</em>
+                  </span>
+                  <Space size={4}>
+                    <Button size="small" type="text" disabled={history.length === 0} onClick={clearHistory}>清空</Button>
+                    <Button size="small" type="text" icon={<X size={12} />} onClick={() => setHistoryOpen(false)} aria-label="关闭历史记录" />
+                  </Space>
+                </div>
+                {history.length === 0 ? (
+                  <div className="gis-agent-placeholder">暂无历史记录。执行指令后会自动记录本次指令与所选文件。</div>
+                ) : (
+                  <div className="gis-agent-history-list">
+                    {history.map((entry) => (
+                      <div key={entry.id} className="gis-agent-history-row">
+                        <div className="gis-agent-history-main">
+                          <div className="gis-agent-history-meta">
+                            <span>{formatHistoryTime(entry.timestamp)}</span>
+                            <span>{entry.files.length > 0 ? `${entry.files.length} 个文件` : "无文件"}</span>
+                          </div>
+                          <b title={entry.prompt}>{entry.prompt || "(空指令)"}</b>
+                          {entry.files.length > 0 ? (
+                            <div className="gis-agent-history-files">
+                              {entry.files.map((filePath, index) => (
+                                <span key={`${filePath}-${index}`} className="gis-agent-history-file" title={filePath}>
+                                  {fileBaseName(filePath)}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                        <Tooltip title="将该次运行的输入文件回填到当前会话并填入指令">
+                          <Button
+                            size="small"
+                            className="gis-agent-history-apply"
+                            disabled={state.running || busy}
+                            onClick={() => void applyHistoryEntry(entry)}
+                          >
+                            回填文件
+                          </Button>
+                        </Tooltip>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </section>
+            ) : null}
             <section className="gis-agent-chat" aria-label="AI 对话">
               {lastPrompt ? (
                 <div className="gis-agent-last-prompt" title={lastPrompt}>
@@ -1011,49 +1347,69 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
               </div>
             ) : null}
 
-            <section className="gis-agent-plan-wrap" aria-label="流程时间线">
-              <div className="gis-agent-section-title">
-                <span>流程时间线</span>
-                <Text type="secondary" style={{ fontSize: 11 }}>{state.plan.length} 步</Text>
-              </div>
-              <PlanTimeline plan={state.plan} />
+            <section className={`gis-agent-plan-wrap${collapsedSections.timeline ? " is-collapsed" : ""}`} aria-label="流程时间线">
+              <button
+                type="button"
+                className="gis-agent-section-title is-collapsible"
+                onClick={() => toggleSection("timeline")}
+                aria-expanded={!collapsedSections.timeline}
+              >
+                <span className="gis-agent-section-label">
+                  <ChevronDown size={14} className="gis-agent-section-caret" />
+                  流程时间线
+                </span>
+                <span className="gis-agent-section-count">{state.plan.length} 步</span>
+              </button>
+              {!collapsedSections.timeline ? <PlanTimeline plan={state.plan} /> : null}
             </section>
 
             {outputHandles.length > 0 ? (
-              <section className="gis-agent-outputs">
-                <div className="gis-agent-section-title">
-                  <span>产出（临时图层）</span>
-                  <Text type="secondary" style={{ fontSize: 11 }}>{outputHandles.length} 个</Text>
-                </div>
-                {state.scope?.sessionTempDir ? (
-                  <div className="gis-agent-temp-dir">
-                    <span>临时图层目录：</span>
-                    <code title={state.scope.sessionTempDir}>{state.scope.sessionTempDir}</code>
-                    <Button size="small" type="link" icon={<Copy size={11} />} onClick={() => void copyLayerPath(state.scope!.sessionTempDir)}>
-                      复制路径
-                    </Button>
-                  </div>
+              <section className={`gis-agent-outputs${collapsedSections.outputs ? " is-collapsed" : ""}`}>
+                <button
+                  type="button"
+                  className="gis-agent-section-title is-collapsible"
+                  onClick={() => toggleSection("outputs")}
+                  aria-expanded={!collapsedSections.outputs}
+                >
+                  <span className="gis-agent-section-label">
+                    <ChevronDown size={14} className="gis-agent-section-caret" />
+                    产出（临时图层）
+                  </span>
+                  <span className="gis-agent-section-count">{outputHandles.length} 个</span>
+                </button>
+                {!collapsedSections.outputs ? (
+                  <>
+                    {state.scope?.sessionTempDir ? (
+                      <div className="gis-agent-temp-dir">
+                        <span>临时图层目录：</span>
+                        <code title={state.scope.sessionTempDir}>{state.scope.sessionTempDir}</code>
+                        <Button size="small" type="link" icon={<Copy size={11} />} onClick={() => void copyLayerPath(state.scope!.sessionTempDir)}>
+                          复制路径
+                        </Button>
+                      </div>
+                    ) : null}
+                    {outputHandles.map((handle) => {
+                      const previewPath = layerPreviews[handle.handleId]?.data?.path;
+                      return (
+                        <div key={handle.handleId} className="gis-agent-output-row">
+                          <span className="gis-agent-layer-id is-temp">{handle.handleId}</span>
+                          <b className="gis-agent-output-name" title={handle.displayName}>{handle.displayName}</b>
+                          <Text type="secondary" style={{ fontSize: 11 }}>
+                            {rasterAwareSummary(handle)}
+                          </Text>
+                          {handle.kind === "temp_layer" ? (
+                            <Space size={2}>
+                              <Button size="small" className="gis-agent-export-btn" icon={<Download size={12} />} onClick={() => void exportTempLayer(handle.handleId)}>导出</Button>
+                            </Space>
+                          ) : null}
+                          {previewPath ? (
+                            <code className="gis-agent-output-path" title={previewPath}>{previewPath}</code>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </>
                 ) : null}
-                {outputHandles.map((handle) => {
-                  const previewPath = layerPreviews[handle.handleId]?.data?.path;
-                  return (
-                    <div key={handle.handleId} className="gis-agent-output-row">
-                      <span className="gis-agent-layer-id is-temp">{handle.handleId}</span>
-                      <b className="gis-agent-output-name" title={handle.displayName}>{handle.displayName}</b>
-                      <Text type="secondary" style={{ fontSize: 11 }}>
-                        {rasterAwareSummary(handle)}
-                      </Text>
-                      {handle.kind === "temp_layer" ? (
-                        <Space size={2}>
-                          <Button size="small" className="gis-agent-export-btn" icon={<Download size={12} />} onClick={() => void exportTempLayer(handle.handleId)}>导出</Button>
-                        </Space>
-                      ) : null}
-                      {previewPath ? (
-                        <code className="gis-agent-output-path" title={previewPath}>{previewPath}</code>
-                      ) : null}
-                    </div>
-                  );
-                })}
               </section>
             ) : null}
 

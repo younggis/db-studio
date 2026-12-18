@@ -1,4 +1,6 @@
-import { type ChatModelConfig, type DatasetHandle } from "@db-studio/ai";
+import { type ChatModelConfig } from "@db-studio/ai";
+import { type DatasetHandle } from "@db-studio/gis-agent";
+export { runGisMcpCli } from "@db-studio/gis-agent";
 export interface GisAgentCliOptions {
     files: string[];
     prompt?: string;
@@ -30,22 +32,4 @@ export interface GisAgentCliResult {
  * run; human logs stream to stderr (or NDJSON events to stdout with --stream).
  */
 export declare function runGisAgentCli(options: GisAgentCliOptions): Promise<GisAgentCliResult>;
-export interface GisMcpCliOptions {
-    files: string[];
-    outputDir?: string;
-    yes?: boolean;
-    autoApproveTempSteps?: boolean;
-    env?: NodeJS.ProcessEnv;
-    stdin?: NodeJS.ReadableStream;
-    stdout?: NodeJS.WritableStream;
-    stderr?: NodeJS.WritableStream;
-}
-/**
- * Serves the controlled GIS tool registry as a local stdio MCP server for
- * Codex CLI/SDK. Only gis_* tools are exposed; L3 writes require --yes or an
- * external approval bridge, and temp workspaces are cleaned when stdin closes.
- */
-export declare function runGisMcpCli(options: GisMcpCliOptions): Promise<{
-    closed: true;
-}>;
 //# sourceMappingURL=gis-agent-cli.d.ts.map

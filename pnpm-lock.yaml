@@ -32,6 +32,12 @@ importers:
       '@db-studio/core':
         specifier: workspace:*
         version: link:../../packages/core
+      '@db-studio/gis':
+        specifier: workspace:*
+        version: link:../../packages/gis
+      '@db-studio/gis-agent':
+        specifier: workspace:*
+        version: link:../../packages/gis-agent
       '@db-studio/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -53,6 +59,9 @@ importers:
       '@db-studio/gis':
         specifier: workspace:*
         version: link:../../packages/gis
+      '@db-studio/gis-agent':
+        specifier: workspace:*
+        version: link:../../packages/gis-agent
       '@db-studio/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -114,6 +123,9 @@ importers:
       '@db-studio/gis':
         specifier: workspace:*
         version: link:../../packages/gis
+      '@db-studio/gis-agent':
+        specifier: workspace:*
+        version: link:../../packages/gis-agent
       '@db-studio/shared':
         specifier: workspace:*
         version: link:../../packages/shared
@@ -124,9 +136,6 @@ importers:
 
   packages/ai:
     dependencies:
-      '@db-studio/gis':
-        specifier: workspace:*
-        version: link:../gis
       '@db-studio/shared':
         specifier: workspace:*
         version: link:../shared
@@ -188,6 +197,12 @@ importers:
       chardet:
         specifier: 2.1.0
         version: 2.1.0
+
+  packages/gis-agent:
+    dependencies:
+      '@db-studio/gis':
+        specifier: workspace:*
+        version: link:../gis
 
   packages/shared:
     dependencies:

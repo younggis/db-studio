@@ -43,6 +43,7 @@ const workspace = {
   "@db-studio/shared": path.join(root, "packages", "shared", "src", "index.ts"),
   "@db-studio/database": path.join(root, "packages", "database", "src", "index.ts"),
   "@db-studio/gis": path.join(root, "packages", "gis", "src", "index.ts"),
+  "@db-studio/gis-agent": path.join(root, "packages", "gis-agent", "src", "index.ts"),
   "@db-studio/ai": path.join(root, "packages", "ai", "src", "index.ts"),
   "@db-studio/core": path.join(root, "packages", "core", "src", "index.ts"),
 };

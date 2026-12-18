@@ -282,6 +282,11 @@ export declare class GdalService {
     executeOgr2Ogr(args: string[], operationOptions?: GdalOperationOptions, onStdout?: (chunk: string) => void): Promise<void>;
     /** Environment resolved with bundled GDAL/PROJ data directories. */
     resolvedEnvironment(): NodeJS.ProcessEnv;
+    /** Runs a whitelisted local GDAL utility (gdaldem, gdal_rasterize, ...). */
+    runGdalUtility(name: string, args: string[], options?: GdalOperationOptions & {
+        stdin?: string;
+        maxBuffer?: number;
+    }): Promise<string>;
     private runOgr2Ogr;
     private assertInputFile;
     private requireExecutable;

@@ -1,5 +1,5 @@
 // Reconstructed from vendor chunk AiSettingsModal-ChfFCd_5.js.
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, InputNumber, Modal, Select, Space, Switch, Typography, message } from "antd";
 import { AlertCircle, Play, Plus, Save, Settings2, Trash2 } from "lucide-react";
 import "./ai-settings.css";
@@ -94,11 +94,19 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
   const [embedding, setEmbedding] = useState<EmbeddingDraft>(newEmbedding);
   const [rerank, setRerank] = useState<RerankDraft>(newRerank);
   const [testResults, setTestResults] = useState<Record<string, string>>({});
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     setLoading(true);
     window.dbStudio.ai.settings().then((settings: PublicAiModelSettings) => {
+      if (!mountedRef.current) return;
       setEnabled(settings.enabled);
       const drafts = settings.chatModels.map((model) => ({ ...model, apiKey: "" }));
       setChatModels(drafts.length ? drafts : [newChatModel()]);
@@ -106,8 +114,11 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
       setEmbedding(settings.embedding ? { ...settings.embedding, apiKey: "" } : newEmbedding());
       setRerank(settings.rerank ? { ...settings.rerank, apiKey: "" } : newRerank());
     }).catch((error: unknown) => {
+      if (!mountedRef.current) return;
       message.error(describeError(error, "读取 AI 设置失败。"));
-    }).finally(() => setLoading(false));
+    }).finally(() => {
+      if (mountedRef.current) setLoading(false);
+    });
   }, [open]);
 
   function updateChat(index: number, patch: Partial<ChatDraft>) {
@@ -118,11 +129,15 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
     setTestResults((current) => ({ ...current, [key]: "testing" }));
     try {
       const result = await window.dbStudio.ai.testModel(kind, config as Record<string, unknown>);
-      setTestResults((current) => ({ ...current, [key]: result.message }));
+      if (mountedRef.current) {
+        setTestResults((current) => ({ ...current, [key]: result.message }));
+      }
       message.success(result.message);
     } catch (error) {
       const text = describeError(error, "模型测试失败。");
-      setTestResults((current) => ({ ...current, [key]: text }));
+      if (mountedRef.current) {
+        setTestResults((current) => ({ ...current, [key]: text }));
+      }
       message.error(text);
     }
   }

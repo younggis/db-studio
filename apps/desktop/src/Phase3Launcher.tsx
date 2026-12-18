@@ -131,50 +131,66 @@ export default function Phase3Launcher() {
           </span>
       </nav>, topbar)}
 
-      <SpatialIndexPanel
-        open={panel === "spatial-index"}
-        onClose={() => setPanel(null)}
-        connectionId={activeId}
-        engine={selected?.engine}
-        schemas={schemas}
-      />
-      <LayerHealthPanel
-        open={panel === "layer-health"}
-        onClose={() => setPanel(null)}
-        filePath={vectorPath}
-      />
-      <BackupPanel
-        open={panel === "backup"}
-        onClose={() => setPanel(null)}
-        connectionId={activeId}
-        connectionName={selected?.name}
-      />
-      <SchemaSyncPanel
-        open={panel === "schema-sync"}
-        onClose={() => setPanel(null)}
-        activeId={activeId}
-      />
-      <DataSyncPanel
-        open={panel === "data-sync"}
-        onClose={() => setPanel(null)}
-        activeId={activeId}
-      />
-      <TableDesignerPanel
-        open={panel === "table-designer"}
-        onClose={() => setPanel(null)}
-        activeId={activeId}
-      />
-      <AutomationPanel open={panel === "automation"} onClose={() => setPanel(null)} />
-      <BiPanel open={panel === "bi"} onClose={() => setPanel(null)} />
-      <AiSettingsModal
-        open={panel === "ai-settings"}
-        onClose={() => setPanel(null)}
-        onSaved={() => window.dispatchEvent(new CustomEvent("db-studio:ai-settings-changed"))}
-      />
-      <BasemapSettingsModal
-        open={panel === "basemap-settings"}
-        onClose={() => setPanel(null)}
-      />
+      {panel === "spatial-index" && (
+        <SpatialIndexPanel
+          open
+          onClose={() => setPanel(null)}
+          connectionId={activeId}
+          engine={selected?.engine}
+          schemas={schemas}
+        />
+      )}
+      {panel === "layer-health" && (
+        <LayerHealthPanel
+          open
+          onClose={() => setPanel(null)}
+          filePath={vectorPath}
+        />
+      )}
+      {panel === "backup" && (
+        <BackupPanel
+          open
+          onClose={() => setPanel(null)}
+          connectionId={activeId}
+          connectionName={selected?.name}
+        />
+      )}
+      {panel === "schema-sync" && (
+        <SchemaSyncPanel
+          open
+          onClose={() => setPanel(null)}
+          activeId={activeId}
+        />
+      )}
+      {panel === "data-sync" && (
+        <DataSyncPanel
+          open
+          onClose={() => setPanel(null)}
+          activeId={activeId}
+        />
+      )}
+      {panel === "table-designer" && (
+        <TableDesignerPanel
+          open
+          onClose={() => setPanel(null)}
+          activeId={activeId}
+        />
+      )}
+      {panel === "automation" && <AutomationPanel open onClose={() => setPanel(null)} />}
+      {panel === "bi" && <BiPanel open onClose={() => setPanel(null)} />}
+      {panel === "ai-settings" && (
+        <AiSettingsModal
+          open
+          onClose={() => setPanel(null)}
+          onSaved={() => window.dispatchEvent(new CustomEvent("db-studio:ai-settings-changed"))}
+        />
+      )}
+      {panel === "basemap-settings" && (
+        <BasemapSettingsModal
+          open
+          onClose={() => setPanel(null)}
+        />
+      )}
     </>
   );
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { AgentRunEvent, EditableFieldSpec } from "@db-studio/ai";
+import type { AgentRunEvent, EditableFieldSpec } from "@db-studio/gis-agent";
 import {
   MAX_LOG_LINES,
   MAX_RENDERED_LOG_LINES,

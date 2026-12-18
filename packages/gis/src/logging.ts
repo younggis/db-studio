@@ -62,7 +62,14 @@ export interface GdalStructuredLog {
   timestamp: string;
   level: GdalLogLevel;
   source: "gdal";
-  event: "ogr2ogr:start" | "ogr2ogr:stderr" | "ogr2ogr:done" | "capabilities";
+  event:
+    | "ogr2ogr:start"
+    | "ogr2ogr:stderr"
+    | "ogr2ogr:done"
+    | "capabilities"
+    | `${string}:start`
+    | `${string}:done`
+    | `${string}:failed`;
   text: string;
   args?: string[];
   durationMs?: number;

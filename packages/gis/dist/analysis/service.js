@@ -3,8 +3,8 @@ import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { GdalService, formatGdalCommand, geoPackageFidColumnName, geoPackageGeometryColumnName, } from "../index.js";
-import { crsCodesEqual, crsUnitOf, normalizeCrsCode } from "./crs.js";
-import { SqlSafetyError, buildBufferSql, buildCalcGeometrySql, buildDissolveSql, buildGroupStatsSql, buildNearestNeighborSql, buildSpatialFilterSql, buildSpatialJoinSql, buildSplitLinesSql, quoteSqlIdentifier, spatialPredicateSql, validateWhereClause, } from "./sql.js";
+import { crsCodesEqual, crsEpsgCode, crsUnitOf, normalizeCrsCode } from "./crs.js";
+import { SqlSafetyError, buildAttributeJoinSql, buildBufferSql, buildCalcGeometrySql, buildCalculateFieldSql, buildCreateGridSql, buildDeleteDuplicatesSql, buildDissolveSql, buildFindDuplicatesSql, buildGroupStatsSql, buildIdentitySql, buildNearestNeighborSql, buildPointsAlongLinesSql, buildSpatialFilterSql, buildSpatialJoinSql, buildSplitLineAtPointSql, buildSplitLinesSql, buildSplitPolygonByLineSql, buildSymDifferenceSql, buildXyToPointsSql, quoteSqlIdentifier, spatialPredicateSql, validateWhereClause, } from "./sql.js";
 import { TempGpkgWorkspace } from "./workspace.js";
 import { compilePostgisOperation } from "./postgis-compiler.js";
 import { PostgisPushdownError, } from "./postgis-executor.js";
@@ -23,6 +23,41 @@ export class AnalysisUnsupportedError extends AnalysisError {
     }
 }
 const SUPPORTED_BUFFER_METRICS = ["area_m2", "area_km2", "length_m", "perimeter_m"];
+function uniqueFieldName(base, fields) {
+    const used = new Set(fields.map((field) => field.toLocaleLowerCase("en-US")));
+    if (!used.has(base.toLocaleLowerCase("en-US")))
+        return base;
+    let suffix = 2;
+    while (used.has(`${base}_${suffix}`.toLocaleLowerCase("en-US")))
+        suffix += 1;
+    return `${base}_${suffix}`;
+}
+function requireExistingFields(fields, available, label) {
+    if (!Array.isArray(fields) || fields.length === 0) {
+        throw new AnalysisError(`${label} requires at least one field.`, "INVALID_ARGUMENT");
+    }
+    const availableSet = new Set(available);
+    const normalized = [];
+    for (const field of fields) {
+        if (typeof field !== "string" || !field.trim() || !availableSet.has(field)) {
+            throw new AnalysisError(`Field '${String(field)}' does not exist in ${label}.`, "INVALID_ARGUMENT");
+        }
+        normalized.push(field);
+    }
+    return normalized;
+}
+function requireProjectedForMetric(layerInfo, operation) {
+    if (crsUnitOf(layerInfo.crs) === "degree") {
+        throw new AnalysisError(`${operation} requires a projected (metric) CRS, but layer '${layerInfo.name}' uses ${layerInfo.crs ?? "unknown CRS"}. Reproject first.`, "CRS_REQUIRES_PROJECTION");
+    }
+}
+function validateCrsText(value, label) {
+    const text = value?.trim();
+    if (!text || text.length > 200 || /[\u0000-\u001f\u007f]/.test(text) || text.startsWith("-")) {
+        throw new AnalysisError(`${label} must be a valid CRS identifier such as EPSG:4326.`, "INVALID_ARGUMENT");
+    }
+    return text;
+}
 function sanitizeLayerName(value, fallback) {
     const candidate = (value ?? fallback).trim() || fallback;
     if (candidate.length > 128 || /[\u0000-\u001f\u007f]/.test(candidate)) {
@@ -231,7 +266,10 @@ export class SpatialAnalysisService {
         ];
         if (path.extname(resolved).toLowerCase() === ".gpkg") {
             args.push("-lco", "SPATIAL_INDEX=YES");
-            appendGeoPackageFieldOptions(args, resolved, outputFields);
+            const attributeFields = outputFields?.[0]?.toLocaleLowerCase("en-US") === "geom"
+                ? outputFields.slice(1)
+                : outputFields;
+            appendGeoPackageFieldOptions(args, resolved, attributeFields);
         }
         try {
             await this.gdal.executeOgr2Ogr(args, {
@@ -669,6 +707,460 @@ export class SpatialAnalysisService {
             });
             const layerName = sanitizeLayerName(options.outputLayerName, "split_lines");
             return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, source.fieldNames);
+        });
+    }
+    async defineProjection(sourcePath, outputPath, options) {
+        const crs = validateCrsText(options.crs, "CRS");
+        const source = await this.selectLayer(sourcePath, options.sourceLayer);
+        const resolved = await this.prepareOutput(outputPath);
+        const layerName = sanitizeLayerName(options.outputLayerName, source.layer.name);
+        const startedAt = Date.now();
+        const args = [
+            "-f", driverForPath(resolved), resolved, sourcePath,
+            ...(options.sourceLayer ? [options.sourceLayer] : []),
+            "-nln", layerName,
+            "-a_srs", crs,
+            "-gt", "unlimited",
+            "-progress",
+        ];
+        appendGeoPackageLayerOptions(args, resolved, source.layer);
+        try {
+            this.emit({ level: "debug", source: "analysis", event: "ogr2ogr:plan", text: formatGdalCommand("ogr2ogr", args) });
+            await this.gdal.executeOgr2Ogr(args, { signal: options.signal, onProgress: options.onProgress });
+        }
+        catch (error) {
+            if (existsSync(resolved))
+                await rm(resolved, { force: true }).catch(() => undefined);
+            throw error;
+        }
+        return this.inspectOutput(resolved, layerName, startedAt, [
+            "CRS definition was assigned without transforming coordinate values; verify the assigned CRS matches the source data.",
+        ]);
+    }
+    async attributeJoin(targetPath, joinPath, outputPath, options) {
+        if (!options.targetField?.trim() || !options.joinField?.trim()) {
+            throw new AnalysisError("Attribute join requires targetField and joinField.", "INVALID_ARGUMENT");
+        }
+        if (options.joinType !== undefined && !["left", "inner"].includes(options.joinType)) {
+            throw new AnalysisError("joinType must be 'left' or 'inner'.", "INVALID_ARGUMENT");
+        }
+        return this.withWorkspace(async (workspace) => {
+            const target = await workspace.importLayer(targetPath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "tgt",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const join = await workspace.importLayer(joinPath, {
+                ...toSourceLayerOption(options.joinLayer),
+                alias: "jn",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            if (!target.fieldNames.includes(options.targetField)) {
+                throw new AnalysisError(`Target join field '${options.targetField}' does not exist.`, "INVALID_ARGUMENT");
+            }
+            if (!join.fieldNames.includes(options.joinField)) {
+                throw new AnalysisError(`Join field '${options.joinField}' does not exist.`, "INVALID_ARGUMENT");
+            }
+            const joinFields = options.joinFields === undefined
+                ? join.fieldNames
+                : requireExistingFields(options.joinFields, join.fieldNames, "join layer");
+            const built = buildAttributeJoinSql({
+                targetLayer: target.alias,
+                targetGeometry: target.geometryColumn,
+                targetFields: target.fieldNames,
+                joinLayer: join.alias,
+                joinGeometry: join.geometryColumn,
+                joinFields,
+                targetField: options.targetField,
+                joinField: options.joinField,
+                joinFieldPrefix: options.joinFieldPrefix,
+                joinType: options.joinType,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "joined_attributes");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async calculateField(sourcePath, outputPath, options) {
+        if (typeof options.fieldName !== "string" || !options.fieldName.trim()) {
+            throw new AnalysisError("Calculated fieldName cannot be empty.", "INVALID_ARGUMENT");
+        }
+        if (typeof options.expression !== "string" || !options.expression.trim()) {
+            throw new AnalysisError("Field expression cannot be empty.", "INVALID_ARGUMENT");
+        }
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const built = buildCalculateFieldSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields: source.fieldNames,
+                fieldName: options.fieldName,
+                expression: options.expression,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "calculated");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async xyToPoints(sourcePath, outputPath, options) {
+        const crs = validateCrsText(options.targetCrs ?? "EPSG:4326", "Target CRS");
+        const epSg = crsEpsgCode(crs);
+        if (!epSg)
+            throw new AnalysisError("XY to points requires targetCrs as an EPSG:<code> identifier.", "INVALID_ARGUMENT");
+        if (!options.xField?.trim() || !options.yField?.trim()) {
+            throw new AnalysisError("XY to points requires xField and yField.", "INVALID_ARGUMENT");
+        }
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const built = buildXyToPointsSql({
+                layer: source.alias,
+                fields: source.fieldNames,
+                xField: options.xField,
+                yField: options.yField,
+                srid: Number(epSg),
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "points");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async pointsAlongLines(sourcePath, outputPath, options) {
+        const interval = validateTolerance(options.intervalMeters, "Point interval");
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            requireProjectedForMetric(source.layerInfo, "Generating points along lines");
+            const family = geometryFamily(source.layerInfo.geometryType);
+            if (family && family !== "line" && family !== "any") {
+                throw new AnalysisError("Generating points along lines requires line geometry.", "GEOMETRY_MISMATCH");
+            }
+            const distanceFieldName = uniqueFieldName(options.distanceFieldName?.trim() || "distance_m", source.fieldNames);
+            const indexFieldName = uniqueFieldName(options.indexFieldName?.trim() || "point_index", [...source.fieldNames, distanceFieldName]);
+            const built = buildPointsAlongLinesSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields: source.fieldNames,
+                fidColumn: source.fidColumn,
+                intervalMeters: interval,
+                includeEndpoints: options.includeEndpoints,
+                distanceFieldName,
+                indexFieldName,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "line_points");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async createGrid(sourcePath, outputPath, options) {
+        const cellWidth = options.cellWidthMeters ?? options.cellSizeMeters;
+        const cellHeight = options.cellHeightMeters ?? options.cellSizeMeters;
+        if (cellWidth === undefined || cellHeight === undefined) {
+            throw new AnalysisError("Grid requires cellSizeMeters or both cellWidthMeters and cellHeightMeters.", "INVALID_ARGUMENT");
+        }
+        const width = validateTolerance(cellWidth, "Grid cell width");
+        const height = validateTolerance(cellHeight, "Grid cell height");
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            requireProjectedForMetric(source.layerInfo, "Creating a metric grid");
+            const extent = source.layerInfo.extent;
+            if (!extent || ![extent.minX, extent.minY, extent.maxX, extent.maxY].every(Number.isFinite)) {
+                throw new AnalysisError("Creating a grid requires a layer with a valid extent.", "INVALID_ARGUMENT");
+            }
+            const spanX = extent.maxX - extent.minX;
+            const spanY = extent.maxY - extent.minY;
+            if (spanX <= 0 || spanY <= 0)
+                throw new AnalysisError("Layer extent has zero width or height; cannot create grid.", "INVALID_ARGUMENT");
+            const columns = Math.max(1, Math.ceil(spanX / width - 1e-9));
+            const rows = Math.max(1, Math.ceil(spanY / height - 1e-9));
+            if (columns > 10_000 || rows > 10_000 || columns * rows > 100_000) {
+                throw new AnalysisError(`Grid would generate ${columns * rows} cells; increase cell size.`, "GRID_TOO_LARGE");
+            }
+            const sridRows = await this.queryRows(workspace, `SELECT ST_SRID(${quoteSqlIdentifier(source.geometryColumn)}) AS srid FROM ${quoteSqlIdentifier(source.alias)} WHERE ${quoteSqlIdentifier(source.geometryColumn)} IS NOT NULL LIMIT 1`, options.signal);
+            let srid = Number(sridRows[0]?.srid);
+            if (!Number.isInteger(srid) || srid <= 0) {
+                const code = crsEpsgCode(source.layerInfo.crs);
+                if (code)
+                    srid = Number(code);
+            }
+            if (!Number.isInteger(srid) || srid <= 0) {
+                throw new AnalysisError("Creating a grid requires a source layer with a CRS carrying an EPSG SRID.", "CRS_UNKNOWN");
+            }
+            const built = buildCreateGridSql({
+                rows,
+                columns,
+                minX: extent.minX,
+                minY: extent.minY,
+                maxX: extent.maxX,
+                maxY: extent.maxY,
+                cellWidth: width,
+                cellHeight: height,
+                srid,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "grid");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async findDuplicates(sourcePath, outputPath, options) {
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const fields = requireExistingFields(options.fields, source.fieldNames, "duplicate check");
+            const countField = uniqueFieldName("duplicate_count", source.fieldNames);
+            const built = buildFindDuplicatesSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields,
+                outputFields: source.fieldNames,
+                countField,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "duplicates");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async deleteDuplicates(sourcePath, outputPath, options) {
+        if (options.keep !== undefined && !["first", "last"].includes(options.keep)) {
+            throw new AnalysisError("keep must be 'first' or 'last'.", "INVALID_ARGUMENT");
+        }
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const fields = requireExistingFields(options.fields, source.fieldNames, "duplicate removal");
+            const built = buildDeleteDuplicatesSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields,
+                outputFields: source.fieldNames,
+                fidColumn: source.fidColumn,
+                keep: options.keep,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "deduplicated");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async splitLineAtPoint(linePath, pointPath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const lines = await workspace.importLayer(linePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "ln",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const points = await workspace.importLayer(pointPath, {
+                ...toSourceLayerOption(options.pointLayer),
+                alias: "pt",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const family = geometryFamily(lines.layerInfo.geometryType);
+            if (family && family !== "line" && family !== "any") {
+                throw new AnalysisError("Split line at point requires line geometry for the input layer.", "GEOMETRY_MISMATCH");
+            }
+            const built = buildSplitLineAtPointSql({
+                lineLayer: lines.alias,
+                lineGeometry: lines.geometryColumn,
+                lineFields: lines.fieldNames,
+                pointLayer: points.alias,
+                pointGeometry: points.geometryColumn,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "split_lines");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async splitPolygonByLine(polygonPath, linePath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const polygons = await workspace.importLayer(polygonPath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "pol",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const lines = await workspace.importLayer(linePath, {
+                ...toSourceLayerOption(options.lineLayer),
+                alias: "lin",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const family = geometryFamily(polygons.layerInfo.geometryType);
+            if (family && family !== "polygon" && family !== "any") {
+                throw new AnalysisError("Split polygon by line requires polygon geometry for the input layer.", "GEOMETRY_MISMATCH");
+            }
+            const built = buildSplitPolygonByLineSql({
+                polygonLayer: polygons.alias,
+                polygonGeometry: polygons.geometryColumn,
+                polygonFields: polygons.fieldNames,
+                lineLayer: lines.alias,
+                lineGeometry: lines.geometryColumn,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "split_polygons");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async topologyCheck(sourcePath, options = {}) {
+        const allowedRules = ["duplicate_geometry", "duplicate_attributes", "overlap", "dangling"];
+        const requestedRules = options.rules === undefined
+            ? ["duplicate_geometry", "overlap", "dangling"]
+            : [...new Set(options.rules)];
+        for (const rule of requestedRules) {
+            if (!allowedRules.includes(rule))
+                throw new AnalysisError(`Unsupported topology rule '${String(rule)}'.`, "INVALID_ARGUMENT");
+        }
+        const geometryReport = await this.gdal.checkGeometry(sourcePath, {
+            sourceLayer: options.sourceLayer,
+            sampleLimit: 1,
+        });
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const layerId = quoteSqlIdentifier(source.alias);
+            const geometry = quoteSqlIdentifier(source.geometryColumn);
+            const fid = quoteSqlIdentifier(source.fidColumn);
+            const featureCount = source.layerInfo.featureCount ?? 0;
+            const result = {
+                layer: source.sourceLayer,
+                featureCount,
+                invalidGeometryIssues: geometryReport.issueCount,
+                duplicateGeometryGroups: 0,
+                duplicateGeometryExtra: 0,
+                duplicateAttributeGroups: 0,
+                duplicateAttributeExtra: 0,
+                overlappingPairs: 0,
+                danglingEndpoints: 0,
+                rulesChecked: [],
+                warnings: [],
+            };
+            const family = geometryFamily(source.layerInfo.geometryType);
+            for (const rule of requestedRules) {
+                if (rule === "duplicate_geometry") {
+                    const rows = await this.queryRows(workspace, `SELECT COUNT(*) AS groups_count, COALESCE(SUM(c - 1), 0) AS extra_count FROM (SELECT COUNT(*) AS c FROM ${layerId} WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry}) GROUP BY ST_AsBinary(${geometry}) HAVING COUNT(*) > 1)`, options.signal);
+                    result.duplicateGeometryGroups = Number(rows[0]?.groups_count ?? 0);
+                    result.duplicateGeometryExtra = Number(rows[0]?.extra_count ?? 0);
+                }
+                else if (rule === "duplicate_attributes") {
+                    const fields = options.fields === undefined
+                        ? source.fieldNames
+                        : requireExistingFields(options.fields, source.fieldNames, "topology check");
+                    if (fields.length === 0) {
+                        result.warnings.push("duplicate_attributes skipped: layer has no attribute fields.");
+                        continue;
+                    }
+                    const partition = fields.map((field) => quoteSqlIdentifier(field)).join(", ");
+                    const rows = await this.queryRows(workspace, `SELECT COUNT(*) AS groups_count, COALESCE(SUM(c - 1), 0) AS extra_count FROM (SELECT COUNT(*) AS c FROM ${layerId} GROUP BY ${partition} HAVING COUNT(*) > 1)`, options.signal);
+                    result.duplicateAttributeGroups = Number(rows[0]?.groups_count ?? 0);
+                    result.duplicateAttributeExtra = Number(rows[0]?.extra_count ?? 0);
+                }
+                else if (rule === "overlap") {
+                    if (family === "point") {
+                        result.rulesChecked.push(rule);
+                        continue;
+                    }
+                    if (featureCount > 5_000) {
+                        result.warnings.push(`overlap skipped: feature count ${featureCount} exceeds the local pairwise check limit of 5000.`);
+                        continue;
+                    }
+                    const rows = await this.queryRows(workspace, `WITH __g AS (SELECT ${fid} AS __id, ${geometry} AS __geom, ST_MinX(${geometry}) AS __minx, ST_MaxX(${geometry}) AS __maxx, ST_MinY(${geometry}) AS __miny, ST_MaxY(${geometry}) AS __maxy FROM ${layerId} WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry})) SELECT COUNT(*) AS pair_count FROM __g a JOIN __g b ON a.__id < b.__id AND a.__minx <= b.__maxx AND a.__maxx >= b.__minx AND a.__miny <= b.__maxy AND a.__maxy >= b.__miny AND ST_Overlaps(a.__geom, b.__geom)`, options.signal);
+                    result.overlappingPairs = Number(rows[0]?.pair_count ?? 0);
+                }
+                else if (rule === "dangling") {
+                    if (family === "polygon" || family === "point") {
+                        result.warnings.push("dangling skipped: rule applies only to line layers.");
+                        continue;
+                    }
+                    if (featureCount > 5_000) {
+                        result.warnings.push(`dangling skipped: feature count ${featureCount} exceeds the local pairwise check limit of 5000.`);
+                        continue;
+                    }
+                    const rows = await this.queryRows(workspace, `WITH __g AS (SELECT ${fid} AS __id, ${geometry} AS __geom, ST_MinX(${geometry}) AS __minx, ST_MaxX(${geometry}) AS __maxx, ST_MinY(${geometry}) AS __miny, ST_MaxY(${geometry}) AS __maxy FROM ${layerId} WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry}) AND ST_GeometryType(${geometry}) IN ('LINESTRING', 'LINEARRING')), __ends AS (SELECT __id, ST_StartPoint(__geom) AS __pt FROM __g UNION ALL SELECT __id, ST_EndPoint(__geom) AS __pt FROM __g) SELECT COUNT(*) AS end_count FROM __ends e WHERE NOT EXISTS (SELECT 1 FROM __g o WHERE o.__id <> e.__id AND o.__minx <= ST_MinX(e.__pt) AND o.__maxx >= ST_MinX(e.__pt) AND o.__miny <= ST_MinY(e.__pt) AND o.__maxy >= ST_MinY(e.__pt) AND ST_Intersects(o.__geom, e.__pt))`, options.signal);
+                    result.danglingEndpoints = Number(rows[0]?.end_count ?? 0);
+                }
+                result.rulesChecked.push(rule);
+            }
+            return result;
+        });
+    }
+    async identity(inputPath, identityPath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const input = await workspace.importLayer(inputPath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "inp",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const identity = await workspace.importLayer(identityPath, {
+                ...toSourceLayerOption(options.identityLayer),
+                alias: "idn",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const identityFields = options.identityFields === undefined
+                ? identity.fieldNames
+                : requireExistingFields(options.identityFields, identity.fieldNames, "identity layer");
+            const built = buildIdentitySql({
+                inputLayer: input.alias,
+                inputGeometry: input.geometryColumn,
+                inputFields: input.fieldNames,
+                identityLayer: identity.alias,
+                identityGeometry: identity.geometryColumn,
+                identityFields,
+                joinFieldPrefix: options.joinFieldPrefix,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "identity");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async symDifference(leftPath, rightPath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const left = await workspace.importLayer(leftPath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "lft",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const right = await workspace.importLayer(rightPath, {
+                ...toSourceLayerOption(options.rightLayer),
+                alias: "rgt",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const built = buildSymDifferenceSql({
+                leftLayer: left.alias,
+                leftGeometry: left.geometryColumn,
+                leftFields: left.fieldNames,
+                rightLayer: right.alias,
+                rightGeometry: right.geometryColumn,
+                rightFields: right.fieldNames,
+                joinFieldPrefix: options.joinFieldPrefix,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "symmetric_difference");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
         });
     }
     async centroid(sourcePath, outputPath, options = {}) {

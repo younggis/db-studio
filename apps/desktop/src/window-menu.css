@@ -49,6 +49,17 @@ body:has(> .window-menu) :is(.ant-drawer-right, .ant-modal-wrap, .ant-modal-mask
   top: var(--window-menu-height);
 }
 
+/* Leaving or hidden Ant Design modal/drawer masks must never intercept pointer input
+   if a CSS transition/motion end event is skipped on Windows WebView2. */
+.ant-modal-mask.ant-fade-leave,
+.ant-modal-mask.ant-fade-leave-active,
+.ant-modal-wrap:has(.ant-zoom-leave),
+.ant-modal-wrap:has(.ant-zoom-leave-active),
+.ant-modal-wrap[style*="display: none"],
+.ant-drawer:not(.ant-drawer-open) {
+  pointer-events: none !important;
+}
+
 /* Window buttons for the Tauri shell. Electron draws these natively through
    `titleBarOverlay`, so they only exist when the strip is mounted there. */
 .window-controls {

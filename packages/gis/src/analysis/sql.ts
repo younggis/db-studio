@@ -1,3 +1,5 @@
+import { compileFieldExpression } from "./expression.js";
+
 export type SpatialDialect = "spatialite" | "postgis";
 
 export type SpatialPredicateName =
@@ -484,6 +486,343 @@ export function buildGroupStatsSql(options: {
   if (selections.length === 0) throw new SqlSafetyError("Group stats requires at least one group field or metric.");
   const groupClause = groupBy.length > 0 ? ` GROUP BY ${groupBy.join(", ")}` : "";
   return `SELECT ${selections.join(", ")} FROM ${quoteSqlIdentifier(options.layer)}${groupClause}`;
+}
+
+export interface AttributeJoinSqlOptions {
+  targetLayer: string;
+  targetGeometry: string;
+  targetFields: string[];
+  joinLayer: string;
+  joinGeometry: string;
+  joinFields: string[];
+  targetField: string;
+  joinField: string;
+  joinFieldPrefix?: string;
+  joinType?: "left" | "inner";
+}
+
+export function buildAttributeJoinSql(options: AttributeJoinSqlOptions): BuiltSql {
+  const targetSet = new Set(options.targetFields);
+  const joinSet = new Set(options.joinFields);
+  if (!targetSet.has(options.targetField)) throw new SqlSafetyError(`Target join field '${options.targetField}' does not exist.`);
+  if (!joinSet.has(options.joinField)) throw new SqlSafetyError(`Join field '${options.joinField}' does not exist.`);
+  const { columns, expressions, joinExpressions } = outputColumnsList(
+    options.targetFields,
+    options.joinFields,
+    options.joinFieldPrefix ?? "",
+  );
+  const geometry = `a.${quoteSqlIdentifier(options.targetGeometry)} AS ${quoteSqlIdentifier("geom")}`;
+  const joinKeyword = options.joinType === "inner" ? "JOIN" : "LEFT JOIN";
+  const sql = `SELECT ${[...expressions, ...joinExpressions, geometry].join(", ")} FROM ${quoteSqlIdentifier(options.targetLayer)} a ${joinKeyword} ${quoteSqlIdentifier(options.joinLayer)} b ON a.${quoteSqlIdentifier(options.targetField)} = b.${quoteSqlIdentifier(options.joinField)}`;
+  return { sql, outputColumns: ["geom", ...columns] };
+}
+
+export function buildCalculateFieldSql(options: {
+  layer: string;
+  geometry: string;
+  fields: string[];
+  fieldName: string;
+  expression: string;
+}): BuiltSql {
+  const fieldName = options.fieldName.trim();
+  if (!fieldName) throw new SqlSafetyError("Calculated field name cannot be empty.");
+  quoteSqlIdentifier(fieldName);
+  if (fieldName.toLocaleLowerCase("en-US") === "geom") {
+    throw new SqlSafetyError("Calculated field name cannot be 'geom'; choose another field name.");
+  }
+  const compiled = compileFieldExpression(options.expression, options.fields);
+  const remaining = options.fields.filter((field) => field.toLocaleLowerCase("en-US") !== fieldName.toLocaleLowerCase("en-US"));
+  const selections = [
+    ...remaining.map((field) => quoteSqlIdentifier(field)),
+    `${compiled.sql} AS ${quoteSqlIdentifier(fieldName)}`,
+  ];
+  const sql = `SELECT ${selections.join(", ")}, ${quoteSqlIdentifier(options.geometry)} AS ${quoteSqlIdentifier("geom")} FROM ${quoteSqlIdentifier(options.layer)}`;
+  return { sql, outputColumns: ["geom", ...remaining, fieldName] };
+}
+
+export function buildXyToPointsSql(options: {
+  layer: string;
+  fields: string[];
+  xField: string;
+  yField: string;
+  srid: number;
+}): BuiltSql {
+  const fields = new Set(options.fields);
+  if (!fields.has(options.xField)) throw new SqlSafetyError(`X field '${options.xField}' does not exist.`);
+  if (!fields.has(options.yField)) throw new SqlSafetyError(`Y field '${options.yField}' does not exist.`);
+  if (!Number.isInteger(options.srid) || options.srid <= 0) {
+    throw new SqlSafetyError("XY coordinates require a positive integer EPSG SRID.");
+  }
+  const x = quoteSqlIdentifier(options.xField);
+  const y = quoteSqlIdentifier(options.yField);
+  const columns = options.fields.map((field) => quoteSqlIdentifier(field));
+  const sql = `SELECT ${columns.map((column) => `${column}, `).join("")}MakePoint(CAST(${x} AS REAL), CAST(${y} AS REAL), ${options.srid}) AS ${quoteSqlIdentifier("geom")} FROM ${quoteSqlIdentifier(options.layer)} WHERE ${x} IS NOT NULL AND ${y} IS NOT NULL AND TRIM(CAST(${x} AS TEXT)) <> '' AND TRIM(CAST(${y} AS TEXT)) <> ''`;
+  return { sql, outputColumns: ["geom", ...options.fields] };
+}
+
+export function buildPointsAlongLinesSql(options: {
+  layer: string;
+  geometry: string;
+  fields: string[];
+  fidColumn: string;
+  intervalMeters: number;
+  includeEndpoints?: boolean;
+  distanceFieldName: string;
+  indexFieldName: string;
+}): BuiltSql {
+  const interval = Number(options.intervalMeters);
+  if (!Number.isFinite(interval) || interval <= 0) {
+    throw new SqlSafetyError("Point interval must be a positive finite number of meters.");
+  }
+  const layer = quoteSqlIdentifier(options.layer);
+  const geometry = quoteSqlIdentifier(options.geometry);
+  const fidColumn = quoteSqlIdentifier(options.fidColumn);
+  const fields = options.fields.map((field) => quoteSqlIdentifier(field));
+  const selectFields = fields.length > 0 ? fields.join(", ") : "";
+  const prefixFields = fields.length > 0 ? `${selectFields}, ` : "";
+  const fromFields = fields.length > 0 ? `${fields.map((field) => `m.${field}`).join(", ")}, ` : "";
+  const includeEndpoints = options.includeEndpoints !== false;
+  const startN = includeEndpoints ? "0" : "1";
+  const endN = includeEndpoints
+    ? "CAST(CEIL(ST_Length(__line) / " + interval + " - 0.000000001) AS INTEGER)"
+    : "MAX(0, CAST(CEIL(ST_Length(__line) / " + interval + " - 0.000000001) AS INTEGER) - 1)";
+  const distanceExpr = `CASE WHEN n.__n * ${interval} > m.__len THEN m.__len ELSE n.__n * ${interval} END`;
+  const sql = `WITH RECURSIVE
+  __base AS (SELECT ${fidColumn} AS __key, ${prefixFields}${geometry} AS __geom FROM ${layer}),
+  __parts(__key, __part, __count) AS (
+    SELECT __key, 1,
+      CASE WHEN ST_GeometryType(__geom) IN ('MULTILINESTRING', 'GEOMETRYCOLLECTION')
+        THEN COALESCE(ST_NumGeometries(__geom), 1) ELSE 1 END
+    FROM __base
+    UNION ALL
+    SELECT __key, __part + 1, __count FROM __parts WHERE __part < __count
+  ),
+  __lines AS (
+    SELECT s.__key, p.__part AS __part, ${selectFields}${selectFields ? ", " : ""}CASE WHEN p.__count > 1 THEN ST_GeometryN(s.__geom, p.__part) ELSE s.__geom END AS __line
+    FROM __base s JOIN __parts p ON s.__key = p.__key
+  ),
+  __measured AS (
+    SELECT __key, __part, ${selectFields}${selectFields ? ", " : ""}__line, ST_Length(__line) AS __len,
+      ${startN} AS __start_n, ${endN} AS __end_n
+    FROM __lines
+    WHERE __line IS NOT NULL AND NOT ST_IsEmpty(__line) AND ST_GeometryType(__line) IN ('LINESTRING', 'LINEARRING') AND ST_Length(__line) > 0
+  ),
+  __numbers(__key, __part, __n) AS (
+    SELECT __key, __part, __start_n FROM __measured WHERE __end_n >= __start_n
+    UNION ALL
+    SELECT n.__key, n.__part, n.__n + 1 FROM __numbers n JOIN __measured m ON m.__key = n.__key AND m.__part = n.__part WHERE n.__n < m.__end_n
+  )
+  SELECT ${fromFields}${distanceExpr} AS ${quoteSqlIdentifier(options.distanceFieldName)}, n.__n + 1 AS ${quoteSqlIdentifier(options.indexFieldName)},
+    ST_Line_Interpolate_Point(m.__line, ${distanceExpr} / m.__len) AS ${quoteSqlIdentifier("geom")}
+  FROM __measured m JOIN __numbers n ON m.__key = n.__key AND m.__part = n.__part`;
+  return { sql, outputColumns: ["geom", ...options.fields, options.distanceFieldName, options.indexFieldName] };
+}
+
+export function buildCreateGridSql(options: {
+  rows: number;
+  columns: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  cellWidth: number;
+  cellHeight: number;
+  srid: number;
+}): BuiltSql {
+  const values = [options.minX, options.minY, options.maxX, options.maxY, options.cellWidth, options.cellHeight];
+  if (!values.every(Number.isFinite)) throw new SqlSafetyError("Grid extent and cell size must be finite numbers.");
+  if (!Number.isInteger(options.rows) || options.rows < 1 || !Number.isInteger(options.columns) || options.columns < 1) {
+    throw new SqlSafetyError("Grid rows and columns must be positive integers.");
+  }
+  if (options.cellWidth <= 0 || options.cellHeight <= 0) throw new SqlSafetyError("Grid cell size must be positive.");
+  if (!Number.isInteger(options.srid) || options.srid <= 0) throw new SqlSafetyError("Grid requires a positive integer EPSG SRID.");
+  const sql = `WITH RECURSIVE
+  __rows(r) AS (SELECT 0 UNION ALL SELECT r + 1 FROM __rows WHERE r + 1 < ${options.rows}),
+  __cols(c) AS (SELECT 0 UNION ALL SELECT c + 1 FROM __cols WHERE c + 1 < ${options.columns}),
+  __cells AS (
+    SELECT r, c,
+      ${options.minX} + c * ${options.cellWidth} AS x0,
+      MIN(${options.maxX}, ${options.minX} + (c + 1) * ${options.cellWidth}) AS x1,
+      ${options.maxY} - (r + 1) * ${options.cellHeight} AS y0,
+      MAX(${options.minY}, ${options.maxY} - r * ${options.cellHeight}) AS y1
+    FROM __rows CROSS JOIN __cols
+  )
+  SELECT r + 1 AS row_index, c + 1 AS col_index,
+    ST_GeomFromText('POLYGON((' || x0 || ' ' || y0 || ',' || x1 || ' ' || y0 || ',' || x1 || ' ' || y1 || ',' || x0 || ' ' || y1 || ',' || x0 || ' ' || y0 || '))', ${options.srid}) AS ${quoteSqlIdentifier("geom")}
+  FROM __cells`;
+  return { sql, outputColumns: ["geom", "row_index", "col_index"] };
+}
+
+export function buildFindDuplicatesSql(options: {
+  layer: string;
+  geometry: string;
+  fields: string[];
+  outputFields?: string[];
+  countField: string;
+}): BuiltSql {
+  if (options.fields.length === 0) throw new SqlSafetyError("Duplicate detection requires at least one field.");
+  const outputFields = options.outputFields ?? options.fields;
+  const partition = options.fields.map((field) => quoteSqlIdentifier(field)).join(", ");
+  const columns = outputFields.map((field) => quoteSqlIdentifier(field)).join(", ");
+  const sql = `SELECT ${columns}, ${quoteSqlIdentifier("geom")}, __dup_count AS ${quoteSqlIdentifier(options.countField)} FROM (SELECT ${columns}, ${quoteSqlIdentifier(options.geometry)} AS ${quoteSqlIdentifier("geom")}, COUNT(*) OVER (PARTITION BY ${partition}) AS __dup_count FROM ${quoteSqlIdentifier(options.layer)}) WHERE __dup_count > 1`;
+  return { sql, outputColumns: ["geom", ...outputFields, options.countField] };
+}
+
+export function buildDeleteDuplicatesSql(options: {
+  layer: string;
+  geometry: string;
+  fields: string[];
+  outputFields?: string[];
+  fidColumn: string;
+  keep?: "first" | "last";
+}): BuiltSql {
+  if (options.fields.length === 0) throw new SqlSafetyError("Duplicate removal requires at least one field.");
+  const outputFields = options.outputFields ?? options.fields;
+  const partition = options.fields.map((field) => quoteSqlIdentifier(field)).join(", ");
+  const columns = outputFields.map((field) => quoteSqlIdentifier(field)).join(", ");
+  const order = options.keep === "last" ? "DESC" : "ASC";
+  const sql = `SELECT ${columns}, ${quoteSqlIdentifier("geom")} FROM (SELECT ${columns}, ${quoteSqlIdentifier(options.geometry)} AS ${quoteSqlIdentifier("geom")}, ROW_NUMBER() OVER (PARTITION BY ${partition} ORDER BY ${quoteSqlIdentifier(options.fidColumn)} ${order}) AS __rn FROM ${quoteSqlIdentifier(options.layer)}) WHERE __rn = 1`;
+  return { sql, outputColumns: ["geom", ...outputFields] };
+}
+
+export function buildIdentitySql(options: {
+  inputLayer: string;
+  inputGeometry: string;
+  inputFields: string[];
+  identityLayer: string;
+  identityGeometry: string;
+  identityFields: string[];
+  joinFieldPrefix?: string;
+}): BuiltSql {
+  const { columns, expressions, joinExpressions } = outputColumnsList(
+    options.inputFields,
+    options.identityFields,
+    options.joinFieldPrefix ?? "",
+  );
+  const inputGeometry = quoteSqlIdentifier(options.inputGeometry);
+  const identityGeometry = quoteSqlIdentifier(options.identityGeometry);
+  const geometryAlias = quoteSqlIdentifier("geom");
+  const joinAliases = columns.slice(options.inputFields.length);
+  const nullJoin = joinAliases.map((alias) => `NULL AS ${quoteSqlIdentifier(alias)}`).join(", ");
+  const insideSelection = [...expressions, ...joinExpressions, `ST_Intersection(a.${inputGeometry}, b.${identityGeometry}) AS ${geometryAlias}`];
+  const inside = `SELECT ${insideSelection.join(", ")} FROM ${quoteSqlIdentifier(options.inputLayer)} a JOIN ${quoteSqlIdentifier(options.identityLayer)} b ON ST_Intersects(a.${inputGeometry}, b.${identityGeometry}) WHERE NOT ST_IsEmpty(ST_Intersection(a.${inputGeometry}, b.${identityGeometry}))`;
+  const difference = `CASE WHEN NOT EXISTS (SELECT 1 FROM ${quoteSqlIdentifier(options.identityLayer)}) THEN a.${inputGeometry} ELSE ST_Difference(a.${inputGeometry}, (SELECT ST_Union(b.${identityGeometry}) FROM ${quoteSqlIdentifier(options.identityLayer)} b)) END`;
+  const outsideSelection = [...expressions, nullJoin, `${difference} AS ${geometryAlias}`].filter(Boolean);
+  const outside = `SELECT ${outsideSelection.join(", ")} FROM ${quoteSqlIdentifier(options.inputLayer)} a WHERE NOT ST_IsEmpty(${difference})`;
+  return {
+    sql: `${inside} UNION ALL ${outside}`,
+    outputColumns: ["geom", ...columns],
+  };
+}
+
+export function buildSymDifferenceSql(options: {
+  leftLayer: string;
+  leftGeometry: string;
+  leftFields: string[];
+  rightLayer: string;
+  rightGeometry: string;
+  rightFields: string[];
+  joinFieldPrefix?: string;
+}): BuiltSql {
+  const { columns, expressions, joinExpressions } = outputColumnsList(
+    options.leftFields,
+    options.rightFields,
+    options.joinFieldPrefix ?? "",
+  );
+  const leftAliases = columns.slice(0, options.leftFields.length);
+  const rightAliases = columns.slice(options.leftFields.length);
+  const leftGeometry = quoteSqlIdentifier(options.leftGeometry);
+  const rightGeometry = quoteSqlIdentifier(options.rightGeometry);
+  const geometryAlias = quoteSqlIdentifier("geom");
+  const nullLeft = leftAliases.map((alias) => `NULL AS ${quoteSqlIdentifier(alias)}`).join(", ");
+  const nullRight = rightAliases.map((alias) => `NULL AS ${quoteSqlIdentifier(alias)}`).join(", ");
+  const leftDifference = `CASE WHEN NOT EXISTS (SELECT 1 FROM ${quoteSqlIdentifier(options.rightLayer)}) THEN a.${leftGeometry} ELSE ST_Difference(a.${leftGeometry}, (SELECT ST_Union(b.${rightGeometry}) FROM ${quoteSqlIdentifier(options.rightLayer)} b)) END`;
+  const rightDifference = `CASE WHEN NOT EXISTS (SELECT 1 FROM ${quoteSqlIdentifier(options.leftLayer)}) THEN b.${rightGeometry} ELSE ST_Difference(b.${rightGeometry}, (SELECT ST_Union(a.${leftGeometry}) FROM ${quoteSqlIdentifier(options.leftLayer)} a)) END`;
+  const leftPart = `SELECT ${[...expressions, nullRight, `${leftDifference} AS ${geometryAlias}`].filter(Boolean).join(", ")} FROM ${quoteSqlIdentifier(options.leftLayer)} a WHERE NOT ST_IsEmpty(${leftDifference})`;
+  const rightPart = `SELECT ${[nullLeft, ...joinExpressions, `${rightDifference} AS ${geometryAlias}`].filter(Boolean).join(", ")} FROM ${quoteSqlIdentifier(options.rightLayer)} b WHERE NOT ST_IsEmpty(${rightDifference})`;
+  return {
+    sql: `${leftPart} UNION ALL ${rightPart}`,
+    outputColumns: ["geom", ...columns],
+  };
+}
+
+export function buildSplitLineAtPointSql(options: {
+  lineLayer: string;
+  lineGeometry: string;
+  lineFields: string[];
+  pointLayer: string;
+  pointGeometry: string;
+}): BuiltSql {
+  const lineFields = options.lineFields.map((field) => quoteSqlIdentifier(field));
+  const fieldList = lineFields.length > 0 ? `${lineFields.join(", ")}, ` : "";
+  const fieldRefs = lineFields.length > 0 ? `${lineFields.join(", ")}, ` : "";
+  const lineGeometry = quoteSqlIdentifier(options.lineGeometry);
+  const pointGeometry = quoteSqlIdentifier(options.pointGeometry);
+  const sql = `WITH
+  __blades AS (
+    SELECT a.rowid AS __line_rowid, ST_Collect(b.${pointGeometry}) AS __blade
+    FROM ${quoteSqlIdentifier(options.lineLayer)} a JOIN ${quoteSqlIdentifier(options.pointLayer)} b ON ST_Intersects(a.${lineGeometry}, b.${pointGeometry})
+    GROUP BY a.rowid
+  ),
+  __split AS (
+    SELECT a.rowid AS __line_rowid, ${fieldRefs}CASE WHEN bl.__blade IS NULL THEN a.${lineGeometry} ELSE ST_Split(a.${lineGeometry}, bl.__blade) END AS __shape
+    FROM ${quoteSqlIdentifier(options.lineLayer)} a LEFT JOIN __blades bl ON bl.__line_rowid = a.rowid
+  ),
+  __counts AS (
+    SELECT __line_rowid, ${fieldRefs}__shape, CASE WHEN ST_NumGeometries(__shape) IS NULL OR ST_NumGeometries(__shape) < 1 THEN 1 ELSE ST_NumGeometries(__shape) END AS __count FROM __split
+  ),
+  __expanded(__line_rowid, __part, __count) AS (
+    SELECT __line_rowid, 1, __count FROM __counts
+    UNION ALL
+    SELECT __line_rowid, __part + 1, __count FROM __expanded WHERE __part < __count
+  )
+  SELECT ${fieldRefs}CASE WHEN c.__count > 1 THEN ST_GeometryN(c.__shape, e.__part) ELSE c.__shape END AS ${quoteSqlIdentifier("geom")}
+  FROM __counts c JOIN __expanded e ON c.__line_rowid = e.__line_rowid`;
+  return { sql, outputColumns: ["geom", ...options.lineFields] };
+}
+
+export function buildSplitPolygonByLineSql(options: {
+  polygonLayer: string;
+  polygonGeometry: string;
+  polygonFields: string[];
+  lineLayer: string;
+  lineGeometry: string;
+}): BuiltSql {
+  const polygonFields = options.polygonFields.map((field) => quoteSqlIdentifier(field));
+  const fieldRefsFromP = polygonFields.length > 0 ? polygonFields.map((field) => `p.${field}`).join(", ") + ", " : "";
+  const fieldNames = polygonFields.length > 0 ? `${polygonFields.join(", ")}, ` : "";
+  const polygonGeometry = quoteSqlIdentifier(options.polygonGeometry);
+  const lineGeometry = quoteSqlIdentifier(options.lineGeometry);
+  const sql = `WITH
+  __lines AS (
+    SELECT p.rowid AS __poly_rowid, ${fieldRefsFromP}p.${polygonGeometry} AS __poly,
+      (SELECT ST_Node(ST_Collect(__blade)) FROM (
+        SELECT ST_Boundary(p.${polygonGeometry}) AS __blade
+        UNION ALL
+        SELECT l.${lineGeometry} AS __blade FROM ${quoteSqlIdentifier(options.lineLayer)} l WHERE ST_Intersects(p.${polygonGeometry}, l.${lineGeometry})
+      ) AS __blade_rows) AS __noded
+    FROM ${quoteSqlIdentifier(options.polygonLayer)} p
+  ),
+  __pieces AS (
+    SELECT __poly_rowid, ${fieldNames}__poly, ST_Polygonize(__noded) AS __shapes FROM __lines GROUP BY __poly_rowid
+  ),
+  __counts AS (
+    SELECT __poly_rowid, ${fieldNames}__poly, __shapes, CASE WHEN ST_NumGeometries(__shapes) IS NULL OR ST_NumGeometries(__shapes) < 1 THEN 0 ELSE ST_NumGeometries(__shapes) END AS __count FROM __pieces
+  ),
+  __expanded(__poly_rowid, __part, __count) AS (
+    SELECT __poly_rowid, 1, __count FROM __counts WHERE __count > 0
+    UNION ALL
+    SELECT __poly_rowid, __part + 1, __count FROM __expanded WHERE __part < __count
+  ),
+  __piece_rows AS (
+    SELECT ${polygonFields.length > 0 ? `${polygonFields.map((field) => `c.${field} AS ${field}`).join(", ")}, ` : ""}c.__poly,
+      CASE WHEN c.__count > 1 THEN ST_GeometryN(c.__shapes, e.__part) ELSE c.__shapes END AS __piece
+    FROM __counts c JOIN __expanded e ON c.__poly_rowid = e.__poly_rowid
+  )
+  SELECT ${fieldNames}__piece AS ${quoteSqlIdentifier("geom")}
+  FROM __piece_rows
+  WHERE NOT ST_IsEmpty(__piece) AND ST_Intersects(ST_PointOnSurface(__piece), __poly)`;
+  return { sql, outputColumns: ["geom", ...options.polygonFields] };
 }
 
 export function buildPostgisClipSql(options: {
