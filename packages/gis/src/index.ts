@@ -32,6 +32,28 @@ import {
   type GdalStructuredLog,
 } from "./logging.js";
 import { compactCrsDefinition } from "./analysis/crs.js";
+import {
+  parseChinaCustomCrs,
+  planChinaCrsTransform,
+  transformGeoJsonSeqFile,
+  type ChinaCrsTransformPlan,
+} from "./china-crs.js";
+
+export type { ChinaCrsKind, ChinaCustomCrsKind, ChinaCrsTransformPlan } from "./china-crs.js";
+export {
+  bd09ToGcj02,
+  bd09ToWgs84,
+  gcj02ToBd09,
+  gcj02ToWgs84,
+  parseChinaCustomCrs,
+  planChinaCrsTransform,
+  transformChinaCoordinate,
+  transformGeoJsonFeature,
+  transformGeoJsonGeometry,
+  transformGeoJsonSeqFile,
+  wgs84ToBd09,
+  wgs84ToGcj02,
+} from "./china-crs.js";
 
 export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
 export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } from "./encoding.js";
@@ -785,6 +807,51 @@ export class GdalService {
     }
   }
 
+  private async stageChinaCrsSource(
+    input: string,
+    plan: ChinaCrsTransformPlan,
+    options: {
+      sourceLayer?: string;
+      sourceEncoding?: string;
+      zipFilenameEncoding?: string;
+      replaceIncompleteUtf8Tails?: boolean;
+      spatialFilter?: GisSpatialExtent;
+    },
+    operationOptions: GdalOperationOptions,
+  ): Promise<{
+    path: string;
+    cleanup: () => Promise<void>;
+    warning: string;
+  }> {
+    const dir = await mkdtemp(path.join(os.tmpdir(), "dbstudio-china-crs-"));
+    const rawPath = path.join(dir, "raw.geojsonl");
+    const shiftedPath = path.join(dir, "shifted.geojsonl");
+    try {
+      await this.convert(input, rawPath, {
+        sourceLayer: options.sourceLayer,
+        sourceEncoding: options.sourceEncoding,
+        zipFilenameEncoding: options.zipFilenameEncoding,
+        replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
+        spatialFilter: options.spatialFilter,
+        sourceCrs: plan.preStageSourceCrs,
+        targetCrs: plan.preReprojectToWgs84 ? "EPSG:4326" : undefined,
+      }, {
+        signal: operationOptions.signal,
+        onProgress: (percent) => operationOptions.onProgress?.(Math.round(percent * 0.45)),
+      });
+      await transformGeoJsonSeqFile(rawPath, shiftedPath, plan.fromKind, plan.toKind, operationOptions.signal);
+      operationOptions.onProgress?.(55);
+      return {
+        path: shiftedPath,
+        cleanup: () => rm(dir, { recursive: true, force: true }).catch(() => undefined),
+        warning: `Applied China CRS coordinate transformation (${plan.summary}) across all point/line/polygon geometries.`,
+      };
+    } catch (error) {
+      await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      throw error;
+    }
+  }
+
   async convert(
     input: string,
     output: string,
@@ -801,10 +868,53 @@ export class GdalService {
       sourceEncoding: options.sourceEncoding,
       zipFilenameEncoding: options.zipFilenameEncoding,
     });
-    const sourceEncoding = options.sourceEncoding ?? effectiveSourceEncoding(source.encoding);
-    if (!sourceEncoding) throw new Error("Source encoding is uncertain. Preview the attributes and specify --source-encoding before converting.");
     const selectedLayer = options.sourceLayer === undefined ? undefined : selectSourceLayer(source, options.sourceLayer);
     const selectedLayers = selectedLayer ? [selectedLayer] : source.layers;
+    const chinaPlan = planChinaCrsTransform(
+      options.sourceCrs,
+      options.targetCrs,
+      selectedLayers.length === 1 ? selectedLayers[0]?.crs : source.layers[0]?.crs,
+    );
+    if (chinaPlan) {
+      if (!chinaPlan.needsCoordinateShift) {
+        const result = await this.convert(input, output, {
+          ...options,
+          sourceCrs: "EPSG:4326",
+          targetCrs: undefined,
+        }, operationOptions);
+        return {
+          ...result,
+          warnings: [...(result.warnings ?? []), `China CRS metadata note: ${chinaPlan.summary}.`],
+        };
+      }
+      if (selectedLayers.length > 1) {
+        throw new Error("China CRS transformation (GCJ02/BD09) requires selecting a single source layer.");
+      }
+      const staged = await this.stageChinaCrsSource(input, chinaPlan, options, operationOptions);
+      try {
+        const result = await this.convert(staged.path, output, {
+          ...options,
+          sourceLayer: undefined,
+          sourceEncoding: "UTF-8",
+          zipFilenameEncoding: undefined,
+          spatialFilter: undefined,
+          sourceCrs: "EPSG:4326",
+          targetCrs: chinaPlan.postStageTargetCrs === "EPSG:4326" ? undefined : chinaPlan.postStageTargetCrs,
+          targetLayerName: options.targetLayerName ?? path.basename(output, path.extname(output)),
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(55 + Math.round(percent * 0.45)),
+        });
+        return {
+          ...result,
+          warnings: [...(result.warnings ?? []), staged.warning],
+        };
+      } finally {
+        await staged.cleanup();
+      }
+    }
+    const sourceEncoding = options.sourceEncoding ?? effectiveSourceEncoding(source.encoding);
+    if (!sourceEncoding) throw new Error("Source encoding is uncertain. Preview the attributes and specify --source-encoding before converting.");
     const fieldMappingChanges = options.fieldMappings?.some((mapping) =>
       mapping.source !== mapping.target || mapping.targetType !== undefined,
     ) ?? false;
@@ -928,6 +1038,41 @@ export class GdalService {
       zipFilenameEncoding: options.zipFilenameEncoding,
     });
     const sourceLayer = selectSourceLayer(source, options.sourceLayer);
+    const chinaPlan = planChinaCrsTransform(options.sourceCrs, options.targetCrs, sourceLayer.crs);
+    if (chinaPlan) {
+      if (!chinaPlan.needsCoordinateShift) {
+        const report = await this.importToPostgres(input, table, connection, {
+          ...options,
+          sourceCrs: "EPSG:4326",
+          targetCrs: undefined,
+        }, operationOptions);
+        return {
+          ...report,
+          warnings: [...(report.warnings ?? []), `China CRS metadata note: ${chinaPlan.summary}.`],
+        };
+      }
+      const staged = await this.stageChinaCrsSource(input, chinaPlan, options, operationOptions);
+      try {
+        const report = await this.importToPostgres(staged.path, table, connection, {
+          ...options,
+          sourceLayer: undefined,
+          sourceEncoding: "UTF-8",
+          zipFilenameEncoding: undefined,
+          spatialFilter: undefined,
+          sourceCrs: "EPSG:4326",
+          targetCrs: chinaPlan.postStageTargetCrs === "EPSG:4326" ? undefined : chinaPlan.postStageTargetCrs,
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(55 + Math.round(percent * 0.45)),
+        });
+        return {
+          ...report,
+          warnings: [...(report.warnings ?? []), staged.warning],
+        };
+      } finally {
+        await staged.cleanup();
+      }
+    }
     const hasTextFields = sourceLayer.fields.some((field) => /string/i.test(field.type));
     const sourceEncoding = options.sourceEncoding ?? effectiveSourceEncoding(source.encoding);
     if (!sourceEncoding && hasTextFields) throw new Error("Source encoding is uncertain. Preview the attributes and specify --source-encoding before importing.");
@@ -1254,6 +1399,60 @@ export class GdalService {
     const sourceLayer = requiresSourceLayer && !operationOptions.signal?.aborted
       ? await this.inspectPostgresTable(table, connection)
       : undefined;
+    const chinaPlan = planChinaCrsTransform(options.sourceCrs, options.targetCrs, sourceLayer?.crs);
+    if (chinaPlan) {
+      if (!chinaPlan.needsCoordinateShift) {
+        const result = await this.exportFromPostgres(table, output, connection, {
+          ...options,
+          sourceCrs: "EPSG:4326",
+          targetCrs: undefined,
+        }, operationOptions);
+        return {
+          ...result,
+          warnings: [...(result.warnings ?? []), `China CRS metadata note: ${chinaPlan.summary}.`],
+        };
+      }
+      const dir = await mkdtemp(path.join(os.tmpdir(), "dbstudio-china-crs-exp-"));
+      const rawPath = path.join(dir, "raw.geojsonl");
+      const shiftedPath = path.join(dir, "shifted.geojsonl");
+      try {
+        await this.exportFromPostgres(table, rawPath, connection, {
+          ...options,
+          sourceCrs: chinaPlan.preStageSourceCrs,
+          targetCrs: chinaPlan.preReprojectToWgs84 ? "EPSG:4326" : undefined,
+          targetLayerName: undefined,
+          targetEncoding: undefined,
+          datasetCreationOptions: undefined,
+          layerCreationOptions: undefined,
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(Math.round(percent * 0.45)),
+        });
+        await transformGeoJsonSeqFile(rawPath, shiftedPath, chinaPlan.fromKind, chinaPlan.toKind, operationOptions.signal);
+        operationOptions.onProgress?.(55);
+        const result = await this.convert(shiftedPath, output, {
+          sourceEncoding: "UTF-8",
+          sourceCrs: "EPSG:4326",
+          targetCrs: chinaPlan.postStageTargetCrs === "EPSG:4326" ? undefined : chinaPlan.postStageTargetCrs,
+          targetLayerName: layerName,
+          targetEncoding: options.targetEncoding,
+          datasetCreationOptions: options.datasetCreationOptions,
+          layerCreationOptions: options.layerCreationOptions,
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(55 + Math.round(percent * 0.45)),
+        });
+        return {
+          ...result,
+          warnings: [
+            ...(result.warnings ?? []),
+            `Applied China CRS coordinate transformation (${chinaPlan.summary}) across all point/line/polygon geometries.`,
+          ],
+        };
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
     const creationOptions = validateGisOutputFormatOptions(output, options, sourceLayer ? [sourceLayer] : []);
     const requestedFieldMappings = options.fieldMappings ?? [];
     const automaticKmlIdMapping = extension === ".kml" && sourceLayer
@@ -1349,6 +1548,41 @@ export class GdalService {
       zipFilenameEncoding: options.zipFilenameEncoding,
     });
     const sourceLayer = selectSourceLayer(source, options.sourceLayer);
+    const chinaPlan = planChinaCrsTransform(options.sourceCrs, options.targetCrs, sourceLayer.crs);
+    if (chinaPlan) {
+      if (!chinaPlan.needsCoordinateShift) {
+        const report = await this.importToSqlite(input, databasePath, table, storage, {
+          ...options,
+          sourceCrs: "EPSG:4326",
+          targetCrs: undefined,
+        }, operationOptions);
+        return {
+          ...report,
+          warnings: [...(report.warnings ?? []), `China CRS metadata note: ${chinaPlan.summary}.`],
+        };
+      }
+      const staged = await this.stageChinaCrsSource(input, chinaPlan, options, operationOptions);
+      try {
+        const report = await this.importToSqlite(staged.path, databasePath, table, storage, {
+          ...options,
+          sourceLayer: undefined,
+          sourceEncoding: "UTF-8",
+          zipFilenameEncoding: undefined,
+          spatialFilter: undefined,
+          sourceCrs: "EPSG:4326",
+          targetCrs: chinaPlan.postStageTargetCrs === "EPSG:4326" ? undefined : chinaPlan.postStageTargetCrs,
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(55 + Math.round(percent * 0.45)),
+        });
+        return {
+          ...report,
+          warnings: [...(report.warnings ?? []), staged.warning],
+        };
+      } finally {
+        await staged.cleanup();
+      }
+    }
     const sourceEncoding = options.sourceEncoding ?? effectiveSourceEncoding(source.encoding);
     if (!sourceEncoding && sourceLayer.fields.some((field) => /string/i.test(field.type))) {
       throw new Error("Source encoding is uncertain. Preview the attributes and specify --source-encoding before importing.");
@@ -1484,6 +1718,60 @@ export class GdalService {
     assertStandardOutputCrs(output, options.targetCrs);
     const layerName = options.targetLayerName ?? path.basename(output, path.extname(output));
     assertValidTargetLayerName(layerName);
+    const chinaPlan = planChinaCrsTransform(options.sourceCrs, options.targetCrs, sourceLayer.crs);
+    if (chinaPlan) {
+      if (!chinaPlan.needsCoordinateShift) {
+        const result = await this.exportFromSqlite(databasePath, table, output, {
+          ...options,
+          sourceCrs: "EPSG:4326",
+          targetCrs: undefined,
+        }, operationOptions);
+        return {
+          ...result,
+          warnings: [...(result.warnings ?? []), `China CRS metadata note: ${chinaPlan.summary}.`],
+        };
+      }
+      const dir = await mkdtemp(path.join(os.tmpdir(), "dbstudio-china-crs-sqexp-"));
+      const rawPath = path.join(dir, "raw.geojsonl");
+      const shiftedPath = path.join(dir, "shifted.geojsonl");
+      try {
+        await this.exportFromSqlite(databasePath, table, rawPath, {
+          ...options,
+          sourceCrs: chinaPlan.preStageSourceCrs,
+          targetCrs: chinaPlan.preReprojectToWgs84 ? "EPSG:4326" : undefined,
+          targetLayerName: undefined,
+          targetEncoding: undefined,
+          datasetCreationOptions: undefined,
+          layerCreationOptions: undefined,
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(Math.round(percent * 0.45)),
+        });
+        await transformGeoJsonSeqFile(rawPath, shiftedPath, chinaPlan.fromKind, chinaPlan.toKind, operationOptions.signal);
+        operationOptions.onProgress?.(55);
+        const result = await this.convert(shiftedPath, output, {
+          sourceEncoding: "UTF-8",
+          sourceCrs: "EPSG:4326",
+          targetCrs: chinaPlan.postStageTargetCrs === "EPSG:4326" ? undefined : chinaPlan.postStageTargetCrs,
+          targetLayerName: layerName,
+          targetEncoding: options.targetEncoding,
+          datasetCreationOptions: options.datasetCreationOptions,
+          layerCreationOptions: options.layerCreationOptions,
+        }, {
+          signal: operationOptions.signal,
+          onProgress: (percent) => operationOptions.onProgress?.(55 + Math.round(percent * 0.45)),
+        });
+        return {
+          ...result,
+          warnings: [
+            ...(result.warnings ?? []),
+            `Applied China CRS coordinate transformation (${chinaPlan.summary}) across all point/line/polygon geometries.`,
+          ],
+        };
+      } finally {
+        await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+      }
+    }
     const extension = path.extname(output).toLowerCase();
     const spatialFilter = options.spatialFilter ? validateSpatialExtent(options.spatialFilter) : undefined;
     const creationOptions = validateGisOutputFormatOptions(output, options, [sourceLayer]);
@@ -2757,6 +3045,7 @@ function assertStandardOutputCrs(output: string, targetCrs?: string): void {
   const extension = path.extname(output).toLowerCase();
   const wgs84OnlyExtensions = new Set([".geojson", ".json", ".kml", ".geojsonl", ".gpx"]);
   if (!targetCrs || !wgs84OnlyExtensions.has(extension)) return;
+  if (parseChinaCustomCrs(targetCrs)) return;
   const normalized = targetCrs.trim().toUpperCase().replace(/\s+/g, "");
   if (["EPSG:4326", "4326", "CRS84", "OGC:CRS84", "URN:OGC:DEF:CRS:EPSG::4326", "URN:OGC:DEF:CRS:OGC::CRS84"].includes(normalized)) return;
   const label = extension === ".kml" ? "KML"
