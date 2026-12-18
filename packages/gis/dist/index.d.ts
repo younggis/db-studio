@@ -1,6 +1,8 @@
 import { type EncodingDetectionResult } from "./encoding.js";
 import { type GdalSpatialCapabilities } from "./runtime.js";
 import { type GdalStructuredLog } from "./logging.js";
+export type { ChinaCrsKind, ChinaCustomCrsKind, ChinaCrsTransformPlan } from "./china-crs.js";
+export { bd09ToGcj02, bd09ToWgs84, gcj02ToBd09, gcj02ToWgs84, parseChinaCustomCrs, planChinaCrsTransform, transformChinaCoordinate, transformGeoJsonFeature, transformGeoJsonGeometry, transformGeoJsonSeqFile, wgs84ToBd09, wgs84ToGcj02, } from "./china-crs.js";
 export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
 export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } from "./encoding.js";
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
@@ -244,6 +246,7 @@ export declare class GdalService {
     }): Promise<GisGeometryValidationReport>;
     inspectPostgresTable(table: string, connection: GdalPostgresConnection): Promise<GisLayerInfo>;
     private assertPostgresTableAbsent;
+    private stageChinaCrsSource;
     convert(input: string, output: string, options?: GisConversionOptions, operationOptions?: GdalOperationOptions): Promise<GisDatasetInfo>;
     importToPostgres(input: string, table: string, connection: GdalPostgresConnection, options?: {
         mode?: "create" | "append" | "overwrite";

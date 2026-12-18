@@ -102,9 +102,27 @@ function diagnoseGisFailure(rawError?: string, report?: GisOperationReport): Gis
 
 const CRS_OPTIONS = [
   { value: "EPSG:4326", label: "EPSG:4326", desc: "WGS 84 · 经纬度" },
-  { value: "EPSG:3857", label: "EPSG:3857", desc: "Web Mercator" },
+  { value: "GCJ02", label: "GCJ02", desc: "火星坐标系 · 高德 / 腾讯" },
+  { value: "BD09", label: "BD09", desc: "百度坐标系 · 百度地图" },
   { value: "EPSG:4490", label: "EPSG:4490", desc: "CGCS2000 · 经纬度" },
+  { value: "EPSG:3857", label: "EPSG:3857", desc: "Web Mercator" },
 ];
+
+function describeChinaCrsHint(source?: string, target?: string): string | null {
+  const norm = (v?: string) => {
+    const t = v?.trim() ?? "";
+    if (/^(?:gcj[-_\s]?02|mars|火星(?:坐标系)?)$/i.test(t)) return "GCJ02 (火星坐标系)";
+    if (/^(?:bd[-_\s]?09(?:ll)?|baidu|百度(?:坐标系)?)$/i.test(t)) return "BD09 (百度坐标系)";
+    return null;
+  };
+  const s = norm(source);
+  const t = norm(target);
+  if (!s && !t) return null;
+  const fromLabel = s ?? (source?.trim() || "WGS84 (EPSG:4326)");
+  const toLabel = t ?? (target?.trim() || fromLabel);
+  if (fromLabel === toLabel) return `已识别国内坐标系 ${fromLabel}（将按经纬度 EPSG:4326 元数据写入，不改变坐标值）。`;
+  return `已启用国内坐标系转换：${fromLabel} → ${toLabel}（支持点 / 线 / 面 / 多部件几何及 Z/M 坐标保留）。`;
+}
 const EXPORT_FORMATS = [
   { value: ".gpkg", label: "GeoPackage" },
   { value: ".geojson", label: "GeoJSON" },
@@ -291,6 +309,7 @@ export default function GisExchangePage() {
   const [exportFormat, setExportFormat] = useState(".gpkg");
   const [outputPath, setOutputPath] = useState("");
   const [exportTargetLayerName, setExportTargetLayerName] = useState("");
+  const [exportSourceCrs, setExportSourceCrs] = useState("");
   const [exportTargetCrs, setExportTargetCrs] = useState("");
   const [exportTargetEncoding, setExportTargetEncoding] = useState("");
   const [exportCoordinateOperation, setExportCoordinateOperation] = useState("");
@@ -306,6 +325,7 @@ export default function GisExchangePage() {
   const [convertFormat, setConvertFormat] = useState(".gpkg");
   const [convertOutputPath, setConvertOutputPath] = useState("");
   const [convertTargetLayerName, setConvertTargetLayerName] = useState("");
+  const [convertSourceCrs, setConvertSourceCrs] = useState("");
   const [convertTargetCrs, setConvertTargetCrs] = useState("");
   const [convertTargetEncoding, setConvertTargetEncoding] = useState("");
   const [convertMakeValid, setConvertMakeValid] = useState(false);
@@ -600,6 +620,7 @@ export default function GisExchangePage() {
       const result = await window.dbStudio.gis.convert(convertInputPath.trim(), normalizedOutputPath, {
         sourceLayer: convertSourceLayer || undefined,
         sourceEncoding: convertSourceEncoding.trim() || undefined,
+        sourceCrs: convertSourceCrs.trim() || undefined,
         targetLayerName: convertTargetLayerName.trim() || undefined,
         targetCrs: convertTargetCrs.trim() || undefined,
         targetEncoding: convertTargetEncoding.trim() || undefined,
@@ -736,6 +757,7 @@ export default function GisExchangePage() {
       const hasExportFieldChanges = exportFieldMappings.some((m) => m.include === false || m.source !== m.target);
       const result = await window.dbStudio.gis.export(exportDb.effectiveConnectionId!, sourceTable, normalizedOutputPath, {
         targetLayerName: exportTargetLayerName.trim() || undefined,
+        sourceCrs: exportSourceCrs.trim() || undefined,
         targetCrs: exportTargetCrs.trim() || undefined,
         targetEncoding: exportTargetEncoding.trim() || undefined,
         coordinateOperation: exportCoordinateOperation.trim() || undefined,
@@ -931,9 +953,12 @@ export default function GisExchangePage() {
               </div>
             </div>
             <div className="gx-row">
-              <div className="gx-field"><label>源 CRS</label><AutoComplete value={sourceCrs} onChange={setSourceCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
-              <div className="gx-field"><label>目标 CRS</label><AutoComplete value={targetCrs} onChange={setTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
+              <div className="gx-field"><label>源 CRS</label><AutoComplete value={sourceCrs} onChange={setSourceCrs} options={crsOptions} placeholder="EPSG:4326 / GCJ02 / BD09 或留空" /></div>
+              <div className="gx-field"><label>目标 CRS</label><AutoComplete value={targetCrs} onChange={setTargetCrs} options={crsOptions} placeholder="EPSG:4326 / GCJ02 / BD09 或留空" /></div>
             </div>
+            {describeChinaCrsHint(sourceCrs, targetCrs) && (
+              <Alert type="info" showIcon style={{ marginBottom: 10 }} message={describeChinaCrsHint(sourceCrs, targetCrs)} />
+            )}
             <Space wrap>
               <Button size="small" loading={geometryCheckBusy} disabled={!info || !layerName || busy || previewLoading || sourceOptionsPending} onClick={() => void checkGeometry()}>检查几何</Button>
               <label><input type="checkbox" checked={makeValid} onChange={(e) => setMakeValid(e.target.checked)} /> 导入前修复无效几何</label>
@@ -1266,8 +1291,12 @@ export default function GisExchangePage() {
             </div>
             <div className="gx-row">
               <div className="gx-field"><label>输出图层名（可选）</label><Input value={exportTargetLayerName} onChange={(event) => setExportTargetLayerName(event.target.value)} placeholder="留空使用文件名" /></div>
-              <div className="gx-field"><label>目标 CRS</label><AutoComplete value={exportTargetCrs} onChange={setExportTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空" /></div>
+              <div className="gx-field"><label>源 CRS（可选）</label><AutoComplete value={exportSourceCrs} onChange={setExportSourceCrs} options={crsOptions} placeholder="默认读取表 CRS；GCJ02 / BD09 可手动指定" /></div>
+              <div className="gx-field"><label>目标 CRS</label><AutoComplete value={exportTargetCrs} onChange={setExportTargetCrs} options={crsOptions} placeholder="EPSG:4326 / GCJ02 / BD09 或留空" /></div>
             </div>
+            {describeChinaCrsHint(exportSourceCrs, exportTargetCrs) && (
+              <Alert type="info" showIcon style={{ marginBottom: 10 }} message={describeChinaCrsHint(exportSourceCrs, exportTargetCrs)} />
+            )}
             <div className="gx-field"><label>目标文本编码</label><Input value={exportTargetEncoding} onChange={(event) => setExportTargetEncoding(event.target.value)} placeholder="默认；SHP / TAB 可指定 UTF-8、CP936" /></div>
             <Collapse ghost className="gx-advanced" activeKey={advanced} onChange={(k) => setAdvanced(k as string[])} items={[{
               key: "advanced",
@@ -1445,8 +1474,12 @@ export default function GisExchangePage() {
             </div>
             <div className="gx-row">
               <div className="gx-field"><label>输出图层名（可选）</label><Input value={convertTargetLayerName} onChange={(e) => setConvertTargetLayerName(e.target.value)} placeholder="留空使用源图层或文件名" /></div>
-              <div className="gx-field"><label>目标 CRS（可选）</label><AutoComplete value={convertTargetCrs} onChange={setConvertTargetCrs} options={crsOptions} placeholder="EPSG:4326 或留空保持原坐标系" /></div>
+              <div className="gx-field"><label>源 CRS（可选）</label><AutoComplete value={convertSourceCrs} onChange={setConvertSourceCrs} options={crsOptions} placeholder="默认读取文件 CRS；GCJ02 / BD09 可手动指定" /></div>
+              <div className="gx-field"><label>目标 CRS（可选）</label><AutoComplete value={convertTargetCrs} onChange={setConvertTargetCrs} options={crsOptions} placeholder="EPSG:4326 / GCJ02 / BD09 或留空" /></div>
             </div>
+            {describeChinaCrsHint(convertSourceCrs, convertTargetCrs) && (
+              <Alert type="info" showIcon style={{ marginBottom: 10 }} message={describeChinaCrsHint(convertSourceCrs, convertTargetCrs)} />
+            )}
             <div className="gx-row">
               <div className="gx-field"><label>目标文本编码</label>
                 <AutoComplete value={convertTargetEncoding} onChange={(v) => setConvertTargetEncoding(v ?? "")} options={ENCODING_OPTIONS} placeholder="默认 UTF-8；MapInfo/SHP 可选 CP936" />
