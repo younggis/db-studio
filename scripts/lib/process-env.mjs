@@ -19,9 +19,31 @@ function findNewestDir(base) {
   return entries[0] ? path.join(base, entries[0]) : undefined;
 }
 
+function getPathKey(env) {
+  return Object.keys(env).find((key) => key.toLowerCase() === "path") ?? "PATH";
+}
+
+function getPathValue(env) {
+  const key = getPathKey(env);
+  return env[key] ?? "";
+}
+
+function setPathValue(env, value) {
+  const next = { ...env };
+  const key = getPathKey(next);
+  for (const existing of Object.keys(next)) {
+    if (existing.toLowerCase() === "path" && existing !== key) {
+      delete next[existing];
+    }
+  }
+  next[key] = value;
+  return next;
+}
+
 function withMsvcLinker(env) {
   if (process.platform !== "win32") return env;
-  const pathEntries = (env.PATH ?? "").split(path.delimiter).filter(Boolean);
+  const currentPath = getPathValue(env);
+  const pathEntries = currentPath.split(path.delimiter).filter(Boolean);
   const hasLink = pathEntries.some((dir) => fs.existsSync(path.join(dir, "link.exe")));
   if (hasLink && env.LIB) return env;
 
@@ -69,9 +91,9 @@ function withMsvcLinker(env) {
   }
   const existingLib = env.LIB ? env.LIB.split(path.delimiter).filter(Boolean) : [];
   const existingInc = env.INCLUDE ? env.INCLUDE.split(path.delimiter).filter(Boolean) : [];
+  const nextPath = hasLink ? currentPath : `${linkBin}${path.delimiter}${currentPath}`;
   return {
-    ...env,
-    PATH: hasLink ? (env.PATH ?? "") : `${linkBin}${path.delimiter}${env.PATH ?? ""}`,
+    ...setPathValue(env, nextPath),
     LIB: [...new Set([...libDirs, ...existingLib])].join(path.delimiter),
     INCLUDE: [...new Set([...incDirs, ...existingInc])].join(path.delimiter),
   };
@@ -79,14 +101,22 @@ function withMsvcLinker(env) {
 
 export function withRustToolchain(env = process.env) {
   let resolved = { ...env };
+  const nodeDir = path.dirname(process.execPath);
+  const currentEntries = getPathValue(resolved).split(path.delimiter).filter(Boolean);
+  const prepend = [];
+  if (nodeDir && !currentEntries.some((dir) => dir.toLowerCase() === nodeDir.toLowerCase())) {
+    prepend.push(nodeDir);
+  }
   const name = process.platform === "win32" ? "cargo.exe" : "cargo";
-  const directories = (resolved.PATH ?? "").split(path.delimiter);
-  if (!directories.some((directory) => directory && fs.existsSync(path.join(directory, name)))) {
+  if (!currentEntries.some((directory) => directory && fs.existsSync(path.join(directory, name)))) {
     const cargoHome = resolved.CARGO_HOME || path.join(os.homedir(), ".cargo");
     const bin = path.join(cargoHome, "bin");
     if (fs.existsSync(path.join(bin, name))) {
-      resolved = { ...resolved, PATH: `${bin}${path.delimiter}${resolved.PATH ?? ""}` };
+      prepend.push(bin);
     }
+  }
+  if (prepend.length > 0) {
+    resolved = setPathValue(resolved, [...prepend, ...currentEntries].join(path.delimiter));
   }
   return withMsvcLinker(resolved);
 }

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { Button, ConfigProvider, Input, InputNumber, Modal, Space, Switch, Tag, message } from "antd";
 import zhCN from "antd/locale/zh_CN";
-import { Database, Globe2, Play, Plus, Settings2, Trash2 } from "lucide-react";
+import { Database, Play, Plus, Settings2, Trash2 } from "lucide-react";
 import {
   GisAgentPanel,
   createHttpSseGisAgentTransport,
@@ -184,8 +184,8 @@ export default function App() {
       <div className="standalone-shell">
         <header className="standalone-topbar">
           <div className="standalone-brand">
-            <span className="standalone-brand-icon">
-              <Globe2 size={16} />
+            <span className="standalone-brand-icon" style={{ background: "transparent", padding: 0 }}>
+              <img src="./logo.svg" alt="DB Studio GIS AI" width={28} height={28} style={{ display: "block", borderRadius: 7 }} />
             </span>
             <div className="standalone-brand-text">
               <b>GIS AI 助手 · 独立运行模式</b>

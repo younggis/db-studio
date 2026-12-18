@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 220" width="900" height="220" fill="none">
+  <title>DB Studio Horizontal Wordmark</title>
+  <defs>
+    <linearGradient id="wmBot" x1="20" y1="120" x2="180" y2="185" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E40AF"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+    <linearGradient id="wmMid" x1="20" y1="86" x2="180" y2="150" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="wmTop" x1="24" y1="30" x2="176" y2="115" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="55%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="wmAccent" x1="224" y1="140" x2="620" y2="140" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Borderless Deep Geo-Stack Mark -->
+  <g transform="translate(18, 14) scale(0.375)">
+    <path d="M40 344 V364 C40 370 44 375 50 378 L244 474 C252 478 260 478 268 474 L462 378 C468 375 472 370 472 364 V344 L256 448 Z" fill="#172554"/>
+    <path d="M256 452 L48 350 C37 344 37 330 48 324 L244 228 C252 224 260 224 268 228 L464 324 C475 330 475 344 464 350 Z" fill="url(#wmBot)"/>
+    <path d="M40 256 V276 C40 282 44 287 50 290 L244 386 C252 390 260 390 268 386 L462 290 C468 287 472 282 472 276 V256 L256 360 Z" fill="#064E3B"/>
+    <path d="M256 364 L48 262 C37 256 37 242 48 236 L244 140 C252 136 260 136 268 140 L464 236 C475 242 475 256 464 262 Z" fill="url(#wmMid)"/>
+    <path d="M40 166 V186 C40 192 44 197 50 200 L244 296 C252 300 260 300 268 296 L462 200 C468 197 472 192 472 186 V166 L256 270 Z" fill="#075985"/>
+    <path d="M256 274 L48 172 C37 166 37 152 48 146 L244 50 C252 46 260 46 268 50 L464 146 C475 152 475 166 464 172 Z" fill="url(#wmTop)"/>
+    <path d="M138 160 L214 118 L298 142 L374 160" stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M214 118 L256 198 L298 142" stroke="#CCFBF1" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <circle cx="138" cy="160" r="14" fill="#075985" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="214" cy="118" r="16" fill="#10B981" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="298" cy="142" r="14.5" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="374" cy="160" r="14" fill="#0F766E" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="256" cy="198" r="13" fill="#065F46" stroke="#FFFFFF" stroke-width="6"/>
+    <path d="M432 22 C432 48 444 60 470 60 C444 60 432 72 432 98 C432 72 420 60 394 60 C420 60 432 48 432 22 Z" fill="#059669"/>
+  </g>
+
+  <!-- Typography -->
+  <text x="228" y="116" font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="78" font-weight="800" letter-spacing="-2" fill="#0F172A">
+    DB <tspan fill="#0284C7">Studio</tspan>
+  </text>
+  <rect x="230" y="134" width="64" height="4" rx="2" fill="url(#wmAccent)"/>
+  <text x="308" y="143" font-family="'Segoe UI', 'Inter', -apple-system, BlinkMacSystemFont, sans-serif" font-size="21" font-weight="600" letter-spacing="4.5" fill="#475569">
+    DATABASE · GIS · AI
+  </text>
+</svg>

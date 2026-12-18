@@ -957,7 +957,7 @@ export default function App() {
   return (
     <div className="shell">
       <header className="topbar">
-        <div className="brand-lockup"><div className="brand-mark"><Layers3 size={18} /></div><div><strong>DB STUDIO</strong><span>DATA WORKBENCH</span></div></div>
+        <div className="brand-lockup"><div className="brand-mark" style={{ background: "transparent", padding: 0 }}><img src="./logo.svg" alt="DB Studio" width={24} height={24} style={{ display: "block", borderRadius: 6 }} /></div><div><strong>DB STUDIO</strong><span>DATA WORKBENCH</span></div></div>
         <div className="topbar-divider" />
         <div className="breadcrumb"><span>Workspace</span><ChevronDown size={13} /><b>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : "GIS 数据"}</b></div>
         <div className="topbar-spacer" />

@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
+  <title>DB Studio Logo — Transparent Deep Geo-Stack (Edge Style)</title>
+  <defs>
+    <!-- Bottom Layer: Deep Royal Blue -->
+    <linearGradient id="botTop" x1="48" y1="300" x2="464" y2="430" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E40AF"/>
+      <stop offset="55%" stop-color="#1D4ED8"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+    <linearGradient id="botSideL" x1="36" y1="340" x2="256" y2="472" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#172554"/>
+      <stop offset="100%" stop-color="#1E3A8A"/>
+    </linearGradient>
+    <linearGradient id="botSideR" x1="256" y1="472" x2="476" y2="340" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0C4A6E"/>
+      <stop offset="100%" stop-color="#075985"/>
+    </linearGradient>
+
+    <!-- Middle Layer: Deep Emerald Teal -->
+    <linearGradient id="midTop" x1="48" y1="210" x2="464" y2="342" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#047857"/>
+      <stop offset="55%" stop-color="#059669"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+    <linearGradient id="midSideL" x1="36" y1="252" x2="256" y2="384" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#064E3B"/>
+      <stop offset="100%" stop-color="#065F46"/>
+    </linearGradient>
+    <linearGradient id="midSideR" x1="256" y1="384" x2="476" y2="252" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#115E59"/>
+      <stop offset="100%" stop-color="#0F766E"/>
+    </linearGradient>
+
+    <!-- Top Layer: Vibrant Deep Cyan-Blue (Edge-inspired) -->
+    <linearGradient id="topFace" x1="64" y1="74" x2="448" y2="262" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0284C7"/>
+      <stop offset="52%" stop-color="#0EA5E9"/>
+      <stop offset="100%" stop-color="#14B8A6"/>
+    </linearGradient>
+    <linearGradient id="topSideL" x1="36" y1="164" x2="256" y2="296" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#075985"/>
+      <stop offset="100%" stop-color="#0369A1"/>
+    </linearGradient>
+    <linearGradient id="topSideR" x1="256" y1="296" x2="476" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F766E"/>
+      <stop offset="100%" stop-color="#0D9488"/>
+    </linearGradient>
+
+    <!-- AI Spark -->
+    <linearGradient id="sparkGrad" x1="392" y1="24" x2="476" y2="108" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#059669"/>
+      <stop offset="55%" stop-color="#10B981"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+
+    <filter id="slabShadow" x="-12%" y="-12%" width="124%" height="130%">
+      <feDropShadow dx="0" dy="10" stdDeviation="8" flood-color="#020617" flood-opacity="0.28"/>
+    </filter>
+  </defs>
+
+  <!-- Bottom 3D Spatial Database Slab -->
+  <g filter="url(#slabShadow)">
+    <path d="M40 344 V364 C40 370 44 375 50 378 L244 474 C252 478 260 478 268 474 L462 378 C468 375 472 370 472 364 V344 L256 448 Z"
+          fill="url(#botSideL)"/>
+    <path d="M256 448 L472 344 V364 C472 370 468 375 462 378 L268 474 C264 476 260 477 256 477 Z"
+          fill="url(#botSideR)"/>
+    <path d="M256 452 L48 350 C37 344 37 330 48 324 L244 228 C252 224 260 224 268 228 L464 324 C475 330 475 344 464 350 Z"
+          fill="url(#botTop)"/>
+    <path d="M52 338 L256 438 L460 338" stroke="#60A5FA" stroke-opacity="0.55" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Middle 3D Vector GIS Emerald Slab -->
+  <g filter="url(#slabShadow)">
+    <path d="M40 256 V276 C40 282 44 287 50 290 L244 386 C252 390 260 390 268 386 L462 290 C468 287 472 282 472 276 V256 L256 360 Z"
+          fill="url(#midSideL)"/>
+    <path d="M256 360 L472 256 V276 C472 282 468 287 462 290 L268 386 C264 388 260 389 256 389 Z"
+          fill="url(#midSideR)"/>
+    <path d="M256 364 L48 262 C37 256 37 242 48 236 L244 140 C252 136 260 136 268 140 L464 236 C475 242 475 256 464 262 Z"
+          fill="url(#midTop)"/>
+    <path d="M52 250 L256 350 L460 250" stroke="#6EE7B7" stroke-opacity="0.65" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  <!-- Top 3D Spatial Intelligence Slab -->
+  <g filter="url(#slabShadow)">
+    <path d="M40 166 V186 C40 192 44 197 50 200 L244 296 C252 300 260 300 268 296 L462 200 C468 197 472 192 472 186 V166 L256 270 Z"
+          fill="url(#topSideL)"/>
+    <path d="M256 270 L472 166 V186 C472 192 468 197 462 200 L268 296 C264 298 260 299 256 299 Z"
+          fill="url(#topSideR)"/>
+    <path d="M256 274 L48 172 C37 166 37 152 48 146 L244 50 C252 46 260 46 268 50 L464 146 C475 152 475 166 464 172 Z"
+          fill="url(#topFace)"/>
+    <path d="M56 158 L256 256 L456 158" stroke="#E0F2FE" stroke-opacity="0.65" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- High-Contrast Vector Topology Network on Top Surface -->
+    <path d="M138 160 L214 118 L298 142 L374 160"
+          stroke="#FFFFFF" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M214 118 L256 198 L298 142"
+          stroke="#CCFBF1" stroke-width="8.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+    <!-- Sculpted Vector Control Nodes -->
+    <circle cx="138" cy="160" r="14" fill="#075985" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="214" cy="118" r="16" fill="#10B981" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="298" cy="142" r="14.5" fill="#1D4ED8" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="374" cy="160" r="14" fill="#0F766E" stroke="#FFFFFF" stroke-width="6.5"/>
+    <circle cx="256" cy="198" r="13" fill="#065F46" stroke="#FFFFFF" stroke-width="6"/>
+  </g>
+
+  <!-- Floating AI Spark (Top-Right) -->
+  <path d="M432 22 C432 48 444 60 470 60 C444 60 432 72 432 98 C432 72 420 60 394 60 C420 60 432 48 432 22 Z"
+        fill="url(#sparkGrad)"/>
+  <circle cx="476" cy="28" r="7" fill="#0EA5E9"/>
+</svg>

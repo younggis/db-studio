@@ -185,6 +185,9 @@ pub fn run() {
                     "--disable-features=CalculateNativeWinOcclusion --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --disable-background-timer-throttling",
                 );
             }
+            if let Some(icon) = app.default_window_icon().cloned() {
+                window_builder = window_builder.icon(icon)?;
+            }
             window_builder.build()?;
             Ok(())
         })

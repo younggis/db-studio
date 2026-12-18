@@ -1154,10 +1154,14 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
 
   const clampRootPosition = (left: number, top: number) => {
     const rect = rootRef.current?.getBoundingClientRect();
-    const width = rect?.width && rect.width > 0 ? rect.width : 460;
-    const height = rect?.height && rect.height > 0 ? rect.height : 600;
     const bounds = getGisPageBounds();
     const margin = 12;
+    const maxAllowedHeight = Math.max(360, bounds.bottom - bounds.top - margin * 2);
+    const width = rect?.width && rect.width > 0 ? rect.width : 460;
+    const measuredHeight = rect?.height && rect.height > 0 ? rect.height : 0;
+    const height = open
+      ? Math.min(maxAllowedHeight, Math.max(measuredHeight, 560))
+      : (measuredHeight || 40);
     const minLeft = bounds.left + margin;
     const minTop = bounds.top + margin;
     const maxLeft = Math.max(minLeft, bounds.right - width - margin);
@@ -1741,13 +1745,7 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
           <span>GIS AI 助手</span>
         </button>
       ) : (
-        <aside
-          className="gis-agent-panel"
-          aria-label="GIS AI 助手面板"
-          style={!isStandalone && !isMaximized && dragPosition
-            ? { maxHeight: `${Math.max(320, getGisPageBounds().bottom - dragPosition.top - 12)}px` }
-            : undefined}
-        >
+        <aside className="gis-agent-panel" aria-label="GIS AI 助手面板">
           <header
             className="gis-agent-head"
             title={isStandalone || isMaximized ? undefined : "按住标题栏拖动面板"}

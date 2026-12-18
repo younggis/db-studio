@@ -529,7 +529,7 @@ dependencies = [
 
 [[package]]
 name = "db-studio-desktop"
-version = "0.1.47"
+version = "0.1.52"
 dependencies = [
  "gis-core",
  "log",
