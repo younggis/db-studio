@@ -1,8 +1,8 @@
 # DB Studio GIS AI Agent 与空间分析扩展设计文档
 
 > **适用仓库**：`younggis/db-studio`（Tauri 2 + TypeScript Monorepo）
-> **文档状态**：架构与规格设计（Implementation-Ready Spec，暂未编码）
-> **涉及模块**：`packages/gis`、`packages/ai`、`packages/database`、`apps/tauri-sidecar`、`apps/desktop`、`apps/cli`
+> **文档状态**：已落地核心能力及一期可插拔 / 独立运行架构
+> **涉及模块**：`packages/gis`、`packages/gis-agent`、`packages/gis-agent-ui`、`packages/ai`、`packages/database`、`apps/desktop`、`apps/gis-agent-standalone`、`apps/cli`
 
 ## 1. 背景、定位与设计目标
 
@@ -386,3 +386,24 @@ sequenceDiagram
 3. **测试矩阵**：
    - **安全与权限回归测试**：构造 `../` 路径穿越、未授权盘符路径、缺失伴随文件、未授权 `connectionId`、恶意 SQL 注入片段等用例，验证 `ScopeGuard` 100% 拦截。
    - **空间分析精度与性能测试**：选取 10 万级要素 Shapefile / GeoPackage，与 QGIS 3.x / PostGIS 基准结果比对要素数、总面积/长度误差，并测试中途触发 `AbortSignal` 后的进程清理与临时文件回收（无孤儿 `ogr2ogr` 进程残留）。
+
+## 9. 可插拔模块与独立运行架构（已实现 · 第一期）
+
+为支持 GIS AI 助手既能作为 DB Studio 的可插拔模块按需启停，又能完全脱离 DB Studio 独立运行，当前仓库已将 GIS AI 助手解耦为四层：
+
+| 包 / 应用 | 路径 | 职责说明 |
+| :--- | :--- | :--- |
+| `@db-studio/gis` | `packages/gis` | 底层 GDAL/OGR、SpatiaLite/GEOS 矢量与栅格分析引擎（零宿主依赖） |
+| `@db-studio/gis-agent` | `packages/gis-agent` | 宿主无关编排核心：`GisAgentPlugin`、`GisAgentSessionManager`、`ScopeGuard`、`BuiltinTsAgentEngine`、`LocalGisMcpServer` 与 `gis-mcp` CLI |
+| `@db-studio/gis-agent-ui` | `packages/gis-agent-ui` | 宿主无关 React 交互面板（`GisAgentPanel`、`GisAgentMapPreview`、状态机与样式），通过 `GisAgentTransport` 接口与任意后端解耦，并内置 `createHttpSseGisAgentTransport` |
+| `@db-studio/gis-agent-standalone` | `apps/gis-agent-standalone` | 独立运行壳：原生 `node:http` REST + SSE 服务端（复用 `createGisAgentPlugin` 与 `@db-studio/ai`）+ 全屏 Web UI（`mode="standalone"`）与独立模型配置弹窗（持久化到 `~/.gis-agent/config.json`） |
+
+### 9.1 DB Studio 宿主插拔机制
+
+- `apps/desktop/src/gis-agent-plugin.ts` 提供 `createDesktopGisAgentTransport()`（将 `window.dbStudio.gisAgent` 与文件选择 IPC 适配为 `GisAgentTransport`）以及插件开关状态管理（`db-studio:plugin:gis-agent:enabled`）。
+- `apps/desktop/src/GisAgentPanel.tsx` 退化为薄适配层：根据插件开关决定是否挂载 `@db-studio/gis-agent-ui` 的 `GisAgentPanel`（`mode="drawer"`）。
+- 用户可在 DB Studio「AI 模型设置」弹窗中实时开启或关闭「启用 GIS AI 助手插件」，关闭后不影响数据库查询、SQL 编辑器或传统 GIS 数据交换功能。
+
+### 9.2 独立运行方式
+
+详细启动命令、环境变量、HTTP/SSE 接口与第三方宿主嵌入示例见 [apps/gis-agent-standalone/README.md](apps/gis-agent-standalone/README.md)。

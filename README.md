@@ -115,6 +115,23 @@ pnpm --filter @db-studio/cli run cli -- gis inspect --file .\roads.gpkg
 
 CLI 完整命令和数据库环境变量见 [CLI 设计说明](docs/cli-design.md)。GIS 数据库功能范围见 [GIS 能力矩阵](docs/gis-database-capability-matrix.md)。
 
+## GIS AI 助手（可插拔 / 独立运行）
+
+GIS AI 助手已拆分为宿主无关的内核（`@db-studio/gis-agent`）与 UI 包（`@db-studio/gis-agent-ui`），支持两种运行形态：
+
+1. **在 DB Studio 中按需插拔**：打开「AI 模型设置」，可通过「启用 GIS AI 助手插件」开关实时启用或隐藏 GIS 页面的 AI 助手入口。
+2. **完全独立运行（Web + 本地 HTTP/SSE 服务）**：不启动桌面壳、不依赖数据库，直接执行本地矢量/栅格空间分析与自然语言编排：
+
+```powershell
+pnpm install
+pnpm run gis-agent:dev     # 开发模式（后端 :4173 + 前端 :5178）
+# 或生产构建并单端口运行（http://127.0.0.1:4173）
+pnpm run gis-agent:build
+pnpm run gis-agent:start
+```
+
+详见 [GIS AI 助手独立运行说明](apps/gis-agent-standalone/README.md) 与 [GIS AI Agent 架构设计](db_studio_gis_ai_agent.md)。
+
 ## 本地开发与测试
 
 ```powershell
@@ -143,4 +160,5 @@ pnpm --filter @db-studio/desktop run dev
 - [QGIS 安装研究](docs/qgis-installation-analysis.md)、[矢量格式分析](docs/qgis-vector-format-analysis.md)、[编码分析](docs/qgis-encoding-analysis.md)、[CRS 分析](docs/qgis-crs-analysis.md)、[Geometry 分析](docs/qgis-geometry-analysis.md)、[GDAL 架构](docs/qgis-gdal-architecture.md)
 - [GIS 实现差异](docs/gis-implementation-gaps.md)、[GIS 兼容性测试报告](docs/gis-compatibility-test-report.md)
 - [AI SQL 助手](docs/ai-sql-assistant.md)、[AI 研究与架构](docs/ai-sql-research.md)、[Provider 设计](docs/ai-provider-design.md)、[模型配置](docs/ai-model-config.md)、[Schema 上下文](docs/ai-schema-context.md)、[Embedding 与 RAG](docs/ai-embedding-rag.md)、[安全设计](docs/ai-sql-security.md)、[实现计划](docs/ai-sql-implementation-plan.md)、[测试报告](docs/ai-sql-test-report.md)
+- [GIS AI 助手架构设计](db_studio_gis_ai_agent.md)、[GIS AI 助手独立运行说明](apps/gis-agent-standalone/README.md)
 - [进度](docs/progress.md)、[测试报告](docs/test-report.md)

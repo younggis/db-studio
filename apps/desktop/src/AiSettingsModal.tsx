@@ -9,6 +9,7 @@ import type {
   PublicEmbeddingModelConfig,
   PublicRerankModelConfig,
 } from "@db-studio/ai";
+import { isGisAgentPluginEnabled, setGisAgentPluginEnabled } from "./gis-agent-plugin";
 
 type ChatDraft = PublicChatModelConfig & { apiKey: string };
 type EmbeddingDraft = PublicEmbeddingModelConfig & { apiKey: string };
@@ -89,6 +90,7 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [enabled, setEnabled] = useState(false);
+  const [gisAgentPluginEnabled, setGisAgentPluginEnabledState] = useState(isGisAgentPluginEnabled);
   const [chatModels, setChatModels] = useState<ChatDraft[]>([]);
   const [defaultChatModelId, setDefaultChatModelId] = useState<string>();
   const [embedding, setEmbedding] = useState<EmbeddingDraft>(newEmbedding);
@@ -104,6 +106,7 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
 
   useEffect(() => {
     if (!open) return;
+    setGisAgentPluginEnabledState(isGisAgentPluginEnabled());
     setLoading(true);
     window.dbStudio.ai.settings().then((settings: PublicAiModelSettings) => {
       if (!mountedRef.current) return;
@@ -197,6 +200,19 @@ export default function AiSettingsModal({ open, onClose, onSaved }: AiSettingsMo
               <div className="ai-settings-toggle">
                 <div><b>启用 AI SQL Assistant</b><span>关闭后 SQL 编辑器与数据库查询仍可正常使用</span></div>
                 <Switch checked={enabled} onChange={setEnabled} />
+              </div>
+              <div className="ai-settings-toggle">
+                <div>
+                  <b>启用 GIS AI 助手插件</b>
+                  <span>可插拔模块：关闭后隐藏 GIS 页面的 AI 助手入口；也可通过 gis-agent-standalone 独立运行</span>
+                </div>
+                <Switch
+                  checked={gisAgentPluginEnabled}
+                  onChange={(checked) => {
+                    setGisAgentPluginEnabledState(checked);
+                    setGisAgentPluginEnabled(checked);
+                  }}
+                />
               </div>
 
               <section className="ai-setting-section">

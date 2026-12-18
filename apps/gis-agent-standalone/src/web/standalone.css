@@ -1,0 +1,96 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #f4f6f2;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Microsoft YaHei", sans-serif;
+}
+
+.standalone-shell {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.standalone-topbar {
+  flex: none;
+  height: 48px;
+  padding: 0 18px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: #ffffff;
+  border-bottom: 1px solid #e2e7e1;
+}
+
+.standalone-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.standalone-brand-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: #e8eff6;
+  color: #315e87;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.standalone-brand-text {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.2;
+}
+
+.standalone-brand-text b {
+  font-size: 14px;
+  color: #232925;
+}
+
+.standalone-brand-text span {
+  font-size: 11px;
+  color: #66736a;
+}
+
+.standalone-main {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.standalone-config-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.standalone-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.standalone-config-field label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #232925;
+}
+
+.standalone-config-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
