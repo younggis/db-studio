@@ -16,6 +16,7 @@ use tauri::ipc::InvokeResponseBody;
 use tauri::{AppHandle, Emitter, Manager};
 
 use crate::desktop_dialog::{self, DialogKind, DialogOptions};
+use crate::dpapi;
 
 #[derive(Deserialize)]
 struct Message<'a> {
@@ -30,8 +31,9 @@ struct Message<'a> {
     payload: Option<Value>,
     #[serde(rename = "hostRequest")]
     host_request: Option<u64>,
-    kind: Option<DialogKind>,
+    kind: Option<String>,
     options: Option<DialogOptions>,
+    data: Option<String>,
 }
 
 type Reply = Result<InvokeResponseBody, String>;
@@ -197,22 +199,55 @@ impl Sidecar {
                         let _ = app.emit_to("main", target, message.payload);
                     }
                     (None, None, None, Some(id)) => {
-                        let (Some(kind), Some(options)) = (message.kind, message.options) else {
-                            log::error!("Invalid sidecar dialog request");
+                        let Some(kind) = message.kind else {
+                            log::error!("Invalid sidecar host request: missing kind");
                             break;
                         };
                         let outgoing = incoming.clone();
-                        desktop_dialog::select(&app, kind, options, move |result| {
-                            let reply = match result {
-                                Ok(paths) => json!({ "hostReply": id, "paths": paths }),
-                                Err(error) => json!({ "hostReply": id, "error": error }),
-                            };
-                            if let Ok(mut transport) = outgoing.lock() {
-                                if transport.write(reply).is_err() {
-                                    transport.close();
+                        match kind.as_str() {
+                            "dpapi-protect" | "dpapi-unprotect" => {
+                                let Some(data) = message.data else {
+                                    let _ = outgoing.lock().map(|mut t| t.write(json!({ "hostReply": id, "error": "Missing DPAPI data" })));
+                                    continue;
+                                };
+                                let result = if kind == "dpapi-protect" {
+                                    dpapi::protect_base64(&data)
+                                } else {
+                                    dpapi::unprotect_base64(&data)
+                                };
+                                let reply = match result {
+                                    Ok(encoded) => json!({ "hostReply": id, "data": encoded }),
+                                    Err(error) => json!({ "hostReply": id, "error": error }),
+                                };
+                                if let Ok(mut transport) = outgoing.lock() {
+                                    if transport.write(reply).is_err() {
+                                        transport.close();
+                                    }
                                 }
                             }
-                        });
+                            "open" | "save" => {
+                                let Some(options) = message.options else {
+                                    log::error!("Invalid sidecar dialog request: missing options");
+                                    break;
+                                };
+                                let dialog_kind = if kind == "save" { DialogKind::Save } else { DialogKind::Open };
+                                desktop_dialog::select(&app, dialog_kind, options, move |result| {
+                                    let reply = match result {
+                                        Ok(paths) => json!({ "hostReply": id, "paths": paths }),
+                                        Err(error) => json!({ "hostReply": id, "error": error }),
+                                    };
+                                    if let Ok(mut transport) = outgoing.lock() {
+                                        if transport.write(reply).is_err() {
+                                            transport.close();
+                                        }
+                                    }
+                                });
+                            }
+                            other => {
+                                log::error!("Unknown sidecar hostRequest kind: {other}");
+                                let _ = outgoing.lock().map(|mut t| t.write(json!({ "hostReply": id, "error": format!("Unknown hostRequest kind: {other}") })));
+                            }
+                        }
                     }
                     _ => {
                         log::error!("Unrecognized sidecar message");

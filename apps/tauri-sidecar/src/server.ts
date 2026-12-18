@@ -16,6 +16,7 @@ interface Request {
 interface HostReply {
   hostReply: number;
   paths?: string[];
+  data?: string;
   error?: string;
 }
 
@@ -53,6 +54,10 @@ export async function serve(): Promise<void> {
     resolve: (paths: string[]) => void;
     reject: (error: Error) => void;
   }>();
+  const pendingDpapi = new Map<number, {
+    resolve: (data: Buffer) => void;
+    reject: (error: Error) => void;
+  }>();
   const handlers = new Map<string, DesktopHandler>();
   let nextDialogId = 0;
   let closing = false;
@@ -81,6 +86,18 @@ export async function serve(): Promise<void> {
       const id = ++nextDialogId;
       pendingDialogs.set(id, { resolve, reject });
       send({ hostRequest: id, kind, options });
+    });
+  }
+
+  function dpapiRequest(operation: "protect" | "unprotect", value: Buffer): Promise<Buffer> {
+    return new Promise((resolve, reject) => {
+      const id = ++nextDialogId;
+      pendingDpapi.set(id, { resolve, reject });
+      send({
+        hostRequest: id,
+        kind: operation === "protect" ? "dpapi-protect" : "dpapi-unprotect",
+        data: value.toString("base64"),
+      });
     });
   }
 
@@ -115,6 +132,7 @@ export async function serve(): Promise<void> {
       encryptStringAsync: async () => secureStorageUnavailable(),
       decryptStringAsync: async () => secureStorageUnavailable(),
     },
+    windowsDpapi: process.platform === "win32" ? dpapiRequest : undefined,
     emitEvent: (channel, payload) => send({ event: channel, payload }),
   });
   services.registerHandlers();
@@ -133,6 +151,14 @@ export async function serve(): Promise<void> {
             pendingDialogs.delete(request.hostReply);
             if (request.error) pending.reject(new Error(request.error));
             else pending.resolve(request.paths ?? []);
+            return;
+          }
+          const dpapi = pendingDpapi.get(request.hostReply);
+          if (dpapi) {
+            pendingDpapi.delete(request.hostReply);
+            if (request.error) dpapi.reject(new Error(request.error));
+            else if (typeof request.data === "string") dpapi.resolve(Buffer.from(request.data, "base64"));
+            else dpapi.reject(new Error("Native DPAPI returned empty data."));
           }
           return;
         }

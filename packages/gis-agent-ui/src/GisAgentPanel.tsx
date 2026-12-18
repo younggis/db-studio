@@ -113,10 +113,16 @@ function formatHistoryTime(timestamp: string): string {
 function getGisPageBounds(): { left: number; top: number; right: number; bottom: number } {
   const host = document.getElementById("gis-page-overlay-root");
   const rect = host?.getBoundingClientRect();
+  const safeViewportBottom = window.innerHeight - 44;
   if (rect && rect.width > 0 && rect.height > 0) {
-    return { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom };
+    return {
+      left: rect.left,
+      top: rect.top,
+      right: Math.min(rect.right, window.innerWidth),
+      bottom: Math.min(rect.bottom - 12, safeViewportBottom),
+    };
   }
-  return { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight - 24 };
+  return { left: 0, top: 0, right: window.innerWidth, bottom: safeViewportBottom };
 }
 type LayerPreviewState = { status: "loading" | "ready" | "error"; data?: GisAgentLayerPreview; error?: string };
 
@@ -1163,10 +1169,25 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
   };
 
   useEffect(() => {
-    if (!dragPosition || maximized) return;
+    if (isStandalone || !dragPosition || maximized) return;
     const clamped = clampRootPosition(dragPosition.left, dragPosition.top);
     if (clamped.left !== dragPosition.left || clamped.top !== dragPosition.top) setDragPosition(clamped);
-  }, [open, maximized, dragPosition]);
+  }, [isStandalone, open, maximized, dragPosition]);
+
+  useEffect(() => {
+    if (isStandalone || !open || maximized || !dragPosition) return;
+    const node = rootRef.current;
+    if (!node || typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(() => {
+      setDragPosition((current) => {
+        if (!current) return current;
+        const clamped = clampRootPosition(current.left, current.top);
+        return clamped.left !== current.left || clamped.top !== current.top ? clamped : current;
+      });
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [isStandalone, open, maximized, Boolean(dragPosition)]);
 
   useEffect(() => {
     const handleResize = () => {
@@ -1720,7 +1741,13 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
           <span>GIS AI 助手</span>
         </button>
       ) : (
-        <aside className="gis-agent-panel" aria-label="GIS AI 助手面板">
+        <aside
+          className="gis-agent-panel"
+          aria-label="GIS AI 助手面板"
+          style={!isStandalone && !isMaximized && dragPosition
+            ? { maxHeight: `${Math.max(320, getGisPageBounds().bottom - dragPosition.top - 12)}px` }
+            : undefined}
+        >
           <header
             className="gis-agent-head"
             title={isStandalone || isMaximized ? undefined : "按住标题栏拖动面板"}

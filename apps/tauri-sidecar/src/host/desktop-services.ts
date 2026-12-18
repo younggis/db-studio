@@ -52,10 +52,11 @@ interface DesktopServicesOptions {
         encryptStringAsync(value: string): Promise<Buffer>;
         decryptStringAsync(ciphertext: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>;
     };
+    windowsDpapi?: (operation: "protect" | "unprotect", value: Buffer) => Promise<Buffer>;
     emitEvent?: (channel: string, payload: unknown) => void;
 }
 
-export function createDesktopServices({ dataDirectory, legacyConnectionsPath, ipcMain, dialog, safeStorage, emitEvent }: DesktopServicesOptions) {
+export function createDesktopServices({ dataDirectory, legacyConnectionsPath, ipcMain, dialog, safeStorage, windowsDpapi, emitEvent }: DesktopServicesOptions) {
 const desktopEngines = new Set(["postgres", "mysql", "sqlite", "mariadb", "mongodb", "sqlserver", "oracle"]);
 const sshTunnelManager = new SshTunnelManager();
 const activeGisOperations = new OperationRegistry();
@@ -184,11 +185,14 @@ async function readEncryptedStore(file, header, legacyFile = legacyConnectionsPa
     }
 }
 async function runWindowsDpapi(operation, value, maxBytes = 2 * 1024 * 1024) {
-    // Use user-scoped DPAPI on Windows so the ciphertext survives Electron profile restarts.
+    // Use user-scoped DPAPI on Windows so the ciphertext survives profile restarts.
     if (process.platform !== "win32")
         throw new Error("Windows DPAPI is only available on Windows.");
     if (value.length > maxBytes)
         throw new Error("Encrypted configuration exceeds the secure storage limit.");
+    if (windowsDpapi) {
+        return windowsDpapi(operation, value);
+    }
     const script = [
         "$ErrorActionPreference = 'Stop'",
         "Add-Type -AssemblyName System.Security",
@@ -252,11 +256,16 @@ async function runWindowsDpapi(operation, value, maxBytes = 2 * 1024 * 1024) {
         });
         child.stdin.once("error", () => fail(new Error("Could not send data to Windows secure storage.")));
         child.stdin.end(value.toString("base64"), "utf8");
-        timer = setTimeout(() => fail(new Error("Windows secure storage operation timed out.")), 15_000);
+        timer = setTimeout(() => fail(new Error("Windows secure storage operation timed out.")), 30_000);
         timer.unref();
     });
 }
-async function readConnectionsFromStore() {
+let cachedConnectionsStore = null;
+let connectionsLoadPromise = null;
+function invalidateConnectionsCache() {
+    cachedConnectionsStore = null;
+}
+async function readConnectionsFromStoreUncached() {
     try {
         const encrypted = await readEncryptedStore(connectionsPath(), dpapiHeader, legacyConnectionsPath);
         const hasDpapiHeader = encrypted.subarray(0, dpapiHeader.length).equals(dpapiHeader);
@@ -268,6 +277,10 @@ async function readConnectionsFromStore() {
                 plaintext = (await runWindowsDpapi("unprotect", encrypted.subarray(dpapiHeader.length))).toString("utf8");
             }
             catch (error) {
+                const msg = error instanceof Error ? error.message : String(error);
+                if (/timed out|Could not start/i.test(msg)) {
+                    throw new Error("读取 Windows 安全存储超时，请点击「重试」（无需重建连接库）。");
+                }
                 throw new ConnectionStoreUnreadableError("连接配置无法由当前 Windows 用户解密。", { cause: error });
             }
         }
@@ -308,18 +321,49 @@ async function readConnectionsFromStore() {
         throw error;
     }
 }
+async function readConnectionsFromStore(options = {}) {
+    if (!options.bypassCache && cachedConnectionsStore) {
+        return {
+            connections: cachedConnectionsStore.connections.map((item) => ({ ...item })),
+            needsRewrite: cachedConnectionsStore.needsRewrite,
+        };
+    }
+    if (!options.bypassCache && connectionsLoadPromise) {
+        const shared = await connectionsLoadPromise;
+        return {
+            connections: shared.connections.map((item) => ({ ...item })),
+            needsRewrite: shared.needsRewrite,
+        };
+    }
+    const loader = readConnectionsFromStoreUncached();
+    if (!options.bypassCache) connectionsLoadPromise = loader;
+    try {
+        const loaded = await loader;
+        if (!options.bypassCache) {
+            cachedConnectionsStore = {
+                connections: loaded.connections.map((item) => ({ ...item })),
+                needsRewrite: loaded.needsRewrite,
+            };
+        }
+        return loaded;
+    }
+    finally {
+        if (connectionsLoadPromise === loader) connectionsLoadPromise = null;
+    }
+}
 async function readConnections() {
     const current = await readConnectionsFromStore();
     if (!current.needsRewrite)
         return current.connections;
     return runConnectionStoreOperation(async () => {
-        const latest = await readConnectionsFromStore();
+        const latest = await readConnectionsFromStore({ bypassCache: true });
         if (latest.needsRewrite)
             await writeConnections(latest.connections);
         return latest.connections;
     });
 }
 async function writeConnections(connections) {
+    invalidateConnectionsCache();
     const serialized = Buffer.from(JSON.stringify(connections), "utf8");
     let encrypted;
     if (process.platform === "win32") {
@@ -1833,7 +1877,8 @@ function registerHandlers() {
         return publicConnection(duplicate);
     }));
     ipcMain.handle("connections:backup-and-reset-unreadable", async () => runConnectionStoreOperation(async () => {
-        const backupPath = await backupAndResetUnreadableConnectionStore(connectionsPath(), async () => (await readConnectionsFromStore()).connections, async () => writeConnections([]));
+        invalidateConnectionsCache();
+        const backupPath = await backupAndResetUnreadableConnectionStore(connectionsPath(), async () => (await readConnectionsFromStore({ bypassCache: true })).connections, async () => writeConnections([]));
         return { backupPath };
     }));
     ipcMain.handle("connections:save", async (_event, input) => runConnectionStoreOperation(async () => {

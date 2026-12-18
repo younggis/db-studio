@@ -18,6 +18,7 @@ pub mod gis_commands;
 pub mod menu;
 pub mod sidecar;
 mod desktop_dialog;
+mod dpapi;
 
 use sidecar::Sidecar;
 use tauri::{AppHandle, Manager, Runtime};
