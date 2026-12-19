@@ -1,0 +1,27 @@
+[package]
+name = "app-native"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "DB Studio Next — pure Rust native GPU desktop workbench (eframe + egui + wgpu)"
+license = "MIT"
+
+[[bin]]
+name = "db-studio-next"
+path = "src/main.rs"
+
+[dependencies]
+ai-core = { path = "../ai-core" }
+chrono = { version = "0.4", features = ["serde"] }
+db-core = { path = "../db-core" }
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
+egui = "0.31"
+egui_extras = { version = "0.31", features = ["default"] }
+egui_plot = "0.31"
+gis-agent = { path = "../gis-agent" }
+gis-core = { path = "../gis-core" }
+rfd = "0.17"
+serde_json = "1.0"
+storage-core = { path = "../storage-core" }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }

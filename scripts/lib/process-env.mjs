@@ -47,12 +47,24 @@ function withMsvcLinker(env) {
   const hasLink = pathEntries.some((dir) => fs.existsSync(path.join(dir, "link.exe")));
   if (hasLink && env.LIB) return env;
 
+  const directMsvcRoots = [
+    "D:\\BuildTools\\VC\\Tools\\MSVC",
+    "C:\\BuildTools\\VC\\Tools\\MSVC",
+  ];
+  let msvcVersionDir;
+  for (const root of directMsvcRoots) {
+    const candidate = findNewestDir(root);
+    if (candidate && fs.existsSync(path.join(candidate, "bin", "Hostx64", "x64", "link.exe"))) {
+      msvcVersionDir = candidate;
+      break;
+    }
+  }
   const vsRoots = [
     "C:\\Program Files (x86)\\Microsoft Visual Studio",
     "C:\\Program Files\\Microsoft Visual Studio",
+    "D:\\Microsoft Visual Studio",
   ];
-  let msvcVersionDir;
-  for (const vsRoot of vsRoots) {
+  if (!msvcVersionDir) for (const vsRoot of vsRoots) {
     if (!fs.existsSync(vsRoot)) continue;
     for (const year of fs.readdirSync(vsRoot).sort().reverse()) {
       const yearDir = path.join(vsRoot, year);

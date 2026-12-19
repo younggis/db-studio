@@ -3,11 +3,16 @@ resolver = "2"
 members = [
     "gis-core",
     "gis-node",
+    "storage-core",
+    "db-core",
+    "ai-core",
+    "gis-agent",
+    "app-native",
 ]
 
 [profile.release]
-# Windows Server 2012 R2 compatibility: match src-tauri/Cargo.toml so LLVM
-# does not pull in newer import-library requirements while optimizing hot loops.
+# Keep LTO off so gis-core / gis-node stay compatible with Windows Server 2012 R2.
 lto = false
 codegen-units = 16
 opt-level = 3
+strip = "symbols"
