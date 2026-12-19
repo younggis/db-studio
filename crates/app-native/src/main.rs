@@ -901,19 +901,32 @@ impl DbStudioNextApp {
             });
         }
         if let Some(err) = &self.tables_error {
-            ui.colored_label(BRAND_DANGER, RichText::new(err).size(10.5));
-            if ui.small_button("编辑连接凭据").clicked() {
-                if let Some(c) = self.active_profile().cloned() {
-                    self.editing_conn_id = Some(c.id.clone());
-                    self.new_conn_name = c.name;
-                    self.new_conn_engine = c.engine;
-                    self.new_conn_host = c.host.unwrap_or_else(|| "127.0.0.1".into());
-                    self.new_conn_port = c.port.map(|p| p.to_string()).unwrap_or_default();
-                    self.new_conn_db = c.database.unwrap_or_default();
-                    self.new_conn_user = c.user.unwrap_or_default();
-                    self.new_conn_pass = c.password.unwrap_or_default();
-                    self.new_conn_path = c.path.unwrap_or_default();
-                    self.modal = ActiveModal::ConnectionForm;
+            let is_oracle = self.active_profile().is_some_and(|p| p.engine == DatabaseEngine::Oracle);
+            if is_oracle {
+                egui::Frame::new()
+                    .fill(if self.dark_mode { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) })
+                    .stroke(Stroke::new(1.0_f32, accent))
+                    .corner_radius(CornerRadius::same(6))
+                    .inner_margin(Margin::symmetric(8, 6))
+                    .show(ui, |ui| {
+                        ui.label(RichText::new("Oracle 驱动提示").strong().size(11.0).color(accent));
+                        ui.label(RichText::new("当前纯 Rust 版未打包 Oracle Instant Client (ODPI-C)。容器已就绪 (127.0.0.1:21521/FREEPDB1)，可通过可选 feature 启用。").size(10.0).color(muted));
+                    });
+            } else {
+                ui.colored_label(BRAND_DANGER, RichText::new(err).size(10.5));
+                if ui.small_button("编辑连接凭据").clicked() {
+                    if let Some(c) = self.active_profile().cloned() {
+                        self.editing_conn_id = Some(c.id.clone());
+                        self.new_conn_name = c.name;
+                        self.new_conn_engine = c.engine;
+                        self.new_conn_host = c.host.unwrap_or_else(|| "127.0.0.1".into());
+                        self.new_conn_port = c.port.map(|p| p.to_string()).unwrap_or_default();
+                        self.new_conn_db = c.database.unwrap_or_default();
+                        self.new_conn_user = c.user.unwrap_or_default();
+                        self.new_conn_pass = c.password.unwrap_or_default();
+                        self.new_conn_path = c.path.unwrap_or_default();
+                        self.modal = ActiveModal::ConnectionForm;
+                    }
                 }
             }
         }
@@ -2186,6 +2199,24 @@ impl DbStudioNextApp {
         if self.drawer == RightDrawer::None {
             return;
         }
+        // GIS AI Assistant renders as a crisp floating modal window (matches original Image 4)
+        if self.drawer == RightDrawer::GisAgent {
+            let mut open = true;
+            egui::Window::new("GIS AI 助手")
+                .open(&mut open)
+                .collapsible(false)
+                .resizable(true)
+                .default_width(520.0)
+                .default_height(640.0)
+                .anchor(egui::Align2::RIGHT_BOTTOM, [-20.0, -34.0])
+                .show(ctx, |ui| {
+                    self.render_gis_agent_body(ui);
+                });
+            if !open {
+                self.drawer = RightDrawer::None;
+            }
+            return;
+        }
         let title = match self.drawer {
             RightDrawer::Backup => "备份 / 恢复",
             RightDrawer::DataSync => "数据同步",
@@ -2439,7 +2470,16 @@ impl DbStudioNextApp {
                             }
                         }
                     }
-                    RightDrawer::GisAgent => {
+                    RightDrawer::GisAgent => {}
+                    RightDrawer::None => {}
+                }
+            });
+        if close_req {
+            self.drawer = RightDrawer::None;
+        }
+    }
+
+    fn render_gis_agent_body(&mut self, ui: &mut egui::Ui) {
                         let dark = self.dark_mode;
                         let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
                         let fg = if dark { Color32::from_rgb(0xEE, 0xF3, 0xF8) } else { Color32::from_rgb(0x23, 0x29, 0x25) };
@@ -2740,13 +2780,6 @@ impl DbStudioNextApp {
                                     });
                                 }
                             });
-                    }
-                    RightDrawer::None => {}
-                }
-            });
-        if close_req {
-            self.drawer = RightDrawer::None;
-        }
     }
 
     fn render_modals(&mut self, ctx: &egui::Context) {
