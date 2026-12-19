@@ -6,7 +6,7 @@
 //! - MySQL / MariaDB (`mysql_async`, pure Rust TLS)
 //! - SQL Server (`tiberius`, pure Rust TDS, zero ODBC)
 //! - MongoDB (`mongodb`, official pure Rust async driver)
-//! - Oracle (requires external ODPI-C / Instant Client DLL; optional feature)
+//! - Oracle (`oracle-rs`, pure Rust TNS/TTC Thin Mode — zero Instant Client / ODPI-C)
 //!
 //! Plus pure Rust utilities for:
 //! - Dialect-aware SQL Query Builder
@@ -17,6 +17,7 @@
 pub mod backup;
 pub mod mongodb;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
 pub mod query_builder;
 pub mod schema_diff;
@@ -171,9 +172,16 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "MongoDB connection succeeded".into(),
             })
         }
-        DatabaseEngine::Oracle => Err(DbError::Unsupported(
-            "Oracle native Rust driver requires ODPI-C / Oracle Instant Client DLL (optional sidecar/feature)".into(),
-        )),
+        DatabaseEngine::Oracle => {
+            let version = oracle::oracle_version(profile).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: DatabaseEngine::Oracle,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "Oracle connection succeeded (pure Rust thin mode)".into(),
+            })
+        }
     }
 }
 
@@ -185,9 +193,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::list_schemas(profile).await,
         DatabaseEngine::Sqlserver => sqlserver::list_schemas(profile).await,
         DatabaseEngine::Mongodb => mongodb::list_databases(profile).await,
-        DatabaseEngine::Oracle => Err(DbError::Unsupported(
-            "Oracle schema listing requires ODPI-C / Oracle Instant Client DLL".into(),
-        )),
+        DatabaseEngine::Oracle => oracle::list_schemas(profile).await,
     }
 }
 
@@ -209,9 +215,7 @@ pub async fn list_tables(
         DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Sqlserver => sqlserver::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Mongodb => mongodb::list_collections(profile, &schema, limit).await,
-        DatabaseEngine::Oracle => Err(DbError::Unsupported(
-            "Oracle table listing requires ODPI-C / Oracle Instant Client DLL".into(),
-        )),
+        DatabaseEngine::Oracle => oracle::list_tables(profile, &schema, limit).await,
     }
 }
 
@@ -234,9 +238,7 @@ pub async fn list_columns(
         DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Sqlserver => sqlserver::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Mongodb => mongodb::list_sample_fields(profile, &schema, &table).await,
-        DatabaseEngine::Oracle => Err(DbError::Unsupported(
-            "Oracle column listing requires ODPI-C / Oracle Instant Client DLL".into(),
-        )),
+        DatabaseEngine::Oracle => oracle::list_columns(profile, &schema, &table).await,
     }
 }
 
@@ -258,8 +260,6 @@ pub async fn execute_query(
         DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Sqlserver => sqlserver::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Mongodb => mongodb::run_command(profile, &sql, max_rows).await,
-        DatabaseEngine::Oracle => Err(DbError::Unsupported(
-            "Oracle query execution requires ODPI-C / Oracle Instant Client DLL".into(),
-        )),
+        DatabaseEngine::Oracle => oracle::execute_query(profile, &sql, max_rows).await,
     }
 }

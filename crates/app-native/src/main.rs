@@ -518,12 +518,7 @@ impl DbStudioNextApp {
                                 self.tables_error = None;
                             }
                             Err(e) => {
-                                let is_oracle = self.active_profile().is_some_and(|p| p.engine == DatabaseEngine::Oracle);
-                                self.status_text = if is_oracle {
-                                    "Oracle 就绪（需配置 ODPI-C / Instant Client 运行库）".into()
-                                } else {
-                                    format!("读取库表失败：{e}")
-                                };
+                                self.status_text = format!("读取库表失败：{e}");
                                 self.tables.clear();
                                 self.tables_error = Some(e);
                             }
@@ -906,32 +901,19 @@ impl DbStudioNextApp {
             });
         }
         if let Some(err) = &self.tables_error {
-            let is_oracle = self.active_profile().is_some_and(|p| p.engine == DatabaseEngine::Oracle);
-            if is_oracle {
-                egui::Frame::new()
-                    .fill(if self.dark_mode { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) })
-                    .stroke(Stroke::new(1.0_f32, accent))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 6))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new("Oracle 驱动提示").strong().size(11.0).color(accent));
-                        ui.label(RichText::new("当前纯 Rust 版未打包 Oracle Instant Client (ODPI-C)。容器已就绪 (127.0.0.1:21521/FREEPDB1)，可通过可选 feature 启用。").size(10.0).color(muted));
-                    });
-            } else {
-                ui.colored_label(BRAND_DANGER, RichText::new(err).size(10.5));
-                if ui.small_button("编辑连接凭据").clicked() {
-                    if let Some(c) = self.active_profile().cloned() {
-                        self.editing_conn_id = Some(c.id.clone());
-                        self.new_conn_name = c.name;
-                        self.new_conn_engine = c.engine;
-                        self.new_conn_host = c.host.unwrap_or_else(|| "127.0.0.1".into());
-                        self.new_conn_port = c.port.map(|p| p.to_string()).unwrap_or_default();
-                        self.new_conn_db = c.database.unwrap_or_default();
-                        self.new_conn_user = c.user.unwrap_or_default();
-                        self.new_conn_pass = c.password.unwrap_or_default();
-                        self.new_conn_path = c.path.unwrap_or_default();
-                        self.modal = ActiveModal::ConnectionForm;
-                    }
+            ui.colored_label(BRAND_DANGER, RichText::new(err).size(10.5));
+            if ui.small_button("编辑连接凭据").clicked() {
+                if let Some(c) = self.active_profile().cloned() {
+                    self.editing_conn_id = Some(c.id.clone());
+                    self.new_conn_name = c.name;
+                    self.new_conn_engine = c.engine;
+                    self.new_conn_host = c.host.unwrap_or_else(|| "127.0.0.1".into());
+                    self.new_conn_port = c.port.map(|p| p.to_string()).unwrap_or_default();
+                    self.new_conn_db = c.database.unwrap_or_default();
+                    self.new_conn_user = c.user.unwrap_or_default();
+                    self.new_conn_pass = c.password.unwrap_or_default();
+                    self.new_conn_path = c.path.unwrap_or_default();
+                    self.modal = ActiveModal::ConnectionForm;
                 }
             }
         }

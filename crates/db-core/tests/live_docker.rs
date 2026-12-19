@@ -193,7 +193,7 @@ async fn live_all_engines_smoke_test() {
     assert_eq!(q.row_count, 1);
     let _ = db_core::list_tables(&mongo, "dbstudio_test", 100).await.expect("mongodb list_tables");
 
-    // 8. Oracle explicitly reports ODPI-C / Instant Client requirement
+    // 8. Oracle 26ai Free (pure-Rust thin mode via oracle-rs, zero Instant Client!)
     let oracle = make_profile(
         "oracle-test",
         DatabaseEngine::Oracle,
@@ -203,6 +203,13 @@ async fn live_all_engines_smoke_test() {
         "system",
         &env_val(&env, "ORACLE_PASSWORD", ""),
     );
-    let err = db_core::test_connection(&oracle).await.unwrap_err();
-    assert!(err.to_string().contains("Instant Client"));
+    let r = db_core::test_connection(&oracle).await.expect("oracle pure-rust thin test_connection");
+    assert!(r.version.contains("Oracle"), "unexpected oracle version: {}", r.version);
+    let schemas = db_core::list_schemas(&oracle).await.expect("oracle list_schemas");
+    assert!(!schemas.is_empty());
+    let _ = db_core::list_tables(&oracle, "SYSTEM", 50).await.expect("oracle list_tables");
+    let q = db_core::execute_query(&oracle, "SELECT 1 AS n FROM dual", 10)
+        .await
+        .expect("oracle query");
+    assert_eq!(q.row_count, 1);
 }
