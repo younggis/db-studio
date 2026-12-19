@@ -62,13 +62,21 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.selection.bg_fill = Color32::from_rgb(0x35, 0x42, 0x3C); // --wb-bg-selected
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY_DARK);
     } else {
+        let border = Color32::from_rgb(0xE2, 0xE7, 0xE1);
+        let text = Color32::from_rgb(0x23, 0x29, 0x25);
         visuals.panel_fill = Color32::from_rgb(0xF4, 0xF6, 0xF2);        // --wb-bg-app / sidebar
         visuals.window_fill = Color32::WHITE;                            // --wb-bg-surface
         visuals.faint_bg_color = Color32::from_rgb(0xFA, 0xFB, 0xF9);    // --wb-bg-subtle
         visuals.extreme_bg_color = Color32::WHITE;
-        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xE2, 0xE7, 0xE1)); // --wb-border
-        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x23, 0x29, 0x25)); // --wb-text
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xED, 0xF1, 0xED); // --wb-bg-hover
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, text);
+        visuals.widgets.inactive.weak_bg_fill = Color32::WHITE;
+        visuals.widgets.inactive.bg_fill = Color32::WHITE;
+        visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, border);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xED, 0xF1, 0xED);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xED, 0xF1, 0xED);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xCB, 0xD3, 0xCD));
         visuals.selection.bg_fill = Color32::from_rgb(0xE6, 0xED, 0xE7); // --wb-bg-selected
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY);
     }
