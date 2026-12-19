@@ -71,10 +71,11 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY_DARK);
     } else {
         let border = Color32::from_rgb(0xE2, 0xE7, 0xE1);
-        let input_border = Color32::from_rgb(0xC2, 0xCB, 0xC4); // AntD-visible input border
+        let input_border = Color32::from_rgb(0xD2, 0xD9, 0xD4); // Crisp AntD-style control border
         let text = Color32::from_rgb(0x23, 0x29, 0x25);
         visuals.panel_fill = Color32::from_rgb(0xF4, 0xF6, 0xF2);        // --wb-bg-app / sidebar
         visuals.window_fill = Color32::WHITE;                            // --wb-bg-surface
+        visuals.window_stroke = Stroke::new(1.0_f32, border);
         visuals.faint_bg_color = Color32::from_rgb(0xFA, 0xFB, 0xF9);    // --wb-bg-subtle
         visuals.extreme_bg_color = Color32::from_rgb(0xFC, 0xFD, 0xFC);  // crisp white input surface
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, border);
@@ -83,9 +84,14 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.widgets.inactive.bg_fill = Color32::WHITE;
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, input_border);
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, text);
-        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xED, 0xF1, 0xED);
-        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xED, 0xF1, 0xED);
+        visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0xF3, 0xF6, 0xF3);
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xF3, 0xF6, 0xF3);
         visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BRAND_SKY);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, BRAND_SKY);
+        visuals.widgets.open.weak_bg_fill = Color32::WHITE;
+        visuals.widgets.open.bg_fill = Color32::WHITE;
+        visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, BRAND_SKY);
+        visuals.widgets.active.bg_fill = Color32::from_rgb(0xE8, 0xEF, 0xF6);
         visuals.widgets.active.bg_stroke = Stroke::new(1.2_f32, BRAND_SKY);
         visuals.selection.bg_fill = Color32::from_rgb(0xE6, 0xED, 0xE7); // --wb-bg-selected
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY);
@@ -93,10 +99,16 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
+    visuals.widgets.open.corner_radius = CornerRadius::same(6);
     visuals.widgets.active.corner_radius = CornerRadius::same(6);
+    visuals.window_corner_radius = CornerRadius::same(8);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size.y = 26.0;
+    style.spacing.combo_height = 240.0;
+    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
     style.text_styles.insert(TextStyle::Heading, FontId::new(16.0, FontFamily::Proportional));
     style.text_styles.insert(TextStyle::Body, FontId::new(12.5, FontFamily::Proportional));
     style.text_styles.insert(TextStyle::Button, FontId::new(12.0, FontFamily::Proportional));

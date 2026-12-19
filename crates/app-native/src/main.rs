@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! DB Studio Next — 1:1 Pure Rust Native GPU Desktop Workbench (eframe + egui + wgpu).
 //!
 //! Zero WebView2, zero Node.js sidecar, zero ODBC:
@@ -3099,9 +3101,11 @@ fn main() -> eframe::Result<()> {
 
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DB Studio")
-        .with_inner_size([1360.0, 820.0])
+        .with_inner_size([1440.0, 900.0])
         .with_min_inner_size([1024.0, 660.0])
-        .with_maximized(true)
+        .with_resizable(true)
+        .with_maximize_button(true)
+        .with_minimize_button(true)
         .with_active(true);
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
