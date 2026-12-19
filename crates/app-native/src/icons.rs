@@ -40,6 +40,8 @@ pub enum Icon {
     ChevronUp,
     ChevronDown,
     ChevronRight,
+    Search,
+    Upload,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -221,6 +223,15 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::ChevronRight => {
             painter.add(egui::Shape::line(vec![p(0.38, 0.24), p(0.64, 0.50), p(0.38, 0.76)], s));
+        }
+        Icon::Search => {
+            painter.circle_stroke(p(0.44, 0.44), w * 0.26, s);
+            painter.line_segment([p(0.63, 0.63), p(0.84, 0.84)], s);
+        }
+        Icon::Upload => {
+            painter.line_segment([p(0.50, 0.68), p(0.50, 0.18)], s);
+            painter.add(egui::Shape::line(vec![p(0.30, 0.36), p(0.50, 0.16), p(0.70, 0.36)], s));
+            painter.add(egui::Shape::line(vec![p(0.18, 0.64), p(0.18, 0.82), p(0.82, 0.82), p(0.82, 0.64)], thin));
         }
     }
 }

@@ -26,7 +26,7 @@ use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Margin, RichText, ScrollArea, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints};
-use antd_ui::{antd_button, antd_checkbox, antd_floating_show, antd_input, antd_modal_show, antd_select, antd_switch, BtnKind};
+use antd_ui::{antd_button, antd_checkbox, antd_floating_show, antd_icon_btn, antd_input, antd_modal_show, antd_search_input, antd_select, antd_switch, BtnKind};
 use gis_agent::{all_tool_descriptors, AgentSession, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
 use map_view::{render_map_canvas, MapCanvasState, MapLayer};
@@ -878,21 +878,26 @@ impl DbStudioNextApp {
         ui.horizontal(|ui| {
             ui.label(RichText::new("对象浏览器").strong().size(11.5));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if tool_btn(ui, Icon::Refresh, None, muted, false).on_hover_text("刷新对象").clicked() {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if antd_icon_btn(ui, Icon::Refresh, self.dark_mode).on_hover_text("刷新对象").clicked() {
                     self.refresh_tables();
                 }
-                if tool_btn(ui, if self.obj_browser_expanded { Icon::ChevronUp } else { Icon::ChevronDown }, None, muted, false).clicked() {
+                if antd_icon_btn(
+                    ui,
+                    if self.obj_browser_expanded { Icon::ChevronUp } else { Icon::ChevronDown },
+                    self.dark_mode,
+                )
+                .on_hover_text(if self.obj_browser_expanded { "折叠对象浏览器" } else { "展开对象浏览器" })
+                .clicked()
+                {
                     self.obj_browser_expanded = !self.obj_browser_expanded;
                 }
             });
         });
-        ui.horizontal(|ui| {
-            let filter_w = (sidebar_w - 38.0).clamp(100.0, 280.0);
-            antd_input(ui, &mut self.table_filter, "过滤对象 / Schema...", filter_w, false, self.dark_mode);
-            ui.add_space(2.0);
-            ui.label(RichText::new("⌘P").size(10.0).color(muted));
-        });
         ui.add_space(4.0);
+        let filter_w = (sidebar_w - 8.0).clamp(120.0, 320.0);
+        antd_search_input(ui, &mut self.table_filter, "过滤对象 / Schema...", Some("⌘P"), filter_w, self.dark_mode);
+        ui.add_space(6.0);
 
         if let Some(p) = self.active_profile() {
             ui.horizontal(|ui| {
@@ -1558,22 +1563,28 @@ impl DbStudioNextApp {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             for (icon, label, m) in [
                                 (Icon::Download, "导入矢量数据", GisExchangeMode::Import),
-                                (Icon::Archive, "从数据库导出", GisExchangeMode::Export),
+                                (Icon::Upload, "从数据库导出", GisExchangeMode::Export),
                                 (Icon::DataSync, "矢量文件转换", GisExchangeMode::Convert),
                                 (Icon::SchemaSync, "数据库之间迁移", GisExchangeMode::Migrate),
                             ] {
                                 let active = self.gis_mode == m;
                                 let tc = if active { accent } else { muted };
                                 let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(11.5), tc);
-                                let desired = Vec2::new(galley.size().x + 28.0, 26.0);
+                                let desired = Vec2::new(galley.size().x + 32.0, 28.0);
                                 let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
                                 if active {
+                                    // Subtle AntD elevated pill box-shadow
+                                    ui.painter().rect_filled(
+                                        rect.translate(egui::vec2(0.0, 1.5)),
+                                        CornerRadius::same(6),
+                                        Color32::from_black_alpha(if dark { 42 } else { 18 }),
+                                    );
                                     ui.painter().rect_filled(rect, CornerRadius::same(6), card_bg);
                                     ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, border_strong), egui::StrokeKind::Inside);
                                 } else if resp.hovered() {
-                                    ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(255, 255, 255, 160));
+                                    ui.painter().rect_filled(rect, CornerRadius::same(6), Color32::from_rgba_unmultiplied(255, 255, 255, if dark { 24 } else { 170 }));
                                 }
-                                let ir = egui::Rect::from_min_size(egui::pos2(rect.left() + 7.0, rect.center().y - 6.0), Vec2::new(12.0, 12.0));
+                                let ir = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 6.5), Vec2::new(13.0, 13.0));
                                 paint_icon(ui.painter(), ir, icon, tc);
                                 ui.painter().galley(egui::pos2(ir.right() + 5.0, rect.center().y - galley.size().y * 0.5), galley, tc);
                                 if resp.clicked() {

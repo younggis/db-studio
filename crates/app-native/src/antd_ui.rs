@@ -222,6 +222,31 @@ pub fn antd_button(
         }
     };
 
+    // Subtle AntD 5 box-shadow for Primary / Default / Danger buttons
+    match kind {
+        BtnKind::Primary => {
+            let shadow_alpha = if resp.hovered() { 56 } else { 38 };
+            ui.painter().rect_filled(
+                rect.translate(vec2(0.0, 2.0)),
+                CornerRadius::same(6),
+                Color32::from_rgba_unmultiplied(0x31, 0x5E, 0x87, shadow_alpha),
+            );
+            ui.painter().rect_filled(
+                rect.translate(vec2(0.0, 1.0)),
+                CornerRadius::same(6),
+                Color32::from_black_alpha(18),
+            );
+        }
+        BtnKind::Default | BtnKind::Danger => {
+            ui.painter().rect_filled(
+                rect.translate(vec2(0.0, 1.0)),
+                CornerRadius::same(6),
+                Color32::from_black_alpha(if dark { 32 } else { 14 }),
+            );
+        }
+        BtnKind::Ghost => {}
+    }
+
     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
     if stroke != Stroke::NONE {
         ui.painter().rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Inside);
@@ -238,7 +263,73 @@ pub fn antd_button(
     resp
 }
 
-/// AntD-styled ComboBox dropdown with pure-white surface, `#d2d9d4` border, 28px height & crisp Lucide chevron.
+/// AntD 30px search input with crisp vector `Icon::Search` on the left and optional shortcut keycap tucked inside on the right.
+pub fn antd_search_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    shortcut: Option<&str>,
+    width: f32,
+    dark: bool,
+) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let desired = vec2(width.max(100.0), 30.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+
+    let id = ui.next_auto_id();
+    let has_focus = ui.memory(|m| m.has_focus(id));
+    let border_col = if has_focus { pal.brand } else { pal.border_control };
+    if has_focus {
+        ui.painter().rect_stroke(rect.expand(1.5), CornerRadius::same(7), Stroke::new(2.0_f32, pal.brand_soft), StrokeKind::Outside);
+    }
+    ui.painter().rect_filled(rect.translate(vec2(0.0, 1.0)), CornerRadius::same(6), Color32::from_black_alpha(if dark { 24 } else { 10 }));
+    ui.painter().rect_filled(rect, CornerRadius::same(6), pal.surface);
+    ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, border_col), StrokeKind::Inside);
+
+    let icon_rect = Rect::from_min_size(pos2(rect.left() + 8.0, rect.center().y - 6.5), vec2(13.0, 13.0));
+    paint_icon(ui.painter(), icon_rect, Icon::Search, if has_focus { pal.brand } else { pal.text_muted });
+
+    let kbd_reserve = if let Some(sc) = shortcut {
+        let g = ui.painter().layout_no_wrap(sc.to_string(), FontId::proportional(10.0), pal.text_muted);
+        let kw = g.size().x + 10.0;
+        let kr = Rect::from_min_size(pos2(rect.right() - kw - 6.0, rect.center().y - 9.0), vec2(kw, 18.0));
+        ui.painter().rect_filled(kr, CornerRadius::same(4), pal.subtle);
+        ui.painter().rect_stroke(kr, CornerRadius::same(4), Stroke::new(1.0_f32, pal.border), StrokeKind::Inside);
+        ui.painter().galley(pos2(kr.center().x - g.size().x * 0.5, kr.center().y - g.size().y * 0.5), g, pal.text_muted);
+        kw + 10.0
+    } else {
+        8.0
+    };
+
+    let input_rect = Rect::from_min_max(
+        pos2(icon_rect.right() + 6.0, rect.top() + 5.0),
+        pos2(rect.right() - kbd_reserve, rect.bottom() - 5.0),
+    );
+    ui.put(
+        input_rect,
+        egui::TextEdit::singleline(value)
+            .id(id)
+            .frame(false)
+            .desired_width((input_rect.width()).max(40.0))
+            .hint_text(hint)
+            .font(FontId::proportional(12.0)),
+    )
+}
+
+/// Crisp `24×24` AntD subtle icon button (used in Object Browser header for collapse/expand & refresh).
+pub fn antd_icon_btn(ui: &mut Ui, icon: Icon, dark: bool) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(5), pal.surface);
+        ui.painter().rect_stroke(rect, CornerRadius::same(5), Stroke::new(1.0_f32, pal.border_control), StrokeKind::Inside);
+    }
+    let ic_col = if resp.hovered() { pal.brand } else { pal.text_muted };
+    paint_icon(ui.painter(), rect.shrink(5.5), icon, ic_col);
+    resp
+}
+
+/// AntD-styled ComboBox dropdown locked to exact `30px` height to align with `antd_input` and `antd_button`.
 pub fn antd_select(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash,
@@ -248,15 +339,19 @@ pub fn antd_select(
     add_contents: impl FnOnce(&mut Ui),
 ) {
     let pal = AntPalette::for_theme(dark);
-    let inner_w = (width - 14.0).max(40.0);
+    let target_w = width.max(72.0);
+    let inner_w = (target_w - 16.0).max(40.0);
     egui::Frame::new()
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.border_control))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(6, 1))
+        .inner_margin(Margin::symmetric(8, 0))
         .show(ui, |ui| {
             ui.set_width(inner_w);
-            ui.scope(|ui| {
+            ui.set_min_height(28.0);
+            ui.set_max_height(28.0);
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().interact_size.y = 28.0;
                 // Remove inner ComboBox gray fill/stroke so the outer AntD Frame is the single crisp border.
                 let v = ui.visuals_mut();
                 v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
@@ -274,6 +369,7 @@ pub fn antd_select(
                 let caret_col = pal.text_muted;
                 egui::ComboBox::from_id_salt(id_salt)
                     .width(inner_w)
+                    .height(240.0)
                     .selected_text(RichText_compat(selected_text, pal.text))
                     .icon(move |ui, rect, _visuals, is_open, _above| {
                         let icon = if is_open { Icon::ChevronUp } else { Icon::ChevronDown };
@@ -462,14 +558,14 @@ pub fn antd_modal_show(
     close_clicked || modal_resp.should_close()
 }
 
-/// Floating AntD popup window (no backdrop dim — ideal for bottom-right `GIS AI 助手`).
+/// Draggable floating AntD popup window (no backdrop dim — ideal for bottom-right `GIS AI 助手`).
 /// Returns `true` if the user clicked the header `×` close button.
 pub fn antd_floating_show(
     ctx: &egui::Context,
     id_salt: &str,
     width: f32,
     height: f32,
-    anchor: egui::Align2,
+    _anchor: egui::Align2,
     offset: [f32; 2],
     icon: Option<Icon>,
     title: &str,
@@ -479,21 +575,49 @@ pub fn antd_floating_show(
 ) -> bool {
     let pal = AntPalette::for_theme(dark);
     let mut close_clicked = false;
+    let screen = ctx.screen_rect();
+    let default_pos = pos2(
+        (screen.right() - width + offset[0]).max(16.0),
+        (screen.bottom() - height + offset[1]).max(48.0),
+    );
+    let win_id = egui::Id::new(id_salt);
+    let pos_id = win_id.with("pos");
+    let cur_pos = ctx.data_mut(|d| *d.get_temp_mut_or(pos_id, default_pos));
+    let mut next_pos = cur_pos;
 
     egui::Window::new(id_salt)
+        .id(win_id)
         .title_bar(false)
         .collapsible(false)
-        .resizable(false)
+        .movable(false)
+        .resizable(true)
         .frame(antd_modal_frame(dark))
-        .anchor(anchor, offset)
-        .fixed_size(vec2(width, height))
+        .current_pos(cur_pos)
+        .default_size(vec2(width, height))
         .show(ctx, |ui| {
-            ui.set_width(width);
+            let cur_w = ui.available_width().max(380.0);
             ui.spacing_mut().item_spacing.y = 0.0;
             apply_antd_scope_visuals(ui, dark);
 
-            if antd_modal_header(ui, width, icon, title, subtitle, dark) {
+            // Header bar doubles as a smooth drag handle (click & drag anywhere outside the `×` button)
+            let header_start = ui.cursor().min;
+            if antd_modal_header(ui, cur_w, icon, title, subtitle, dark) {
                 close_clicked = true;
+            }
+            let drag_rect = Rect::from_min_max(
+                header_start,
+                pos2(header_start.x + (cur_w - 52.0).max(80.0), header_start.y + 52.0),
+            );
+            let drag_resp = ui.interact(drag_rect, win_id.with("header_drag"), Sense::drag());
+            if drag_resp.dragged() {
+                let d = drag_resp.drag_delta();
+                next_pos = pos2(
+                    (cur_pos.x + d.x).clamp(4.0, (screen.right() - 120.0).max(4.0)),
+                    (cur_pos.y + d.y).clamp(4.0, (screen.bottom() - 80.0).max(4.0)),
+                );
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            } else if drag_resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
             }
 
             egui::Frame::new()
@@ -501,11 +625,15 @@ pub fn antd_floating_show(
                 .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 })
                 .inner_margin(Margin::symmetric(16, 12))
                 .show(ui, |ui| {
-                    ui.set_width((width - 32.0).max(160.0));
+                    ui.set_width((cur_w - 32.0).max(160.0));
                     ui.spacing_mut().item_spacing.y = 6.0;
                     add_body(ui);
                 });
         });
+
+    if next_pos != cur_pos {
+        ctx.data_mut(|d| d.insert_temp(pos_id, next_pos));
+    }
 
     close_clicked
 }
