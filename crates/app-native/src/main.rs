@@ -518,7 +518,12 @@ impl DbStudioNextApp {
                                 self.tables_error = None;
                             }
                             Err(e) => {
-                                self.status_text = format!("读取库表失败：{e}");
+                                let is_oracle = self.active_profile().is_some_and(|p| p.engine == DatabaseEngine::Oracle);
+                                self.status_text = if is_oracle {
+                                    "Oracle 就绪（需配置 ODPI-C / Instant Client 运行库）".into()
+                                } else {
+                                    format!("读取库表失败：{e}")
+                                };
                                 self.tables.clear();
                                 self.tables_error = Some(e);
                             }
@@ -1577,7 +1582,7 @@ impl DbStudioNextApp {
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(3))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 2.0;
                             for (icon, label, m) in [
                                 (Icon::Download, "导入矢量数据", GisExchangeMode::Import),
@@ -1738,7 +1743,7 @@ impl DbStudioNextApp {
                         });
                         ui.add_space(8.0);
                         ui.label(RichText::new("目标表（schema.table）").size(11.0).color(muted));
-                        ui.add(egui::TextEdit::singleline(&mut self.gis_target_table).desired_width(half_w).hint_text("public.roads"));
+                        framed_text_input(ui, &mut self.gis_target_table, "public.roads", half_w, dark);
                         ui.add_space(8.0);
                         ui.label(RichText::new("导入模式").size(11.0).color(muted));
                         egui::Frame::new().fill(track_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(3)).show(ui, |ui| {
@@ -1800,13 +1805,13 @@ impl DbStudioNextApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(RichText::new("文件编码").size(11.0).color(muted));
-                            ui.add(egui::TextEdit::singleline(&mut self.gis_encoding).desired_width(half_w).hint_text("自动识别；例如 UTF-8、CP936"));
+                            framed_text_input(ui, &mut self.gis_encoding, "自动识别；例如 UTF-8、CP936", half_w, dark);
                         });
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("自动识别结果").size(11.0).color(muted));
-                            egui::Frame::new().fill(subtle_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(4)).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
-                                ui.set_width(half_w - 16.0);
+                            egui::Frame::new().fill(subtle_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+                                ui.set_width((half_w - 20.0).max(80.0));
                                 ui.label(RichText::new(if self.gis_inspect.is_some() { "UTF-8 · 已解析" } else { "—" }).size(12.0).color(muted));
                             });
                         });
@@ -1815,12 +1820,12 @@ impl DbStudioNextApp {
                     ui.horizontal(|ui| {
                         ui.vertical(|ui| {
                             ui.label(RichText::new("源 CRS").size(11.0).color(muted));
-                            ui.add(egui::TextEdit::singleline(&mut self.gis_src_crs).desired_width(half_w).hint_text("EPSG:4326 / GCJ02 / BD09 或留空"));
+                            framed_text_input(ui, &mut self.gis_src_crs, "EPSG:4326 / GCJ02 / BD09 或留空", half_w, dark);
                         });
                         ui.add_space(12.0);
                         ui.vertical(|ui| {
                             ui.label(RichText::new("目标 CRS").size(11.0).color(muted));
-                            ui.add(egui::TextEdit::singleline(&mut self.gis_dst_crs).desired_width(half_w).hint_text("EPSG:4326 / GCJ02 / BD09 或留空"));
+                            framed_text_input(ui, &mut self.gis_dst_crs, "EPSG:4326 / GCJ02 / BD09 或留空", half_w, dark);
                         });
                     });
                     ui.add_space(8.0);
@@ -1846,7 +1851,7 @@ impl DbStudioNextApp {
                     });
                     ui.add_space(8.0);
                     ui.label(RichText::new("几何列名").size(11.0).color(muted));
-                    ui.add(egui::TextEdit::singleline(&mut self.gis_geom_col).desired_width(half_w));
+                    framed_text_input(ui, &mut self.gis_geom_col, "geom", half_w, dark);
                     ui.add_space(8.0);
 
                     // Collapsible Advanced Options (GDAL / PROJ + GEOS + GPU Map)
@@ -3013,6 +3018,25 @@ impl eframe::App for DbStudioNextApp {
 
         self.render_modals(ctx);
     }
+}
+
+fn framed_text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, dark: bool) {
+    let fill = if dark { Color32::from_rgb(0x18, 0x1D, 0x1C) } else { Color32::WHITE };
+    let border = if dark { Color32::from_rgb(0x47, 0x55, 0x59) } else { Color32::from_rgb(0xCB, 0xD3, 0xCD) };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width((width - 20.0).max(80.0));
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .frame(false)
+                    .desired_width((width - 22.0).max(78.0))
+                    .hint_text(hint),
+            );
+        });
 }
 
 fn draw_dashed_rect(painter: &egui::Painter, rect: egui::Rect, color: Color32) {

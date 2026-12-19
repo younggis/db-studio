@@ -125,6 +125,26 @@ impl AiModalState {
     }
 }
 
+fn antd_text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, password: bool, dark: bool) {
+    let fill = if dark { Color32::from_rgb(0x18, 0x1D, 0x1C) } else { Color32::WHITE };
+    let border = if dark { Color32::from_rgb(0x47, 0x55, 0x59) } else { Color32::from_rgb(0xCB, 0xD3, 0xCD) };
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 5))
+        .show(ui, |ui| {
+            ui.set_width((width - 16.0).max(60.0));
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .frame(false)
+                    .password(password)
+                    .desired_width((width - 18.0).max(58.0))
+                    .hint_text(hint),
+            );
+        });
+}
+
 pub enum AiModalAction {
     None,
     Close,
@@ -233,21 +253,35 @@ pub fn render_ai_settings_modal(
                                     }
                                 });
                             });
-                            ui.add_space(4.0);
-                            egui::Grid::new(format!("chat_card_grid_{idx}")).num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                                ui.label("配置名称"); ui.add(egui::TextEdit::singleline(&mut m.name).desired_width(170.0));
-                                ui.label("Model ID"); ui.add(egui::TextEdit::singleline(&mut m.model).desired_width(170.0));
-                                ui.end_row();
-                                ui.label("Base URL"); ui.add(egui::TextEdit::singleline(&mut m.base_url).desired_width(170.0));
-                                ui.label("API Key"); ui.add(egui::TextEdit::singleline(&mut m.api_key).password(true).desired_width(170.0).hint_text("粘贴 API Key"));
-                                ui.end_row();
+                            ui.add_space(6.0);
+                            let cw = 326.0_f32;
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("配置名称").size(11.0).color(muted));
+                                    antd_text_input(ui, &mut m.name, "例如：DashScope Chat", cw, false, dark);
+                                });
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("Model ID").size(11.0).color(muted));
+                                    antd_text_input(ui, &mut m.model, "qwen3.6-flash", cw, false, dark);
+                                });
+                            });
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("Base URL").size(11.0).color(muted));
+                            antd_text_input(ui, &mut m.base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1", 662.0, false, dark);
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("API Key").size(11.0).color(muted));
+                            antd_text_input(ui, &mut m.api_key, "粘贴 API Key", 662.0, true, dark);
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
                                 ui.label("Temperature"); ui.add(egui::DragValue::new(&mut m.temperature).speed(0.05).range(0.0..=2.0));
+                                ui.add_space(12.0);
                                 ui.label("最大输出 Token"); ui.add(egui::DragValue::new(&mut m.max_output_tokens).speed(64).range(64..=16384));
-                                ui.end_row();
-                                ui.label("超时（毫秒）"); ui.add(egui::DragValue::new(&mut m.timeout_ms).speed(1000).range(1000..=300000));
-                                let stream_lbl = if m.streaming { "已开启" } else { "已关闭" };
-                                ui.label("流式响应"); ui.checkbox(&mut m.streaming, stream_lbl);
-                                ui.end_row();
+                                ui.add_space(12.0);
+                                ui.label("超时(ms)"); ui.add(egui::DragValue::new(&mut m.timeout_ms).speed(1000).range(1000..=300000));
+                                ui.add_space(12.0);
+                                let stream_lbl = if m.streaming { "流式: 开" } else { "流式: 关" };
+                                ui.checkbox(&mut m.streaming, stream_lbl);
                             });
                         });
                     ui.add_space(6.0);
@@ -430,14 +464,26 @@ pub fn render_basemap_settings_modal(
                                     }
                                 });
                             });
-                            egui::Grid::new(format!("bm_grid_{idx}")).num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                                ui.label("底图名称"); ui.add(egui::TextEdit::singleline(&mut bm.name).desired_width(200.0));
-                                ui.label("坐标系 CRS"); ui.add(egui::TextEdit::singleline(&mut bm.crs).desired_width(120.0));
-                                ui.end_row();
-                                ui.label("XYZ URL 模板"); ui.add(egui::TextEdit::singleline(&mut bm.url_template).desired_width(260.0));
-                                ui.label("最大层级"); ui.add(egui::DragValue::new(&mut bm.max_zoom).range(1..=22));
-                                ui.end_row();
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("底图名称").size(11.0).color(muted));
+                                    antd_text_input(ui, &mut bm.name, "例如：OpenStreetMap 标准底图", 380.0, false, dark);
+                                });
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("坐标系 CRS").size(11.0).color(muted));
+                                    antd_text_input(ui, &mut bm.crs, "EPSG:3857", 150.0, false, dark);
+                                });
+                                ui.add_space(10.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("最大层级").size(11.0).color(muted));
+                                    ui.add(egui::DragValue::new(&mut bm.max_zoom).range(1..=22));
+                                });
                             });
+                            ui.add_space(6.0);
+                            ui.label(RichText::new("XYZ 切片 URL 模板").size(11.0).color(muted));
+                            antd_text_input(ui, &mut bm.url_template, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 680.0, false, dark);
                         });
                     ui.add_space(6.0);
                 }
