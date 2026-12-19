@@ -42,6 +42,17 @@ pub enum Icon {
     ChevronRight,
     Search,
     Upload,
+    FileUp,
+    Trash,
+    Eye,
+    EyeOff,
+    Info,
+    AlertTriangle,
+    Expand,
+    Shrink,
+    Table,
+    Folder,
+    Bot,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -232,6 +243,74 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             painter.line_segment([p(0.50, 0.68), p(0.50, 0.18)], s);
             painter.add(egui::Shape::line(vec![p(0.30, 0.36), p(0.50, 0.16), p(0.70, 0.36)], s));
             painter.add(egui::Shape::line(vec![p(0.18, 0.64), p(0.18, 0.82), p(0.82, 0.82), p(0.82, 0.64)], thin));
+        }
+        Icon::FileUp => {
+            painter.add(egui::Shape::line(
+                vec![p(0.24, 0.14), p(0.62, 0.14), p(0.78, 0.30), p(0.78, 0.86), p(0.24, 0.86), p(0.24, 0.14)],
+                thin,
+            ));
+            painter.add(egui::Shape::line(vec![p(0.62, 0.14), p(0.62, 0.30), p(0.78, 0.30)], thin));
+            painter.line_segment([p(0.51, 0.72), p(0.51, 0.44)], s);
+            painter.add(egui::Shape::line(vec![p(0.38, 0.56), p(0.51, 0.42), p(0.64, 0.56)], s));
+        }
+        Icon::Trash => {
+            painter.line_segment([p(0.18, 0.28), p(0.82, 0.28)], s);
+            painter.line_segment([p(0.38, 0.18), p(0.62, 0.18)], thin);
+            painter.rect_stroke(Rect::from_min_max(p(0.26, 0.28), p(0.74, 0.84)), CornerRadius::same(2), thin, StrokeKind::Middle);
+            painter.line_segment([p(0.42, 0.42), p(0.42, 0.72)], thin);
+            painter.line_segment([p(0.58, 0.42), p(0.58, 0.72)], thin);
+        }
+        Icon::Eye => {
+            painter.add(egui::Shape::line(vec![p(0.12, 0.50), p(0.32, 0.28), p(0.68, 0.28), p(0.88, 0.50)], thin));
+            painter.add(egui::Shape::line(vec![p(0.12, 0.50), p(0.32, 0.72), p(0.68, 0.72), p(0.88, 0.50)], thin));
+            painter.circle_stroke(pos2(cx, cy), w * 0.14, s);
+        }
+        Icon::EyeOff => {
+            painter.add(egui::Shape::line(vec![p(0.12, 0.50), p(0.32, 0.28), p(0.68, 0.28), p(0.88, 0.50)], thin));
+            painter.add(egui::Shape::line(vec![p(0.12, 0.50), p(0.32, 0.72), p(0.68, 0.72), p(0.88, 0.50)], thin));
+            painter.line_segment([p(0.18, 0.82), p(0.82, 0.18)], s);
+        }
+        Icon::Info => {
+            painter.circle_stroke(pos2(cx, cy), w * 0.38, s);
+            painter.circle_filled(p(0.50, 0.33), w * 0.055, color);
+            painter.line_segment([p(0.50, 0.46), p(0.50, 0.70)], s);
+        }
+        Icon::AlertTriangle => {
+            painter.add(egui::Shape::line(vec![p(0.50, 0.16), p(0.86, 0.82), p(0.14, 0.82), p(0.50, 0.16)], s));
+            painter.line_segment([p(0.50, 0.38), p(0.50, 0.60)], s);
+            painter.circle_filled(p(0.50, 0.72), w * 0.05, color);
+        }
+        Icon::Expand => {
+            painter.line_segment([p(0.58, 0.20), p(0.80, 0.20)], s);
+            painter.line_segment([p(0.80, 0.20), p(0.80, 0.42)], s);
+            painter.line_segment([p(0.54, 0.46), p(0.80, 0.20)], thin);
+            painter.line_segment([p(0.42, 0.80), p(0.20, 0.80)], s);
+            painter.line_segment([p(0.20, 0.80), p(0.20, 0.58)], s);
+            painter.line_segment([p(0.46, 0.54), p(0.20, 0.80)], thin);
+        }
+        Icon::Shrink => {
+            painter.line_segment([p(0.56, 0.44), p(0.80, 0.20)], thin);
+            painter.line_segment([p(0.56, 0.26), p(0.56, 0.44)], s);
+            painter.line_segment([p(0.56, 0.44), p(0.74, 0.44)], s);
+            painter.line_segment([p(0.44, 0.56), p(0.20, 0.80)], thin);
+            painter.line_segment([p(0.44, 0.74), p(0.44, 0.56)], s);
+            painter.line_segment([p(0.44, 0.56), p(0.26, 0.56)], s);
+        }
+        Icon::Table => {
+            painter.rect_stroke(Rect::from_min_max(p(0.16, 0.20), p(0.84, 0.80)), CornerRadius::same(2), thin, StrokeKind::Middle);
+            painter.line_segment([p(0.16, 0.42), p(0.84, 0.42)], thin);
+            painter.line_segment([p(0.44, 0.42), p(0.44, 0.80)], thin);
+        }
+        Icon::Folder => {
+            let pts = vec![p(0.16, 0.28), p(0.42, 0.28), p(0.50, 0.38), p(0.84, 0.38), p(0.84, 0.78), p(0.16, 0.78), p(0.16, 0.28)];
+            painter.add(egui::Shape::line(pts, thin));
+        }
+        Icon::Bot => {
+            painter.rect_stroke(Rect::from_min_max(p(0.20, 0.34), p(0.80, 0.78)), CornerRadius::same(4), thin, StrokeKind::Middle);
+            painter.line_segment([p(0.50, 0.16), p(0.50, 0.34)], thin);
+            painter.circle_filled(p(0.50, 0.15), w * 0.055, color);
+            painter.circle_filled(p(0.38, 0.54), w * 0.055, color);
+            painter.circle_filled(p(0.62, 0.54), w * 0.055, color);
         }
     }
 }

@@ -62,7 +62,7 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
             while i < len && bytes[i] != b'\n' {
                 i += 1;
             }
-            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.comment, italics: true, ..Default::default() });
+            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.comment, italics: true, line_height: Some(20.0), ..Default::default() });
             continue;
         }
         // Block comment: /* ... */
@@ -73,7 +73,7 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
                 i += 1;
             }
             i = (i + 2).min(len);
-            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.comment, italics: true, ..Default::default() });
+            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.comment, italics: true, line_height: Some(20.0), ..Default::default() });
             continue;
         }
         // Single-quoted string literal
@@ -91,7 +91,7 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
                 }
                 i += 1;
             }
-            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.string, ..Default::default() });
+            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.string, line_height: Some(20.0), ..Default::default() });
             continue;
         }
         // Number literal
@@ -100,7 +100,7 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
             while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
                 i += 1;
             }
-            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.number, ..Default::default() });
+            job.append(&text[start..i], 0.0, TextFormat { font_id: font_id.clone(), color: pal.number, line_height: Some(20.0), ..Default::default() });
             continue;
         }
         // Identifier or SQL keyword
@@ -116,13 +116,13 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
             } else {
                 pal.default
             };
-            job.append(word, 0.0, TextFormat { font_id: font_id.clone(), color, ..Default::default() });
+            job.append(word, 0.0, TextFormat { font_id: font_id.clone(), color, line_height: Some(20.0), ..Default::default() });
             continue;
         }
         // Any other UTF-8 char
         let ch = text[i..].chars().next().unwrap();
         let next = i + ch.len_utf8();
-        job.append(&text[i..next], 0.0, TextFormat { font_id: font_id.clone(), color: pal.default, ..Default::default() });
+        job.append(&text[i..next], 0.0, TextFormat { font_id: font_id.clone(), color: pal.default, line_height: Some(20.0), ..Default::default() });
         i = next;
     }
     job

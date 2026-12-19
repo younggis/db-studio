@@ -4,7 +4,10 @@ use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke};
 use storage_core::{AiModelSettings, BasemapConfig};
 use uuid::Uuid;
 
-use crate::antd_ui::{antd_button, antd_input, antd_modal_show, antd_select, antd_switch, BtnKind};
+use crate::antd_ui::{
+    antd_alert, antd_button, antd_input, antd_modal_show, antd_select, antd_switch, antd_trash_btn,
+    AlertKind, BtnKind,
+};
 use crate::icons::Icon;
 use crate::theme::{BRAND_EMERALD, BRAND_SKY, BRAND_SKY_DARK};
 
@@ -144,12 +147,12 @@ pub fn render_ai_settings_modal(
 ) -> AiModalAction {
     let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
     let border = if dark { Color32::from_rgb(0x35, 0x3D, 0x39) } else { Color32::from_rgb(0xE2, 0xE7, 0xE1) };
-    let info_bg = if dark { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
+    let _info_bg = if dark { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
     let card_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
     let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
     let mut action = AiModalAction::None;
-    let modal_w = 720.0_f32;
+    let modal_w = 740.0_f32;
     let body_w = modal_w - 40.0;
 
     let closed = antd_modal_show(
@@ -161,22 +164,17 @@ pub fn render_ai_settings_modal(
         Some("配置 OpenAI-compatible 对话、Embedding 与 Rerank 模型"),
         dark,
         |ui| {
-            ScrollArea::vertical().id_salt("ai_settings_scroll").max_height(460.0).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("ai_settings_scroll").max_height(500.0).show(ui, |ui| {
                 ui.set_width(body_w);
-                // Info Alert Banner
-                egui::Frame::new()
-                    .fill(info_bg)
-                    .stroke(Stroke::new(1.0_f32, accent))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(12, 9))
-                    .show(ui, |ui| {
-                        ui.set_width(body_w - 24.0);
-                        ui.label(RichText::new("密钥只在此处录入，并由本机配置文件安全保存。").strong().size(12.0));
-                        ui.label(RichText::new("模型请求只发送你主动提交的需求；Schema、SQL 和错误消息会随单次请求发送给所选服务。不会读取或上传业务行、数据库密码或连接 URI。").size(11.0).color(muted));
-                    });
-                ui.add_space(8.0);
+                antd_alert(
+                    ui,
+                    AlertKind::Info,
+                    "密钥只在此处录入，并由本机配置文件保存。模型请求只发送你主动提交的需求；Schema、SQL 和错误消息会随单次请求发送给所选服务，不会读取或上传业务行或数据库密码。",
+                    dark,
+                );
+                ui.add_space(10.0);
 
-                // Feature Toggles
+                // Feature Toggles (taller cards per report Item #22)
                 for (title, desc, flag) in [
                     ("启用 AI SQL Assistant", "关闭后 SQL 编辑器与数据库查询仍可正常使用", &mut state.ai_enabled),
                     ("启用 GIS AI 助手插件", "可插拔模块：关闭后隐藏 GIS 页面的 AI 助手入口；也可通过 gis-agent-standalone 独立运行", &mut state.gis_agent_enabled),
@@ -184,29 +182,33 @@ pub fn render_ai_settings_modal(
                     egui::Frame::new()
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(12, 8))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(14, 12))
                         .show(ui, |ui| {
-                            ui.set_width(body_w - 24.0);
+                            ui.set_width(body_w - 28.0);
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new(title).strong().size(12.0));
-                                    ui.label(RichText::new(desc).size(10.5).color(muted));
+                                    ui.spacing_mut().item_spacing.y = 2.0;
+                                    ui.label(RichText::new(title).strong().size(12.5));
+                                    ui.label(RichText::new(desc).size(11.0).color(muted));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     antd_switch(ui, flag, "", dark);
                                 });
                             });
                         });
-                    ui.add_space(5.0);
+                    ui.add_space(6.0);
                 }
 
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
-                // Chat Models Section
+                // Chat Models Section (title and subtitle stacked cleanly)
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Chat 模型").strong().size(13.0));
-                    ui.label(RichText::new("OpenAI-compatible Chat Completions").size(11.0).color(muted));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new("Chat 模型").strong().size(13.0));
+                        ui.label(RichText::new("OpenAI-compatible Chat Completions").size(11.0).color(muted));
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if antd_button(ui, "添加模型", Some(Icon::Plus), BtnKind::Default, dark).clicked()
                             && state.chat_models.len() < 10
@@ -430,14 +432,14 @@ pub fn render_basemap_settings_modal(
 ) -> BasemapModalAction {
     let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
     let border = if dark { Color32::from_rgb(0x35, 0x3D, 0x39) } else { Color32::from_rgb(0xE2, 0xE7, 0xE1) };
-    let info_bg = if dark { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
+    let _info_bg = if dark { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
     let card_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
     let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
     let mut action = BasemapModalAction::None;
-    let modal_w = 740.0_f32;
+    let modal_w = 780.0_f32;
     let body_w = modal_w - 40.0;
-    let card_inner_w = body_w - 24.0;
+    let card_inner_w = body_w - 28.0;
 
     let closed = antd_modal_show(
         ctx,
@@ -445,26 +447,25 @@ pub fn render_basemap_settings_modal(
         modal_w,
         Some(Icon::Map),
         "地图底图配置",
-        Some("支持 Web 墨卡托投影（EPSG:3857）Google XYZ 切片规则"),
+        None,
         dark,
         |ui| {
-            ScrollArea::vertical().id_salt("basemap_settings_scroll").max_height(430.0).show(ui, |ui| {
+            ScrollArea::vertical().id_salt("basemap_settings_scroll").max_height(500.0).show(ui, |ui| {
                 ui.set_width(body_w);
-                egui::Frame::new()
-                    .fill(info_bg)
-                    .stroke(Stroke::new(1.0_f32, accent))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(12, 9))
-                    .show(ui, |ui| {
-                        ui.set_width(card_inner_w);
-                        ui.label(RichText::new("支持 Web 墨卡托投影（EPSG:3857）Google XYZ 切片规则").strong().size(12.0));
-                        ui.label(RichText::new("占位符支持 {z} {x} {y} 及可选子域 {s}；配置后可在「空间结果预览」和「GIS 交换预览」中自由选择叠加，未配置时仅显示几何要素。").size(11.0).color(muted));
-                    });
-                ui.add_space(8.0);
+                antd_alert(
+                    ui,
+                    AlertKind::Info,
+                    "支持 Web 墨卡托投影（EPSG:3857）Google XYZ 切片规则，占位符支持 {z} {x} {y} 及可选子域 {s}；配置后可在「空间结果预览」和「GIS 交换预览」中自由选择叠加。",
+                    dark,
+                );
+                ui.add_space(10.0);
 
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("已配置底图（{}）", basemaps.len())).strong().size(12.5));
-                    ui.label(RichText::new("支持配置多个底图，在地图工具栏随时切换或关闭叠加").size(10.5).color(muted));
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ui.label(RichText::new(format!("已配置底图（{}）", basemaps.len())).strong().size(12.5));
+                        ui.label(RichText::new("支持配置多个底图，在地图工具栏随时切换或关闭叠加").size(11.0).color(muted));
+                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if antd_button(ui, "新增底图", Some(Icon::Plus), BtnKind::Default, dark).clicked() {
                             basemaps.push(BasemapConfig {
@@ -489,15 +490,22 @@ pub fn render_basemap_settings_modal(
                         }
                     });
                 });
-                ui.add_space(6.0);
+                ui.add_space(8.0);
 
                 let mut remove_idx: Option<usize> = None;
                 for (idx, bm) in basemaps.iter_mut().enumerate() {
+                    let sub_id = egui::Id::new(("bm_sub", &bm.id));
+                    let minz_id = egui::Id::new(("bm_minz", &bm.id));
+                    let opa_id = egui::Id::new(("bm_opa", &bm.id));
+                    let mut subdomain = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<String>(sub_id).clone());
+                    let mut min_zoom = ui.ctx().data_mut(|d| *d.get_temp_mut_or(minz_id, 0u8));
+                    let mut opacity = ui.ctx().data_mut(|d| *d.get_temp_mut_or(opa_id, 1.0_f32));
+
                     egui::Frame::new()
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border))
-                        .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(12, 9))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(14, 12))
                         .show(ui, |ui| {
                             ui.set_width(card_inner_w);
                             ui.horizontal(|ui| {
@@ -505,33 +513,59 @@ pub fn render_basemap_settings_modal(
                                 let en_lbl = if bm.enabled { "已启用" } else { "已停用" };
                                 antd_switch(ui, &mut bm.enabled, en_lbl, dark);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if antd_button(ui, "删除", None, BtnKind::Danger, dark).clicked() {
+                                    if antd_trash_btn(ui, dark).on_hover_text("删除此底图").clicked() {
                                         remove_idx = Some(idx);
                                     }
                                 });
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
+                            // Row 1: 名称 + 子域
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("底图名称").size(11.0).color(muted));
-                                    antd_text_input(ui, &mut bm.name, "例如：OpenStreetMap 标准底图", 390.0, false, dark);
+                                    antd_text_input(ui, &mut bm.name, "例如：OpenStreetMap 标准底图", 460.0, false, dark);
                                 });
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
-                                    ui.label(RichText::new("坐标系 CRS").size(11.0).color(muted));
-                                    antd_text_input(ui, &mut bm.crs, "EPSG:3857", 150.0, false, dark);
-                                });
-                                ui.add_space(12.0);
-                                ui.vertical(|ui| {
-                                    ui.label(RichText::new("最大层级").size(11.0).color(muted));
-                                    ui.add_sized([76.0, 30.0], egui::DragValue::new(&mut bm.max_zoom).range(1..=22));
+                                    ui.label(RichText::new("子域（可选）").size(11.0).color(muted));
+                                    antd_text_input(ui, &mut subdomain, "例如：a,b,c", 238.0, false, dark);
                                 });
                             });
-                            ui.add_space(6.0);
+                            ui.add_space(8.0);
+                            // Row 2: URL 独占一行
                             ui.label(RichText::new("XYZ 切片 URL 模板").size(11.0).color(muted));
                             antd_text_input(ui, &mut bm.url_template, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", card_inner_w, false, dark);
+                            ui.add_space(8.0);
+                            // Row 3: 最小层级 + 最大层级 + 不透明度 + 坐标系 CRS
+                            ui.horizontal(|ui| {
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("最小层级").size(11.0).color(muted));
+                                    ui.add_sized([110.0, 30.0], egui::DragValue::new(&mut min_zoom).range(0..=22));
+                                });
+                                ui.add_space(16.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("最大层级").size(11.0).color(muted));
+                                    ui.add_sized([110.0, 30.0], egui::DragValue::new(&mut bm.max_zoom).range(1..=22));
+                                });
+                                ui.add_space(16.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("不透明度").size(11.0).color(muted));
+                                    ui.add_sized([140.0, 30.0], egui::Slider::new(&mut opacity, 0.1..=1.0).fixed_decimals(2));
+                                });
+                                ui.add_space(16.0);
+                                ui.vertical(|ui| {
+                                    ui.label(RichText::new("坐标系 CRS").size(11.0).color(muted));
+                                    antd_text_input(ui, &mut bm.crs, "EPSG:3857", 180.0, false, dark);
+                                });
+                            });
                         });
-                    ui.add_space(6.0);
+
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(sub_id, subdomain);
+                        d.insert_temp(minz_id, min_zoom);
+                        d.insert_temp(opa_id, opacity);
+                    });
+                    ui.add_space(8.0);
                 }
                 if let Some(i) = remove_idx {
                     basemaps.remove(i);

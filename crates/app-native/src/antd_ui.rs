@@ -442,6 +442,7 @@ pub fn antd_close_button(ui: &mut Ui, dark: bool) -> Response {
 }
 
 /// Edge-to-edge AntD modal header bar (`Icon` + left-aligned semibold title + right `×` + `1px` bottom border).
+/// Reserves explicit width for the close button so long subtitles wrap cleanly without colliding.
 /// Returns `true` if the close button was clicked.
 pub fn antd_modal_header(
     ui: &mut Ui,
@@ -459,20 +460,24 @@ pub fn antd_modal_header(
         .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
         .inner_margin(Margin::symmetric(20, 12))
         .show(ui, |ui| {
-            ui.set_width((width - 40.0).max(160.0));
+            let content_w = (width - 40.0).max(160.0);
+            ui.set_width(content_w);
             ui.horizontal(|ui| {
                 if let Some(ic) = icon {
                     let (badge, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
                     ui.painter().rect_filled(badge, CornerRadius::same(6), pal.brand_soft);
                     paint_icon(ui.painter(), badge.shrink(5.5), ic, pal.brand);
-                    ui.add_space(2.0);
+                    ui.add_space(4.0);
                 }
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 1.0;
-                    ui.label(egui::RichText::new(title).size(14.0).strong().color(pal.text));
-                    if let Some(sub) = subtitle {
-                        ui.label(egui::RichText::new(sub).size(11.0).color(pal.text_muted));
-                    }
+                let text_max_w = (content_w - if icon.is_some() { 38.0 } else { 0.0 } - 38.0).max(80.0);
+                ui.allocate_ui(vec2(text_max_w, 34.0), |ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(egui::RichText::new(title).size(14.5).strong().color(pal.text));
+                        if let Some(sub) = subtitle {
+                            ui.add(egui::Label::new(egui::RichText::new(sub).size(11.0).color(pal.text_muted)).wrap());
+                        }
+                    });
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if antd_close_button(ui, dark).clicked() {
@@ -523,9 +528,9 @@ pub fn antd_modal_show(
 ) -> bool {
     let pal = AntPalette::for_theme(dark);
     let backdrop = if dark {
-        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 130)
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 128)
     } else {
-        Color32::from_rgba_unmultiplied(0x0F, 0x17, 0x2A, 68)
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 72)
     };
 
     let mut close_clicked = false;
@@ -636,4 +641,238 @@ pub fn antd_floating_show(
     }
 
     close_clicked
+}
+
+/// Right-docked AntD 5 Drawer matching `apps/desktop`:
+/// - Anchored to the right edge from menu-bar bottom (`top_offset`) down to viewport bottom
+/// - Neutral gray dimmed backdrop (click outside or press `Esc` to close)
+/// - `~58px` header with **close (`×`) on the LEFT**, icon badge, bold title, optional subtitle & extra right actions
+/// - `24px` horizontal body padding filling the remaining drawer height
+#[allow(clippy::too_many_arguments)]
+pub fn antd_drawer_show(
+    ctx: &egui::Context,
+    id_salt: &str,
+    width: f32,
+    top_offset: f32,
+    icon: Option<Icon>,
+    title: &str,
+    subtitle: Option<&str>,
+    dark: bool,
+    header_extra: Option<impl FnOnce(&mut Ui)>,
+    add_body: impl FnOnce(&mut Ui),
+) -> bool {
+    let pal = AntPalette::for_theme(dark);
+    let screen = ctx.screen_rect();
+    let drawer_w = width.min((screen.width() - 40.0).max(320.0));
+    let drawer_y = (screen.top() + top_offset).clamp(screen.top(), screen.bottom() - 120.0);
+    let drawer_h = (screen.bottom() - drawer_y).max(200.0);
+    let drawer_rect = Rect::from_min_size(pos2(screen.right() - drawer_w, drawer_y), vec2(drawer_w, drawer_h));
+
+    let backdrop_col = if dark {
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 125)
+    } else {
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 62)
+    };
+    let mut should_close = false;
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        should_close = true;
+    }
+
+    // Neutral gray backdrop covering the workbench below the menu bar
+    egui::Area::new(egui::Id::new(id_salt).with("drawer_backdrop"))
+        .order(egui::Order::Middle)
+        .fixed_pos(pos2(screen.left(), drawer_y))
+        .show(ctx, |ui| {
+            let (rect, resp) = ui.allocate_exact_size(vec2(screen.width(), drawer_h), Sense::click());
+            ui.painter().rect_filled(rect, CornerRadius::ZERO, backdrop_col);
+            if resp.clicked() {
+                should_close = true;
+            }
+        });
+
+    egui::Area::new(egui::Id::new(id_salt).with("drawer_panel"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(drawer_rect.min)
+        .show(ctx, |ui| {
+            ui.set_min_size(vec2(drawer_w, drawer_h));
+            ui.set_max_size(vec2(drawer_w, drawer_h));
+            egui::Frame::new()
+                .fill(pal.surface)
+                .stroke(Stroke::new(1.0_f32, pal.border))
+                .corner_radius(CornerRadius::ZERO)
+                .shadow(egui::Shadow {
+                    offset: [-6, 0],
+                    blur: 20,
+                    spread: 0,
+                    color: Color32::from_black_alpha(if dark { 110 } else { 28 }),
+                })
+                .inner_margin(Margin::ZERO)
+                .show(ui, |ui| {
+                    ui.set_min_size(vec2(drawer_w, drawer_h));
+                    ui.set_max_size(vec2(drawer_w, drawer_h));
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    apply_antd_scope_visuals(ui, dark);
+
+                    // Header (~58px): close (`×`) on the LEFT per desktop convention
+                    egui::Frame::new()
+                        .fill(pal.surface)
+                        .inner_margin(Margin::symmetric(20, 12))
+                        .show(ui, |ui| {
+                            ui.set_min_height(34.0);
+                            ui.set_width((drawer_w - 40.0).max(200.0));
+                            ui.horizontal(|ui| {
+                                if antd_close_button(ui, dark).clicked() {
+                                    should_close = true;
+                                }
+                                ui.add_space(4.0);
+                                if let Some(ic) = icon {
+                                    paint_icon(ui.painter(), Rect::from_center_size(ui.cursor().min + vec2(9.0, 13.0), vec2(16.0, 16.0)), ic, pal.brand);
+                                    ui.add_space(22.0);
+                                }
+                                let right_reserve = if header_extra.is_some() { 130.0 } else { 8.0 };
+                                let title_w = (drawer_w - 40.0 - 36.0 - right_reserve - if icon.is_some() { 26.0 } else { 0.0 }).max(80.0);
+                                ui.allocate_ui(vec2(title_w, 34.0), |ui| {
+                                    ui.vertical(|ui| {
+                                        ui.spacing_mut().item_spacing.y = 1.0;
+                                        ui.label(egui::RichText::new(title).size(15.0).strong().color(pal.text));
+                                        if let Some(sub) = subtitle {
+                                            ui.add(egui::Label::new(egui::RichText::new(sub).size(11.0).color(pal.text_muted)).truncate());
+                                        }
+                                    });
+                                });
+                                if let Some(extra_fn) = header_extra {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), extra_fn);
+                                }
+                            });
+                        });
+
+                    let (line_rect, _) = ui.allocate_exact_size(vec2(drawer_w, 1.0), Sense::hover());
+                    ui.painter().line_segment([line_rect.left_top(), line_rect.right_top()], Stroke::new(1.0_f32, pal.border));
+
+                    // Body (24px horizontal padding, fills remaining height with scrolling)
+                    let body_h = (drawer_h - 62.0).max(120.0);
+                    egui::ScrollArea::vertical()
+                        .id_salt((id_salt, "drawer_scroll"))
+                        .max_height(body_h)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            egui::Frame::new()
+                                .fill(pal.surface)
+                                .inner_margin(Margin::symmetric(24, 18))
+                                .show(ui, |ui| {
+                                    ui.set_width((drawer_w - 48.0).max(180.0));
+                                    ui.spacing_mut().item_spacing.y = 10.0;
+                                    add_body(ui);
+                                });
+                        });
+                });
+        });
+
+    should_close
+}
+
+/// Top-aligned form field label with optional red required asterisk (`*`).
+pub fn antd_field_label(ui: &mut Ui, label: &str, required: bool, dark: bool) {
+    let pal = AntPalette::for_theme(dark);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        if required {
+            ui.label(egui::RichText::new("*").size(12.0).color(BRAND_DANGER));
+        }
+        ui.label(egui::RichText::new(label).size(12.0).color(pal.text));
+    });
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertKind {
+    Info,
+    Warning,
+    Danger,
+}
+
+/// AntD alert banner with crisp icon, tinted background, and 1px border.
+pub fn antd_alert(ui: &mut Ui, kind: AlertKind, text: &str, dark: bool) {
+    let (bg, border, fg, icon) = match (kind, dark) {
+        (AlertKind::Info, false) => (Color32::from_rgb(0xE8, 0xF1, 0xF8), Color32::from_rgb(0xBF, 0xD4, 0xE6), Color32::from_rgb(0x1E, 0x3A, 0x52), Icon::Info),
+        (AlertKind::Info, true) => (Color32::from_rgb(0x1C, 0x2A, 0x36), Color32::from_rgb(0x31, 0x52, 0x6E), Color32::from_rgb(0xC9, 0xDE, 0xF2), Icon::Info),
+        (AlertKind::Warning, false) => (Color32::from_rgb(0xFF, 0xF7, 0xE8), Color32::from_rgb(0xFF, 0xD5, 0x91), Color32::from_rgb(0x8A, 0x4B, 0x00), Icon::AlertTriangle),
+        (AlertKind::Warning, true) => (Color32::from_rgb(0x36, 0x2A, 0x1A), Color32::from_rgb(0x6E, 0x50, 0x24), Color32::from_rgb(0xFF, 0xD0, 0x8A), Icon::AlertTriangle),
+        (AlertKind::Danger, false) => (Color32::from_rgb(0xFF, 0xF1, 0xF0), Color32::from_rgb(0xFF, 0xCC, 0xC7), Color32::from_rgb(0xA8, 0x07, 0x1A), Icon::AlertTriangle),
+        (AlertKind::Danger, true) => (Color32::from_rgb(0x3A, 0x1E, 0x1F), Color32::from_rgb(0x6E, 0x31, 0x33), Color32::from_rgb(0xFF, 0xB3, 0xAE), Icon::AlertTriangle),
+    };
+    egui::Frame::new()
+        .fill(bg)
+        .stroke(Stroke::new(1.0_f32, border))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(12, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                let (ir, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                paint_icon(ui.painter(), ir, icon, fg);
+                ui.add_space(2.0);
+                ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(fg)).wrap());
+            });
+        });
+}
+
+/// Centered AntD empty state with subtle Inbox icon and muted description.
+pub fn antd_empty_state(ui: &mut Ui, message: &str, min_height: f32, dark: bool) {
+    let pal = AntPalette::for_theme(dark);
+    let w = ui.available_width().max(120.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(w, min_height.max(88.0)), Sense::hover());
+    let icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.center().y - 12.0), vec2(34.0, 34.0));
+    paint_icon(ui.painter(), icon_rect, Icon::Inbox, Color32::from_rgba_unmultiplied(pal.text_muted.r(), pal.text_muted.g(), pal.text_muted.b(), 120));
+    ui.painter().text(
+        pos2(rect.center().x, rect.center().y + 18.0),
+        egui::Align2::CENTER_CENTER,
+        message,
+        FontId::proportional(12.0),
+        pal.text_muted,
+    );
+}
+
+/// AntD underline tab bar with active bottom brand indicator.
+/// Returns `true` if a tab was clicked and changed.
+pub fn antd_underline_tabs(ui: &mut Ui, tabs: &[&str], active: &mut usize, dark: bool) -> bool {
+    let pal = AntPalette::for_theme(dark);
+    let mut changed = false;
+    let w = ui.available_width();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 20.0;
+        for (idx, label) in tabs.iter().enumerate() {
+            let is_act = idx == *active;
+            let col = if is_act { pal.brand } else { pal.text_muted };
+            let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(13.0), col);
+            let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x + 4.0, 32.0), Sense::click());
+            if resp.clicked() && !is_act {
+                *active = idx;
+                changed = true;
+            }
+            let draw_col = if is_act || resp.hovered() { pal.brand } else { pal.text };
+            ui.painter().galley(pos2(rect.left() + 2.0, rect.center().y - g.size().y * 0.5), g, draw_col);
+            if is_act {
+                ui.painter().line_segment(
+                    [pos2(rect.left(), rect.bottom() - 1.0), pos2(rect.right(), rect.bottom() - 1.0)],
+                    Stroke::new(2.0_f32, pal.brand),
+                );
+            }
+        }
+    });
+    let (line_rect, _) = ui.allocate_exact_size(vec2(w, 1.0), Sense::hover());
+    ui.painter().line_segment([line_rect.left_top(), line_rect.right_top()], Stroke::new(1.0_f32, pal.border));
+    changed
+}
+
+/// Crisp `24×24` AntD subtle delete icon button (red on hover).
+pub fn antd_trash_btn(ui: &mut Ui, dark: bool) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let (rect, resp) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+    if resp.hovered() {
+        let bg = if dark { Color32::from_rgb(0x3A, 0x1E, 0x1F) } else { Color32::from_rgb(0xFF, 0xF1, 0xF0) };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    }
+    let col = if resp.hovered() { BRAND_DANGER } else { pal.text_muted };
+    paint_icon(ui.painter(), rect.shrink(5.5), Icon::Trash, col);
+    resp
 }
