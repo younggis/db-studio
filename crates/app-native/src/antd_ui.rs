@@ -876,3 +876,41 @@ pub fn antd_trash_btn(ui: &mut Ui, dark: bool) -> Response {
     paint_icon(ui.painter(), rect.shrink(5.5), Icon::Trash, col);
     resp
 }
+
+/// AntD-styled context menu row with optional left icon, right-aligned shortcut hint, and danger tint.
+pub fn antd_menu_item(
+    ui: &mut Ui,
+    icon: Option<Icon>,
+    label: &str,
+    shortcut: Option<&str>,
+    danger: bool,
+    dark: bool,
+) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let fg = if danger { BRAND_DANGER } else { pal.text };
+    let desired_w = ui.available_width().max(186.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(desired_w, 28.0), Sense::click());
+    if resp.hovered() {
+        let bg = if danger {
+            if dark { Color32::from_rgb(0x3A, 0x1E, 0x1F) } else { Color32::from_rgb(0xFF, 0xF1, 0xF0) }
+        } else {
+            pal.brand_soft
+        };
+        ui.painter().rect_filled(rect, CornerRadius::same(5), bg);
+    }
+    let mut x = rect.left() + 8.0;
+    if let Some(ic) = icon {
+        let ir = Rect::from_min_size(pos2(x, rect.center().y - 6.5), vec2(13.0, 13.0));
+        paint_icon(ui.painter(), ir, ic, if danger { BRAND_DANGER } else { pal.text_muted });
+        x += 20.0;
+    } else {
+        x += 2.0;
+    }
+    let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), fg);
+    ui.painter().galley(pos2(x, rect.center().y - g.size().y * 0.5), g, fg);
+    if let Some(sc) = shortcut {
+        let sg = ui.painter().layout_no_wrap(sc.to_string(), FontId::proportional(10.5), pal.text_muted);
+        ui.painter().galley(pos2(rect.right() - sg.size().x - 8.0, rect.center().y - sg.size().y * 0.5), sg, pal.text_muted);
+    }
+    resp
+}

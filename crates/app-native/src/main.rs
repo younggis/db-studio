@@ -28,8 +28,8 @@ use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints};
 use antd_ui::{
     antd_alert, antd_button, antd_checkbox, antd_drawer_show, antd_empty_state, antd_field_label,
-    antd_floating_show, antd_icon_btn, antd_input, antd_modal_show, antd_search_input, antd_select,
-    antd_switch, antd_trash_btn, antd_underline_tabs, AlertKind, AntPalette, BtnKind,
+    antd_floating_show, antd_icon_btn, antd_input, antd_menu_item, antd_modal_show, antd_search_input,
+    antd_select, antd_switch, antd_trash_btn, antd_underline_tabs, AlertKind, AntPalette, BtnKind,
 };
 use gis_agent::{all_tool_descriptors, AgentSession, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
@@ -784,6 +784,8 @@ impl DbStudioNextApp {
         let mut activate_conn: Option<String> = None;
         let mut test_conn: Option<ConnectionProfile> = None;
         let mut edit_conn: Option<ConnectionProfile> = None;
+        let mut delete_conn_id: Option<String> = None;
+        let mut new_query_conn: Option<String> = None;
         let sidebar_w = (ui.available_width() - 4.0).clamp(180.0, 460.0);
         let conn_list_h = (ui.available_height() * 0.42).clamp(140.0, 340.0);
         ScrollArea::vertical().id_salt("sidebar_conns").max_width(sidebar_w).max_height(conn_list_h).show(ui, |ui| {
@@ -831,22 +833,53 @@ impl DbStudioNextApp {
                     };
                 }
                 let c_clone = conn.clone();
+                let dark = self.dark_mode;
                 resp.context_menu(|ui| {
-                    if ui.button("测试连接").clicked() {
+                    ui.set_min_width(196.0);
+                    if antd_menu_item(ui, Some(Icon::Plus), "新建 SQL 查询", None, false, dark).clicked() {
+                        new_query_conn = Some(c_clone.id.clone());
+                        ui.close_menu();
+                    }
+                    if antd_menu_item(ui, Some(Icon::Search), "搜索数据库对象…", None, false, dark).clicked() {
+                        activate_conn = Some(c_clone.id.clone());
+                        self.obj_browser_expanded = true;
+                        ui.close_menu();
+                    }
+                    if antd_menu_item(ui, Some(Icon::Play), "测试连接", None, false, dark).clicked() {
                         test_conn = Some(c_clone.clone());
                         ui.close_menu();
                     }
-                    if ui.button("编辑连接").clicked() {
+                    if antd_menu_item(ui, Some(Icon::Sliders), "编辑连接", None, false, dark).clicked() {
                         edit_conn = Some(c_clone.clone());
                         ui.close_menu();
                     }
-                    if ui.button("刷新对象").clicked() {
+                    ui.separator();
+                    if antd_menu_item(ui, Some(Icon::Refresh), "刷新", None, false, dark).clicked() {
                         activate_conn = Some(c_clone.id.clone());
+                        ui.close_menu();
+                    }
+                    if antd_menu_item(ui, Some(Icon::Trash), "删除连接…", None, true, dark).clicked() {
+                        delete_conn_id = Some(c_clone.id.clone());
                         ui.close_menu();
                     }
                 });
             }
         });
+        if let Some(id) = new_query_conn {
+            self.active_conn_id = Some(id);
+            self.refresh_tables();
+            self.new_sql_tab();
+            self.workspace = WorkspaceMode::SqlEditor;
+        }
+        if let Some(id) = delete_conn_id {
+            self.connections.retain(|c| c.id != id);
+            if self.active_conn_id.as_deref() == Some(id.as_str()) {
+                self.active_conn_id = self.connections.first().map(|c| c.id.clone());
+                self.refresh_tables();
+            }
+            let _ = self.store.save_connections(&self.connections);
+            self.status_text = "已删除数据库连接".into();
+        }
         if let Some(id) = activate_conn {
             self.active_conn_id = Some(id);
             self.refresh_tables();
@@ -951,6 +984,7 @@ impl DbStudioNextApp {
         let mut preview_table: Option<String> = None;
         let mut inspect_table: Option<String> = None;
         let mut copy_name: Option<String> = None;
+        let mut do_refresh_tree = false;
         if self.obj_browser_expanded {
             ScrollArea::vertical().id_salt("sidebar_objects").max_width(sidebar_w).auto_shrink([false, false]).show(ui, |ui| {
                 let row_w = (sidebar_w - 8.0).max(150.0);
@@ -1019,10 +1053,20 @@ impl DbStudioNextApp {
                                 }
                                 if resp.double_clicked() { preview_table = Some(tbl.name.clone()); }
                                 let tname = tbl.name.clone();
+                                let dark = self.dark_mode;
                                 resp.context_menu(|ui| {
-                                    if ui.button("打开表（前 100 行）").clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
-                                    if ui.button("设计表结构").clicked() { inspect_table = Some(tname.clone()); ui.close_menu(); }
-                                    if ui.button("复制表名").clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
+                                    ui.set_min_width(210.0);
+                                    if antd_menu_item(ui, Some(Icon::Play), "查询前 100 条", None, false, dark).clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::TableDesign), "编辑表数据…", None, false, dark).clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::Table), "查看字段…", None, false, dark).clicked() { inspect_table = Some(tname.clone()); ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::Sliders), "设计表结构", None, false, dark).clicked() { inspect_table = Some(tname.clone()); ui.close_menu(); }
+                                    ui.separator();
+                                    if antd_menu_item(ui, Some(Icon::Download), "导入 CSV / JSON / Excel…", None, false, dark).clicked() { self.gis_target_table = tname.clone(); self.gis_mode = GisExchangeMode::Import; self.workspace = WorkspaceMode::GisExchange; ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::Upload), "导出 CSV / JSON / Excel…", None, false, dark).clicked() { self.gis_target_table = tname.clone(); self.gis_mode = GisExchangeMode::Export; self.workspace = WorkspaceMode::GisExchange; ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::DataSync), "传输到其他连接…", None, false, dark).clicked() { self.drawer = RightDrawer::DataSync; ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::Code), "复制表名", None, false, dark).clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
+                                    ui.separator();
+                                    if antd_menu_item(ui, Some(Icon::Refresh), "刷新", None, false, dark).clicked() { do_refresh_tree = true; ui.close_menu(); }
                                 });
 
                                 // Lazy Navicat sub-nodes: Fields / Indexes / Foreign Keys
@@ -1091,9 +1135,14 @@ impl DbStudioNextApp {
                                 if resp.clicked() { clicked_table = Some(tbl.name.clone()); }
                                 if resp.double_clicked() { preview_table = Some(tbl.name.clone()); }
                                 let tname = tbl.name.clone();
+                                let dark = self.dark_mode;
                                 resp.context_menu(|ui| {
-                                    if ui.button("预览前 100 行").clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
-                                    if ui.button("复制视图名").clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
+                                    ui.set_min_width(196.0);
+                                    if antd_menu_item(ui, Some(Icon::Play), "查询前 100 条", None, false, dark).clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::Table), "查看字段…", None, false, dark).clicked() { inspect_table = Some(tname.clone()); ui.close_menu(); }
+                                    if antd_menu_item(ui, Some(Icon::Code), "复制视图名", None, false, dark).clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
+                                    ui.separator();
+                                    if antd_menu_item(ui, Some(Icon::Refresh), "刷新", None, false, dark).clicked() { do_refresh_tree = true; ui.close_menu(); }
                                 });
                             }
                         }
@@ -1105,6 +1154,9 @@ impl DbStudioNextApp {
                     }
                 }
             });
+        }
+        if do_refresh_tree {
+            self.refresh_tables();
         }
         if let Some(t) = clicked_table {
             self.load_columns(t);
@@ -1482,7 +1534,7 @@ impl DbStudioNextApp {
                                     job.wrap.max_width = wrap_width;
                                     ui.fonts(|f| f.layout_job(job))
                                 };
-                                ui.add(
+                                let edit_resp = ui.add(
                                     egui::TextEdit::multiline(&mut tab.sql)
                                         .frame(false)
                                         .margin(Margin { left: 10, right: 6, top: 4, bottom: 4 })
@@ -1491,6 +1543,55 @@ impl DbStudioNextApp {
                                         .hint_text("输入 SQL 查询...")
                                         .layouter(&mut layouter),
                                 );
+                                // Right-click context menu aligned with desktop SqlCodeEditor.tsx
+                                edit_resp.context_menu(|ui| {
+                                    ui.set_min_width(220.0);
+                                    if antd_menu_item(ui, Some(Icon::Play), "运行 SQL", Some("Ctrl+Enter"), false, dark).clicked() {
+                                        run_clicked = true;
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if antd_menu_item(ui, Some(Icon::Format), "美化 / 格式化 SQL", Some("Ctrl+Shift+F"), false, dark).clicked() {
+                                        tab.sql = sql_format::format_sql(&tab.sql);
+                                        ui.close_menu();
+                                    }
+                                    if antd_menu_item(ui, Some(Icon::Code), "注释 / 取消注释", Some("Ctrl+/"), false, dark).clicked() {
+                                        let all_commented = tab.sql.lines().all(|l| l.trim().is_empty() || l.trim_start().starts_with("--"));
+                                        tab.sql = tab
+                                            .sql
+                                            .lines()
+                                            .map(|l| {
+                                                if all_commented {
+                                                    l.strip_prefix("-- ").or_else(|| l.strip_prefix("--")).unwrap_or(l).to_string()
+                                                } else if l.trim().is_empty() {
+                                                    l.to_string()
+                                                } else {
+                                                    format!("-- {l}")
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join("\n");
+                                        ui.close_menu();
+                                    }
+                                    if antd_menu_item(ui, None, "全部转为大写", None, false, dark).clicked() {
+                                        tab.sql = tab.sql.to_uppercase();
+                                        ui.close_menu();
+                                    }
+                                    if antd_menu_item(ui, None, "全部转为小写", None, false, dark).clicked() {
+                                        tab.sql = tab.sql.to_lowercase();
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if antd_menu_item(ui, Some(Icon::Save), "复制全部 SQL", Some("Ctrl+C"), false, dark).clicked() {
+                                        ui.ctx().copy_text(tab.sql.clone());
+                                        ui.close_menu();
+                                    }
+                                    ui.separator();
+                                    if antd_menu_item(ui, Some(Icon::Trash), "清空编辑器", None, true, dark).clicked() {
+                                        tab.sql.clear();
+                                        ui.close_menu();
+                                    }
+                                });
                             });
                         });
                 }
