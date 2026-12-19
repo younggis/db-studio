@@ -348,16 +348,23 @@ impl DbStudioNextApp {
         });
     }
 
+    fn default_schema(profile: &ConnectionProfile) -> String {
+        match profile.engine {
+            DatabaseEngine::Sqlite => "main".into(),
+            DatabaseEngine::Postgres => "public".into(),
+            DatabaseEngine::Sqlserver => "dbo".into(),
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Mongodb => {
+                profile.database.clone().unwrap_or_else(|| "information_schema".into())
+            }
+            DatabaseEngine::Oracle => profile.user.clone().unwrap_or_else(|| "SYSTEM".into()).to_ascii_uppercase(),
+        }
+    }
+
     fn refresh_tables(&mut self) {
         let Some(profile) = self.active_profile().cloned() else { return };
         let tx = self.tx.clone();
         let conn_id = profile.id.clone();
-        let schema: &str = if profile.engine == DatabaseEngine::Sqlite {
-            "main"
-        } else {
-            "public"
-        };
-        let schema = schema.to_string();
+        let schema = Self::default_schema(&profile);
         self.rt.spawn(async move {
             let res = db_core::list_tables(&profile, &schema, 10_000)
                 .await
@@ -369,12 +376,7 @@ impl DbStudioNextApp {
     fn load_columns(&mut self, table: String) {
         let Some(profile) = self.active_profile().cloned() else { return };
         let tx = self.tx.clone();
-        let schema: &str = if profile.engine == DatabaseEngine::Sqlite {
-            "main"
-        } else {
-            "public"
-        };
-        let schema = schema.to_string();
+        let schema = Self::default_schema(&profile);
         self.selected_table = Some(table.clone());
         self.rt.spawn(async move {
             let res = db_core::list_columns(&profile, &schema, &table)

@@ -3,7 +3,10 @@
 //! Provides a single async interface over:
 //! - SQLite / SpatiaLite (embedded `rusqlite`, bundled)
 //! - PostgreSQL / PostGIS (`tokio-postgres`)
-//! - MySQL / MariaDB, SQL Server, Oracle, MongoDB (Phase 3 adapters)
+//! - MySQL / MariaDB (`mysql_async`, pure Rust TLS)
+//! - SQL Server (`tiberius`, pure Rust TDS, zero ODBC)
+//! - MongoDB (`mongodb`, official pure Rust async driver)
+//! - Oracle (requires external ODPI-C / Instant Client DLL; optional feature)
 //!
 //! Plus pure Rust utilities for:
 //! - Dialect-aware SQL Query Builder
@@ -12,10 +15,13 @@
 //! - Table transfer & preview row limiting (1,000 rows / 16 MiB cap)
 
 pub mod backup;
+pub mod mongodb;
+pub mod mysql;
 pub mod postgres;
 pub mod query_builder;
 pub mod schema_diff;
 pub mod sqlite;
+pub mod sqlserver;
 
 use std::time::Instant;
 
@@ -135,10 +141,39 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "PostgreSQL connection succeeded".into(),
             })
         }
-        other => Err(DbError::Unsupported(format!(
-            "{} native driver is queued for Phase 3",
-            other.display_name()
-        ))),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+            let version = mysql::mysql_version(profile).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: profile.engine,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: format!("{} connection succeeded", profile.engine.display_name()),
+            })
+        }
+        DatabaseEngine::Sqlserver => {
+            let version = sqlserver::sqlserver_version(profile).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: DatabaseEngine::Sqlserver,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "SQL Server connection succeeded".into(),
+            })
+        }
+        DatabaseEngine::Mongodb => {
+            let version = mongodb::mongo_version(profile).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: DatabaseEngine::Mongodb,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "MongoDB connection succeeded".into(),
+            })
+        }
+        DatabaseEngine::Oracle => Err(DbError::Unsupported(
+            "Oracle native Rust driver requires ODPI-C / Oracle Instant Client DLL (optional sidecar/feature)".into(),
+        )),
     }
 }
 
@@ -147,10 +182,12 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
     match profile.engine {
         DatabaseEngine::Sqlite => Ok(vec!["main".into()]),
         DatabaseEngine::Postgres => postgres::list_schemas(profile).await,
-        other => Err(DbError::Unsupported(format!(
-            "{} schema listing is queued for Phase 3",
-            other.display_name()
-        ))),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::list_schemas(profile).await,
+        DatabaseEngine::Sqlserver => sqlserver::list_schemas(profile).await,
+        DatabaseEngine::Mongodb => mongodb::list_databases(profile).await,
+        DatabaseEngine::Oracle => Err(DbError::Unsupported(
+            "Oracle schema listing requires ODPI-C / Oracle Instant Client DLL".into(),
+        )),
     }
 }
 
@@ -169,10 +206,12 @@ pub async fn list_tables(
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Postgres => postgres::list_tables(profile, &schema, limit).await,
-        other => Err(DbError::Unsupported(format!(
-            "{} table listing is queued for Phase 3",
-            other.display_name()
-        ))),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::list_tables(profile, &schema, limit).await,
+        DatabaseEngine::Sqlserver => sqlserver::list_tables(profile, &schema, limit).await,
+        DatabaseEngine::Mongodb => mongodb::list_collections(profile, &schema, limit).await,
+        DatabaseEngine::Oracle => Err(DbError::Unsupported(
+            "Oracle table listing requires ODPI-C / Oracle Instant Client DLL".into(),
+        )),
     }
 }
 
@@ -192,10 +231,12 @@ pub async fn list_columns(
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Postgres => postgres::list_columns(profile, &schema, &table).await,
-        other => Err(DbError::Unsupported(format!(
-            "{} column listing is queued for Phase 3",
-            other.display_name()
-        ))),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::list_columns(profile, &schema, &table).await,
+        DatabaseEngine::Sqlserver => sqlserver::list_columns(profile, &schema, &table).await,
+        DatabaseEngine::Mongodb => mongodb::list_sample_fields(profile, &schema, &table).await,
+        DatabaseEngine::Oracle => Err(DbError::Unsupported(
+            "Oracle column listing requires ODPI-C / Oracle Instant Client DLL".into(),
+        )),
     }
 }
 
@@ -214,9 +255,11 @@ pub async fn execute_query(
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Postgres => postgres::execute_query(profile, &sql, max_rows).await,
-        other => Err(DbError::Unsupported(format!(
-            "{} query execution is queued for Phase 3",
-            other.display_name()
-        ))),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::execute_query(profile, &sql, max_rows).await,
+        DatabaseEngine::Sqlserver => sqlserver::execute_query(profile, &sql, max_rows).await,
+        DatabaseEngine::Mongodb => mongodb::run_command(profile, &sql, max_rows).await,
+        DatabaseEngine::Oracle => Err(DbError::Unsupported(
+            "Oracle query execution requires ODPI-C / Oracle Instant Client DLL".into(),
+        )),
     }
 }
