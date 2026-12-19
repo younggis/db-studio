@@ -238,7 +238,7 @@ pub fn antd_button(
     resp
 }
 
-/// AntD-styled ComboBox dropdown with white surface, `#d2d9d4` border, 30px height & crisp caret.
+/// AntD-styled ComboBox dropdown with pure-white surface, `#d2d9d4` border, 28px height & crisp Lucide chevron.
 pub fn antd_select(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash,
@@ -248,17 +248,39 @@ pub fn antd_select(
     add_contents: impl FnOnce(&mut Ui),
 ) {
     let pal = AntPalette::for_theme(dark);
+    let inner_w = (width - 14.0).max(40.0);
     egui::Frame::new()
         .fill(pal.surface)
         .stroke(Stroke::new(1.0_f32, pal.border_control))
         .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 2))
+        .inner_margin(Margin::symmetric(6, 1))
         .show(ui, |ui| {
-            ui.set_width((width - 16.0).max(60.0));
-            egui::ComboBox::from_id_salt(id_salt)
-                .width((width - 18.0).max(58.0))
-                .selected_text(RichText_compat(selected_text, pal.text))
-                .show_ui(ui, add_contents);
+            ui.set_width(inner_w);
+            ui.scope(|ui| {
+                // Remove inner ComboBox gray fill/stroke so the outer AntD Frame is the single crisp border.
+                let v = ui.visuals_mut();
+                v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+                v.widgets.inactive.bg_fill = Color32::TRANSPARENT;
+                v.widgets.inactive.bg_stroke = Stroke::NONE;
+                v.widgets.hovered.weak_bg_fill = Color32::TRANSPARENT;
+                v.widgets.hovered.bg_fill = Color32::TRANSPARENT;
+                v.widgets.hovered.bg_stroke = Stroke::NONE;
+                v.widgets.open.weak_bg_fill = Color32::TRANSPARENT;
+                v.widgets.open.bg_fill = Color32::TRANSPARENT;
+                v.widgets.open.bg_stroke = Stroke::NONE;
+                v.widgets.active.weak_bg_fill = Color32::TRANSPARENT;
+                v.widgets.active.bg_fill = Color32::TRANSPARENT;
+                v.widgets.active.bg_stroke = Stroke::NONE;
+                let caret_col = pal.text_muted;
+                egui::ComboBox::from_id_salt(id_salt)
+                    .width(inner_w)
+                    .selected_text(RichText_compat(selected_text, pal.text))
+                    .icon(move |ui, rect, _visuals, is_open, _above| {
+                        let icon = if is_open { Icon::ChevronUp } else { Icon::ChevronDown };
+                        paint_icon(ui.painter(), rect.shrink(1.0), icon, caret_col);
+                    })
+                    .show_ui(ui, add_contents);
+            });
         });
 }
 
