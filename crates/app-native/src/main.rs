@@ -2206,34 +2206,27 @@ impl DbStudioNextApp {
             }
             return;
         }
-        let title = match self.drawer {
-            RightDrawer::Backup => "备份 / 恢复",
-            RightDrawer::DataSync => "数据同步",
-            RightDrawer::SchemaSync => "结构同步",
-            RightDrawer::TableDesigner => "表设计器",
-            RightDrawer::Automation => "自动化任务",
-            RightDrawer::BiCharts => "BI 图表 / 仪表盘",
-            RightDrawer::AiAssistant => "AI 智能助手",
-            RightDrawer::QueryHistory => "查询历史",
-            RightDrawer::GisAgent => "GIS AI 助手 (54 工具)",
-            RightDrawer::None => "",
+        let (title, def_w, def_h) = match self.drawer {
+            RightDrawer::Backup => ("备份 / 恢复", 580.0, 360.0),
+            RightDrawer::DataSync => ("数据同步", 620.0, 380.0),
+            RightDrawer::SchemaSync => ("结构同步", 680.0, 480.0),
+            RightDrawer::TableDesigner => ("表设计器", 720.0, 520.0),
+            RightDrawer::Automation => ("自动化任务", 640.0, 420.0),
+            RightDrawer::BiCharts => ("BI 图表 / 仪表盘", 860.0, 540.0),
+            RightDrawer::AiAssistant => ("AI 智能助手", 520.0, 580.0),
+            RightDrawer::QueryHistory => ("查询历史", 560.0, 520.0),
+            RightDrawer::GisAgent => ("GIS AI 助手", 520.0, 640.0),
+            RightDrawer::None => ("", 400.0, 300.0),
         };
-        let mut close_req = false;
-        egui::SidePanel::right("right_drawer")
-            .default_width(420.0)
-            .min_width(320.0)
+        let mut open = true;
+        egui::Window::new(title)
+            .open(&mut open)
+            .collapsible(false)
             .resizable(true)
+            .default_width(def_w)
+            .default_height(def_h)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).strong().size(13.5));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("×").clicked() {
-                            close_req = true;
-                        }
-                    });
-                });
-                ui.separator();
-
                 match self.drawer {
                     RightDrawer::Backup => {
                         ui.checkbox(&mut self.backup_include_data, "包含表数据（INSERT 语句）");
@@ -2463,7 +2456,7 @@ impl DbStudioNextApp {
                     RightDrawer::None => {}
                 }
             });
-        if close_req {
+        if !open {
             self.drawer = RightDrawer::None;
         }
     }
