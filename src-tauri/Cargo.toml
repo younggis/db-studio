@@ -1,6 +1,6 @@
 [package]
 name = "db-studio-desktop"
-version = "0.1.52"
+version = "0.1.54"
 description = "DB Studio desktop shell: Tauri host for the workbench renderer"
 authors = ["DB Studio contributors"]
 license = "MIT"
@@ -33,6 +33,7 @@ tauri-plugin-dialog = { version = "2.9", default-features = false, features = ["
 # installer targets.
 lto = false
 codegen-units = 16
+strip = "symbols"
 
 # Windows Server 2012 R2 returns ERROR_NOT_SUPPORTED from the WebView2
 # version query; the patched crate falls back to the bundled runtime version.

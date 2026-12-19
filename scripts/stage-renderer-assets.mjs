@@ -17,9 +17,9 @@ if (!fs.existsSync(monacoSource)) {
 }
 
 const monacoPkgJson = path.join(monacoPackage, "package.json");
-const expectedVersion = fs.existsSync(monacoPkgJson)
+const expectedVersion = `${fs.existsSync(monacoPkgJson)
   ? JSON.parse(fs.readFileSync(monacoPkgJson, "utf8")).version ?? "unknown"
-  : "unknown";
+  : "unknown"}-slim`;
 
 const monacoTarget = path.join(outDir, "monaco", "vs");
 const versionMarker = path.join(outDir, "monaco", ".version");
@@ -36,7 +36,11 @@ if (
 
 fs.rmSync(monacoTarget, { recursive: true, force: true });
 fs.mkdirSync(path.dirname(monacoTarget), { recursive: true });
-fs.cpSync(monacoSource, monacoTarget, { recursive: true });
+const SKIP_MONACO_WORKERS = /(?:^|[\\/])(?:ts|css|html)\.worker[^\\/]*\.js$/i;
+fs.cpSync(monacoSource, monacoTarget, {
+  recursive: true,
+  filter: (src) => !SKIP_MONACO_WORKERS.test(src),
+});
 fs.writeFileSync(versionMarker, `${expectedVersion}\n`);
 
 const bytes = directorySize(monacoTarget);

@@ -15,6 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { withRustToolchain } from "./lib/process-env.mjs";
+import { pruneWebview2Runtime } from "./prune-webview2-runtime.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pnpm = process.env.npm_execpath;
@@ -89,6 +90,7 @@ if (channel === "legacy") {
     path.join(root, "src-tauri", "node-runtime", "node.exe"),
     "Fetch the Node 18 runtime first: pnpm --filter @db-studio/desktop run tauri:node",
   );
+  pruneWebview2Runtime(path.join(root, "src-tauri", "webview2-runtime"));
 }
 
 const nsisBundleDir = path.join(root, "src-tauri", "target", "release", "bundle", "nsis");
