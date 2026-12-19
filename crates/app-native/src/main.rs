@@ -1410,299 +1410,420 @@ impl DbStudioNextApp {
     }
 
     fn render_gis_exchange(&mut self, ui: &mut egui::Ui) {
-        self.render_workspace_head(ui, Icon::Layers, "GIS 数据交换", "导入 / 导出 / 矢量文件转换 / 数据库之间迁移与 GPU 地图预览");
+        self.render_workspace_head(ui, Icon::Layers, "GIS 数据交换", "导入 / 导出 / 矢量文件转换 / 数据库之间迁移");
 
         let dark = self.dark_mode;
         let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
+        let fg = if dark { Color32::from_rgb(0xEE, 0xF3, 0xF8) } else { Color32::from_rgb(0x23, 0x29, 0x25) };
         let border_col = if dark { Color32::from_rgb(0x35, 0x3D, 0x39) } else { Color32::from_rgb(0xE2, 0xE7, 0xE1) };
-        let card_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
+        let border_strong = if dark { Color32::from_rgb(0x47, 0x55, 0x69) } else { Color32::from_rgb(0xCB, 0xD3, 0xCD) };
+        let card_bg = if dark { Color32::from_rgb(0x22, 0x28, 0x26) } else { Color32::WHITE };
+        let subtle_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
+        let track_bg = if dark { Color32::from_rgb(0x19, 0x1E, 0x1D) } else { Color32::from_rgb(0xEE, 0xF2, 0xF6) };
+        let soft_bg = if dark { Color32::from_rgb(0x1E, 0x2F, 0x40) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
         let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
-        ui.horizontal(|ui| {
-            for (label, m) in [
-                ("导入", GisExchangeMode::Import),
-                ("导出", GisExchangeMode::Export),
-                ("矢量文件转换", GisExchangeMode::Convert),
-                ("数据库之间迁移", GisExchangeMode::Migrate),
-            ] {
-                let active = self.gis_mode == m;
-                let btn = if active {
-                    egui::Button::new(RichText::new(label).color(Color32::WHITE)).fill(accent)
-                } else {
-                    egui::Button::new(RichText::new(label))
-                };
-                if ui.add(btn).clicked() {
-                    self.gis_mode = m;
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if self.ai_modal.gis_agent_enabled
-                    && ui.add(egui::Button::new(RichText::new("GIS AI 助手 (54 工具)").color(accent))).clicked()
-                {
-                    self.toggle_drawer(RightDrawer::GisAgent);
-                }
-            });
-        });
-        ui.separator();
-
-        let step_head = |ui: &mut egui::Ui, num: &str, title: &str| {
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(18.0, 18.0), egui::Sense::hover());
-                ui.painter().circle_filled(r.center(), 9.0, accent);
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num, FontId::proportional(10.5), Color32::WHITE);
-                ui.label(RichText::new(title).strong().size(12.5));
-            });
-            ui.add_space(4.0);
-        };
-
-        // 2-column split: Left Step-Card Wizard | Right Live GPU Map Preview
-        ui.columns(2, |cols| {
-            ScrollArea::vertical().id_salt("gis_wizard_col").show(&mut cols[0], |ui| {
-                // Step 1 Card
-                egui::Frame::new().fill(card_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    step_head(ui, "1", match self.gis_mode {
-                        GisExchangeMode::Import => "源文件",
-                        GisExchangeMode::Export => "源数据库与源表",
-                        GisExchangeMode::Convert => "源矢量文件",
-                        GisExchangeMode::Migrate => "源数据库与源表",
-                    });
-                    if matches!(self.gis_mode, GisExchangeMode::Import | GisExchangeMode::Convert) {
-                        // Dropzone card
-                        let drop_h = 54.0;
-                        let (dr, dresp) = ui.allocate_exact_size(Vec2::new((ui.available_width() - 4.0).max(200.0), drop_h), egui::Sense::click());
-                        ui.painter().rect_stroke(dr, CornerRadius::same(6), Stroke::new(1.0_f32, accent), egui::StrokeKind::Inside);
-                        let label = if self.gis_input_path.is_empty() {
-                            "点击选择矢量文件（支持 SHP · GeoJSON · GPKG · TAB · KML · FGB · GeoParquet）"
-                        } else {
-                            self.gis_input_path.as_str()
-                        };
-                        ui.painter().text(dr.center(), egui::Align2::CENTER_CENTER, label, FontId::proportional(11.0), accent);
-                        if dresp.clicked() {
-                            if let Some(p) = rfd::FileDialog::new()
-                                .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab", "tif", "tiff"])
-                                .pick_file()
-                            {
-                                self.gis_input_path = p.display().to_string();
-                            }
-                        }
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            if ui.button("选择 .gdb 目录").clicked() {
-                                if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                                    self.gis_input_path = d.display().to_string();
-                                }
-                            }
-                            if ui.button("检视 (In-Process GDAL)").clicked() && !self.gis_input_path.trim().is_empty() {
-                                let p = self.gis_input_path.trim().to_string();
-                                let tx = self.tx.clone();
-                                self.rt.spawn_blocking(move || {
-                                    let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                                        path: p,
-                                        open_options: Vec::new(),
-                                        gdal_bin: None,
-                                        env: BTreeMap::new(),
-                                    })
-                                    .map_err(|e| e.to_string());
-                                    let _ = tx.send(BgEvent::GisInspectDone(res));
-                                });
-                            }
-                            if ui.button("加载到右侧地图").clicked() {
-                                if let Some(info) = &self.gis_inspect {
-                                    if let Some(layer) = info.layers.first() {
-                                        let p = self.gis_input_path.trim().to_string();
-                                        let lname = layer.name.clone();
-                                        let tx = self.tx.clone();
-                                        self.rt.spawn_blocking(move || {
-                                            let res = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
-                                                path: p,
-                                                layer_name: lname.clone(),
-                                                limit: 20_000,
-                                                max_bytes: Some(48 * 1024 * 1024),
-                                                open_options: Vec::new(),
-                                                gdal_bin: None,
-                                                env: BTreeMap::new(),
-                                            })
-                                            .map_err(|e| e.to_string());
-                                            let _ = tx.send(BgEvent::GisPreviewDone { name: lname, result: res });
-                                        });
+        // ---- Segmented Mode Toolbar (matches .gx-mode-tabs in gis-page.css) ----
+        egui::Frame::new()
+            .fill(subtle_bg)
+            .stroke(Stroke::new(1.0_f32, border_col))
+            .inner_margin(Margin::symmetric(12, 6))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(track_bg)
+                        .stroke(Stroke::new(1.0_f32, border_col))
+                        .corner_radius(CornerRadius::same(9))
+                        .inner_margin(Margin::same(3))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 3.0;
+                                for (label, m) in [
+                                    ("导入", GisExchangeMode::Import),
+                                    ("导出", GisExchangeMode::Export),
+                                    ("矢量文件转换", GisExchangeMode::Convert),
+                                    ("数据库之间迁移", GisExchangeMode::Migrate),
+                                ] {
+                                    let active = self.gis_mode == m;
+                                    let fill = if active { card_bg } else { Color32::TRANSPARENT };
+                                    let stroke = if active { Stroke::new(1.0_f32, border_strong) } else { Stroke::NONE };
+                                    let txt_col = if active { accent } else { muted };
+                                    let btn = egui::Button::new(RichText::new(label).size(12.0).color(txt_col))
+                                        .fill(fill)
+                                        .stroke(stroke)
+                                        .corner_radius(CornerRadius::same(6))
+                                        .min_size(Vec2::new(72.0, 28.0));
+                                    if ui.add(btn).clicked() {
+                                        self.gis_mode = m;
                                     }
                                 }
-                            }
-                        });
-                        if let Some(info) = &self.gis_inspect {
-                            ui.add_space(4.0);
-                            ui.label(RichText::new(format!("驱动：{} · {} 图层", info.driver_short_name, info.layers.len())).size(11.0).color(BRAND_EMERALD));
-                        }
-                    } else {
-                        ui.label(RichText::new(format!("当前源连接：{}", self.active_profile().map(|p| p.name.as_str()).unwrap_or("未选择"))).size(11.5));
-                        ui.horizontal(|ui| {
-                            ui.label("源表:");
-                            ui.text_edit_singleline(&mut self.gis_target_table);
-                        });
-                    }
-                });
-                ui.add_space(8.0);
-
-                // Step 2 Card
-                egui::Frame::new().fill(card_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    step_head(ui, "2", match self.gis_mode {
-                        GisExchangeMode::Import => "目标数据库",
-                        GisExchangeMode::Export => "目标格式与输出路径",
-                        GisExchangeMode::Convert => "目标格式与输出",
-                        GisExchangeMode::Migrate => "目标数据库与目标表",
-                    });
-                    if self.gis_mode == GisExchangeMode::Import {
-                        ui.horizontal(|ui| {
-                            ui.label("目标表 (schema.table):");
-                            ui.text_edit_singleline(&mut self.gis_target_table);
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("导入模式:");
-                            for (val, lbl) in [("create", "新建表"), ("append", "追加"), ("overwrite", "覆盖")] {
-                                ui.selectable_value(&mut self.gis_import_mode, val.into(), lbl);
-                            }
-                        });
-                    } else {
-                        ui.label(RichText::new("输出格式（15 种矢量格式）").size(11.0).color(muted));
-                        ui.horizontal_wrapped(|ui| {
-                            for (ext, lbl) in [
-                                (".gpkg", "GeoPackage"), (".geojson", "GeoJSON"), (".shp", "Shapefile"),
-                                (".kml", "KML"), (".tab", "MapInfo TAB"), (".mif", "MapInfo MIF/MID"),
-                                (".sqlite", "SpatiaLite"), (".gml", "GML"), (".gpx", "GPX"),
-                                (".fgb", "FlatGeobuf"), (".parquet", "GeoParquet"), (".arrow", "GeoArrow"),
-                                (".geojsonl", "GeoJSON Lines"), (".jsonfg", "OGC JSON-FG"), (".gdb", "FileGDB"),
-                            ] {
-                                ui.selectable_value(&mut self.gis_format_ext, ext.into(), lbl);
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label("输出路径:");
-                            ui.text_edit_singleline(&mut self.gis_output_path);
-                            if ui.button("选择路径").clicked() {
-                                if let Some(p) = rfd::FileDialog::new().save_file() {
-                                    self.gis_output_path = p.display().to_string();
-                                }
-                            }
-                        });
-                    }
-                });
-                ui.add_space(8.0);
-
-                // Step 3 Card: Parameters & GEOS Quick Ops
-                egui::Frame::new().fill(card_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(10)).show(ui, |ui| {
-                    step_head(ui, "3", "坐标系 / 编码 / GEOS 空间处理");
-                    egui::Grid::new("gis_param_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                        ui.label("源 CRS");
-                        egui::ComboBox::from_id_salt("gis_src_crs").width(110.0).selected_text(&self.gis_src_crs).show_ui(ui, |ui| {
-                            for c in ["EPSG:4326", "GCJ02", "BD09", "EPSG:4490", "EPSG:3857"] {
-                                ui.selectable_value(&mut self.gis_src_crs, c.into(), c);
-                            }
-                        });
-                        ui.label("目标 CRS");
-                        egui::ComboBox::from_id_salt("gis_dst_crs").width(110.0).selected_text(&self.gis_dst_crs).show_ui(ui, |ui| {
-                            for c in ["EPSG:4326", "GCJ02", "BD09", "EPSG:4490", "EPSG:3857"] {
-                                ui.selectable_value(&mut self.gis_dst_crs, c.into(), c);
-                            }
-                        });
-                        ui.end_row();
-                        ui.label("文件编码");
-                        egui::ComboBox::from_id_salt("gis_enc_cb").width(110.0).selected_text(&self.gis_encoding).show_ui(ui, |ui| {
-                            for e in ["自动检测", "UTF-8", "CP936", "GB18030", "CP950", "CP1252"] {
-                                ui.selectable_value(&mut self.gis_encoding, e.into(), e);
-                            }
-                        });
-                        ui.label("几何修复");
-                        ui.checkbox(&mut self.gis_make_valid, "导入/转换前修复无效几何");
-                        ui.end_row();
-                    });
-                    if self.gis_src_crs == "GCJ02" || self.gis_src_crs == "BD09" || self.gis_dst_crs == "GCJ02" || self.gis_dst_crs == "BD09" {
-                        ui.colored_label(accent, RichText::new(format!("已启用国内坐标系纠偏：{} → {}", self.gis_src_crs, self.gis_dst_crs)).size(11.0));
-                    }
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label("缓冲:");
-                        ui.add(egui::TextEdit::singleline(&mut self.gis_buffer_dist).desired_width(48.0));
-                        if ui.button("GEOS 缓冲").clicked() && !self.gis_input_path.is_empty() && !self.gis_output_path.is_empty() {
-                            let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
-                                operation: "buffer".into(),
-                                input_path: self.gis_input_path.trim().to_string(),
-                                output_path: Some(self.gis_output_path.trim().to_string()),
-                                driver_name: Some("GPKG".into()),
-                                layer_name: None, output_layer_name: None,
-                                distance: self.gis_buffer_dist.parse().ok(), quad_segs: Some(8),
-                                tolerance: None, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
-                            };
-                            let tx = self.tx.clone();
-                            self.rt.spawn_blocking(move || {
-                                let res = gis_core::spatial_ops::geos_single_layer_op(&req)
-                                    .map(|r| format!("GEOS 缓冲完成：{} 要素", r.feature_count))
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(BgEvent::GisOpDone(res));
                             });
-                        }
-                        ui.label("抽稀:");
-                        ui.add(egui::TextEdit::singleline(&mut self.gis_simplify_tol).desired_width(48.0));
-                        if ui.button("GEOS 抽稀").clicked() && !self.gis_input_path.is_empty() && !self.gis_output_path.is_empty() {
-                            let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
-                                operation: "simplify".into(),
-                                input_path: self.gis_input_path.trim().to_string(),
-                                output_path: Some(self.gis_output_path.trim().to_string()),
-                                driver_name: Some("GPKG".into()),
-                                layer_name: None, output_layer_name: None,
-                                distance: None, quad_segs: None,
-                                tolerance: self.gis_simplify_tol.parse().ok(), preserve_topology: true,
-                                gdal_bin: None, env: BTreeMap::new(),
-                            };
-                            let tx = self.tx.clone();
-                            self.rt.spawn_blocking(move || {
-                                let res = gis_core::spatial_ops::geos_single_layer_op(&req)
-                                    .map(|r| format!("GEOS 抽稀完成：{} 要素", r.feature_count))
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(BgEvent::GisOpDone(res));
-                            });
-                        }
-                        if ui.button("拓扑检查").clicked() && !self.gis_input_path.is_empty() {
-                            let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
-                                operation: "check_geometry".into(),
-                                input_path: self.gis_input_path.trim().to_string(),
-                                output_path: None, driver_name: None, layer_name: None, output_layer_name: None,
-                                distance: None, quad_segs: None, tolerance: None, preserve_topology: false,
-                                gdal_bin: None, env: BTreeMap::new(),
-                            };
-                            let tx = self.tx.clone();
-                            self.rt.spawn_blocking(move || {
-                                let res = gis_core::spatial_ops::geos_single_layer_op(&req)
-                                    .map(|r| format!("拓扑检查完成：{} 要素，{} 无效几何", r.feature_count, r.invalid_count))
-                                    .map_err(|e| e.to_string());
-                                let _ = tx.send(BgEvent::GisOpDone(res));
-                            });
+                        });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if self.ai_modal.gis_agent_enabled
+                            && ui.add(
+                                egui::Button::new(RichText::new("GIS AI 助手 (54)").size(11.5).color(accent))
+                                    .fill(soft_bg)
+                                    .stroke(Stroke::new(1.0_f32, border_col))
+                                    .corner_radius(CornerRadius::same(6)),
+                            ).clicked()
+                        {
+                            self.toggle_drawer(RightDrawer::GisAgent);
                         }
                     });
                 });
             });
 
-            // Right Column: Live GPU Map Preview
-            cols[1].vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("空间结果 / 图层预览（wgpu 原生画布）").strong().size(12.0));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("缩放至全图").clicked() {
-                            self.map_state.fit_layers(&self.map_layers, Vec2::new(560.0, 420.0));
-                        }
-                        if ui.selectable_label(self.map_state.measure_mode, "测距").clicked() {
-                            self.map_state.measure_mode = !self.map_state.measure_mode;
-                            if !self.map_state.measure_mode { self.map_state.measure_pts.clear(); }
+        // Helper for step circle badge (.gx-step-head)
+        let step_head = |ui: &mut egui::Ui, num: &str, title: &str| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 11.0, soft_bg);
+                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num, FontId::proportional(11.0), accent);
+                ui.label(RichText::new(title).strong().size(13.5).color(fg));
+            });
+            ui.add_space(10.0);
+        };
+
+        // ---- Single-column full-width scrollable step cards (matches .gis-exchange) ----
+        let body_h = (ui.available_height() - 26.0).max(200.0);
+        ScrollArea::vertical().id_salt("gis_exchange_scroll").max_height(body_h).show(ui, |ui| {
+            ui.add_space(10.0);
+            let card_w = (ui.available_width() - 24.0).max(480.0);
+
+            // ---- Card 1: Source File / Table ----
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                egui::Frame::new()
+                    .fill(card_bg)
+                    .stroke(Stroke::new(1.0_f32, border_col))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 40.0);
+                        step_head(ui, "1", match self.gis_mode {
+                            GisExchangeMode::Import => "源文件",
+                            GisExchangeMode::Export => "源数据库与源表",
+                            GisExchangeMode::Convert => "源矢量文件",
+                            GisExchangeMode::Migrate => "源数据库与源表",
+                        });
+                        if matches!(self.gis_mode, GisExchangeMode::Import | GisExchangeMode::Convert) {
+                            let drop_w = (card_w - 44.0).max(300.0);
+                            let (dr, dresp) = ui.allocate_exact_size(Vec2::new(drop_w, 84.0), egui::Sense::click());
+                            ui.painter().rect_filled(dr, CornerRadius::same(8), subtle_bg);
+                            ui.painter().rect_stroke(dr, CornerRadius::same(8), Stroke::new(1.5_f32, if dresp.hovered() { accent } else { border_strong }), egui::StrokeKind::Inside);
+                            let ir = egui::Rect::from_min_size(egui::pos2(dr.center().x - 12.0, dr.top() + 14.0), Vec2::new(24.0, 24.0));
+                            paint_icon(ui.painter(), ir, Icon::Download, accent);
+                            let main_txt = if self.gis_input_path.is_empty() {
+                                "点击选择或拖拽矢量文件到此处"
+                            } else {
+                                self.gis_input_path.as_str()
+                            };
+                            let sub_txt = if self.gis_input_path.is_empty() {
+                                "选择 .tab 会自动加载同目录的 .dat / .map / .id；也支持 SHP · GeoJSON · KML · GPKG · GML · DXF 等"
+                            } else {
+                                "点击重新选择其他矢量文件"
+                            };
+                            ui.painter().text(egui::pos2(dr.center().x, dr.top() + 50.0), egui::Align2::CENTER_CENTER, main_txt, FontId::proportional(12.5), fg);
+                            ui.painter().text(egui::pos2(dr.center().x, dr.top() + 68.0), egui::Align2::CENTER_CENTER, sub_txt, FontId::proportional(10.5), muted);
+                            if dresp.clicked() {
+                                if let Some(p) = rfd::FileDialog::new()
+                                    .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab", "tif", "tiff"])
+                                    .pick_file()
+                                {
+                                    self.gis_input_path = p.display().to_string();
+                                }
+                            }
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                if ui.button("选择文件夹（.gdb 等目录型数据）").clicked() {
+                                    if let Some(d) = rfd::FileDialog::new().pick_folder() {
+                                        self.gis_input_path = d.display().to_string();
+                                    }
+                                }
+                                if ui.button("读取图层与编码").clicked() && !self.gis_input_path.trim().is_empty() {
+                                    let p = self.gis_input_path.trim().to_string();
+                                    let tx = self.tx.clone();
+                                    self.rt.spawn_blocking(move || {
+                                        let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                                            path: p, open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                                        }).map_err(|e| e.to_string());
+                                        let _ = tx.send(BgEvent::GisInspectDone(res));
+                                    });
+                                }
+                                if let Some(info) = &self.gis_inspect {
+                                    ui.label(RichText::new(format!("驱动：{} · {} 图层", info.driver_short_name, info.layers.len())).size(11.0).color(BRAND_EMERALD));
+                                } else {
+                                    ui.label(RichText::new("普通矢量文件请直接点上方区域选择文件").size(11.0).color(muted));
+                                }
+                            });
+                        } else {
+                            let active_conn_name = self.active_profile().map(|p| p.name.clone()).unwrap_or_else(|| "未选择连接".into());
+                            ui.columns(2, |c| {
+                                c[0].label(RichText::new("源连接").size(11.0).color(muted));
+                                c[0].label(RichText::new(&active_conn_name).size(12.5).strong());
+                                c[1].label(RichText::new("源表（schema.table）").size(11.0).color(muted));
+                                c[1].add(egui::TextEdit::singleline(&mut self.gis_target_table).desired_width(f32::INFINITY));
+                            });
                         }
                     });
-                });
-                if !self.map_layers.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        for layer in &mut self.map_layers {
-                            ui.checkbox(&mut layer.visible, RichText::new(&layer.name).color(layer.color));
+            });
+
+            ui.add_space(12.0);
+
+            // ---- Card 2: Target Database / Format ----
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                egui::Frame::new()
+                    .fill(card_bg)
+                    .stroke(Stroke::new(1.0_f32, border_col))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 40.0);
+                        step_head(ui, "2", match self.gis_mode {
+                            GisExchangeMode::Import => "目标数据库",
+                            GisExchangeMode::Export => "目标格式与输出路径",
+                            GisExchangeMode::Convert => "目标格式与输出",
+                            GisExchangeMode::Migrate => "目标数据库与目标表",
+                        });
+                        if self.gis_mode == GisExchangeMode::Import {
+                            let active_conn_name = self.active_profile().map(|p| format!("{} · {}", p.name, p.engine.display_name())).unwrap_or_else(|| "选择目标连接".into());
+                            ui.columns(2, |c| {
+                                c[0].label(RichText::new("连接").size(11.0).color(muted));
+                                egui::ComboBox::from_id_salt("gx_import_conn").width(c[0].available_width() - 8.0).selected_text(&active_conn_name).show_ui(&mut c[0], |ui| {
+                                    for p in &self.connections {
+                                        if ui.selectable_label(self.active_conn_id.as_deref() == Some(p.id.as_str()), format!("{} · {}", p.name, p.engine.display_name())).clicked() {
+                                            self.active_conn_id = Some(p.id.clone());
+                                        }
+                                    }
+                                });
+                                c[1].label(RichText::new("目标表（schema.table）").size(11.0).color(muted));
+                                c[1].add(egui::TextEdit::singleline(&mut self.gis_target_table).desired_width(f32::INFINITY));
+                            });
+                            ui.add_space(10.0);
+                            ui.label(RichText::new("导入模式").size(11.0).color(muted));
+                            ui.horizontal(|ui| {
+                                for (val, lbl) in [("create", "新建表"), ("append", "追加"), ("overwrite", "覆盖")] {
+                                    let active = self.gis_import_mode == val;
+                                    if ui.add(egui::Button::new(RichText::new(lbl).color(if active { accent } else { muted })).fill(if active { soft_bg } else { subtle_bg }).stroke(Stroke::new(1.0_f32, if active { accent } else { border_col })).corner_radius(CornerRadius::same(6))).clicked() {
+                                        self.gis_import_mode = val.into();
+                                    }
+                                }
+                            });
+                        } else {
+                            ui.label(RichText::new("输出格式").size(11.0).color(muted));
+                            ui.horizontal_wrapped(|ui| {
+                                for (ext, lbl) in [
+                                    (".gpkg", "GeoPackage"), (".geojson", "GeoJSON"), (".shp", "Shapefile"),
+                                    (".kml", "KML"), (".tab", "MapInfo TAB"), (".mif", "MapInfo MIF/MID"),
+                                    (".sqlite", "SpatiaLite"), (".gml", "GML"), (".gpx", "GPX"),
+                                    (".fgb", "FlatGeobuf"), (".parquet", "GeoParquet"), (".arrow", "GeoArrow"),
+                                    (".geojsonl", "GeoJSON Lines"), (".jsonfg", "OGC JSON-FG"), (".gdb", "FileGDB"),
+                                ] {
+                                    let active = self.gis_format_ext == ext;
+                                    if ui.add(egui::Button::new(RichText::new(lbl).size(11.5).color(if active { Color32::WHITE } else { fg })).fill(if active { accent } else { subtle_bg }).stroke(Stroke::new(1.0_f32, if active { accent } else { border_col })).corner_radius(CornerRadius::same(14))).clicked() {
+                                        self.gis_format_ext = ext.into();
+                                    }
+                                }
+                            });
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("输出路径").size(11.0).color(muted));
+                                ui.add(egui::TextEdit::singleline(&mut self.gis_output_path).desired_width((card_w - 220.0).max(200.0)).hint_text(format!("选择路径并保存为 {}", self.gis_format_ext)));
+                                if ui.button("选择路径").clicked() {
+                                    if let Some(p) = rfd::FileDialog::new().save_file() {
+                                        self.gis_output_path = p.display().to_string();
+                                    }
+                                }
+                            });
                         }
                     });
-                }
-                render_map_canvas(ui, &mut self.map_state, &self.map_layers, ui.available_height() - 12.0);
+            });
+
+            ui.add_space(12.0);
+
+            // ---- Card 3: Parameters & Action Button ----
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                egui::Frame::new()
+                    .fill(card_bg)
+                    .stroke(Stroke::new(1.0_f32, border_col))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(20, 16))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 40.0);
+                        step_head(ui, "3", "参数配置与空间处理");
+                        ui.columns(2, |c| {
+                            c[0].label(RichText::new("文件编码").size(11.0).color(muted));
+                            egui::ComboBox::from_id_salt("gx_enc").width(c[0].available_width() - 8.0).selected_text(&self.gis_encoding).show_ui(&mut c[0], |ui| {
+                                for e in ["自动检测", "UTF-8", "CP936", "GB18030", "CP950", "CP1252"] {
+                                    ui.selectable_value(&mut self.gis_encoding, e.into(), e);
+                                }
+                            });
+                            c[1].label(RichText::new("自动识别结果").size(11.0).color(muted));
+                            c[1].label(RichText::new(if self.gis_inspect.is_some() { "UTF-8 / 已解析" } else { "—" }).size(12.0).color(fg));
+                        });
+                        ui.add_space(8.0);
+                        ui.columns(2, |c| {
+                            c[0].label(RichText::new("源 CRS").size(11.0).color(muted));
+                            egui::ComboBox::from_id_salt("gx_src_crs").width(c[0].available_width() - 8.0).selected_text(&self.gis_src_crs).show_ui(&mut c[0], |ui| {
+                                for crs in ["EPSG:4326", "GCJ02", "BD09", "EPSG:4490", "EPSG:3857"] {
+                                    ui.selectable_value(&mut self.gis_src_crs, crs.into(), crs);
+                                }
+                            });
+                            c[1].label(RichText::new("目标 CRS").size(11.0).color(muted));
+                            egui::ComboBox::from_id_salt("gx_dst_crs").width(c[1].available_width() - 8.0).selected_text(&self.gis_dst_crs).show_ui(&mut c[1], |ui| {
+                                for crs in ["EPSG:4326", "GCJ02", "BD09", "EPSG:4490", "EPSG:3857"] {
+                                    ui.selectable_value(&mut self.gis_dst_crs, crs.into(), crs);
+                                }
+                            });
+                        });
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.gis_make_valid, "导入/转换前修复无效几何（GEOS MakeValid）");
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let primary_lbl = match self.gis_mode {
+                                    GisExchangeMode::Import => "开始导入",
+                                    GisExchangeMode::Export => "开始导出",
+                                    GisExchangeMode::Convert => "开始转换",
+                                    GisExchangeMode::Migrate => "开始迁移",
+                                };
+                                if ui.add(egui::Button::new(RichText::new(primary_lbl).color(Color32::WHITE).strong()).fill(accent).min_size(Vec2::new(112.0, 32.0)).corner_radius(CornerRadius::same(6))).clicked() {
+                                    self.status_text = format!("已提交「{primary_lbl}」任务（目标：{}）", self.gis_output_path);
+                                }
+                            });
+                        });
+                    });
+            });
+
+            ui.add_space(12.0);
+
+            // ---- Card 4: Collapsible GPU Map Preview Card ----
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                egui::Frame::new()
+                    .fill(card_bg)
+                    .stroke(Stroke::new(1.0_f32, border_col))
+                    .corner_radius(CornerRadius::same(10))
+                    .inner_margin(Margin::symmetric(20, 14))
+                    .show(ui, |ui| {
+                        ui.set_width(card_w - 40.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("图层与空间范围预览（wgpu 原生画布）").strong().size(12.5).color(fg));
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("缩放至全图").clicked() {
+                                    self.map_state.fit_layers(&self.map_layers, Vec2::new(720.0, 300.0));
+                                }
+                                if ui.selectable_label(self.map_state.measure_mode, "测距").clicked() {
+                                    self.map_state.measure_mode = !self.map_state.measure_mode;
+                                    if !self.map_state.measure_mode { self.map_state.measure_pts.clear(); }
+                                }
+                                if ui.small_button("加载到地图").clicked() {
+                                    if let Some(info) = &self.gis_inspect {
+                                        if let Some(layer) = info.layers.first() {
+                                            let p = self.gis_input_path.trim().to_string();
+                                            let lname = layer.name.clone();
+                                            let tx = self.tx.clone();
+                                            self.rt.spawn_blocking(move || {
+                                                let res = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
+                                                    path: p, layer_name: lname.clone(), limit: 20_000,
+                                                    max_bytes: Some(48 * 1024 * 1024), open_options: Vec::new(),
+                                                    gdal_bin: None, env: BTreeMap::new(),
+                                                }).map_err(|e| e.to_string());
+                                                let _ = tx.send(BgEvent::GisPreviewDone { name: lname, result: res });
+                                            });
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new("GEOS 快捷处理：").size(11.0).color(muted));
+                            ui.label(RichText::new("缓冲:").size(11.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.gis_buffer_dist).desired_width(48.0));
+                            if ui.small_button("缓冲").clicked() && !self.gis_input_path.is_empty() && !self.gis_output_path.is_empty() {
+                                let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                                    operation: "buffer".into(),
+                                    input_path: self.gis_input_path.trim().to_string(),
+                                    output_path: Some(self.gis_output_path.trim().to_string()),
+                                    driver_name: Some("GPKG".into()),
+                                    layer_name: None, output_layer_name: None,
+                                    distance: self.gis_buffer_dist.parse().ok(), quad_segs: Some(8),
+                                    tolerance: None, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
+                                };
+                                let tx = self.tx.clone();
+                                self.rt.spawn_blocking(move || {
+                                    let res = gis_core::spatial_ops::geos_single_layer_op(&req)
+                                        .map(|r| format!("GEOS 缓冲完成：{} 要素", r.feature_count))
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(BgEvent::GisOpDone(res));
+                                });
+                            }
+                            ui.label(RichText::new("抽稀:").size(11.0));
+                            ui.add(egui::TextEdit::singleline(&mut self.gis_simplify_tol).desired_width(48.0));
+                            if ui.small_button("抽稀").clicked() && !self.gis_input_path.is_empty() && !self.gis_output_path.is_empty() {
+                                let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                                    operation: "simplify".into(),
+                                    input_path: self.gis_input_path.trim().to_string(),
+                                    output_path: Some(self.gis_output_path.trim().to_string()),
+                                    driver_name: Some("GPKG".into()),
+                                    layer_name: None, output_layer_name: None,
+                                    distance: None, quad_segs: None,
+                                    tolerance: self.gis_simplify_tol.parse().ok(), preserve_topology: true,
+                                    gdal_bin: None, env: BTreeMap::new(),
+                                };
+                                let tx = self.tx.clone();
+                                self.rt.spawn_blocking(move || {
+                                    let res = gis_core::spatial_ops::geos_single_layer_op(&req)
+                                        .map(|r| format!("GEOS 抽稀完成：{} 要素", r.feature_count))
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(BgEvent::GisOpDone(res));
+                                });
+                            }
+                            if ui.small_button("拓扑检查").clicked() && !self.gis_input_path.is_empty() {
+                                let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                                    operation: "check_geometry".into(),
+                                    input_path: self.gis_input_path.trim().to_string(),
+                                    output_path: None, driver_name: None, layer_name: None, output_layer_name: None,
+                                    distance: None, quad_segs: None, tolerance: None, preserve_topology: false,
+                                    gdal_bin: None, env: BTreeMap::new(),
+                                };
+                                let tx = self.tx.clone();
+                                self.rt.spawn_blocking(move || {
+                                    let res = gis_core::spatial_ops::geos_single_layer_op(&req)
+                                        .map(|r| format!("拓扑检查完成：{} 要素，{} 无效几何", r.feature_count, r.invalid_count))
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(BgEvent::GisOpDone(res));
+                                });
+                            }
+                        });
+                        if !self.map_layers.is_empty() {
+                            ui.horizontal_wrapped(|ui| {
+                                for layer in &mut self.map_layers {
+                                    ui.checkbox(&mut layer.visible, RichText::new(&layer.name).color(layer.color));
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                        render_map_canvas(ui, &mut self.map_state, &self.map_layers, 280.0);
+                    });
+            });
+            ui.add_space(16.0);
+        });
+
+        // Inner statusbar matching WbStatusBar in GisExchangePage.tsx
+        ui.horizontal(|ui| {
+            let mlabel = match self.gis_mode {
+                GisExchangeMode::Import => "导入",
+                GisExchangeMode::Export => "导出",
+                GisExchangeMode::Convert => "矢量文件转换",
+                GisExchangeMode::Migrate => "数据库之间迁移",
+            };
+            ui.label(RichText::new(format!("GIS 数据交换 · {mlabel}")).size(10.5).color(muted));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.label(RichText::new(&self.status_text).size(10.5).color(muted));
             });
         });
     }
@@ -2388,8 +2509,25 @@ impl eframe::App for DbStudioNextApp {
 
 fn load_local_docker_env() -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
-    for candidate in ["docker/.env", "../docker/.env", "../../docker/.env"] {
-        if let Ok(content) = std::fs::read_to_string(candidate) {
+    let mut candidates: Vec<std::path::PathBuf> = vec![
+        "docker/.env".into(),
+        "../docker/.env".into(),
+        "../../docker/.env".into(),
+        "../../../docker/.env".into(),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        let mut dir = exe.parent().map(|p| p.to_path_buf());
+        for _ in 0..6 {
+            if let Some(d) = dir {
+                candidates.push(d.join("docker/.env"));
+                dir = d.parent().map(|p| p.to_path_buf());
+            } else {
+                break;
+            }
+        }
+    }
+    for path in candidates {
+        if let Ok(content) = std::fs::read_to_string(&path) {
             for line in content.lines() {
                 let trimmed = line.trim();
                 if trimmed.is_empty() || trimmed.starts_with('#') {

@@ -78,6 +78,7 @@ async fn live_all_engines_smoke_test() {
         .await
         .expect("sqlite query");
     assert_eq!(q.row_count, 1);
+    let _ = db_core::list_tables(&sqlite, "main", 100).await.expect("sqlite list_tables");
 
     // 2. PostgreSQL
     let pg = make_profile(
@@ -97,6 +98,7 @@ async fn live_all_engines_smoke_test() {
         .await
         .expect("postgres query");
     assert_eq!(q.row_count, 1);
+    let _ = db_core::list_tables(&pg, "public", 100).await.expect("postgres list_tables");
 
     // 3. PostGIS
     let postgis = make_profile(
@@ -131,6 +133,7 @@ async fn live_all_engines_smoke_test() {
         .await
         .expect("mysql query");
     assert_eq!(q.row_count, 1);
+    let _ = db_core::list_tables(&mysql, "dbstudio_test", 100).await.expect("mysql list_tables");
 
     // 5. MariaDB
     let mariadb = make_profile(
@@ -148,6 +151,7 @@ async fn live_all_engines_smoke_test() {
         .await
         .expect("mariadb query");
     assert_eq!(q.row_count, 1);
+    let _ = db_core::list_tables(&mariadb, "dbstudio_test", 100).await.expect("mariadb list_tables");
 
     // 6. SQL Server
     let mssql = make_profile(
@@ -167,6 +171,7 @@ async fn live_all_engines_smoke_test() {
         .await
         .expect("sqlserver query");
     assert_eq!(q.row_count, 1);
+    let _ = db_core::list_tables(&mssql, "dbo", 100).await.expect("sqlserver list_tables");
 
     // 7. MongoDB
     let mongo = make_profile(
@@ -186,6 +191,7 @@ async fn live_all_engines_smoke_test() {
         .await
         .expect("mongodb ping command");
     assert_eq!(q.row_count, 1);
+    let _ = db_core::list_tables(&mongo, "dbstudio_test", 100).await.expect("mongodb list_tables");
 
     // 8. Oracle explicitly reports ODPI-C / Instant Client requirement
     let oracle = make_profile(
