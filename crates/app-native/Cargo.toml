@@ -20,6 +20,7 @@ egui_extras = { version = "0.31", features = ["default"] }
 egui_plot = "0.31"
 gis-agent = { path = "../gis-agent" }
 gis-core = { path = "../gis-core" }
+image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.17"
 serde_json = "1.0"
 storage-core = { path = "../storage-core" }

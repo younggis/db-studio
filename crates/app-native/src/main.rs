@@ -7,6 +7,7 @@
 //! - Direct `ai-core` & `gis-agent` (54 controlled GIS tools, ApprovalGate, RAG retrieval)
 
 mod map_view;
+mod sql_highlight;
 mod theme;
 
 use std::collections::BTreeMap;
@@ -99,6 +100,8 @@ struct DbStudioNextApp {
     tabs: Vec<SqlTab>,
     active_tab_idx: usize,
     query_limit: usize,
+    show_history: bool,
+    history_filter: String,
 
     // GIS Exchange & GPU Map Canvas
     gis_input_path: String,
@@ -182,6 +185,8 @@ impl DbStudioNextApp {
             tabs: vec![initial_tab],
             active_tab_idx: 0,
             query_limit: 1_000,
+            show_history: false,
+            history_filter: String::new(),
             gis_input_path: String::new(),
             gis_output_path: String::new(),
             gis_inspect: None,
@@ -444,6 +449,8 @@ impl DbStudioNextApp {
         // Virtualized scrolling list handles 10,000+ tables at 60fps.
         let mut clicked_table: Option<String> = None;
         let mut preview_table: Option<String> = None;
+        let mut inspect_table: Option<String> = None;
+        let mut copy_name: Option<String> = None;
         ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 22.0, filtered.len(), |ui, range| {
             for pos in range {
                 let tbl = &self.tables[filtered[pos]];
@@ -456,10 +463,33 @@ impl DbStudioNextApp {
                 if resp.double_clicked() {
                     preview_table = Some(tbl.name.clone());
                 }
+                let tname = tbl.name.clone();
+                resp.context_menu(|ui| {
+                    if ui.button("预览前 100 行").clicked() {
+                        preview_table = Some(tname.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("查看表结构").clicked() {
+                        inspect_table = Some(tname.clone());
+                        ui.close_menu();
+                    }
+                    if ui.button("复制表名").clicked() {
+                        copy_name = Some(tname.clone());
+                        ui.close_menu();
+                    }
+                });
             }
         });
         if let Some(t) = clicked_table {
             self.load_columns(t);
+        }
+        if let Some(t) = inspect_table {
+            self.load_columns(t);
+            self.page = NavPage::Tools;
+        }
+        if let Some(name) = copy_name {
+            ui.ctx().copy_text(name.clone());
+            self.status_text = format!("已复制表名：{name}");
         }
         if let Some(t) = preview_table {
             let engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Sqlite);
@@ -685,6 +715,9 @@ impl DbStudioNextApp {
                 ui.separator();
                 ui.colored_label(risk_color, format!("[{risk_label}]"));
             }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.toggle_value(&mut self.show_history, format!("查询历史 ({})", self.history.entries.len()));
+            });
         });
         if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
             run_clicked = true;
@@ -693,14 +726,56 @@ impl DbStudioNextApp {
             self.run_active_query();
         }
 
-        // SQL editor (pure Rust, full IME support, zero textarea overhead)
+        // Optional collapsible Query History drawer
+        if self.show_history {
+            let mut apply_sql: Option<String> = None;
+            ui.group(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("查询历史").strong());
+                    ui.add(egui::TextEdit::singleline(&mut self.history_filter).hint_text("筛选 SQL / 连接名...").desired_width(240.0));
+                });
+                let hterm = self.history_filter.trim().to_ascii_lowercase();
+                ScrollArea::vertical().id_salt("sql_history_drawer").max_height(130.0).show(ui, |ui| {
+                    for entry in self.history.entries.iter().rev().take(100) {
+                        if !hterm.is_empty()
+                            && !entry.sql.to_ascii_lowercase().contains(&hterm)
+                            && !entry.connection_name.to_ascii_lowercase().contains(&hterm)
+                        {
+                            continue;
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("[{} ms]", entry.duration_ms)).small().monospace().weak());
+                            let preview: String = entry.sql.replace('\n', " ").chars().take(72).collect();
+                            if ui.small_button("载入").clicked() {
+                                apply_sql = Some(entry.sql.clone());
+                            }
+                            ui.label(RichText::new(preview).small().monospace());
+                        });
+                    }
+                });
+            });
+            if let Some(sql) = apply_sql {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = sql;
+                }
+            }
+        }
+
+        // SQL editor with pure-Rust syntax highlighting
+        let dark = self.dark_mode;
         if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                let mut job = sql_highlight::highlight_sql_job(string, egui::FontId::monospace(12.5), dark);
+                job.wrap.max_width = wrap_width;
+                ui.fonts(|f| f.layout_job(job))
+            };
             ui.add(
                 egui::TextEdit::multiline(&mut tab.sql)
                     .code_editor()
                     .desired_rows(9)
                     .desired_width(f32::INFINITY)
-                    .hint_text("输入 SQL 查询..."),
+                    .hint_text("输入 SQL 查询...")
+                    .layouter(&mut layouter),
             );
             ui.separator();
             if let Some(ref err) = tab.error {
@@ -1143,9 +1218,41 @@ impl DbStudioNextApp {
             }
         });
         if !self.diff_result_text.is_empty() {
-            ui.add(egui::TextEdit::multiline(&mut self.diff_result_text).code_editor().desired_rows(10).desired_width(f32::INFINITY));
+            ui.add(egui::TextEdit::multiline(&mut self.diff_result_text).code_editor().desired_rows(8).desired_width(f32::INFINITY));
         }
         ui.separator();
+        if let Some(tbl) = &self.selected_table {
+            ui.label(RichText::new(format!("当前表结构：{tbl}（{} 列）", self.selected_columns.len())).strong());
+            if !self.selected_columns.is_empty() {
+                TableBuilder::new(ui)
+                    .id_salt("table_structure_grid")
+                    .striped(true)
+                    .resizable(true)
+                    .column(Column::initial(160.0))
+                    .column(Column::initial(120.0))
+                    .column(Column::initial(70.0))
+                    .column(Column::initial(70.0))
+                    .column(Column::remainder())
+                    .header(22.0, |mut h| {
+                        h.col(|ui| { ui.strong("列名"); });
+                        h.col(|ui| { ui.strong("类型"); });
+                        h.col(|ui| { ui.strong("可空"); });
+                        h.col(|ui| { ui.strong("主键"); });
+                        h.col(|ui| { ui.strong("默认值"); });
+                    })
+                    .body(|body| {
+                        body.rows(20.0, self.selected_columns.len(), |mut row| {
+                            let col = &self.selected_columns[row.index()];
+                            row.col(|ui| { ui.monospace(&col.name); });
+                            row.col(|ui| { ui.label(&col.data_type); });
+                            row.col(|ui| { ui.label(if col.nullable { "YES" } else { "NO" }); });
+                            row.col(|ui| { ui.label(if col.primary_key { "PK" } else { "-" }); });
+                            row.col(|ui| { ui.label(col.default_value.as_deref().unwrap_or("-")); });
+                        });
+                    });
+            }
+            ui.separator();
+        }
         ui.label(format!("引擎: {} v{}", self.engine_info.name, self.engine_info.version));
         ui.label(format!("并行线程: {}", self.engine_info.rayon_threads));
         ui.label(format!("平台: {}-{}", self.engine_info.platform, self.engine_info.arch));
@@ -1273,13 +1380,28 @@ impl eframe::App for DbStudioNextApp {
     }
 }
 
+fn load_window_icon() -> Option<egui::IconData> {
+    let bytes = include_bytes!("../../../apps/desktop/resources/dbstudio.png");
+    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let (width, height) = img.dimensions();
+    Some(egui::IconData {
+        rgba: img.into_raw(),
+        width,
+        height,
+    })
+}
+
 fn main() -> eframe::Result<()> {
     let started_at = Instant::now();
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("DB Studio Next (Pure Rust + wgpu)")
+        .with_inner_size([1440.0, 900.0])
+        .with_min_inner_size([1024.0, 680.0]);
+    if let Some(icon) = load_window_icon() {
+        viewport = viewport.with_icon(icon);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("DB Studio Next (Pure Rust + wgpu)")
-            .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([1024.0, 680.0]),
+        viewport,
         ..Default::default()
     };
     eframe::run_native(

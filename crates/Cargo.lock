@@ -106,6 +106,7 @@ dependencies = [
  "egui_plot",
  "gis-agent",
  "gis-core",
+ "image",
  "rfd",
  "serde_json",
  "storage-core",
