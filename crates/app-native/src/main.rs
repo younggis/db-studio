@@ -1382,7 +1382,10 @@ impl eframe::App for DbStudioNextApp {
 
 fn load_window_icon() -> Option<egui::IconData> {
     let bytes = include_bytes!("../../../apps/desktop/resources/dbstudio.png");
-    let img = image::load_from_memory(bytes).ok()?.into_rgba8();
+    let img = image::load_from_memory(bytes)
+        .ok()?
+        .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+        .into_rgba8();
     let (width, height) = img.dimensions();
     Some(egui::IconData {
         rgba: img.into_raw(),
@@ -1393,10 +1396,19 @@ fn load_window_icon() -> Option<egui::IconData> {
 
 fn main() -> eframe::Result<()> {
     let started_at = Instant::now();
+    // On Windows, default wgpu backend probing can hang or fail on DX12 surfaces.
+    // Prefer GL (lightweight, ~182 MiB, instant window creation) unless the user
+    // explicitly sets WGPU_BACKEND (e.g. WGPU_BACKEND=vulkan).
+    #[cfg(target_os = "windows")]
+    if std::env::var_os("WGPU_BACKEND").is_none() {
+        std::env::set_var("WGPU_BACKEND", "gl");
+    }
+
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("DB Studio Next (Pure Rust + wgpu)")
         .with_inner_size([1440.0, 900.0])
-        .with_min_inner_size([1024.0, 680.0]);
+        .with_min_inner_size([1024.0, 680.0])
+        .with_active(true);
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
     }
