@@ -76,8 +76,11 @@ struct DbStudioNextApp {
     startup_ms: u128,
 
     // Storage-backed state
+    logo_texture: Option<egui::TextureHandle>,
     connections: Vec<ConnectionProfile>,
     active_conn_id: Option<String>,
+    obj_browser_expanded: bool,
+    sql_read_only: bool,
     new_conn_name: String,
     new_conn_engine: DatabaseEngine,
     new_conn_host: String,
@@ -135,8 +138,45 @@ impl DbStudioNextApp {
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
         let (tx, rx) = channel();
         let store = LocalStore::open(LocalStore::default_dir()).expect("local store");
-        let connections = store.load_connections().unwrap_or_default();
+        let mut connections = store.load_connections().unwrap_or_default();
+        if connections.is_empty() {
+            let now = Utc::now();
+            let preset = |name: &str, engine: DatabaseEngine, host: &str, port: u16, db: &str, user: &str| ConnectionProfile {
+                id: Uuid::new_v4().to_string(),
+                name: name.into(),
+                engine,
+                host: Some(host.into()),
+                port: Some(port),
+                database: Some(db.into()),
+                user: Some(user.into()),
+                password: Some(String::new()),
+                path: None,
+                ssl: false,
+                tls_mode: storage_core::TlsMode::Disable,
+                read_only: false,
+                ssh: None,
+                service_name: None,
+                created_at: now,
+                updated_at: now,
+            };
+            connections = vec![
+                preset("PostgreSQL / PostGIS", DatabaseEngine::Postgres, "127.0.0.1", 25432, "dbstudio_test", "dbstudio"),
+                preset("MySQL 8.4", DatabaseEngine::Mysql, "127.0.0.1", 23306, "dbstudio_test", "dbstudio"),
+                preset("MariaDB 11.4", DatabaseEngine::Mariadb, "127.0.0.1", 23307, "dbstudio_test", "dbstudio"),
+                preset("SQL Server 2022", DatabaseEngine::Sqlserver, "127.0.0.1", 21433, "master", "sa"),
+                preset("Oracle 26ai Free", DatabaseEngine::Oracle, "127.0.0.1", 21521, "FREEPDB1", "system"),
+                preset("MongoDB 7", DatabaseEngine::Mongodb, "127.0.0.1", 27018, "dbstudio_test", "dbstudio"),
+                ConnectionProfile::new_sqlite("SQLite (本地文件)", ":memory:"),
+            ];
+        }
         let active_conn_id = connections.first().map(|c| c.id.clone());
+        let logo_texture = load_logo_rgba(64).map(|(rgba, w, h)| {
+            cc.egui_ctx.load_texture(
+                "db_studio_logo",
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+                egui::TextureOptions::LINEAR,
+            )
+        });
         let history = store.load_history().unwrap_or_default();
         let ai_settings = store.load_ai_settings().unwrap_or_default();
         let basemaps = store.load_basemaps().unwrap_or_else(|_| BasemapConfig::defaults());
@@ -165,8 +205,11 @@ impl DbStudioNextApp {
             ),
             engine_info,
             startup_ms,
+            logo_texture,
             connections,
             active_conn_id,
+            obj_browser_expanded: true,
+            sql_read_only: false,
             new_conn_name: String::new(),
             new_conn_engine: DatabaseEngine::Sqlite,
             new_conn_host: "127.0.0.1".into(),
@@ -391,49 +434,213 @@ impl DbStudioNextApp {
         });
     }
 
-    fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("DB STUDIO NEXT").strong().size(15.0).color(BRAND_SKY));
-            ui.label(RichText::new("PURE RUST · WGPU").small().color(BRAND_EMERALD));
-            ui.separator();
+    fn page_title(&self) -> &'static str {
+        match self.page {
+            NavPage::Connections => "连接管理",
+            NavPage::SqlWorkbench => "SQL 查询",
+            NavPage::GisExchange => "GIS 交换",
+            NavPage::GisAgent => "GIS AI 助手",
+            NavPage::BiCharts => "图表",
+            NavPage::Tools => "表设计与工具",
+            NavPage::AiAssistant => "AI 助手",
+            NavPage::Settings => "模型与地图设置",
+        }
+    }
 
-            for (label, target) in [
-                ("连接", NavPage::Connections),
-                ("SQL 工作台", NavPage::SqlWorkbench),
-                ("GIS 地图/转换", NavPage::GisExchange),
-                ("GIS AI (54)", NavPage::GisAgent),
-                ("BI 图表", NavPage::BiCharts),
-                ("工具集", NavPage::Tools),
-                ("AI 助手", NavPage::AiAssistant),
-                ("设置", NavPage::Settings),
-            ] {
-                let selected = self.page == target;
-                if ui.selectable_label(selected, label).clicked() {
-                    self.page = target;
+    fn render_menu_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        egui::menu::bar(ui, |ui| {
+            ui.menu_button("File", |ui| {
+                if ui.button("新建查询标签").clicked() {
+                    let n = self.tabs.len() + 1;
+                    self.tabs.push(SqlTab {
+                        id: Uuid::new_v4().to_string(),
+                        title: format!("查询 {n}"),
+                        sql: String::new(),
+                        result: None,
+                        error: None,
+                        running: false,
+                    });
+                    self.active_tab_idx = self.tabs.len() - 1;
+                    self.page = NavPage::SqlWorkbench;
+                    ui.close_menu();
                 }
+                if ui.button("连接管理").clicked() {
+                    self.page = NavPage::Connections;
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("退出").clicked() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            });
+            ui.menu_button("Edit", |ui| {
+                if ui.button("刷新对象浏览器").clicked() {
+                    self.refresh_tables();
+                    ui.close_menu();
+                }
+                if ui.button("切换查询历史").clicked() {
+                    self.show_history = !self.show_history;
+                    self.page = NavPage::SqlWorkbench;
+                    ui.close_menu();
+                }
+            });
+            ui.menu_button("View", |ui| {
+                if ui.button(if self.dark_mode { "切换到浅色主题" } else { "切换到深色主题" }).clicked() {
+                    self.dark_mode = !self.dark_mode;
+                    apply_theme(ctx, self.dark_mode);
+                    ui.close_menu();
+                }
+                ui.separator();
+                if ui.button("SQL 编辑器").clicked() { self.page = NavPage::SqlWorkbench; ui.close_menu(); }
+                if ui.button("GIS 交换").clicked() { self.page = NavPage::GisExchange; ui.close_menu(); }
+                if ui.button("GIS AI (54)").clicked() { self.page = NavPage::GisAgent; ui.close_menu(); }
+                if ui.button("BI 图表").clicked() { self.page = NavPage::BiCharts; ui.close_menu(); }
+            });
+            ui.menu_button("Window", |ui| {
+                if ui.button("工具集 / 表设计").clicked() { self.page = NavPage::Tools; ui.close_menu(); }
+                if ui.button("AI 助手").clicked() { self.page = NavPage::AiAssistant; ui.close_menu(); }
+                if ui.button("设置").clicked() { self.page = NavPage::Settings; ui.close_menu(); }
+            });
+        });
+    }
+
+    fn render_top_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let fg = if self.dark_mode { Color32::from_rgb(0xEE, 0xF3, 0xF8) } else { Color32::from_rgb(0x23, 0x29, 0x25) };
+        let muted = if self.dark_mode { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x58, 0x62, 0x5D) };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if let Some(tex) = &self.logo_texture {
+                ui.add(egui::Image::new((tex.id(), egui::vec2(22.0, 22.0))));
             }
+            ui.label(RichText::new("DB STUDIO").strong().size(13.0).color(fg));
+            ui.add_space(6.0);
+            ui.label(RichText::new(self.page_title()).size(12.0).color(muted));
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.button(if self.dark_mode { "浅色" } else { "深色" }).clicked() {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if ui.small_button("?").on_hover_text("DB Studio Next · Pure Rust + wgpu").clicked() {
+                    self.status_text = format!("DB Studio Next · {} 核心并行 · 启动耗时 {} ms", self.engine_info.rayon_threads, self.startup_ms);
+                }
+                for (label, target) in [
+                    ("审计与诊断", NavPage::GisAgent),
+                    ("地图配置", NavPage::Settings),
+                    ("模型设置", NavPage::Settings),
+                    ("图表", NavPage::BiCharts),
+                    ("自动化", NavPage::Tools),
+                    ("表设计", NavPage::Tools),
+                    ("备份", NavPage::Tools),
+                ] {
+                    if ui.add(egui::Button::new(RichText::new(label).size(11.5).color(fg)).frame(false)).clicked() {
+                        self.page = target;
+                    }
+                }
+                ui.separator();
+                if ui.add(egui::Button::new(RichText::new(if self.dark_mode { "☀" } else { "☾" }).size(13.0)).frame(false)).on_hover_text("切换深浅色").clicked() {
                     self.dark_mode = !self.dark_mode;
                     apply_theme(ctx, self.dark_mode);
                 }
-                if let Some(p) = self.active_profile() {
-                    ui.label(RichText::new(format!("● {}", p.name)).small().color(BRAND_EMERALD));
+                if ui.add(egui::Button::new(RichText::new("⟳").size(13.0)).frame(false)).on_hover_text("刷新对象").clicked() {
+                    self.refresh_tables();
                 }
             });
         });
     }
 
     fn render_sidebar(&mut self, ui: &mut egui::Ui) {
+        let accent = if self.dark_mode { theme::BRAND_SKY_DARK } else { BRAND_SKY };
+        let selected_bg = if self.dark_mode { Color32::from_rgb(0x35, 0x42, 0x3C) } else { Color32::from_rgb(0xE6, 0xED, 0xE7) };
+        let hover_bg = if self.dark_mode { Color32::from_rgb(0x31, 0x39, 0x36) } else { Color32::from_rgb(0xED, 0xF1, 0xED) };
+        let muted = if self.dark_mode { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
+
+        // ---- Upper section: Connections ----
         ui.horizontal(|ui| {
-            ui.label(RichText::new("对象浏览器").strong());
-            if ui.small_button("刷新").clicked() {
-                self.refresh_tables();
+            ui.label(RichText::new("连接").strong().size(11.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new(RichText::new("+").size(14.0)).frame(false)).on_hover_text("新建/管理连接").clicked() {
+                    self.page = NavPage::Connections;
+                }
+            });
+        });
+        ui.add_space(2.0);
+
+        let mut activate_conn: Option<String> = None;
+        let conn_list_h = (ui.available_height() * 0.42).clamp(130.0, 320.0);
+        ScrollArea::vertical().id_salt("sidebar_conns").max_height(conn_list_h).show(ui, |ui| {
+            for (idx, conn) in self.connections.iter().enumerate() {
+                let active = self.active_conn_id.as_deref() == Some(conn.id.as_str());
+                let badge = match idx {
+                    0 => "①", 1 => "②", 2 => "③", 3 => "④", 4 => "⑤", 5 => "⑥", 6 => "⑦", 7 => "⑧", _ => "●",
+                };
+                let desired = egui::vec2(ui.available_width(), 36.0);
+                let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+                if active {
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(6), selected_bg);
+                    let bar = egui::Rect::from_min_size(rect.min, egui::vec2(3.0, rect.height()));
+                    ui.painter().rect_filled(bar, egui::CornerRadius::same(2), accent);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, egui::CornerRadius::same(6), hover_bg);
+                }
+                let text_col = if active { accent } else { ui.visuals().text_color() };
+                ui.painter().text(
+                    egui::pos2(rect.left() + 10.0, rect.top() + 12.0),
+                    egui::Align2::LEFT_CENTER,
+                    format!("{badge}  {}", conn.name),
+                    egui::FontId::proportional(11.5),
+                    text_col,
+                );
+                ui.painter().text(
+                    egui::pos2(rect.left() + 26.0, rect.top() + 26.0),
+                    egui::Align2::LEFT_CENTER,
+                    conn.endpoint_label(),
+                    egui::FontId::monospace(9.5),
+                    muted,
+                );
+                if resp.clicked() {
+                    activate_conn = Some(conn.id.clone());
+                }
+                if resp.double_clicked() {
+                    activate_conn = Some(conn.id.clone());
+                    self.page = NavPage::SqlWorkbench;
+                }
             }
         });
-        ui.add(egui::TextEdit::singleline(&mut self.table_filter).hint_text("过滤表/视图 (支持 10,000+ 表)..."));
+        if let Some(id) = activate_conn {
+            self.active_conn_id = Some(id);
+            self.refresh_tables();
+        }
+
+        ui.add_space(6.0);
         ui.separator();
+
+        // ---- Lower section: Object Browser ----
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("对象浏览器").strong().size(11.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.add(egui::Button::new("⟳").frame(false)).on_hover_text("刷新对象").clicked() {
+                    self.refresh_tables();
+                }
+                if ui.add(egui::Button::new(if self.obj_browser_expanded { "⌃" } else { "⌄" }).frame(false)).clicked() {
+                    self.obj_browser_expanded = !self.obj_browser_expanded;
+                }
+            });
+        });
+        ui.add(
+            egui::TextEdit::singleline(&mut self.table_filter)
+                .desired_width(f32::INFINITY)
+                .hint_text("过滤对象 / Schema..."),
+        );
+        ui.add_space(3.0);
+
+        if let Some(p) = self.active_profile() {
+            let db_label = p.database.clone().unwrap_or_else(|| "main".into());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("▾ 🛢 {}", p.name)).size(11.5).strong());
+            });
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(RichText::new(format!("› {db_label} ({})", self.tables.len())).size(11.0).color(muted));
+            });
+        }
 
         let term = self.table_filter.trim().to_ascii_lowercase();
         let filtered: Vec<usize> = self
@@ -444,42 +651,42 @@ impl DbStudioNextApp {
             .map(|(i, _)| i)
             .collect();
 
-        ui.label(RichText::new(format!("共 {} / {} 项", filtered.len(), self.tables.len())).small().weak());
-
         // Virtualized scrolling list handles 10,000+ tables at 60fps.
         let mut clicked_table: Option<String> = None;
         let mut preview_table: Option<String> = None;
         let mut inspect_table: Option<String> = None;
         let mut copy_name: Option<String> = None;
-        ScrollArea::vertical().auto_shrink([false, false]).show_rows(ui, 22.0, filtered.len(), |ui, range| {
-            for pos in range {
-                let tbl = &self.tables[filtered[pos]];
-                let selected = self.selected_table.as_deref() == Some(tbl.name.as_str());
-                let icon = if tbl.table_type == "view" { "◇" } else { "▤" };
-                let resp = ui.selectable_label(selected, format!("{icon} {}", tbl.name));
-                if resp.clicked() {
-                    clicked_table = Some(tbl.name.clone());
+        if self.obj_browser_expanded {
+            ScrollArea::vertical().id_salt("sidebar_objects").auto_shrink([false, false]).show_rows(ui, 22.0, filtered.len(), |ui, range| {
+                for pos in range {
+                    let tbl = &self.tables[filtered[pos]];
+                    let selected = self.selected_table.as_deref() == Some(tbl.name.as_str());
+                    let icon = if tbl.table_type == "view" { "◇" } else { "▤" };
+                    let resp = ui.selectable_label(selected, format!("   {icon} {}", tbl.name));
+                    if resp.clicked() {
+                        clicked_table = Some(tbl.name.clone());
+                    }
+                    if resp.double_clicked() {
+                        preview_table = Some(tbl.name.clone());
+                    }
+                    let tname = tbl.name.clone();
+                    resp.context_menu(|ui| {
+                        if ui.button("预览前 100 行").clicked() {
+                            preview_table = Some(tname.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("查看表结构").clicked() {
+                            inspect_table = Some(tname.clone());
+                            ui.close_menu();
+                        }
+                        if ui.button("复制表名").clicked() {
+                            copy_name = Some(tname.clone());
+                            ui.close_menu();
+                        }
+                    });
                 }
-                if resp.double_clicked() {
-                    preview_table = Some(tbl.name.clone());
-                }
-                let tname = tbl.name.clone();
-                resp.context_menu(|ui| {
-                    if ui.button("预览前 100 行").clicked() {
-                        preview_table = Some(tname.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("查看表结构").clicked() {
-                        inspect_table = Some(tname.clone());
-                        ui.close_menu();
-                    }
-                    if ui.button("复制表名").clicked() {
-                        copy_name = Some(tname.clone());
-                        ui.close_menu();
-                    }
-                });
-            }
-        });
+            });
+        }
         if let Some(t) = clicked_table {
             self.load_columns(t);
         }
@@ -662,63 +869,116 @@ impl DbStudioNextApp {
     }
 
     fn render_sql_workbench(&mut self, ui: &mut egui::Ui) {
-        // Tab bar
+        let dark = self.dark_mode;
+        let accent = if dark { theme::BRAND_SKY_DARK } else { BRAND_SKY };
+        let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
+        let border_col = if dark { Color32::from_rgb(0x35, 0x3D, 0x39) } else { Color32::from_rgb(0xE2, 0xE7, 0xE1) };
+        let subtle_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
+        let card_bg = if dark { Color32::from_rgb(0x22, 0x28, 0x26) } else { Color32::WHITE };
+
+        // ---- 1. Workspace Head (Title + Mode Switcher Pills) ----
         ui.horizontal(|ui| {
-            let mut close_idx: Option<usize> = None;
-            for (i, tab) in self.tabs.iter().enumerate() {
-                let active = i == self.active_tab_idx;
-                if ui.selectable_label(active, &tab.title).clicked() {
-                    self.active_tab_idx = i;
+            let (badge_rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
+            let soft_bg = if dark { Color32::from_rgb(0x26, 0x36, 0x46) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
+            ui.painter().rect_filled(badge_rect, egui::CornerRadius::same(6), soft_bg);
+            ui.painter().text(badge_rect.center(), egui::Align2::CENTER_CENTER, "</>", egui::FontId::monospace(10.5), accent);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(RichText::new("SQL 查询").strong().size(14.0));
+                ui.label(RichText::new("编写 SQL 并直接查看执行结果").size(10.5).color(muted));
+            });
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                for (label, target) in [
+                    ("{} Mongo 文档", NavPage::Connections),
+                    ("GIS 交换", NavPage::GisExchange),
+                    ("</> SQL 编辑器", NavPage::SqlWorkbench),
+                ] {
+                    let is_active = self.page == target;
+                    let btn = if is_active {
+                        egui::Button::new(RichText::new(label).size(11.5).color(Color32::WHITE))
+                            .fill(accent)
+                            .corner_radius(egui::CornerRadius::same(6))
+                    } else {
+                        egui::Button::new(RichText::new(label).size(11.5).color(muted))
+                            .fill(Color32::TRANSPARENT)
+                            .frame(false)
+                    };
+                    if ui.add(btn).clicked() {
+                        self.page = target;
+                    }
                 }
-                if self.tabs.len() > 1 && ui.small_button("×").clicked() {
-                    close_idx = Some(i);
-                }
-            }
-            if ui.small_button("+ 新建标签").clicked() {
-                let n = self.tabs.len() + 1;
-                self.tabs.push(SqlTab {
-                    id: Uuid::new_v4().to_string(),
-                    title: format!("查询 {n}"),
-                    sql: String::new(),
-                    result: None,
-                    error: None,
-                    running: false,
-                });
-                self.active_tab_idx = self.tabs.len() - 1;
-            }
-            if let Some(idx) = close_idx {
-                self.tabs.remove(idx);
-                self.active_tab_idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
-            }
+            });
         });
         ui.separator();
 
-        // Action toolbar
+        // ---- 2. Connection & Action Toolbar ----
         let mut run_clicked = false;
         let mut export_clicked = false;
-        ui.horizontal(|ui| {
-            let running = self.tabs.get(self.active_tab_idx).is_some_and(|t| t.running);
-            if ui.add_enabled(!running, egui::Button::new(RichText::new("▶ 执行 (Ctrl+Enter)").color(BRAND_EMERALD))).clicked() {
-                run_clicked = true;
-            }
-            if ui.button("流式导出 CSV").clicked() {
-                export_clicked = true;
-            }
-            ui.label("预览上限:");
-            ui.add(egui::DragValue::new(&mut self.query_limit).range(10..=50_000));
-            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
-                let (risk_label, risk_color) = match ai_core::classify_sql_risk(&tab.sql) {
-                    ai_core::SqlRisk::ReadOnly => ("只读", BRAND_EMERALD),
-                    ai_core::SqlRisk::Write => ("写入", BRAND_WARN),
-                    ai_core::SqlRisk::Destructive => ("高危", BRAND_DANGER),
-                };
-                ui.separator();
-                ui.colored_label(risk_color, format!("[{risk_label}]"));
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.toggle_value(&mut self.show_history, format!("查询历史 ({})", self.history.entries.len()));
+        let mut new_tab_clicked = false;
+        let active_conn_name = self.active_profile().map(|p| p.name.clone()).unwrap_or_else(|| "未选择连接".into());
+        let active_db = self.active_profile().and_then(|p| p.database.clone()).unwrap_or_else(|| "main".into());
+        let active_schema = self.active_profile().map(Self::default_schema).unwrap_or_else(|| "public".into());
+
+        egui::Frame::new()
+            .fill(subtle_bg)
+            .stroke(egui::Stroke::new(1.0_f32, border_col))
+            .corner_radius(egui::CornerRadius::same(4))
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(format!("① {active_conn_name}")).size(11.5));
+                    ui.separator();
+                    ui.label(RichText::new(&active_db).size(11.5).color(muted));
+                    ui.separator();
+                    ui.label(RichText::new(&active_schema).size(11.5).color(muted));
+                    ui.separator();
+                    if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                        let (risk_label, risk_color) = match ai_core::classify_sql_risk(&tab.sql) {
+                            ai_core::SqlRisk::ReadOnly => ("默认", BRAND_EMERALD),
+                            ai_core::SqlRisk::Write => ("写入", BRAND_WARN),
+                            ai_core::SqlRisk::Destructive => ("高危", BRAND_DANGER),
+                        };
+                        ui.colored_label(risk_color, RichText::new(risk_label).size(11.0));
+                    }
+                    let lock_icon = if self.sql_read_only { "🔒" } else { "🔓" };
+                    ui.toggle_value(&mut self.sql_read_only, lock_icon)
+                        .on_hover_text("只读保护开关");
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        if ui.add(egui::Button::new(RichText::new("⟳").size(12.0)).frame(false)).on_hover_text("刷新对象").clicked() {
+                            self.refresh_tables();
+                        }
+                        ui.toggle_value(&mut self.show_history, RichText::new("历史").size(11.5));
+                        if ui.add(egui::Button::new(RichText::new("AI 助手").size(11.5)).frame(false)).clicked() {
+                            self.page = NavPage::AiAssistant;
+                        }
+                        if ui.add(egui::Button::new(RichText::new("执行并导出").size(11.5)).frame(false)).clicked() {
+                            export_clicked = true;
+                        }
+                        let running = self.tabs.get(self.active_tab_idx).is_some_and(|t| t.running);
+                        if ui.add_enabled(!running, egui::Button::new(RichText::new("▶ 执行查询").size(11.5).color(BRAND_EMERALD)).frame(false)).clicked() {
+                            run_clicked = true;
+                        }
+                        if ui.add(egui::Button::new(RichText::new("+ 新建查询").size(11.5)).frame(false)).clicked() {
+                            new_tab_clicked = true;
+                        }
+                    });
+                });
             });
-        });
+        if new_tab_clicked {
+            let n = self.tabs.len() + 1;
+            self.tabs.push(SqlTab {
+                id: Uuid::new_v4().to_string(),
+                title: format!("查询 {n}"),
+                sql: String::new(),
+                result: None,
+                error: None,
+                running: false,
+            });
+            self.active_tab_idx = self.tabs.len() - 1;
+        }
         if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
             run_clicked = true;
         }
@@ -726,16 +986,16 @@ impl DbStudioNextApp {
             self.run_active_query();
         }
 
-        // Optional collapsible Query History drawer
+        // ---- Optional collapsible Query History drawer ----
         if self.show_history {
             let mut apply_sql: Option<String> = None;
             ui.group(|ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("查询历史").strong());
+                    ui.label(RichText::new("查询历史").strong().size(11.5));
                     ui.add(egui::TextEdit::singleline(&mut self.history_filter).hint_text("筛选 SQL / 连接名...").desired_width(240.0));
                 });
                 let hterm = self.history_filter.trim().to_ascii_lowercase();
-                ScrollArea::vertical().id_salt("sql_history_drawer").max_height(130.0).show(ui, |ui| {
+                ScrollArea::vertical().id_salt("sql_history_drawer").max_height(110.0).show(ui, |ui| {
                     for entry in self.history.entries.iter().rev().take(100) {
                         if !hterm.is_empty()
                             && !entry.sql.to_ascii_lowercase().contains(&hterm)
@@ -761,81 +1021,181 @@ impl DbStudioNextApp {
             }
         }
 
-        // SQL editor with pure-Rust syntax highlighting
-        let dark = self.dark_mode;
-        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-            let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                let mut job = sql_highlight::highlight_sql_job(string, egui::FontId::monospace(12.5), dark);
-                job.wrap.max_width = wrap_width;
-                ui.fonts(|f| f.layout_job(job))
-            };
-            ui.add(
-                egui::TextEdit::multiline(&mut tab.sql)
-                    .code_editor()
-                    .desired_rows(9)
-                    .desired_width(f32::INFINITY)
-                    .hint_text("输入 SQL 查询...")
-                    .layouter(&mut layouter),
-            );
-            ui.separator();
-            if let Some(ref err) = tab.error {
-                ui.colored_label(BRAND_DANGER, err);
-            } else if let Some(ref qr) = tab.result {
-                if export_clicked {
-                    if let Some(out) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file() {
-                        let req = gis_core::export::ExportRowsRequest {
-                            output_path: out.display().to_string(),
-                            format: "csv".into(),
-                            columns: qr.columns.clone(),
-                            rows: qr.rows.clone(),
-                            include_bom: true,
-                            append: false,
-                        };
-                        let tx = self.tx.clone();
-                        self.rt.spawn_blocking(move || {
-                            let res = gis_core::export::export_rows_to_file(&req)
-                                .map(|r| format!("已流式导出 {} 行 ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0))
-                                .map_err(|e| e.to_string());
-                            let _ = tx.send(BgEvent::ExportDone(res));
+        ui.add_space(4.0);
+
+        // ---- 3. SQL Editor Card (Tabs + Line-Number Gutter + Highlighted Editor) ----
+        let editor_card_h = (ui.available_height() * 0.54).max(180.0);
+        egui::Frame::new()
+            .fill(card_bg)
+            .stroke(egui::Stroke::new(1.0_f32, border_col))
+            .corner_radius(egui::CornerRadius::same(4))
+            .show(ui, |ui| {
+                // Header strip: {} SQL 编辑器
+                egui::Frame::new()
+                    .fill(subtle_bg)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("{} SQL 编辑器").size(11.0).color(muted));
                         });
-                    }
-                }
+                    });
+                ui.separator();
+
+                // Tab bar inside editor card
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} 行 · {} 列 · {} ms", qr.row_count, qr.columns.len(), qr.duration_ms)).small());
-                    if qr.preview.as_ref().is_some_and(|p| p.has_more) {
-                        ui.colored_label(BRAND_WARN, "已触发预览截断");
+                    ui.add_space(4.0);
+                    let mut close_idx: Option<usize> = None;
+                    for (i, tab) in self.tabs.iter().enumerate() {
+                        let active = i == self.active_tab_idx;
+                        let dot_color = if active { accent } else { muted };
+                        let label = format!("● {} · {}", tab.title, active_conn_name);
+                        let resp = ui.selectable_label(active, RichText::new(label).size(11.0).color(if active { accent } else { dot_color }));
+                        if resp.clicked() {
+                            self.active_tab_idx = i;
+                        }
+                        if self.tabs.len() > 1 && ui.small_button("×").clicked() {
+                            close_idx = Some(i);
+                        }
+                    }
+                    if ui.add(egui::Button::new(RichText::new("+").size(13.0)).frame(false)).clicked() {
+                        let n = self.tabs.len() + 1;
+                        self.tabs.push(SqlTab {
+                            id: Uuid::new_v4().to_string(),
+                            title: format!("查询 {n}"),
+                            sql: String::new(),
+                            result: None,
+                            error: None,
+                            running: false,
+                        });
+                        self.active_tab_idx = self.tabs.len() - 1;
+                    }
+                    if let Some(idx) = close_idx {
+                        self.tabs.remove(idx);
+                        self.active_tab_idx = self.active_tab_idx.min(self.tabs.len().saturating_sub(1));
                     }
                 });
-                // GPU-virtualized table (60fps even on huge result sets)
-                let col_count = qr.columns.len().max(1);
-                TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .columns(Column::initial(120.0).at_least(60.0), col_count)
-                    .header(22.0, |mut header| {
-                        for col in &qr.columns {
-                            header.col(|ui| {
-                                ui.strong(col);
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(20.0, qr.rows.len(), |mut row| {
-                            let item = &qr.rows[row.index()];
-                            for col in &qr.columns {
-                                row.col(|ui| {
-                                    let text = match item.get(col) {
-                                        None | Some(serde_json::Value::Null) => "NULL".into(),
-                                        Some(serde_json::Value::String(s)) => s.clone(),
-                                        Some(v) => v.to_string(),
-                                    };
-                                    ui.label(text);
+                ui.separator();
+
+                // Line-number gutter + syntax-highlighted code editor
+                let body_h = (editor_card_h - 62.0).max(110.0);
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    let line_count = tab.sql.lines().count().max(1).max(tab.sql.chars().filter(|c| *c == '\n').count() + 1);
+                    ScrollArea::vertical().id_salt("sql_editor_scroll").max_height(body_h).show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let gutter_text = (1..=line_count.max(12)).map(|n| format!("{n:>3}")).collect::<Vec<_>>().join("\n");
+                            egui::Frame::new()
+                                .fill(subtle_bg)
+                                .inner_margin(egui::Margin::symmetric(6, 4))
+                                .show(ui, |ui| {
+                                    ui.add(egui::Label::new(RichText::new(gutter_text).font(egui::FontId::monospace(12.0)).color(muted)).selectable(false));
+                                });
+                            ui.add_space(6.0);
+                            let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
+                                let mut job = sql_highlight::highlight_sql_job(string, egui::FontId::monospace(12.0), dark);
+                                job.wrap.max_width = wrap_width;
+                                ui.fonts(|f| f.layout_job(job))
+                            };
+                            ui.add(
+                                egui::TextEdit::multiline(&mut tab.sql)
+                                    .frame(false)
+                                    .desired_rows(12)
+                                    .desired_width(f32::INFINITY)
+                                    .hint_text("输入 SQL 查询...")
+                                    .layouter(&mut layouter),
+                            );
+                        });
+                    });
+                }
+            });
+
+        ui.add_space(4.0);
+
+        // ---- 4. Query Results Card ----
+        egui::Frame::new()
+            .fill(card_bg)
+            .stroke(egui::Stroke::new(1.0_f32, border_col))
+            .corner_radius(egui::CornerRadius::same(4))
+            .show(ui, |ui| {
+                egui::Frame::new()
+                    .fill(subtle_bg)
+                    .inner_margin(egui::Margin::symmetric(8, 4))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("⊞ 查询结果").size(11.0).color(muted));
+                            if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) {
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(RichText::new(format!("{} 行 · {} 列 · {} ms", qr.row_count, qr.columns.len(), qr.duration_ms)).small().color(muted));
                                 });
                             }
                         });
                     });
-            }
-        }
+                ui.separator();
+
+                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                    if let Some(ref err) = tab.error {
+                        ui.colored_label(BRAND_DANGER, err);
+                    } else if let Some(ref qr) = tab.result {
+                        if export_clicked {
+                            if let Some(out) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file() {
+                                let req = gis_core::export::ExportRowsRequest {
+                                    output_path: out.display().to_string(),
+                                    format: "csv".into(),
+                                    columns: qr.columns.clone(),
+                                    rows: qr.rows.clone(),
+                                    include_bom: true,
+                                    append: false,
+                                };
+                                let tx = self.tx.clone();
+                                self.rt.spawn_blocking(move || {
+                                    let res = gis_core::export::export_rows_to_file(&req)
+                                        .map(|r| format!("已流式导出 {} 行 ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0))
+                                        .map_err(|e| e.to_string());
+                                    let _ = tx.send(BgEvent::ExportDone(res));
+                                });
+                            }
+                        }
+                        let col_count = qr.columns.len().max(1);
+                        TableBuilder::new(ui)
+                            .striped(true)
+                            .resizable(true)
+                            .columns(Column::initial(120.0).at_least(60.0), col_count)
+                            .header(22.0, |mut header| {
+                                for col in &qr.columns {
+                                    header.col(|ui| {
+                                        ui.strong(col);
+                                    });
+                                }
+                            })
+                            .body(|body| {
+                                body.rows(20.0, qr.rows.len(), |mut row| {
+                                    let item = &qr.rows[row.index()];
+                                    for col in &qr.columns {
+                                        row.col(|ui| {
+                                            let text = match item.get(col) {
+                                                None | Some(serde_json::Value::Null) => "NULL".into(),
+                                                Some(serde_json::Value::String(s)) => s.clone(),
+                                                Some(v) => v.to_string(),
+                                            };
+                                            ui.label(text);
+                                        });
+                                    }
+                                });
+                            });
+                    } else {
+                        // Crisp centered empty state matching original screenshot
+                        let avail = ui.available_size();
+                        let h = avail.y.max(120.0);
+                        ui.allocate_ui(egui::vec2(avail.x, h), |ui| {
+                            ui.vertical_centered(|ui| {
+                                ui.add_space((h * 0.34).max(16.0));
+                                ui.label(RichText::new("⬓").size(28.0).color(border_col));
+                                ui.label(RichText::new("No data").size(11.5).color(muted));
+                            });
+                        });
+                    }
+                }
+            });
     }
 
     fn render_gis_exchange(&mut self, ui: &mut egui::Ui) {
@@ -1353,45 +1713,89 @@ impl eframe::App for DbStudioNextApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
 
-        egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            self.render_top_bar(ui, ctx);
-        });
+        let dark = self.dark_mode;
+        let header_bg = if dark { Color32::from_rgb(0x1E, 0x24, 0x22) } else { Color32::from_rgb(0xF4, 0xF6, 0xF2) };
+        let surface_bg = if dark { Color32::from_rgb(0x22, 0x28, 0x26) } else { Color32::WHITE };
+        let border_col = if dark { Color32::from_rgb(0x35, 0x3D, 0x39) } else { Color32::from_rgb(0xE2, 0xE7, 0xE1) };
+        let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
-        egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(&self.status_text).small());
+        egui::TopBottomPanel::top("menu_bar")
+            .frame(egui::Frame::new().fill(header_bg).inner_margin(egui::Margin::symmetric(8, 2)))
+            .show(ctx, |ui| {
+                self.render_menu_bar(ui, ctx);
             });
-        });
 
-        egui::SidePanel::left("object_browser").default_width(260.0).resizable(true).show(ctx, |ui| {
-            self.render_sidebar(ui);
-        });
+        egui::TopBottomPanel::top("top_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(surface_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, border_col))
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ctx, |ui| {
+                self.render_top_bar(ui, ctx);
+            });
 
-        egui::CentralPanel::default().show(ctx, |ui| match self.page {
-            NavPage::Connections => self.render_connections(ui),
-            NavPage::SqlWorkbench => self.render_sql_workbench(ui),
-            NavPage::GisExchange => self.render_gis_exchange(ui),
-            NavPage::GisAgent => self.render_gis_agent(ui),
-            NavPage::BiCharts => self.render_bi_charts(ui),
-            NavPage::Tools => self.render_tools(ui),
-            NavPage::AiAssistant => self.render_ai_assistant(ui),
-            NavPage::Settings => self.render_settings(ui),
-        });
+        egui::TopBottomPanel::bottom("status_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(header_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, border_col))
+                    .inner_margin(egui::Margin::symmetric(10, 3)),
+            )
+            .show(ctx, |ui| {
+                let db = self.active_profile().and_then(|p| p.database.clone()).unwrap_or_else(|| "main".into());
+                let schema = self.active_profile().map(Self::default_schema).unwrap_or_else(|| "public".into());
+                let rows = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).map(|r| r.row_count).unwrap_or(0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(&self.status_text).small().color(muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{db} · {schema} · {rows} 行")).small().color(muted));
+                    });
+                });
+            });
+
+        egui::SidePanel::left("object_browser")
+            .default_width(260.0)
+            .resizable(true)
+            .frame(
+                egui::Frame::new()
+                    .fill(header_bg)
+                    .stroke(egui::Stroke::new(1.0_f32, border_col))
+                    .inner_margin(egui::Margin::symmetric(8, 8)),
+            )
+            .show(ctx, |ui| {
+                self.render_sidebar(ui);
+            });
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(surface_bg).inner_margin(egui::Margin::symmetric(12, 10)))
+            .show(ctx, |ui| match self.page {
+                NavPage::Connections => self.render_connections(ui),
+                NavPage::SqlWorkbench => self.render_sql_workbench(ui),
+                NavPage::GisExchange => self.render_gis_exchange(ui),
+                NavPage::GisAgent => self.render_gis_agent(ui),
+                NavPage::BiCharts => self.render_bi_charts(ui),
+                NavPage::Tools => self.render_tools(ui),
+                NavPage::AiAssistant => self.render_ai_assistant(ui),
+                NavPage::Settings => self.render_settings(ui),
+            });
     }
 }
 
-fn load_window_icon() -> Option<egui::IconData> {
+fn load_logo_rgba(size: u32) -> Option<(Vec<u8>, u32, u32)> {
     let bytes = include_bytes!("../../../apps/desktop/resources/dbstudio.png");
     let img = image::load_from_memory(bytes)
         .ok()?
-        .resize_exact(64, 64, image::imageops::FilterType::Lanczos3)
+        .resize_exact(size, size, image::imageops::FilterType::Lanczos3)
         .into_rgba8();
     let (width, height) = img.dimensions();
-    Some(egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    })
+    Some((img.into_raw(), width, height))
+}
+
+fn load_window_icon() -> Option<egui::IconData> {
+    let (rgba, width, height) = load_logo_rgba(64)?;
+    Some(egui::IconData { rgba, width, height })
 }
 
 fn main() -> eframe::Result<()> {
