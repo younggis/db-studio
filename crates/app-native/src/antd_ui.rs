@@ -1,0 +1,268 @@
+//! Pure-Rust Ant Design 5 widget library rendered directly via `egui::Painter` (zero Web).
+//!
+//! Replaces default `egui` immediate-mode controls with crisp, pixel-accurate AntD-style
+//! equivalents matching `apps/desktop/src/workbench-theme.css`:
+//! - `antd_input`: 30px tall, white fill, `#d2d9d4` border, `#315e87` focus ring + soft halo
+//! - `antd_checkbox`: 16×16 rounded `4px`, painted checkmark stroke when checked
+//! - `antd_switch`: 34×18 pill track with circular white thumb
+//! - `antd_button_primary` / `antd_button_default` / `antd_button_danger`
+//! - `antd_select`: bordered dropdown with right-aligned vector `ChevronDown` caret
+//! - `antd_segmented_item`: elevated white pill inside `#eef2f6` track
+
+use egui::{pos2, vec2, Color32, CornerRadius, FontId, Margin, Rect, Response, Sense, Stroke, StrokeKind, Ui};
+
+use crate::icons::{paint_icon, Icon};
+use crate::theme::{BRAND_DANGER, BRAND_SKY, BRAND_SKY_DARK};
+
+#[derive(Debug, Clone, Copy)]
+#[allow(dead_code)]
+pub struct AntPalette {
+    pub brand: Color32,
+    pub brand_soft: Color32,
+    pub surface: Color32,
+    pub subtle: Color32,
+    pub track: Color32,
+    pub border: Color32,
+    pub border_control: Color32,
+    pub text: Color32,
+    pub text_muted: Color32,
+    pub switch_off: Color32,
+}
+
+impl AntPalette {
+    pub fn for_theme(dark: bool) -> Self {
+        if dark {
+            Self {
+                brand: BRAND_SKY_DARK,
+                brand_soft: Color32::from_rgba_unmultiplied(0x8C, 0xB6, 0xDB, 48),
+                surface: Color32::from_rgb(0x22, 0x28, 0x26),
+                subtle: Color32::from_rgb(0x26, 0x2D, 0x2A),
+                track: Color32::from_rgb(0x19, 0x1E, 0x1D),
+                border: Color32::from_rgb(0x35, 0x3D, 0x39),
+                border_control: Color32::from_rgb(0x47, 0x55, 0x59),
+                text: Color32::from_rgb(0xEE, 0xF3, 0xF8),
+                text_muted: Color32::from_rgb(0x9A, 0xAA, 0xBC),
+                switch_off: Color32::from_rgb(0x47, 0x55, 0x59),
+            }
+        } else {
+            Self {
+                brand: BRAND_SKY,
+                brand_soft: Color32::from_rgb(0xE8, 0xEF, 0xF6),
+                surface: Color32::WHITE,
+                subtle: Color32::from_rgb(0xFA, 0xFB, 0xF9),
+                track: Color32::from_rgb(0xEE, 0xF2, 0xF6),
+                border: Color32::from_rgb(0xE2, 0xE7, 0xE1),
+                border_control: Color32::from_rgb(0xD2, 0xD9, 0xD4),
+                text: Color32::from_rgb(0x23, 0x29, 0x25),
+                text_muted: Color32::from_rgb(0x66, 0x73, 0x6A),
+                switch_off: Color32::from_rgb(0xBF, 0xC7, 0xC2),
+            }
+        }
+    }
+}
+
+/// AntD 30px single-line input with visible `#d2d9d4` border, brand hover & focus ring halo.
+pub fn antd_input(
+    ui: &mut Ui,
+    value: &mut String,
+    hint: &str,
+    width: f32,
+    password: bool,
+    dark: bool,
+) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let inner_w = (width - 20.0).max(52.0);
+    let desired = vec2(width.max(72.0), 30.0);
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+
+    let input_rect = rect.shrink2(vec2(10.0, 5.0));
+    let id = ui.next_auto_id();
+    let has_focus = ui.memory(|m| m.has_focus(id));
+
+    let border_col = if has_focus { pal.brand } else { pal.border_control };
+    if has_focus {
+        ui.painter().rect_stroke(rect.expand(1.5), CornerRadius::same(7), Stroke::new(2.0_f32, pal.brand_soft), StrokeKind::Outside);
+    }
+    ui.painter().rect_filled(rect, CornerRadius::same(6), pal.surface);
+    ui.painter().rect_stroke(rect, CornerRadius::same(6), Stroke::new(1.0_f32, border_col), StrokeKind::Inside);
+
+    ui.put(
+        input_rect,
+        egui::TextEdit::singleline(value)
+            .id(id)
+            .frame(false)
+            .password(password)
+            .desired_width(inner_w)
+            .hint_text(hint)
+            .font(FontId::proportional(12.0)),
+    )
+}
+
+/// AntD 16×16 rounded-square checkbox with crisp painted white checkmark.
+pub fn antd_checkbox(ui: &mut Ui, checked: &mut bool, label: &str, dark: bool) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), pal.text);
+    let gap = if label.is_empty() { 0.0 } else { 7.0 };
+    let desired = vec2(16.0 + gap + galley.size().x, 22.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+
+    let box_rect = Rect::from_min_size(pos2(rect.left(), rect.center().y - 8.0), vec2(16.0, 16.0));
+    if *checked {
+        ui.painter().rect_filled(box_rect, CornerRadius::same(4), pal.brand);
+        let p = |nx: f32, ny: f32| pos2(box_rect.left() + nx * 16.0, box_rect.top() + ny * 16.0);
+        ui.painter().add(egui::Shape::line(
+            vec![p(0.24, 0.52), p(0.43, 0.72), p(0.78, 0.30)],
+            Stroke::new(1.9_f32, Color32::WHITE),
+        ));
+    } else {
+        ui.painter().rect_filled(box_rect, CornerRadius::same(4), pal.surface);
+        let stroke_col = if resp.hovered() { pal.brand } else { pal.border_control };
+        ui.painter().rect_stroke(box_rect, CornerRadius::same(4), Stroke::new(1.2_f32, stroke_col), StrokeKind::Inside);
+    }
+
+    if !label.is_empty() {
+        ui.painter().galley(
+            pos2(box_rect.right() + gap, rect.center().y - galley.size().y * 0.5),
+            galley,
+            pal.text,
+        );
+    }
+    resp
+}
+
+/// AntD 34×18 pill toggle switch with white circular thumb.
+pub fn antd_switch(ui: &mut Ui, checked: &mut bool, label: &str, dark: bool) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), pal.text);
+    let gap = if label.is_empty() { 0.0 } else { 8.0 };
+    let tw = 34.0_f32;
+    let th = 18.0_f32;
+    let desired = vec2(tw + gap + galley.size().x, 22.0);
+    let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    if resp.clicked() {
+        *checked = !*checked;
+        resp.mark_changed();
+    }
+
+    let track = Rect::from_min_size(pos2(rect.left(), rect.center().y - th * 0.5), vec2(tw, th));
+    let track_col = if *checked { pal.brand } else { pal.switch_off };
+    ui.painter().rect_filled(track, CornerRadius::same(9), track_col);
+
+    let thumb_x = if *checked { track.right() - 9.0 } else { track.left() + 9.0 };
+    ui.painter().circle_filled(pos2(thumb_x, track.center().y + 0.5), 7.0, Color32::from_rgba_unmultiplied(0, 0, 0, 32));
+    ui.painter().circle_filled(pos2(thumb_x, track.center().y), 7.0, Color32::WHITE);
+
+    if !label.is_empty() {
+        ui.painter().galley(
+            pos2(track.right() + gap, rect.center().y - galley.size().y * 0.5),
+            galley,
+            pal.text,
+        );
+    }
+    resp
+}
+
+/// AntD Primary / Default / Danger button (30px tall, 6px radius).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BtnKind {
+    Primary,
+    Default,
+    Danger,
+    Ghost,
+}
+
+pub fn antd_button(
+    ui: &mut Ui,
+    label: &str,
+    icon: Option<Icon>,
+    kind: BtnKind,
+    dark: bool,
+) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let text_col = match kind {
+        BtnKind::Primary => Color32::WHITE,
+        BtnKind::Danger => BRAND_DANGER,
+        BtnKind::Default | BtnKind::Ghost => pal.text,
+    };
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), text_col);
+    let iw = if icon.is_some() { 14.0 } else { 0.0 };
+    let gap = if icon.is_some() && !label.is_empty() { 5.0 } else { 0.0 };
+    let pad_x = if kind == BtnKind::Ghost { 8.0 } else { 12.0 };
+    let desired = vec2(pad_x * 2.0 + iw + gap + galley.size().x, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+
+    let (fill, stroke) = match kind {
+        BtnKind::Primary => {
+            let f = if resp.hovered() {
+                Color32::from_rgb(0x26, 0x4D, 0x72)
+            } else {
+                pal.brand
+            };
+            (f, Stroke::NONE)
+        }
+        BtnKind::Danger => {
+            let f = if resp.hovered() { Color32::from_rgb(0xFF, 0xF1, 0xF0) } else { pal.surface };
+            let s = Stroke::new(1.0_f32, BRAND_DANGER);
+            (f, s)
+        }
+        BtnKind::Default => {
+            let f = if resp.hovered() { pal.subtle } else { pal.surface };
+            let s = Stroke::new(1.0_f32, if resp.hovered() { pal.brand } else { pal.border_control });
+            (f, s)
+        }
+        BtnKind::Ghost => {
+            let f = if resp.hovered() { pal.subtle } else { Color32::TRANSPARENT };
+            (f, Stroke::NONE)
+        }
+    };
+
+    ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
+    if stroke != Stroke::NONE {
+        ui.painter().rect_stroke(rect, CornerRadius::same(6), stroke, StrokeKind::Inside);
+    }
+
+    let mut x = rect.left() + pad_x;
+    if let Some(ic) = icon {
+        let ir = Rect::from_min_size(pos2(x, rect.center().y - 6.5), vec2(13.0, 13.0));
+        paint_icon(ui.painter(), ir, ic, if resp.hovered() && kind == BtnKind::Default { pal.brand } else { text_col });
+        x += iw + gap;
+    }
+    let fg = if resp.hovered() && kind == BtnKind::Default { pal.brand } else { text_col };
+    ui.painter().galley(pos2(x, rect.center().y - galley.size().y * 0.5), galley, fg);
+    resp
+}
+
+/// AntD-styled ComboBox dropdown with white surface, `#d2d9d4` border, 30px height & crisp caret.
+pub fn antd_select(
+    ui: &mut Ui,
+    id_salt: impl std::hash::Hash,
+    selected_text: &str,
+    width: f32,
+    dark: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let pal = AntPalette::for_theme(dark);
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0_f32, pal.border_control))
+        .corner_radius(CornerRadius::same(6))
+        .inner_margin(Margin::symmetric(8, 2))
+        .show(ui, |ui| {
+            ui.set_width((width - 16.0).max(60.0));
+            egui::ComboBox::from_id_salt(id_salt)
+                .width((width - 18.0).max(58.0))
+                .selected_text(RichText_compat(selected_text, pal.text))
+                .show_ui(ui, add_contents);
+        });
+}
+
+#[allow(non_snake_case)]
+fn RichText_compat(s: &str, col: Color32) -> egui::RichText {
+    egui::RichText::new(s).size(12.0).color(col)
+}

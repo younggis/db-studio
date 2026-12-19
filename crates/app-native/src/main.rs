@@ -8,6 +8,7 @@
 //! - Direct `storage-core` (persistent connections, query history, BI charts, automations, audit log)
 //! - Direct `ai-core` & `gis-agent` (54 controlled GIS tools, ApprovalGate, RAG retrieval)
 
+mod antd_ui;
 mod icons;
 mod map_view;
 mod settings_modals;
@@ -25,6 +26,7 @@ use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Margin, RichText, ScrollArea, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints};
+use antd_ui::{antd_button, antd_checkbox, antd_input, antd_select, BtnKind};
 use gis_agent::{all_tool_descriptors, AgentSession, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
 use map_view::{render_map_canvas, MapCanvasState, MapLayer};
@@ -1709,7 +1711,7 @@ impl DbStudioNextApp {
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 ui.label(RichText::new("连接").size(11.0).color(muted));
-                                egui::ComboBox::from_id_salt("gx2_conn").width(half_w).selected_text(&active_conn_display).show_ui(ui, |ui| {
+                                antd_select(ui, "gx2_conn", &active_conn_display, half_w, dark, |ui| {
                                     for p in &self.connections {
                                         if ui.selectable_label(self.active_conn_id.as_deref() == Some(p.id.as_str()), format!("{} · {}", p.name, p.engine.display_name())).clicked() {
                                             self.active_conn_id = Some(p.id.clone());
@@ -1720,7 +1722,7 @@ impl DbStudioNextApp {
                             ui.add_space(12.0);
                             ui.vertical(|ui| {
                                 ui.label(RichText::new("数据库").size(11.0).color(muted));
-                                egui::ComboBox::from_id_salt("gx2_db").width(half_w).selected_text(&active_db).show_ui(ui, |ui| {
+                                antd_select(ui, "gx2_db", &active_db, half_w, dark, |ui| {
                                     let _ = ui.selectable_label(true, &active_db);
                                 });
                             });
@@ -1814,7 +1816,7 @@ impl DbStudioNextApp {
                     });
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
-                        if ui.button("检查几何").clicked() && !self.gis_input_path.is_empty() {
+                        if antd_button(ui, "检查几何", None, BtnKind::Default, dark).clicked() && !self.gis_input_path.is_empty() {
                             let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
                                 operation: "check_geometry".into(),
                                 input_path: self.gis_input_path.trim().to_string(),
@@ -1830,8 +1832,10 @@ impl DbStudioNextApp {
                                 let _ = tx.send(BgEvent::GisOpDone(res));
                             });
                         }
-                        ui.checkbox(&mut self.gis_make_valid, "导入前修复无效几何");
-                        ui.checkbox(&mut self.gis_create_index, "导入后同步创建空间索引");
+                        ui.add_space(8.0);
+                        antd_checkbox(ui, &mut self.gis_make_valid, "导入前修复无效几何", dark);
+                        ui.add_space(10.0);
+                        antd_checkbox(ui, &mut self.gis_create_index, "导入后同步创建空间索引", dark);
                     });
                     ui.add_space(8.0);
                     ui.label(RichText::new("几何列名").size(11.0).color(muted));
@@ -2475,7 +2479,7 @@ impl DbStudioNextApp {
 
                         // Top controls row (matches Image 4: 自动批准全部 + History + Expand)
                         ui.horizontal(|ui| {
-                            ui.checkbox(&mut self.agent_auto_approve, "自动批准全部");
+                            antd_checkbox(ui, &mut self.agent_auto_approve, "自动批准全部", dark);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.small_button("54 工具").on_hover_text("展开受控工具目录").clicked() {
                                     self.agent_show_tools_catalog = !self.agent_show_tools_catalog;
@@ -2998,22 +3002,7 @@ impl eframe::App for DbStudioNextApp {
 }
 
 fn framed_text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, dark: bool) {
-    let fill = if dark { Color32::from_rgb(0x18, 0x1D, 0x1C) } else { Color32::WHITE };
-    let border = if dark { Color32::from_rgb(0x47, 0x55, 0x59) } else { Color32::from_rgb(0xCB, 0xD3, 0xCD) };
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.set_width((width - 20.0).max(80.0));
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .frame(false)
-                    .desired_width((width - 22.0).max(78.0))
-                    .hint_text(hint),
-            );
-        });
+    let _ = antd_input(ui, value, hint, width, false, dark);
 }
 
 fn draw_dashed_rect(painter: &egui::Painter, rect: egui::Rect, color: Color32) {

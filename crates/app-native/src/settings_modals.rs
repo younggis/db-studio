@@ -4,7 +4,9 @@ use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke};
 use storage_core::{AiModelSettings, BasemapConfig};
 use uuid::Uuid;
 
-use crate::theme::{BRAND_DANGER, BRAND_EMERALD, BRAND_SKY, BRAND_SKY_DARK};
+use crate::antd_ui::{antd_button, antd_input, antd_switch, BtnKind};
+use crate::icons::Icon;
+use crate::theme::{BRAND_EMERALD, BRAND_SKY, BRAND_SKY_DARK};
 
 #[derive(Debug, Clone)]
 pub struct ChatModelDraft {
@@ -126,23 +128,7 @@ impl AiModalState {
 }
 
 fn antd_text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, password: bool, dark: bool) {
-    let fill = if dark { Color32::from_rgb(0x18, 0x1D, 0x1C) } else { Color32::WHITE };
-    let border = if dark { Color32::from_rgb(0x47, 0x55, 0x59) } else { Color32::from_rgb(0xCB, 0xD3, 0xCD) };
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(6))
-        .inner_margin(Margin::symmetric(8, 5))
-        .show(ui, |ui| {
-            ui.set_width((width - 16.0).max(60.0));
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .frame(false)
-                    .password(password)
-                    .desired_width((width - 18.0).max(58.0))
-                    .hint_text(hint),
-            );
-        });
+    let _ = antd_input(ui, value, hint, width, password, dark);
 }
 
 pub enum AiModalAction {
@@ -203,7 +189,7 @@ pub fn render_ai_settings_modal(
                                     ui.label(RichText::new(desc).size(10.5).color(muted));
                                 });
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.checkbox(flag, if *flag { "已启用" } else { "已关闭" });
+                                    antd_switch(ui, flag, "", dark);
                                 });
                             });
                         });
@@ -235,16 +221,16 @@ pub fn render_ai_settings_modal(
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 ui.colored_label(accent, RichText::new(format!("CHAT {:02}", idx + 1)).strong().monospace());
-                                ui.checkbox(&mut m.enabled, "可用于助手");
+                                antd_switch(ui, &mut m.enabled, "可用于助手", dark);
                                 let is_def = state.default_chat_id == m.id;
                                 if ui.selectable_label(is_def, if is_def { "★ 默认模型" } else { "设为默认" }).clicked() {
                                     state.default_chat_id = m.id.clone();
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if can_delete && ui.button(RichText::new("删除").color(BRAND_DANGER)).clicked() {
+                                    if can_delete && antd_button(ui, "删除", None, BtnKind::Danger, dark).clicked() {
                                         remove_idx = Some(idx);
                                     }
-                                    if ui.button("测试连接").clicked() {
+                                    if antd_button(ui, "测试连接", Some(Icon::Play), BtnKind::Default, dark).clicked() {
                                         state.test_msg = Some(if m.api_key.trim().is_empty() {
                                             format!("CHAT {:02}：请先填写 API Key", idx + 1)
                                         } else {
@@ -281,7 +267,7 @@ pub fn render_ai_settings_modal(
                                 ui.label("超时(ms)"); ui.add(egui::DragValue::new(&mut m.timeout_ms).speed(1000).range(1000..=300000));
                                 ui.add_space(12.0);
                                 let stream_lbl = if m.streaming { "流式: 开" } else { "流式: 关" };
-                                ui.checkbox(&mut m.streaming, stream_lbl);
+                                antd_switch(ui, &mut m.streaming, stream_lbl, dark);
                             });
                         });
                     ui.add_space(6.0);
@@ -301,7 +287,7 @@ pub fn render_ai_settings_modal(
                             ui.label(RichText::new("Embedding 模型").strong().size(12.5));
                             ui.label(RichText::new("独立于 Chat 配置；仅在开启语义检索时使用").size(10.5).color(muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.checkbox(&mut state.emb_enabled, "启用");
+                                antd_switch(ui, &mut state.emb_enabled, "启用", dark);
                             });
                         });
                         egui::Grid::new("emb_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -333,7 +319,7 @@ pub fn render_ai_settings_modal(
                             ui.label(RichText::new("Rerank 模型").strong().size(12.5));
                             ui.label(RichText::new("可选的候选 Schema 重排服务").size(10.5).color(muted));
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.checkbox(&mut state.rerank_enabled, "启用");
+                                antd_switch(ui, &mut state.rerank_enabled, "启用", dark);
                             });
                         });
                         egui::Grid::new("rerank_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
@@ -362,10 +348,10 @@ pub fn render_ai_settings_modal(
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("保存到本机").color(Color32::WHITE)).fill(accent)).clicked() {
+                    if antd_button(ui, "保存到本机", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
                         action = AiModalAction::Save;
                     }
-                    if ui.button("取消").clicked() {
+                    if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
                         action = AiModalAction::Close;
                     }
                 });
@@ -457,9 +443,9 @@ pub fn render_basemap_settings_modal(
                             ui.horizontal(|ui| {
                                 ui.colored_label(accent, RichText::new(format!("MAP {:02}", idx + 1)).strong().monospace());
                                 let en_lbl = if bm.enabled { "已启用" } else { "已停用" };
-                                ui.checkbox(&mut bm.enabled, en_lbl);
+                                antd_switch(ui, &mut bm.enabled, en_lbl, dark);
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    if ui.button(RichText::new("删除").color(BRAND_DANGER)).clicked() {
+                                    if antd_button(ui, "删除", None, BtnKind::Danger, dark).clicked() {
                                         remove_idx = Some(idx);
                                     }
                                 });
@@ -495,10 +481,10 @@ pub fn render_basemap_settings_modal(
             ui.separator();
             ui.horizontal(|ui| {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(RichText::new("保存配置").color(Color32::WHITE)).fill(accent)).clicked() {
+                    if antd_button(ui, "保存配置", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
                         action = BasemapModalAction::Save;
                     }
-                    if ui.button("取消").clicked() {
+                    if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
                         action = BasemapModalAction::Close;
                     }
                 });
