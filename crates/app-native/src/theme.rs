@@ -3,12 +3,14 @@
 use egui::{Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, TextStyle, Visuals};
 use std::sync::Arc;
 
-pub const BRAND_SKY: Color32 = Color32::from_rgb(2, 132, 199);      // #0284C7
-pub const BRAND_EMERALD: Color32 = Color32::from_rgb(16, 185, 129); // #10B981
+// Aligned token-for-token with apps/desktop/src/workbench-theme.css
+pub const BRAND_SKY: Color32 = Color32::from_rgb(0x31, 0x5E, 0x87);      // --wb-brand: #315e87
+pub const BRAND_SKY_DARK: Color32 = Color32::from_rgb(0x8C, 0xB6, 0xDB); // dark --wb-brand: #8cb6db
+pub const BRAND_EMERALD: Color32 = Color32::from_rgb(0x00, 0xB4, 0x2A);  // --wb-success: #00b42a
 #[allow(dead_code)]
-pub const BRAND_SLATE: Color32 = Color32::from_rgb(15, 23, 42);     // #0F172A
-pub const BRAND_WARN: Color32 = Color32::from_rgb(245, 158, 11);    // #F59E0B
-pub const BRAND_DANGER: Color32 = Color32::from_rgb(239, 68, 68);   // #EF4444
+pub const BRAND_SLATE: Color32 = Color32::from_rgb(0x23, 0x29, 0x25);    // --wb-text: #232925
+pub const BRAND_WARN: Color32 = Color32::from_rgb(0xFF, 0x7D, 0x00);     // --wb-warning: #ff7d00
+pub const BRAND_DANGER: Color32 = Color32::from_rgb(0xF5, 0x3F, 0x3F);   // --wb-danger: #f53f3f
 
 pub fn install_cjk_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
@@ -50,18 +52,24 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     };
 
     if dark {
-        visuals.panel_fill = Color32::from_rgb(15, 23, 42);
-        visuals.window_fill = Color32::from_rgb(19, 28, 49);
-        visuals.faint_bg_color = Color32::from_rgb(23, 35, 58);
-        visuals.extreme_bg_color = Color32::from_rgb(10, 16, 30);
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(2, 132, 199, 95);
-        visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY);
+        visuals.panel_fill = Color32::from_rgb(0x1E, 0x24, 0x22);        // --wb-bg-sidebar / header
+        visuals.window_fill = Color32::from_rgb(0x22, 0x28, 0x26);       // --wb-bg-surface
+        visuals.faint_bg_color = Color32::from_rgb(0x26, 0x2D, 0x2A);    // --wb-bg-toolbar
+        visuals.extreme_bg_color = Color32::from_rgb(0x19, 0x1E, 0x1D);  // --wb-bg-app
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x35, 0x3D, 0x39));
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xEE, 0xF3, 0xF8));
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x31, 0x39, 0x36); // --wb-bg-hover
+        visuals.selection.bg_fill = Color32::from_rgb(0x35, 0x42, 0x3C); // --wb-bg-selected
+        visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY_DARK);
     } else {
-        visuals.panel_fill = Color32::from_rgb(248, 250, 252);
-        visuals.window_fill = Color32::WHITE;
-        visuals.faint_bg_color = Color32::from_rgb(241, 245, 249);
+        visuals.panel_fill = Color32::from_rgb(0xF4, 0xF6, 0xF2);        // --wb-bg-app / sidebar
+        visuals.window_fill = Color32::WHITE;                            // --wb-bg-surface
+        visuals.faint_bg_color = Color32::from_rgb(0xFA, 0xFB, 0xF9);    // --wb-bg-subtle
         visuals.extreme_bg_color = Color32::WHITE;
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(2, 132, 199, 50);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xE2, 0xE7, 0xE1)); // --wb-border
+        visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x23, 0x29, 0x25)); // --wb-text
+        visuals.widgets.hovered.bg_fill = Color32::from_rgb(0xED, 0xF1, 0xED); // --wb-bg-hover
+        visuals.selection.bg_fill = Color32::from_rgb(0xE6, 0xED, 0xE7); // --wb-bg-selected
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY);
     }
     visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
@@ -71,10 +79,10 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
-    style.text_styles.insert(TextStyle::Heading, FontId::new(17.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Button, FontId::new(12.5, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Monospace, FontId::new(12.5, FontFamily::Monospace));
+    style.text_styles.insert(TextStyle::Heading, FontId::new(16.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Body, FontId::new(12.5, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Button, FontId::new(12.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace));
     style.text_styles.insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
     ctx.set_style(style);
 }

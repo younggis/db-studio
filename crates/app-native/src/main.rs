@@ -1256,7 +1256,7 @@ impl eframe::App for DbStudioNextApp {
             });
         });
 
-        egui::SidePanel::left("object_browser").default_width(240.0).resizable(true).show(ctx, |ui| {
+        egui::SidePanel::left("object_browser").default_width(260.0).resizable(true).show(ctx, |ui| {
             self.render_sidebar(ui);
         });
 
