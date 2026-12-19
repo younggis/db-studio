@@ -1334,31 +1334,39 @@ impl DbStudioNextApp {
 
         ui.add_space(4.0);
 
-        // ---- SQL Editor Card + Draggable Splitter + Query Results Card (100% vertical fill) ----
+        // ---- SQL Editor Card + Draggable Splitter + Query Results Card (100% vertical & horizontal fill) ----
+        let card_outer_w = ui.available_width().max(240.0);
         let status_strip_h = 22.0;
         let splitter_h = 8.0;
         let total_work_h = (ui.available_height() - status_strip_h - 6.0).max(240.0);
         let split_id = egui::Id::new("sql_workbench_split_ratio");
+        let res_view_id = egui::Id::new("sql_result_view_tab");
         let mut split_ratio = ui.ctx().data_mut(|d| *d.get_temp_mut_or(split_id, 0.56_f32));
+        let mut res_view_tab = ui.ctx().data_mut(|d| *d.get_temp_mut_or(res_view_id, 0usize));
         split_ratio = split_ratio.clamp(0.22, 0.80);
         let editor_card_h = ((total_work_h - splitter_h) * split_ratio).max(140.0);
         let results_card_h = (total_work_h - splitter_h - editor_card_h).max(100.0);
 
         // ---- SQL Editor Card ----
+        let editor_inner_w = (card_outer_w - 2.0).max(200.0);
         egui::Frame::new()
             .fill(card_bg)
             .stroke(Stroke::new(1.0_f32, border_col))
-            .corner_radius(CornerRadius::same(4))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::ZERO)
             .show(ui, |ui| {
-                ui.set_min_height(editor_card_h);
-                ui.set_max_height(editor_card_h);
-                ui.set_width(ui.available_width());
+                ui.set_min_size(Vec2::new(editor_inner_w, editor_card_h));
+                ui.set_max_size(Vec2::new(editor_inner_w, editor_card_h));
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let card_top = ui.cursor().top();
 
+                // Header bar
                 egui::Frame::new()
                     .fill(subtle_bg)
-                    .inner_margin(Margin::symmetric(10, 4))
+                    .corner_radius(CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 })
+                    .inner_margin(Margin::symmetric(10, 5))
                     .show(ui, |ui| {
+                        ui.set_width((editor_inner_w - 20.0).max(120.0));
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("{} SQL 编辑器").size(11.5).color(muted));
                             if let Some(tab) = self.tabs.get(self.active_tab_idx) {
@@ -1373,13 +1381,15 @@ impl DbStudioNextApp {
                             }
                         });
                     });
-                ui.separator();
+                let (hsep, _) = ui.allocate_exact_size(Vec2::new(editor_inner_w, 1.0), egui::Sense::hover());
+                ui.painter().line_segment([hsep.left_top(), hsep.right_top()], Stroke::new(1.0_f32, border_col));
 
-                // 32px tab bar with overflow horizontal scroll, close button, and `+`
+                // 32px tab bar with horizontal overflow scroll, close button, and `+`
                 egui::Frame::new()
                     .fill(subtle_bg)
                     .inner_margin(Margin::symmetric(6, 4))
                     .show(ui, |ui| {
+                        ui.set_width((editor_inner_w - 12.0).max(120.0));
                         ui.set_min_height(26.0);
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -1392,7 +1402,7 @@ impl DbStudioNextApp {
                                     .fill(bg)
                                     .stroke(stroke)
                                     .corner_radius(CornerRadius::same(4))
-                                    .inner_margin(Margin::symmetric(10, 5))
+                                    .inner_margin(Margin::symmetric(10, 4))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 5.0;
@@ -1418,21 +1428,28 @@ impl DbStudioNextApp {
                             }
                         });
                     });
-                ui.separator();
+                let (tsep, _) = ui.allocate_exact_size(Vec2::new(editor_inner_w, 1.0), egui::Sense::hover());
+                ui.painter().line_segment([tsep.left_top(), tsep.right_top()], Stroke::new(1.0_f32, border_col));
 
-                // Line-number gutter (44px, 20px line height) + syntax-highlighted editor filling remaining card height
-                let body_h = (editor_card_h - 68.0).max(80.0);
+                // Measure exact remaining height so editor card never overflows or leaves a gap
+                let header_used = (ui.cursor().top() - card_top).max(52.0);
+                let body_h = (editor_card_h - header_used).max(60.0);
                 if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
                     let line_count = tab.sql.chars().filter(|c| *c == '\n').count() + 1;
-                    let min_rows = (body_h / 20.0).ceil() as usize;
-                    let gutter_rows = line_count.max(min_rows).max(12);
+                    let visible_rows = ((body_h - 8.0) / 20.0).floor().max(3.0) as usize;
+                    let gutter_rows = line_count.max(visible_rows);
+                    let gutter_w = 44.0_f32;
+                    let code_w = (editor_inner_w - gutter_w - 1.0 - 12.0).max(120.0);
+
                     ScrollArea::vertical()
                         .id_salt("sql_editor_scroll")
                         .max_height(body_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.set_min_width(editor_inner_w);
                             ui.horizontal_top(|ui| {
                                 ui.spacing_mut().item_spacing.x = 0.0;
+                                // Pixel-aligned 44px gutter with matching 4px top margin and 20px line height
                                 let gutter_text = (1..=gutter_rows).map(|n| format!("{n:>3}")).collect::<Vec<_>>().join("\n");
                                 let mut gutter_job = egui::text::LayoutJob::default();
                                 gutter_job.append(
@@ -1447,14 +1464,19 @@ impl DbStudioNextApp {
                                 );
                                 egui::Frame::new()
                                     .fill(subtle_bg)
-                                    .inner_margin(Margin::symmetric(8, 4))
+                                    .inner_margin(Margin { left: 4, right: 8, top: 4, bottom: 4 })
                                     .show(ui, |ui| {
-                                        ui.set_min_width(28.0);
+                                        ui.set_min_width(gutter_w - 12.0);
+                                        ui.set_max_width(gutter_w - 12.0);
                                         ui.with_layout(egui::Layout::top_down(egui::Align::Max), |ui| {
                                             ui.add(egui::Label::new(gutter_job).selectable(false));
                                         });
                                     });
-                                ui.add_space(10.0);
+                                // Crisp 1px vertical divider between gutter and code
+                                let div_h = (gutter_rows as f32 * 20.0 + 8.0).max(body_h);
+                                let (gdiv, _) = ui.allocate_exact_size(Vec2::new(1.0, div_h), egui::Sense::hover());
+                                ui.painter().line_segment([gdiv.left_top(), gdiv.left_bottom()], Stroke::new(1.0_f32, border_col));
+
                                 let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
                                     let mut job = sql_highlight::highlight_sql_job(string, FontId::monospace(12.0), dark);
                                     job.wrap.max_width = wrap_width;
@@ -1463,8 +1485,9 @@ impl DbStudioNextApp {
                                 ui.add(
                                     egui::TextEdit::multiline(&mut tab.sql)
                                         .frame(false)
+                                        .margin(Margin { left: 10, right: 6, top: 4, bottom: 4 })
                                         .desired_rows(gutter_rows)
-                                        .desired_width(f32::INFINITY)
+                                        .desired_width(code_w)
                                         .hint_text("输入 SQL 查询...")
                                         .layouter(&mut layouter),
                                 );
@@ -1474,7 +1497,7 @@ impl DbStudioNextApp {
             });
 
         // ---- Draggable Horizontal Splitter Bar ----
-        let (split_rect, split_resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), splitter_h), egui::Sense::drag());
+        let (split_rect, split_resp) = ui.allocate_exact_size(Vec2::new(card_outer_w, splitter_h), egui::Sense::drag());
         if split_resp.hovered() || split_resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeVertical);
             ui.painter().rect_filled(split_rect.shrink2(Vec2::new(0.0, 2.0)), CornerRadius::same(2), Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 80));
@@ -1488,34 +1511,63 @@ impl DbStudioNextApp {
             ui.ctx().data_mut(|d| d.insert_temp(split_id, new_ratio));
         }
 
-        // ---- Query Results Card ----
+        // ---- Query Results & Spatial Preview Card ----
         egui::Frame::new()
             .fill(card_bg)
             .stroke(Stroke::new(1.0_f32, border_col))
-            .corner_radius(CornerRadius::same(4))
+            .corner_radius(CornerRadius::same(6))
+            .inner_margin(Margin::ZERO)
             .show(ui, |ui| {
-                ui.set_min_height(results_card_h);
-                ui.set_max_height(results_card_h);
-                ui.set_width(ui.available_width());
+                ui.set_min_size(Vec2::new(editor_inner_w, results_card_h));
+                ui.set_max_size(Vec2::new(editor_inner_w, results_card_h));
                 ui.spacing_mut().item_spacing.y = 0.0;
+                let res_top = ui.cursor().top();
 
+                // Header bar with 结果表格 / 空间预览 toggle + row meta + 导出 CSV
                 egui::Frame::new()
                     .fill(subtle_bg)
+                    .corner_radius(CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 })
                     .inner_margin(Margin::symmetric(10, 4))
                     .show(ui, |ui| {
+                        ui.set_width((editor_inner_w - 20.0).max(120.0));
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new("⊞ 查询结果").size(11.5).color(muted));
-                            if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) {
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("{} 行 · {} 列 · {} ms", qr.row_count, qr.columns.len(), qr.duration_ms)).small().color(muted));
-                                });
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            ui.label(RichText::new("⊞ 查询结果").size(11.5).strong().color(fg));
+                            ui.add_space(6.0);
+                            if tool_btn(ui, Icon::Table, Some("结果表格"), if res_view_tab == 0 { accent } else { muted }, res_view_tab == 0).clicked() {
+                                res_view_tab = 0;
                             }
+                            if tool_btn(ui, Icon::Map, Some("空间预览"), if res_view_tab == 1 { accent } else { muted }, res_view_tab == 1).clicked() {
+                                res_view_tab = 1;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.spacing_mut().item_spacing.x = 8.0;
+                                let has_res = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).is_some();
+                                if tool_btn(ui, Icon::Download, Some("导出 CSV"), if has_res { fg } else { muted }, false).clicked() && has_res {
+                                    export_clicked = true;
+                                }
+                                if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) {
+                                    ui.label(RichText::new(format!("{} 行 · {} 列 · {} ms", qr.row_count, qr.columns.len(), qr.duration_ms)).small().color(muted));
+                                } else {
+                                    ui.label(RichText::new("等待执行查询").small().color(muted));
+                                }
+                            });
                         });
                     });
-                ui.separator();
+                let (rsep, _) = ui.allocate_exact_size(Vec2::new(editor_inner_w, 1.0), egui::Sense::hover());
+                ui.painter().line_segment([rsep.left_top(), rsep.right_top()], Stroke::new(1.0_f32, border_col));
 
-                let body_h = (results_card_h - 30.0).max(64.0);
-                if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                let res_header_used = (ui.cursor().top() - res_top).max(30.0);
+                let body_h = (results_card_h - res_header_used).max(60.0);
+
+                if res_view_tab == 1 {
+                    // Spatial Preview view aligned inside the exact Results card height
+                    if self.map_layers.is_empty() {
+                        antd_empty_state(ui, "暂无可预览的空间几何要素（执行含几何列查询后可在此查看）", body_h, dark);
+                    } else {
+                        render_map_canvas(ui, &mut self.map_state, &self.map_layers, body_h);
+                    }
+                } else if let Some(tab) = self.tabs.get(self.active_tab_idx) {
                     if let Some(ref err) = tab.error {
                         egui::Frame::new().inner_margin(Margin::symmetric(12, 10)).show(ui, |ui| {
                             ui.colored_label(BRAND_DANGER, err);
@@ -1572,9 +1624,12 @@ impl DbStudioNextApp {
                 }
             });
 
-        // ---- Inner Workspace Status Strip (flush above global bottom bar) ----
+        ui.ctx().data_mut(|d| d.insert_temp(res_view_id, res_view_tab));
+
+        // ---- Inner Workspace Status Strip (flush left/right & directly above global bottom bar) ----
         let rows = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).map(|r| r.row_count).unwrap_or(0);
-        ui.allocate_ui(Vec2::new(ui.available_width(), status_strip_h), |ui| {
+        ui.allocate_ui(Vec2::new(card_outer_w, status_strip_h), |ui| {
+            ui.set_width(card_outer_w);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&self.status_text).size(10.5).color(muted));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
