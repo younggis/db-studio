@@ -13,7 +13,7 @@ mod sql_format;
 mod sql_highlight;
 mod theme;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::Instant;
 
@@ -148,12 +148,16 @@ struct DbStudioNextApp {
     basemaps: Vec<BasemapConfig>,
     automations: Vec<AutomationTask>,
 
-    // Object browser (virtualized for 10,000+ tables)
+    // Object browser (Navicat-style Database -> Schema -> Tables/Views/Functions -> Fields/Indexes/FKs)
     tables: Vec<TableInfo>,
     tables_loading: bool,
     tables_error: Option<String>,
+    show_db_group: bool,
+    show_schema_group: bool,
     show_tables_group: bool,
     show_views_group: bool,
+    show_functions_group: bool,
+    expanded_tables: BTreeSet<String>,
     table_filter: String,
     selected_table: Option<String>,
     selected_columns: Vec<ColumnInfo>,
@@ -190,10 +194,16 @@ struct DbStudioNextApp {
     map_state: MapCanvasState,
     map_layers: Vec<MapLayer>,
 
-    // MongoDB Documents workspace
+    // MongoDB Documents workspace (Compass-inspired 3-card layout)
     mongo_db: String,
     mongo_coll: String,
+    mongo_mode_agg: bool,
     mongo_filter: String,
+    mongo_projection: String,
+    mongo_sort: String,
+    mongo_pipeline: String,
+    mongo_skip: usize,
+    mongo_limit: usize,
     mongo_view: MongoViewMode,
     mongo_result: Option<QueryResult>,
     mongo_error: Option<String>,
@@ -324,8 +334,12 @@ impl DbStudioNextApp {
             tables: Vec::new(),
             tables_loading: false,
             tables_error: None,
+            show_db_group: true,
+            show_schema_group: true,
             show_tables_group: true,
-            show_views_group: true,
+            show_views_group: false,
+            show_functions_group: false,
+            expanded_tables: BTreeSet::new(),
             table_filter: String::new(),
             selected_table: None,
             selected_columns: Vec::new(),
@@ -357,7 +371,13 @@ impl DbStudioNextApp {
             map_layers: Vec::new(),
             mongo_db: "dbstudio_test".into(),
             mongo_coll: String::new(),
-            mongo_filter: r#"{"ping": 1}"#.into(),
+            mongo_mode_agg: false,
+            mongo_filter: "{}".into(),
+            mongo_projection: String::new(),
+            mongo_sort: String::new(),
+            mongo_pipeline: r#"[{"$limit": 100}]"#.into(),
+            mongo_skip: 0,
+            mongo_limit: 100,
             mongo_view: MongoViewMode::Tree,
             mongo_result: None,
             mongo_error: None,
@@ -860,16 +880,10 @@ impl DbStudioNextApp {
         ui.add_space(4.0);
 
         if let Some(p) = self.active_profile() {
-            let db_label = p.database.clone().unwrap_or_else(|| "main".into());
             ui.horizontal(|ui| {
                 let (r, _) = ui.allocate_exact_size(Vec2::new(13.0, 13.0), egui::Sense::hover());
                 paint_icon(ui.painter(), r, Icon::Database, BRAND_EMERALD);
                 ui.label(RichText::new(&p.name).size(11.5).strong());
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(12.0);
-                let suffix = if self.tables_loading { "加载中...".into() } else { format!("{} 项", self.tables.len()) };
-                ui.label(RichText::new(format!("v  {db_label} ({suffix})")).size(11.0).color(muted));
             });
         }
         if let Some(err) = &self.tables_error {
@@ -889,6 +903,9 @@ impl DbStudioNextApp {
                 }
             }
         }
+
+        let db_label = self.active_profile().and_then(|p| p.database.clone()).unwrap_or_else(|| "main".into());
+        let schema_label = self.active_profile().map(Self::default_schema).unwrap_or_else(|| "public".into());
 
         let term = self.table_filter.trim().to_ascii_lowercase();
         let table_indices: Vec<usize> = self
@@ -913,71 +930,154 @@ impl DbStudioNextApp {
         if self.obj_browser_expanded {
             ScrollArea::vertical().id_salt("sidebar_objects").max_width(sidebar_w).auto_shrink([false, false]).show(ui, |ui| {
                 let row_w = (sidebar_w - 8.0).max(150.0);
-                // Tables folder
-                if ui.selectable_label(false, RichText::new(format!("  {} 表 ({})", if self.show_tables_group { "v" } else { ">" }, table_indices.len())).size(11.0).strong()).clicked() {
-                    self.show_tables_group = !self.show_tables_group;
-                }
-                if self.show_tables_group {
-                    for &idx in table_indices.iter().take(500) {
-                        let tbl = &self.tables[idx];
-                        let selected = self.selected_table.as_deref() == Some(tbl.name.as_str());
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 21.0), egui::Sense::click());
-                        if selected {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), selected_bg);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), hover_bg);
-                        }
-                        let ir = egui::Rect::from_min_size(egui::pos2(rect.left() + 16.0, rect.center().y - 5.5), Vec2::new(11.0, 11.0));
-                        paint_icon(ui.painter(), ir, Icon::TableDesign, if selected { accent } else { muted });
-                        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(ir.right() + 5.0, rect.top()), rect.max));
-                        clip.text(
-                            egui::pos2(ir.right() + 5.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            &tbl.name,
-                            FontId::proportional(11.0),
-                            if selected { accent } else { ui.visuals().text_color() },
-                        );
-                        if resp.clicked() { clicked_table = Some(tbl.name.clone()); }
-                        if resp.double_clicked() { preview_table = Some(tbl.name.clone()); }
-                        let tname = tbl.name.clone();
-                        resp.context_menu(|ui| {
-                            if ui.button("预览前 100 行").clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
-                            if ui.button("表结构设计").clicked() { inspect_table = Some(tname.clone()); ui.close_menu(); }
-                            if ui.button("复制表名").clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
-                        });
+                // Helper for crisp Navicat disclosure chevron + label row
+                let draw_tree_folder = |ui: &mut egui::Ui, indent: f32, expanded: bool, label: &str, bold: bool| -> bool {
+                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 22.0), egui::Sense::click());
+                    if resp.hovered() {
+                        ui.painter().rect_filled(rect, CornerRadius::same(4), hover_bg);
                     }
+                    let cr = egui::Rect::from_min_size(egui::pos2(rect.left() + indent, rect.center().y - 5.0), Vec2::new(10.0, 10.0));
+                    paint_icon(ui.painter(), cr, if expanded { Icon::ChevronDown } else { Icon::ChevronRight }, muted);
+                    let font = FontId::proportional(if bold { 11.5 } else { 11.0 });
+                    ui.painter().text(
+                        egui::pos2(cr.right() + 5.0, rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        label,
+                        font,
+                        ui.visuals().text_color(),
+                    );
+                    resp.clicked()
+                };
+
+                // Level 1: Database node
+                let db_title = if self.tables_loading { format!("{db_label} (加载中...)") } else { db_label.clone() };
+                if draw_tree_folder(ui, 4.0, self.show_db_group, &db_title, true) {
+                    self.show_db_group = !self.show_db_group;
                 }
-                // Views folder
-                if ui.selectable_label(false, RichText::new(format!("  {} 视图 ({})", if self.show_views_group { "v" } else { ">" }, view_indices.len())).size(11.0).strong()).clicked() {
-                    self.show_views_group = !self.show_views_group;
-                }
-                if self.show_views_group {
-                    for &idx in view_indices.iter().take(500) {
-                        let tbl = &self.tables[idx];
-                        let selected = self.selected_table.as_deref() == Some(tbl.name.as_str());
-                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 21.0), egui::Sense::click());
-                        if selected {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), selected_bg);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(4), hover_bg);
+                if self.show_db_group {
+                    // Level 2: Schema node
+                    if draw_tree_folder(ui, 16.0, self.show_schema_group, &schema_label, false) {
+                        self.show_schema_group = !self.show_schema_group;
+                    }
+                    if self.show_schema_group {
+                        // Level 3: Tables group (Navicat style)
+                        if draw_tree_folder(ui, 28.0, self.show_tables_group, &format!("Tables ({})", table_indices.len()), true) {
+                            self.show_tables_group = !self.show_tables_group;
                         }
-                        let ir = egui::Rect::from_min_size(egui::pos2(rect.left() + 16.0, rect.center().y - 5.5), Vec2::new(11.0, 11.0));
-                        paint_icon(ui.painter(), ir, Icon::Layers, if selected { accent } else { muted });
-                        let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(ir.right() + 5.0, rect.top()), rect.max));
-                        clip.text(
-                            egui::pos2(ir.right() + 5.0, rect.center().y),
-                            egui::Align2::LEFT_CENTER,
-                            &tbl.name,
-                            FontId::proportional(11.0),
-                            if selected { accent } else { ui.visuals().text_color() },
-                        );
-                        if resp.clicked() { clicked_table = Some(tbl.name.clone()); }
-                        if resp.double_clicked() { preview_table = Some(tbl.name.clone()); }
-                        let tname = tbl.name.clone();
-                        resp.context_menu(|ui| {
-                            if ui.button("预览前 100 行").clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
-                            if ui.button("复制视图名").clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
-                        });
+                        if self.show_tables_group {
+                            for &idx in table_indices.iter().take(500) {
+                                let tbl = &self.tables[idx];
+                                let selected = self.selected_table.as_deref() == Some(tbl.name.as_str());
+                                let is_exp = self.expanded_tables.contains(&tbl.name);
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 21.0), egui::Sense::click());
+                                if selected {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), selected_bg);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), hover_bg);
+                                }
+                                let cr = egui::Rect::from_min_size(egui::pos2(rect.left() + 40.0, rect.center().y - 4.5), Vec2::new(9.0, 9.0));
+                                paint_icon(ui.painter(), cr, if is_exp { Icon::ChevronDown } else { Icon::ChevronRight }, muted);
+                                let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(cr.right() + 5.0, rect.top()), rect.max));
+                                clip.text(
+                                    egui::pos2(cr.right() + 5.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &tbl.name,
+                                    FontId::proportional(11.0),
+                                    if selected { accent } else { ui.visuals().text_color() },
+                                );
+                                if resp.clicked() {
+                                    clicked_table = Some(tbl.name.clone());
+                                    if is_exp {
+                                        self.expanded_tables.remove(&tbl.name);
+                                    } else {
+                                        self.expanded_tables.insert(tbl.name.clone());
+                                    }
+                                }
+                                if resp.double_clicked() { preview_table = Some(tbl.name.clone()); }
+                                let tname = tbl.name.clone();
+                                resp.context_menu(|ui| {
+                                    if ui.button("打开表（前 100 行）").clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
+                                    if ui.button("设计表结构").clicked() { inspect_table = Some(tname.clone()); ui.close_menu(); }
+                                    if ui.button("复制表名").clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
+                                });
+
+                                // Lazy Navicat sub-nodes: Fields / Indexes / Foreign Keys
+                                if is_exp {
+                                    for sub in ["Fields", "Indexes", "Foreign Keys"] {
+                                        let (sr, sresp) = ui.allocate_exact_size(Vec2::new(row_w, 19.0), egui::Sense::click());
+                                        if sresp.hovered() {
+                                            ui.painter().rect_filled(sr, CornerRadius::same(4), hover_bg);
+                                        }
+                                        let sub_label = if sub == "Fields" && selected && !self.selected_columns.is_empty() {
+                                            format!("Fields ({})", self.selected_columns.len())
+                                        } else {
+                                            sub.into()
+                                        };
+                                        ui.painter().text(
+                                            egui::pos2(sr.left() + 58.0, sr.center().y),
+                                            egui::Align2::LEFT_CENTER,
+                                            sub_label,
+                                            FontId::proportional(10.5),
+                                            muted,
+                                        );
+                                        if sresp.clicked() && sub == "Fields" {
+                                            inspect_table = Some(tbl.name.clone());
+                                        }
+                                    }
+                                    if selected && !self.selected_columns.is_empty() {
+                                        for col in self.selected_columns.iter().take(40) {
+                                            let (fr, _) = ui.allocate_exact_size(Vec2::new(row_w, 17.0), egui::Sense::hover());
+                                            let tag = if col.primary_key { "PK " } else { "" };
+                                            let clip = ui.painter().with_clip_rect(fr);
+                                            clip.text(
+                                                egui::pos2(fr.left() + 70.0, fr.center().y),
+                                                egui::Align2::LEFT_CENTER,
+                                                format!("{tag}{} : {}", col.name, col.data_type),
+                                                FontId::monospace(9.5),
+                                                muted,
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Level 3: Views group
+                        if draw_tree_folder(ui, 28.0, self.show_views_group, &format!("Views ({})", view_indices.len()), true) {
+                            self.show_views_group = !self.show_views_group;
+                        }
+                        if self.show_views_group {
+                            for &idx in view_indices.iter().take(500) {
+                                let tbl = &self.tables[idx];
+                                let selected = self.selected_table.as_deref() == Some(tbl.name.as_str());
+                                let (rect, resp) = ui.allocate_exact_size(Vec2::new(row_w, 21.0), egui::Sense::click());
+                                if selected {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), selected_bg);
+                                } else if resp.hovered() {
+                                    ui.painter().rect_filled(rect, CornerRadius::same(4), hover_bg);
+                                }
+                                let clip = ui.painter().with_clip_rect(rect);
+                                clip.text(
+                                    egui::pos2(rect.left() + 48.0, rect.center().y),
+                                    egui::Align2::LEFT_CENTER,
+                                    &tbl.name,
+                                    FontId::proportional(11.0),
+                                    if selected { accent } else { ui.visuals().text_color() },
+                                );
+                                if resp.clicked() { clicked_table = Some(tbl.name.clone()); }
+                                if resp.double_clicked() { preview_table = Some(tbl.name.clone()); }
+                                let tname = tbl.name.clone();
+                                resp.context_menu(|ui| {
+                                    if ui.button("预览前 100 行").clicked() { preview_table = Some(tname.clone()); ui.close_menu(); }
+                                    if ui.button("复制视图名").clicked() { copy_name = Some(tname.clone()); ui.close_menu(); }
+                                });
+                            }
+                        }
+
+                        // Level 3: Functions group (Navicat parity)
+                        if draw_tree_folder(ui, 28.0, self.show_functions_group, "Functions (0)", true) {
+                            self.show_functions_group = !self.show_functions_group;
+                        }
                     }
                 }
             });
@@ -1510,8 +1610,24 @@ impl DbStudioNextApp {
                         if matches!(self.gis_mode, GisExchangeMode::Import | GisExchangeMode::Convert) {
                             let drop_w = (card_w - 44.0).max(300.0);
                             let (dr, dresp) = ui.allocate_exact_size(Vec2::new(drop_w, 84.0), egui::Sense::click());
-                            ui.painter().rect_filled(dr, CornerRadius::same(8), subtle_bg);
-                            ui.painter().rect_stroke(dr, CornerRadius::same(8), Stroke::new(1.5_f32, if dresp.hovered() { accent } else { border_strong }), egui::StrokeKind::Inside);
+                            ui.painter().rect_filled(dr, CornerRadius::same(8), if dresp.hovered() { soft_bg } else { subtle_bg });
+                            // Crisp 1.5px dashed border matching .gx-dropzone
+                            let dash_col = if dresp.hovered() { accent } else { border_strong };
+                            let ds = Stroke::new(1.5_f32, dash_col);
+                            let mut x = dr.left() + 6.0;
+                            while x < dr.right() - 6.0 {
+                                let x2 = (x + 6.0).min(dr.right() - 6.0);
+                                ui.painter().line_segment([egui::pos2(x, dr.top()), egui::pos2(x2, dr.top())], ds);
+                                ui.painter().line_segment([egui::pos2(x, dr.bottom()), egui::pos2(x2, dr.bottom())], ds);
+                                x += 10.0;
+                            }
+                            let mut y = dr.top() + 6.0;
+                            while y < dr.bottom() - 6.0 {
+                                let y2 = (y + 6.0).min(dr.bottom() - 6.0);
+                                ui.painter().line_segment([egui::pos2(dr.left(), y), egui::pos2(dr.left(), y2)], ds);
+                                ui.painter().line_segment([egui::pos2(dr.right(), y), egui::pos2(dr.right(), y2)], ds);
+                                y += 10.0;
+                            }
                             let ir = egui::Rect::from_min_size(egui::pos2(dr.center().x - 12.0, dr.top() + 14.0), Vec2::new(24.0, 24.0));
                             paint_icon(ui.painter(), ir, Icon::Download, accent);
                             let main_txt = if self.gis_input_path.is_empty() {
@@ -1831,59 +1947,226 @@ impl DbStudioNextApp {
     fn render_mongo_documents(&mut self, ui: &mut egui::Ui) {
         self.render_workspace_head(ui, Icon::Braces, "Mongo 文档", "Compass 风格集合查询、JSON 树形 / 表格 / 空间预览");
 
-        ui.horizontal(|ui| {
-            ui.label("数据库:");
-            ui.add(egui::TextEdit::singleline(&mut self.mongo_db).desired_width(130.0));
-            ui.label("集合:");
-            ui.add(egui::TextEdit::singleline(&mut self.mongo_coll).desired_width(130.0).hint_text("可选"));
-            ui.separator();
-            for (label, vm) in [("树形", MongoViewMode::Tree), ("表格", MongoViewMode::Table), ("地图", MongoViewMode::Map)] {
-                ui.selectable_value(&mut self.mongo_view, vm, label);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(!self.mongo_busy, egui::Button::new(RichText::new("▶ 执行命令").color(BRAND_EMERALD))).clicked() {
-                    if let Some(mut profile) = self.connections.iter().find(|c| c.engine == DatabaseEngine::Mongodb).cloned().or_else(|| self.active_profile().cloned()) {
-                        profile.engine = DatabaseEngine::Mongodb;
-                        profile.database = Some(self.mongo_db.clone());
-                        let cmd = self.mongo_filter.clone();
-                        let tx = self.tx.clone();
-                        self.mongo_busy = true;
-                        self.rt.spawn(async move {
-                            let res = db_core::execute_query(&profile, &cmd, 100)
-                                .await
-                                .map_err(|e| e.to_string());
-                            let _ = tx.send(BgEvent::MongoDone(res));
+        let dark = self.dark_mode;
+        let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
+        let fg = if dark { Color32::from_rgb(0xEE, 0xF3, 0xF8) } else { Color32::from_rgb(0x23, 0x29, 0x25) };
+        let border_col = if dark { Color32::from_rgb(0x35, 0x3D, 0x39) } else { Color32::from_rgb(0xE2, 0xE7, 0xE1) };
+        let border_strong = if dark { Color32::from_rgb(0x47, 0x55, 0x69) } else { Color32::from_rgb(0xCB, 0xD3, 0xCD) };
+        let card_bg = if dark { Color32::from_rgb(0x22, 0x28, 0x26) } else { Color32::WHITE };
+        let subtle_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
+        let track_bg = if dark { Color32::from_rgb(0x19, 0x1E, 0x1D) } else { Color32::from_rgb(0xEE, 0xF2, 0xF6) };
+        let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
+
+        let mut run_clicked = false;
+        ui.add_space(6.0);
+
+        // ---- Card 1: Compass-style Topbar (.mongo-topbar) ----
+        egui::Frame::new()
+            .fill(card_bg)
+            .stroke(Stroke::new(1.0_f32, border_col))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    // Labeled select: 数据库
+                    egui::Frame::new()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, border_strong))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("数据库").size(11.0).strong().color(accent));
+                                ui.separator();
+                                ui.add(egui::TextEdit::singleline(&mut self.mongo_db).frame(false).desired_width(115.0));
+                            });
                         });
-                    }
-                }
-            });
-        });
+                    // Labeled select: 集合
+                    egui::Frame::new()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, border_strong))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(8, 4))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("集合").size(11.0).strong().color(accent));
+                                ui.separator();
+                                ui.add(egui::TextEdit::singleline(&mut self.mongo_coll).frame(false).desired_width(120.0).hint_text("选择集合"));
+                            });
+                        });
+                    // Segmented Find / Aggregate
+                    egui::Frame::new()
+                        .fill(track_bg)
+                        .stroke(Stroke::new(1.0_f32, border_col))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::same(2))
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 2.0;
+                                for (lbl, is_agg) in [("Find", false), ("Aggregate", true)] {
+                                    let active = self.mongo_mode_agg == is_agg;
+                                    if ui.add(egui::Button::new(RichText::new(lbl).size(11.5).color(if active { accent } else { muted })).fill(if active { card_bg } else { Color32::TRANSPARENT }).corner_radius(CornerRadius::same(5))).clicked() {
+                                        self.mongo_mode_agg = is_agg;
+                                    }
+                                }
+                            });
+                        });
 
-        ui.horizontal(|ui| {
-            ui.label("模板:");
-            if ui.small_button("Ping").clicked() { self.mongo_filter = r#"{"ping": 1}"#.into(); }
-            if ui.small_button("集合统计").clicked() { self.mongo_filter = r#"{"listCollections": 1}"#.into(); }
-            if ui.small_button("空间查询示例").clicked() {
-                self.mongo_filter = r#"{"geometry":{"$geoWithin":{"$geometry":{"type":"Polygon","coordinates":[[[0,0],[0,1],[1,1],[1,0],[0,0]]]}}}}"#.into();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let btn = egui::Button::new(RichText::new(if self.mongo_busy { "查询中..." } else { "▶ 执行查询" }).size(12.0).color(Color32::WHITE).strong())
+                            .fill(accent)
+                            .corner_radius(CornerRadius::same(6))
+                            .min_size(Vec2::new(88.0, 28.0));
+                        if ui.add_enabled(!self.mongo_busy, btn).clicked() {
+                            run_clicked = true;
+                        }
+                        if ui.button("AI 查询").clicked() { self.toggle_drawer(RightDrawer::AiAssistant); }
+                        if ui.small_button("Ping").clicked() { self.mongo_filter = r#"{"ping": 1}"#.into(); run_clicked = true; }
+                    });
+                });
+            });
+
+        if run_clicked {
+            if let Some(mut profile) = self.connections.iter().find(|c| c.engine == DatabaseEngine::Mongodb).cloned().or_else(|| self.active_profile().cloned()) {
+                profile.engine = DatabaseEngine::Mongodb;
+                profile.database = Some(self.mongo_db.clone());
+                let cmd = if self.mongo_mode_agg { self.mongo_pipeline.clone() } else { self.mongo_filter.clone() };
+                let tx = self.tx.clone();
+                self.mongo_busy = true;
+                self.rt.spawn(async move {
+                    let res = db_core::execute_query(&profile, &cmd, 100)
+                        .await
+                        .map_err(|e| e.to_string());
+                    let _ = tx.send(BgEvent::MongoDone(res));
+                });
             }
-        });
-        ui.add(egui::TextEdit::multiline(&mut self.mongo_filter).code_editor().desired_rows(4).desired_width(f32::INFINITY));
-        ui.separator();
+        }
 
-        if let Some(err) = &self.mongo_error {
-            ui.colored_label(BRAND_DANGER, err);
-        } else if let Some(qr) = &self.mongo_result {
-            ScrollArea::vertical().show(ui, |ui| {
-                if let Ok(pretty) = serde_json::to_string_pretty(&qr.rows) {
-                    ui.monospace(pretty);
+        ui.add_space(10.0);
+
+        // ---- Card 2: 3-column JSON Mini Query Panel (.mongo-query-panel) ----
+        egui::Frame::new()
+            .fill(card_bg)
+            .stroke(Stroke::new(1.0_f32, border_col))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::same(12))
+            .show(ui, |ui| {
+                if self.mongo_mode_agg {
+                    egui::Frame::new().fill(subtle_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+                        egui::Frame::new().fill(card_bg).inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
+                            ui.label(RichText::new("Pipeline").size(11.0).strong().color(fg));
+                        });
+                        ui.separator();
+                        ui.add(egui::TextEdit::multiline(&mut self.mongo_pipeline).code_editor().frame(false).desired_rows(3).desired_width(f32::INFINITY));
+                    });
+                } else {
+                    ui.columns(3, |cols| {
+                        for (idx, (lbl, buf, hint)) in [
+                            ("Filter", &mut self.mongo_filter, r#"{"ping": 1}"#),
+                            ("Projection", &mut self.mongo_projection, r#"{"name": 1}"#),
+                            ("Sort", &mut self.mongo_sort, r#"{"_id": -1}"#),
+                        ].into_iter().enumerate() {
+                            egui::Frame::new().fill(subtle_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(8)).show(&mut cols[idx], |ui| {
+                                egui::Frame::new().fill(card_bg).inner_margin(Margin::symmetric(8, 3)).show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.label(RichText::new(lbl).size(11.0).strong().color(fg));
+                                        if idx == 0 {
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if ui.small_button("集合").clicked() { *buf = r#"{"listCollections": 1}"#.into(); }
+                                                if ui.small_button("空间").clicked() {
+                                                    *buf = r#"{"geometry":{"$geoWithin":{"$geometry":{"type":"Polygon","coordinates":[[[0,0],[0,1],[1,1],[1,0],[0,0]]]}}}}"#.into();
+                                                }
+                                            });
+                                        }
+                                    });
+                                });
+                                ui.separator();
+                                ui.add(egui::TextEdit::multiline(buf).code_editor().frame(false).desired_rows(2).desired_width(f32::INFINITY).hint_text(hint));
+                            });
+                        }
+                    });
                 }
             });
-        } else {
-            ui.vertical_centered(|ui| {
-                ui.add_space(40.0);
-                ui.label(RichText::new("输入 MongoDB JSON 命令并点击「执行命令」查看结果").weak());
+
+        ui.add_space(10.0);
+
+        // ---- Card 3: Results Panel (.mongo-results-panel) ----
+        let body_h = (ui.available_height() - 16.0).max(180.0);
+        egui::Frame::new()
+            .fill(card_bg)
+            .stroke(Stroke::new(1.0_f32, border_col))
+            .corner_radius(CornerRadius::same(10))
+            .show(ui, |ui| {
+                egui::Frame::new().fill(subtle_bg).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("查询结果").strong().size(12.5).color(fg));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.add(egui::DragValue::new(&mut self.mongo_limit).range(1..=1000).prefix("Limit "));
+                            ui.add(egui::DragValue::new(&mut self.mongo_skip).range(0..=100_000).prefix("Skip "));
+                            ui.separator();
+                            for (lbl, vm) in [("地图", MongoViewMode::Map), ("表格", MongoViewMode::Table), ("树形", MongoViewMode::Tree)] {
+                                let active = self.mongo_view == vm;
+                                if ui.selectable_label(active, RichText::new(lbl).size(11.0).color(if active { accent } else { muted })).clicked() {
+                                    self.mongo_view = vm;
+                                }
+                            }
+                        });
+                    });
+                });
+                ui.separator();
+
+                let inner_h = (body_h - 44.0).max(120.0);
+                if let Some(err) = &self.mongo_error {
+                    ui.colored_label(BRAND_DANGER, err);
+                } else if let Some(qr) = &self.mongo_result {
+                    match self.mongo_view {
+                        MongoViewMode::Tree => {
+                            ScrollArea::vertical().id_salt("mongo_tree_scroll").max_height(inner_h).show(ui, |ui| {
+                                if let Ok(pretty) = serde_json::to_string_pretty(&qr.rows) {
+                                    ui.monospace(pretty);
+                                }
+                            });
+                        }
+                        MongoViewMode::Table => {
+                            let col_count = qr.columns.len().max(1);
+                            TableBuilder::new(ui)
+                                .id_salt("mongo_tbl_grid")
+                                .striped(true)
+                                .resizable(true)
+                                .max_scroll_height(inner_h)
+                                .columns(Column::initial(140.0).at_least(70.0), col_count)
+                                .header(22.0, |mut h| {
+                                    for c in &qr.columns { h.col(|ui| { ui.strong(c); }); }
+                                })
+                                .body(|body| {
+                                    body.rows(20.0, qr.rows.len(), |mut row| {
+                                        let item = &qr.rows[row.index()];
+                                        for c in &qr.columns {
+                                            row.col(|ui| {
+                                                let txt = item.get(c).map(|v| v.to_string()).unwrap_or_else(|| "null".into());
+                                                ui.label(txt);
+                                            });
+                                        }
+                                    });
+                                });
+                        }
+                        MongoViewMode::Map => {
+                            render_map_canvas(ui, &mut self.map_state, &self.map_layers, inner_h);
+                        }
+                    }
+                } else {
+                    ui.allocate_ui(Vec2::new(ui.available_width(), inner_h), |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.add_space((inner_h * 0.30).max(16.0));
+                            let (ir, _) = ui.allocate_exact_size(Vec2::new(40.0, 34.0), egui::Sense::hover());
+                            paint_icon(ui.painter(), ir, Icon::Inbox, border_col);
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("No data").size(11.5).color(muted));
+                        });
+                    });
+                }
             });
-        }
     }
 
     fn render_right_drawer(&mut self, ctx: &egui::Context) {

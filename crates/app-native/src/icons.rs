@@ -39,6 +39,7 @@ pub enum Icon {
     Braces,
     ChevronUp,
     ChevronDown,
+    ChevronRight,
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
@@ -217,6 +218,9 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
         }
         Icon::ChevronDown => {
             painter.add(egui::Shape::line(vec![p(0.24, 0.38), p(0.50, 0.64), p(0.76, 0.38)], s));
+        }
+        Icon::ChevronRight => {
+            painter.add(egui::Shape::line(vec![p(0.38, 0.24), p(0.64, 0.50), p(0.38, 0.76)], s));
         }
     }
 }
