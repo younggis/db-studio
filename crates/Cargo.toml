@@ -16,3 +16,7 @@ lto = false
 codegen-units = 16
 opt-level = 3
 strip = "symbols"
+
+[profile.release.build-override]
+# Avoid stripping build scripts in release mode (prevents os error 1450 on Windows).
+strip = "none"

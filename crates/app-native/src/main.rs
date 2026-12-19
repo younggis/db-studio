@@ -674,6 +674,15 @@ impl DbStudioNextApp {
             }
             ui.label("预览上限:");
             ui.add(egui::DragValue::new(&mut self.query_limit).range(10..=50_000));
+            if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                let (risk_label, risk_color) = match ai_core::classify_sql_risk(&tab.sql) {
+                    ai_core::SqlRisk::ReadOnly => ("只读", BRAND_EMERALD),
+                    ai_core::SqlRisk::Write => ("写入", BRAND_WARN),
+                    ai_core::SqlRisk::Destructive => ("高危", BRAND_DANGER),
+                };
+                ui.separator();
+                ui.colored_label(risk_color, format!("[{risk_label}]"));
+            }
         });
         if ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter)) {
             run_clicked = true;
@@ -1055,15 +1064,47 @@ impl DbStudioNextApp {
 
     fn render_bi_charts(&mut self, ui: &mut egui::Ui) {
         ui.heading("BI 数据可视化（egui_plot 原生 GPU 图表）");
-        let bars = vec![
-            Bar::new(1.0, 25.6).name("inspect (Rust)"),
-            Bar::new(2.0, 50.8).name("preview (Rust)"),
-            Bar::new(3.0, 135.0).name("convert (Rust)"),
-            Bar::new(4.0, 26.6).name("reclassify (Rust)"),
-        ];
-        Plot::new("perf_plot").height(320.0).show(ui, |plot_ui| {
-            plot_ui.bar_chart(BarChart::new(bars).width(0.6).color(BRAND_SKY));
-        });
+        let active_bars = self
+            .tabs
+            .get(self.active_tab_idx)
+            .and_then(|t| t.result.as_ref())
+            .and_then(|qr| {
+                let num_col = qr.columns.iter().find(|col| {
+                    qr.rows
+                        .iter()
+                        .take(20)
+                        .any(|row| row.get(*col).is_some_and(|v| v.as_f64().is_some()))
+                })?;
+                let bars: Vec<Bar> = qr
+                    .rows
+                    .iter()
+                    .take(100)
+                    .enumerate()
+                    .filter_map(|(i, row)| {
+                        let y = row.get(num_col)?.as_f64()?;
+                        Some(Bar::new(i as f64 + 1.0, y).name(format!("row {}", i + 1)))
+                    })
+                    .collect();
+                if bars.is_empty() { None } else { Some((num_col.clone(), bars)) }
+            });
+
+        if let Some((col_name, bars)) = active_bars {
+            ui.label(RichText::new(format!("数据源：当前查询结果数值列 `{col_name}`（前 {} 行）", bars.len())).small().color(BRAND_EMERALD));
+            Plot::new("bi_query_plot").height(360.0).show(ui, |plot_ui| {
+                plot_ui.bar_chart(BarChart::new(bars).width(0.6).color(BRAND_EMERALD));
+            });
+        } else {
+            ui.label(RichText::new("当前无数值查询结果，展示内置 Rust GIS 核心基准耗时（ms）").small().weak());
+            let bars = vec![
+                Bar::new(1.0, 25.6).name("inspect (Rust)"),
+                Bar::new(2.0, 50.8).name("preview (Rust)"),
+                Bar::new(3.0, 135.0).name("convert (Rust)"),
+                Bar::new(4.0, 26.6).name("reclassify (Rust)"),
+            ];
+            Plot::new("perf_plot").height(320.0).show(ui, |plot_ui| {
+                plot_ui.bar_chart(BarChart::new(bars).width(0.6).color(BRAND_SKY));
+            });
+        }
     }
 
     fn render_tools(&mut self, ui: &mut egui::Ui) {
@@ -1080,6 +1121,23 @@ impl DbStudioNextApp {
                 }];
                 let diffs = db_core::schema_diff::diff_tables(DatabaseEngine::Postgres, &src, &[]);
                 self.diff_result_text = diffs.iter().map(|d| format!("-- {}\n{}", d.detail, d.ddl)).collect::<Vec<_>>().join("\n\n");
+            }
+            if ui.button("导出当前查询为 SQL 备份").clicked() {
+                if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.clone()) {
+                    let engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Sqlite);
+                    let table = self.selected_table.clone().unwrap_or_else(|| "export_table".into());
+                    if let Some(out) = rfd::FileDialog::new().add_filter("SQL", &["sql"]).save_file() {
+                        let tx = self.tx.clone();
+                        self.rt.spawn_blocking(move || {
+                            let res = db_core::backup::write_sql_inserts(&out, engine, &table, &qr)
+                                .map(|n| format!("已导出 {n} 行 SQL 备份至 {}", out.display()))
+                                .map_err(|e| e.to_string());
+                            let _ = tx.send(BgEvent::ExportDone(res));
+                        });
+                    }
+                } else {
+                    self.status_text = "请先在 SQL 工作台执行一次查询".into();
+                }
             }
         });
         if !self.diff_result_text.is_empty() {
@@ -1111,14 +1169,39 @@ impl DbStudioNextApp {
                 self.ai_messages.push(("user".into(), prompt.clone()));
                 self.ai_busy = true;
                 let settings = self.ai_settings.clone();
+                let docs: Vec<ai_core::SchemaDoc> = self
+                    .tables
+                    .iter()
+                    .take(200)
+                    .map(|t| ai_core::SchemaDoc {
+                        schema: t.schema.clone(),
+                        table: t.name.clone(),
+                        columns: if self.selected_table.as_deref() == Some(t.name.as_str()) {
+                            self.selected_columns.iter().map(|c| c.name.clone()).collect()
+                        } else {
+                            Vec::new()
+                        },
+                    })
+                    .collect();
+                let rag_hits = ai_core::retrieve_relevant_tables(&docs, &prompt, 5);
+                let mut msgs = Vec::new();
+                if !rag_hits.is_empty() {
+                    let ctx = rag_hits
+                        .iter()
+                        .map(|d| format!("{}.{}({})", d.schema, d.table, d.columns.join(", ")))
+                        .collect::<Vec<_>>()
+                        .join("; ");
+                    msgs.push(ai_core::ChatMessage {
+                        role: "system".into(),
+                        content: format!("Relevant database schema context: {ctx}"),
+                    });
+                }
+                msgs.push(ai_core::ChatMessage { role: "user".into(), content: prompt });
                 let tx = self.tx.clone();
                 self.rt.spawn(async move {
-                    let res = ai_core::chat_completion(
-                        &settings,
-                        &[ai_core::ChatMessage { role: "user".into(), content: prompt }],
-                    )
-                    .await
-                    .map_err(|e| e.to_string());
+                    let res = ai_core::chat_completion(&settings, &msgs)
+                        .await
+                        .map_err(|e| e.to_string());
                     let _ = tx.send(BgEvent::AiReply(res));
                 });
             }
