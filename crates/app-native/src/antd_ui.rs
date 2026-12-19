@@ -288,3 +288,224 @@ pub fn antd_select(
 fn RichText_compat(s: &str, col: Color32) -> egui::RichText {
     egui::RichText::new(s).size(12.0).color(col)
 }
+
+/// Apply clean AntD visual overrides inside a scope (for `DragValue`, scrollbars, radio/selectable text, popups).
+pub fn apply_antd_scope_visuals(ui: &mut Ui, dark: bool) {
+    let pal = AntPalette::for_theme(dark);
+    let v = ui.visuals_mut();
+    v.override_text_color = Some(pal.text);
+    v.extreme_bg_color = pal.surface;
+    v.faint_bg_color = pal.subtle;
+    v.widgets.inactive.bg_fill = pal.surface;
+    v.widgets.inactive.weak_bg_fill = pal.surface;
+    v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, pal.border_control);
+    v.widgets.inactive.corner_radius = CornerRadius::same(6);
+    v.widgets.hovered.bg_fill = pal.subtle;
+    v.widgets.hovered.weak_bg_fill = pal.subtle;
+    v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, pal.brand);
+    v.widgets.hovered.corner_radius = CornerRadius::same(6);
+    v.widgets.active.bg_fill = pal.brand_soft;
+    v.widgets.active.weak_bg_fill = pal.brand_soft;
+    v.widgets.active.bg_stroke = Stroke::new(1.0_f32, pal.brand);
+    v.widgets.active.corner_radius = CornerRadius::same(6);
+    v.selection.bg_fill = pal.brand_soft;
+    v.selection.stroke = Stroke::new(1.0_f32, pal.brand);
+}
+
+/// AntD 5 modal card frame (`10px` radius, `1px` border, soft drop shadow, zero outer margin for edge-to-edge header/footer dividers).
+pub fn antd_modal_frame(dark: bool) -> egui::Frame {
+    let pal = AntPalette::for_theme(dark);
+    egui::Frame::new()
+        .fill(pal.surface)
+        .stroke(Stroke::new(1.0_f32, pal.border))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::ZERO)
+        .shadow(egui::Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(if dark { 120 } else { 32 }),
+        })
+}
+
+/// Crisp vector close button (`28×28`, rounded `6px`, hover tint) used in AntD modal headers.
+pub fn antd_close_button(ui: &mut Ui, dark: bool) -> Response {
+    let pal = AntPalette::for_theme(dark);
+    let (rect, resp) = ui.allocate_exact_size(vec2(28.0, 28.0), Sense::click());
+    if resp.hovered() {
+        let bg = if dark { Color32::from_rgb(0x32, 0x3B, 0x37) } else { Color32::from_rgb(0xF0, 0xF3, 0xF0) };
+        ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    }
+    let col = if resp.hovered() { pal.text } else { pal.text_muted };
+    let r = 5.0_f32;
+    let c = rect.center();
+    let s = Stroke::new(1.5_f32, col);
+    ui.painter().line_segment([pos2(c.x - r, c.y - r), pos2(c.x + r, c.y + r)], s);
+    ui.painter().line_segment([pos2(c.x + r, c.y - r), pos2(c.x - r, c.y + r)], s);
+    resp
+}
+
+/// Edge-to-edge AntD modal header bar (`Icon` + left-aligned semibold title + right `×` + `1px` bottom border).
+/// Returns `true` if the close button was clicked.
+pub fn antd_modal_header(
+    ui: &mut Ui,
+    width: f32,
+    icon: Option<Icon>,
+    title: &str,
+    subtitle: Option<&str>,
+    dark: bool,
+) -> bool {
+    let pal = AntPalette::for_theme(dark);
+    let mut closed = false;
+
+    egui::Frame::new()
+        .fill(pal.surface)
+        .corner_radius(CornerRadius { nw: 10, ne: 10, sw: 0, se: 0 })
+        .inner_margin(Margin::symmetric(20, 12))
+        .show(ui, |ui| {
+            ui.set_width((width - 40.0).max(160.0));
+            ui.horizontal(|ui| {
+                if let Some(ic) = icon {
+                    let (badge, _) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::hover());
+                    ui.painter().rect_filled(badge, CornerRadius::same(6), pal.brand_soft);
+                    paint_icon(ui.painter(), badge.shrink(5.5), ic, pal.brand);
+                    ui.add_space(2.0);
+                }
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 1.0;
+                    ui.label(egui::RichText::new(title).size(14.0).strong().color(pal.text));
+                    if let Some(sub) = subtitle {
+                        ui.label(egui::RichText::new(sub).size(11.0).color(pal.text_muted));
+                    }
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if antd_close_button(ui, dark).clicked() {
+                        closed = true;
+                    }
+                });
+            });
+        });
+
+    let (line_rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+    ui.painter().line_segment([line_rect.left_top(), line_rect.right_top()], Stroke::new(1.0_f32, pal.border));
+    closed
+}
+
+/// Edge-to-edge AntD modal footer bar (`1px` top divider, subtle `#fafbf9` tint, right-aligned buttons).
+pub fn antd_modal_footer(
+    ui: &mut Ui,
+    width: f32,
+    dark: bool,
+    add_contents: impl FnOnce(&mut Ui),
+) {
+    let pal = AntPalette::for_theme(dark);
+    let (line_rect, _) = ui.allocate_exact_size(vec2(width, 1.0), Sense::hover());
+    ui.painter().line_segment([line_rect.left_top(), line_rect.right_top()], Stroke::new(1.0_f32, pal.border));
+
+    egui::Frame::new()
+        .fill(pal.subtle)
+        .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 })
+        .inner_margin(Margin::symmetric(20, 12))
+        .show(ui, |ui| {
+            ui.set_width((width - 40.0).max(160.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add_contents);
+        });
+}
+
+/// Centered AntD 5 Modal with soft dimmed backdrop, crisp header, padded body, and optional footer.
+/// Returns `true` if the user closed the modal (via `×`, backdrop click, or `Esc`).
+pub fn antd_modal_show(
+    ctx: &egui::Context,
+    id_salt: &str,
+    width: f32,
+    icon: Option<Icon>,
+    title: &str,
+    subtitle: Option<&str>,
+    dark: bool,
+    add_body: impl FnOnce(&mut Ui),
+    add_footer: Option<impl FnOnce(&mut Ui)>,
+) -> bool {
+    let pal = AntPalette::for_theme(dark);
+    let backdrop = if dark {
+        Color32::from_rgba_unmultiplied(0x00, 0x00, 0x00, 130)
+    } else {
+        Color32::from_rgba_unmultiplied(0x0F, 0x17, 0x2A, 68)
+    };
+
+    let mut close_clicked = false;
+    let modal_resp = egui::Modal::new(egui::Id::new(id_salt))
+        .backdrop_color(backdrop)
+        .frame(antd_modal_frame(dark))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            apply_antd_scope_visuals(ui, dark);
+
+            if antd_modal_header(ui, width, icon, title, subtitle, dark) {
+                close_clicked = true;
+            }
+
+            egui::Frame::new()
+                .fill(pal.surface)
+                .inner_margin(Margin::symmetric(20, 16))
+                .show(ui, |ui| {
+                    ui.set_width((width - 40.0).max(160.0));
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    add_body(ui);
+                });
+
+            if let Some(footer_fn) = add_footer {
+                antd_modal_footer(ui, width, dark, footer_fn);
+            }
+        });
+
+    close_clicked || modal_resp.should_close()
+}
+
+/// Floating AntD popup window (no backdrop dim — ideal for bottom-right `GIS AI 助手`).
+/// Returns `true` if the user clicked the header `×` close button.
+pub fn antd_floating_show(
+    ctx: &egui::Context,
+    id_salt: &str,
+    width: f32,
+    height: f32,
+    anchor: egui::Align2,
+    offset: [f32; 2],
+    icon: Option<Icon>,
+    title: &str,
+    subtitle: Option<&str>,
+    dark: bool,
+    add_body: impl FnOnce(&mut Ui),
+) -> bool {
+    let pal = AntPalette::for_theme(dark);
+    let mut close_clicked = false;
+
+    egui::Window::new(id_salt)
+        .title_bar(false)
+        .collapsible(false)
+        .resizable(false)
+        .frame(antd_modal_frame(dark))
+        .anchor(anchor, offset)
+        .fixed_size(vec2(width, height))
+        .show(ctx, |ui| {
+            ui.set_width(width);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            apply_antd_scope_visuals(ui, dark);
+
+            if antd_modal_header(ui, width, icon, title, subtitle, dark) {
+                close_clicked = true;
+            }
+
+            egui::Frame::new()
+                .fill(pal.surface)
+                .corner_radius(CornerRadius { nw: 0, ne: 0, sw: 10, se: 10 })
+                .inner_margin(Margin::symmetric(16, 12))
+                .show(ui, |ui| {
+                    ui.set_width((width - 32.0).max(160.0));
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    add_body(ui);
+                });
+        });
+
+    close_clicked
+}

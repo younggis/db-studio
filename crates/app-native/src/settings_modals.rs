@@ -4,7 +4,7 @@ use egui::{Color32, CornerRadius, Margin, RichText, ScrollArea, Stroke};
 use storage_core::{AiModelSettings, BasemapConfig};
 use uuid::Uuid;
 
-use crate::antd_ui::{antd_button, antd_input, antd_switch, BtnKind};
+use crate::antd_ui::{antd_button, antd_input, antd_modal_show, antd_select, antd_switch, BtnKind};
 use crate::icons::Icon;
 use crate::theme::{BRAND_EMERALD, BRAND_SKY, BRAND_SKY_DARK};
 
@@ -148,25 +148,29 @@ pub fn render_ai_settings_modal(
     let card_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
     let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
-    let mut open = true;
     let mut action = AiModalAction::None;
+    let modal_w = 720.0_f32;
+    let body_w = modal_w - 40.0;
 
-    egui::Window::new("AI 模型与隐私设置")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(720.0)
-        .default_height(560.0)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ScrollArea::vertical().id_salt("ai_settings_scroll").max_height(480.0).show(ui, |ui| {
+    let closed = antd_modal_show(
+        ctx,
+        "ai_settings_modal",
+        modal_w,
+        Some(Icon::Sliders),
+        "AI 模型与隐私设置",
+        Some("配置 OpenAI-compatible 对话、Embedding 与 Rerank 模型"),
+        dark,
+        |ui| {
+            ScrollArea::vertical().id_salt("ai_settings_scroll").max_height(460.0).show(ui, |ui| {
+                ui.set_width(body_w);
                 // Info Alert Banner
                 egui::Frame::new()
                     .fill(info_bg)
                     .stroke(Stroke::new(1.0_f32, accent))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .inner_margin(Margin::symmetric(12, 9))
                     .show(ui, |ui| {
+                        ui.set_width(body_w - 24.0);
                         ui.label(RichText::new("密钥只在此处录入，并由本机配置文件安全保存。").strong().size(12.0));
                         ui.label(RichText::new("模型请求只发送你主动提交的需求；Schema、SQL 和错误消息会随单次请求发送给所选服务。不会读取或上传业务行、数据库密码或连接 URI。").size(11.0).color(muted));
                     });
@@ -181,8 +185,9 @@ pub fn render_ai_settings_modal(
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 6))
+                        .inner_margin(Margin::symmetric(12, 8))
                         .show(ui, |ui| {
+                            ui.set_width(body_w - 24.0);
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new(title).strong().size(12.0));
@@ -193,7 +198,7 @@ pub fn render_ai_settings_modal(
                                 });
                             });
                         });
-                    ui.add_space(4.0);
+                    ui.add_space(5.0);
                 }
 
                 ui.add_space(6.0);
@@ -203,7 +208,9 @@ pub fn render_ai_settings_modal(
                     ui.label(RichText::new("Chat 模型").strong().size(13.0));
                     ui.label(RichText::new("OpenAI-compatible Chat Completions").size(11.0).color(muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add_enabled(state.chat_models.len() < 10, egui::Button::new("+ 添加模型")).clicked() {
+                        if antd_button(ui, "添加模型", Some(Icon::Plus), BtnKind::Default, dark).clicked()
+                            && state.chat_models.len() < 10
+                        {
                             state.chat_models.push(ChatModelDraft::new_default());
                         }
                     });
@@ -212,18 +219,29 @@ pub fn render_ai_settings_modal(
 
                 let can_delete = state.chat_models.len() > 1;
                 let mut remove_idx: Option<usize> = None;
+                let card_inner_w = body_w - 24.0;
+                let half_w = (card_inner_w - 12.0) * 0.5;
                 for (idx, m) in state.chat_models.iter_mut().enumerate() {
                     egui::Frame::new()
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
+                            ui.set_width(card_inner_w);
                             ui.horizontal(|ui| {
                                 ui.colored_label(accent, RichText::new(format!("CHAT {:02}", idx + 1)).strong().monospace());
                                 antd_switch(ui, &mut m.enabled, "可用于助手", dark);
                                 let is_def = state.default_chat_id == m.id;
-                                if ui.selectable_label(is_def, if is_def { "★ 默认模型" } else { "设为默认" }).clicked() {
+                                if antd_button(
+                                    ui,
+                                    if is_def { "默认模型" } else { "设为默认" },
+                                    if is_def { Some(Icon::Sparkles) } else { None },
+                                    if is_def { BtnKind::Default } else { BtnKind::Ghost },
+                                    dark,
+                                )
+                                .clicked()
+                                {
                                     state.default_chat_id = m.id.clone();
                                 }
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -240,24 +258,23 @@ pub fn render_ai_settings_modal(
                                 });
                             });
                             ui.add_space(6.0);
-                            let cw = 326.0_f32;
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("配置名称").size(11.0).color(muted));
-                                    antd_text_input(ui, &mut m.name, "例如：DashScope Chat", cw, false, dark);
+                                    antd_text_input(ui, &mut m.name, "例如：DashScope Chat", half_w, false, dark);
                                 });
-                                ui.add_space(10.0);
+                                ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("Model ID").size(11.0).color(muted));
-                                    antd_text_input(ui, &mut m.model, "qwen3.6-flash", cw, false, dark);
+                                    antd_text_input(ui, &mut m.model, "qwen3.6-flash", half_w, false, dark);
                                 });
                             });
                             ui.add_space(6.0);
                             ui.label(RichText::new("Base URL").size(11.0).color(muted));
-                            antd_text_input(ui, &mut m.base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1", 662.0, false, dark);
+                            antd_text_input(ui, &mut m.base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1", card_inner_w, false, dark);
                             ui.add_space(6.0);
                             ui.label(RichText::new("API Key").size(11.0).color(muted));
-                            antd_text_input(ui, &mut m.api_key, "粘贴 API Key", 662.0, true, dark);
+                            antd_text_input(ui, &mut m.api_key, "粘贴 API Key", card_inner_w, true, dark);
                             ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.label("Temperature"); ui.add(egui::DragValue::new(&mut m.temperature).speed(0.05).range(0.0..=2.0));
@@ -281,8 +298,9 @@ pub fn render_ai_settings_modal(
                     .fill(card_bg)
                     .stroke(Stroke::new(1.0_f32, border))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .inner_margin(Margin::symmetric(12, 9))
                     .show(ui, |ui| {
+                        ui.set_width(card_inner_w);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Embedding 模型").strong().size(12.5));
                             ui.label(RichText::new("独立于 Chat 配置；仅在开启语义检索时使用").size(10.5).color(muted));
@@ -290,20 +308,39 @@ pub fn render_ai_settings_modal(
                                 antd_switch(ui, &mut state.emb_enabled, "启用", dark);
                             });
                         });
-                        egui::Grid::new("emb_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                            ui.label("Provider");
-                            egui::ComboBox::from_id_salt("emb_prov_cb").width(150.0).selected_text(&state.emb_provider).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut state.emb_provider, "openai-compatible".into(), "OpenAI-compatible");
-                                ui.selectable_value(&mut state.emb_provider, "dashscope".into(), "DashScope");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Provider").size(11.0).color(muted));
+                                let emb_label = if state.emb_provider == "dashscope" { "DashScope" } else { "OpenAI-compatible" };
+                                antd_select(ui, "emb_prov_cb", emb_label, half_w, dark, |ui| {
+                                    ui.selectable_value(&mut state.emb_provider, "openai-compatible".into(), "OpenAI-compatible");
+                                    ui.selectable_value(&mut state.emb_provider, "dashscope".into(), "DashScope");
+                                });
                             });
-                            ui.label("Model ID"); ui.add(egui::TextEdit::singleline(&mut state.emb_model).desired_width(170.0));
-                            ui.end_row();
-                            ui.label("Base URL"); ui.add(egui::TextEdit::singleline(&mut state.emb_base_url).desired_width(170.0));
-                            ui.label("API Key"); ui.add(egui::TextEdit::singleline(&mut state.emb_api_key).password(true).desired_width(170.0));
-                            ui.end_row();
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Model ID").size(11.0).color(muted));
+                                antd_text_input(ui, &mut state.emb_model, "text-embedding-v4", half_w, false, dark);
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Base URL").size(11.0).color(muted));
+                                antd_text_input(ui, &mut state.emb_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1", half_w, false, dark);
+                            });
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("API Key").size(11.0).color(muted));
+                                antd_text_input(ui, &mut state.emb_api_key, "粘贴 API Key", half_w, true, dark);
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
                             ui.label("向量维度"); ui.add(egui::DragValue::new(&mut state.emb_dimensions).range(64..=8192));
+                            ui.add_space(16.0);
                             ui.label("批次大小"); ui.add(egui::DragValue::new(&mut state.emb_batch_size).range(1..=64));
-                            ui.end_row();
                         });
                     });
                 ui.add_space(6.0);
@@ -313,8 +350,9 @@ pub fn render_ai_settings_modal(
                     .fill(card_bg)
                     .stroke(Stroke::new(1.0_f32, border))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .inner_margin(Margin::symmetric(12, 9))
                     .show(ui, |ui| {
+                        ui.set_width(card_inner_w);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Rerank 模型").strong().size(12.5));
                             ui.label(RichText::new("可选的候选 Schema 重排服务").size(10.5).color(muted));
@@ -322,20 +360,37 @@ pub fn render_ai_settings_modal(
                                 antd_switch(ui, &mut state.rerank_enabled, "启用", dark);
                             });
                         });
-                        egui::Grid::new("rerank_grid").num_columns(4).spacing([8.0, 6.0]).show(ui, |ui| {
-                            ui.label("Provider");
-                            egui::ComboBox::from_id_salt("rerank_prov_cb").width(150.0).selected_text(&state.rerank_provider).show_ui(ui, |ui| {
-                                ui.selectable_value(&mut state.rerank_provider, "dashscope".into(), "DashScope");
-                                ui.selectable_value(&mut state.rerank_provider, "openai-compatible".into(), "OpenAI-compatible / 本地");
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Provider").size(11.0).color(muted));
+                                let rr_label = if state.rerank_provider == "dashscope" { "DashScope" } else { "OpenAI-compatible / 本地" };
+                                antd_select(ui, "rerank_prov_cb", rr_label, half_w, dark, |ui| {
+                                    ui.selectable_value(&mut state.rerank_provider, "dashscope".into(), "DashScope");
+                                    ui.selectable_value(&mut state.rerank_provider, "openai-compatible".into(), "OpenAI-compatible / 本地");
+                                });
                             });
-                            ui.label("Model ID"); ui.add(egui::TextEdit::singleline(&mut state.rerank_model).desired_width(170.0));
-                            ui.end_row();
-                            ui.label("Base URL"); ui.add(egui::TextEdit::singleline(&mut state.rerank_base_url).desired_width(170.0));
-                            ui.label("API Key"); ui.add(egui::TextEdit::singleline(&mut state.rerank_api_key).password(true).desired_width(170.0));
-                            ui.end_row();
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Model ID").size(11.0).color(muted));
+                                antd_text_input(ui, &mut state.rerank_model, "gte-rerank-v2", half_w, false, dark);
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("Base URL").size(11.0).color(muted));
+                                antd_text_input(ui, &mut state.rerank_base_url, "https://dashscope.aliyuncs.com/compatible-mode/v1", half_w, false, dark);
+                            });
+                            ui.add_space(12.0);
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new("API Key").size(11.0).color(muted));
+                                antd_text_input(ui, &mut state.rerank_api_key, "粘贴 API Key", half_w, true, dark);
+                            });
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
                             ui.label("超时（毫秒）"); ui.add(egui::DragValue::new(&mut state.rerank_timeout_ms).speed(1000).range(1000..=300000));
-                            ui.label(""); ui.label("");
-                            ui.end_row();
                         });
                     });
 
@@ -344,21 +399,19 @@ pub fn render_ai_settings_modal(
                     ui.colored_label(BRAND_EMERALD, msg);
                 }
             });
+        },
+        Some(|ui: &mut egui::Ui| {
+            if antd_button(ui, "保存到本机", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
+                action = AiModalAction::Save;
+            }
+            ui.add_space(8.0);
+            if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
+                action = AiModalAction::Close;
+            }
+        }),
+    );
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if antd_button(ui, "保存到本机", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
-                        action = AiModalAction::Save;
-                    }
-                    if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
-                        action = AiModalAction::Close;
-                    }
-                });
-            });
-        });
-
-    if !open {
+    if closed && matches!(action, AiModalAction::None) {
         return AiModalAction::Close;
     }
     action
@@ -381,24 +434,29 @@ pub fn render_basemap_settings_modal(
     let card_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xFA, 0xFB, 0xF9) };
     let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
-    let mut open = true;
     let mut action = BasemapModalAction::None;
+    let modal_w = 740.0_f32;
+    let body_w = modal_w - 40.0;
+    let card_inner_w = body_w - 24.0;
 
-    egui::Window::new("地图底图配置")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(true)
-        .default_width(740.0)
-        .default_height(520.0)
-        .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-        .show(ctx, |ui| {
-            ScrollArea::vertical().id_salt("basemap_settings_scroll").max_height(440.0).show(ui, |ui| {
+    let closed = antd_modal_show(
+        ctx,
+        "basemap_settings_modal",
+        modal_w,
+        Some(Icon::Map),
+        "地图底图配置",
+        Some("支持 Web 墨卡托投影（EPSG:3857）Google XYZ 切片规则"),
+        dark,
+        |ui| {
+            ScrollArea::vertical().id_salt("basemap_settings_scroll").max_height(430.0).show(ui, |ui| {
+                ui.set_width(body_w);
                 egui::Frame::new()
                     .fill(info_bg)
                     .stroke(Stroke::new(1.0_f32, accent))
                     .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(10, 8))
+                    .inner_margin(Margin::symmetric(12, 9))
                     .show(ui, |ui| {
+                        ui.set_width(card_inner_w);
                         ui.label(RichText::new("支持 Web 墨卡托投影（EPSG:3857）Google XYZ 切片规则").strong().size(12.0));
                         ui.label(RichText::new("占位符支持 {z} {x} {y} 及可选子域 {s}；配置后可在「空间结果预览」和「GIS 交换预览」中自由选择叠加，未配置时仅显示几何要素。").size(11.0).color(muted));
                     });
@@ -408,7 +466,7 @@ pub fn render_basemap_settings_modal(
                     ui.label(RichText::new(format!("已配置底图（{}）", basemaps.len())).strong().size(12.5));
                     ui.label(RichText::new("支持配置多个底图，在地图工具栏随时切换或关闭叠加").size(10.5).color(muted));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("+ 新增底图").clicked() {
+                        if antd_button(ui, "新增底图", Some(Icon::Plus), BtnKind::Default, dark).clicked() {
                             basemaps.push(BasemapConfig {
                                 id: Uuid::new_v4().to_string(),
                                 name: "自定义底图".into(),
@@ -418,7 +476,8 @@ pub fn render_basemap_settings_modal(
                                 enabled: true,
                             });
                         }
-                        if ui.button("添加 OSM 样例").clicked() {
+                        ui.add_space(6.0);
+                        if antd_button(ui, "添加 OSM 样例", None, BtnKind::Default, dark).clicked() {
                             basemaps.push(BasemapConfig {
                                 id: Uuid::new_v4().to_string(),
                                 name: "OpenStreetMap 标准底图".into(),
@@ -438,8 +497,9 @@ pub fn render_basemap_settings_modal(
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border))
                         .corner_radius(CornerRadius::same(6))
-                        .inner_margin(Margin::symmetric(10, 8))
+                        .inner_margin(Margin::symmetric(12, 9))
                         .show(ui, |ui| {
+                            ui.set_width(card_inner_w);
                             ui.horizontal(|ui| {
                                 ui.colored_label(accent, RichText::new(format!("MAP {:02}", idx + 1)).strong().monospace());
                                 let en_lbl = if bm.enabled { "已启用" } else { "已停用" };
@@ -454,22 +514,22 @@ pub fn render_basemap_settings_modal(
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("底图名称").size(11.0).color(muted));
-                                    antd_text_input(ui, &mut bm.name, "例如：OpenStreetMap 标准底图", 380.0, false, dark);
+                                    antd_text_input(ui, &mut bm.name, "例如：OpenStreetMap 标准底图", 390.0, false, dark);
                                 });
-                                ui.add_space(10.0);
+                                ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("坐标系 CRS").size(11.0).color(muted));
                                     antd_text_input(ui, &mut bm.crs, "EPSG:3857", 150.0, false, dark);
                                 });
-                                ui.add_space(10.0);
+                                ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     ui.label(RichText::new("最大层级").size(11.0).color(muted));
-                                    ui.add(egui::DragValue::new(&mut bm.max_zoom).range(1..=22));
+                                    ui.add_sized([76.0, 30.0], egui::DragValue::new(&mut bm.max_zoom).range(1..=22));
                                 });
                             });
                             ui.add_space(6.0);
                             ui.label(RichText::new("XYZ 切片 URL 模板").size(11.0).color(muted));
-                            antd_text_input(ui, &mut bm.url_template, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", 680.0, false, dark);
+                            antd_text_input(ui, &mut bm.url_template, "https://tile.openstreetmap.org/{z}/{x}/{y}.png", card_inner_w, false, dark);
                         });
                     ui.add_space(6.0);
                 }
@@ -477,21 +537,19 @@ pub fn render_basemap_settings_modal(
                     basemaps.remove(i);
                 }
             });
+        },
+        Some(|ui: &mut egui::Ui| {
+            if antd_button(ui, "保存配置", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
+                action = BasemapModalAction::Save;
+            }
+            ui.add_space(8.0);
+            if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
+                action = BasemapModalAction::Close;
+            }
+        }),
+    );
 
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if antd_button(ui, "保存配置", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
-                        action = BasemapModalAction::Save;
-                    }
-                    if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
-                        action = BasemapModalAction::Close;
-                    }
-                });
-            });
-        });
-
-    if !open {
+    if closed && matches!(action, BasemapModalAction::None) {
         return BasemapModalAction::Close;
     }
     action

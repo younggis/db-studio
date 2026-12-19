@@ -26,7 +26,7 @@ use eframe::egui;
 use egui::{Color32, CornerRadius, FontId, Margin, RichText, ScrollArea, Stroke, Vec2};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints};
-use antd_ui::{antd_button, antd_checkbox, antd_input, antd_select, antd_switch, BtnKind};
+use antd_ui::{antd_button, antd_checkbox, antd_floating_show, antd_input, antd_modal_show, antd_select, antd_switch, BtnKind};
 use gis_agent::{all_tool_descriptors, AgentSession, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
 use map_view::{render_map_canvas, MapCanvasState, MapLayer};
@@ -2178,46 +2178,54 @@ impl DbStudioNextApp {
         if self.drawer == RightDrawer::None {
             return;
         }
-        // GIS AI Assistant renders as a crisp floating modal window (matches original Image 4)
+        // GIS AI Assistant renders as a crisp floating AntD popup window (no backdrop dim, matches original)
         if self.drawer == RightDrawer::GisAgent {
-            let mut open = true;
-            egui::Window::new("GIS AI 助手")
-                .open(&mut open)
-                .collapsible(false)
-                .resizable(true)
-                .default_width(520.0)
-                .default_height(640.0)
-                .anchor(egui::Align2::RIGHT_BOTTOM, [-20.0, -34.0])
-                .show(ctx, |ui| {
+            let closed = antd_floating_show(
+                ctx,
+                "gis_agent_floating_popup",
+                520.0,
+                640.0,
+                egui::Align2::RIGHT_BOTTOM,
+                [-20.0, -34.0],
+                Some(Icon::Sparkles),
+                "GIS AI 助手",
+                Some("54 个可控空间工具 · 审批门控执行"),
+                self.dark_mode,
+                |ui| {
                     self.render_gis_agent_body(ui);
-                });
-            if !open {
+                },
+            );
+            if closed {
                 self.drawer = RightDrawer::None;
             }
             return;
         }
-        let (title, def_w, def_h) = match self.drawer {
-            RightDrawer::Backup => ("备份 / 恢复", 580.0, 360.0),
-            RightDrawer::DataSync => ("数据同步", 620.0, 380.0),
-            RightDrawer::SchemaSync => ("结构同步", 680.0, 480.0),
-            RightDrawer::TableDesigner => ("表设计器", 720.0, 520.0),
-            RightDrawer::Automation => ("自动化任务", 640.0, 420.0),
-            RightDrawer::BiCharts => ("BI 图表 / 仪表盘", 860.0, 540.0),
-            RightDrawer::AiAssistant => ("AI 智能助手", 520.0, 580.0),
-            RightDrawer::QueryHistory => ("查询历史", 560.0, 520.0),
-            RightDrawer::GisAgent => ("GIS AI 助手", 520.0, 640.0),
-            RightDrawer::None => ("", 400.0, 300.0),
+        let (title, subtitle, icon, def_w) = match self.drawer {
+            RightDrawer::Backup => ("备份 / 恢复", "导出 SQL INSERT 备份与结构快照", Icon::Archive, 580.0),
+            RightDrawer::DataSync => ("数据同步", "行级分页类型感知数据传输", Icon::DataSync, 620.0),
+            RightDrawer::SchemaSync => ("结构同步", "比对源/目标库表结构并生成 DDL", Icon::SchemaSync, 680.0),
+            RightDrawer::TableDesigner => ("表设计器", "可视化设计列定义与建表 DDL", Icon::TableDesign, 720.0),
+            RightDrawer::Automation => ("自动化任务", "定时 SQL 任务与执行状态", Icon::Clock, 640.0),
+            RightDrawer::BiCharts => ("BI 图表 / 仪表盘", "基于当前查询结果实时可视化", Icon::BarChart, 820.0),
+            RightDrawer::AiAssistant => ("AI 智能助手", "Schema RAG 辅助 SQL 生成与分析", Icon::Sparkles, 560.0),
+            RightDrawer::QueryHistory => ("查询历史", "检索并一键载入历史 SQL", Icon::History, 600.0),
+            RightDrawer::GisAgent => ("GIS AI 助手", "", Icon::Sparkles, 520.0),
+            RightDrawer::None => ("", "", Icon::Database, 400.0),
         };
-        let mut open = true;
-        egui::Window::new(title)
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(def_w)
-            .default_height(def_h)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                match self.drawer {
+        let drawer_kind = self.drawer;
+        let dark = self.dark_mode;
+        let mut body_close = false;
+        let mut footer_close = false;
+        let closed = antd_modal_show(
+            ctx,
+            "tool_drawer_modal",
+            def_w,
+            Some(icon),
+            title,
+            Some(subtitle),
+            dark,
+            |ui| {
+                match drawer_kind {
                     RightDrawer::Backup => {
                         antd_checkbox(ui, &mut self.backup_include_data, "包含表数据（INSERT 语句）", self.dark_mode);
                         ui.add_space(10.0);
@@ -2241,16 +2249,19 @@ impl DbStudioNextApp {
                     }
                     RightDrawer::DataSync => {
                         ui.label("行级数据同步（基于分页类型感知传输引擎）");
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut self.sync_mode_replace, true, "覆盖写入");
+                            ui.add_space(12.0);
                             ui.radio_value(&mut self.sync_mode_replace, false, "追加写入");
                         });
-                        if ui.button("预览源/目标表差异").clicked() {
+                        ui.add_space(8.0);
+                        if antd_button(ui, "预览源/目标表差异", Some(Icon::DataSync), BtnKind::Primary, self.dark_mode).clicked() {
                             self.status_text = format!("数据同步预览就绪（模式：{}）", if self.sync_mode_replace { "覆盖" } else { "追加" });
                         }
                     }
                     RightDrawer::SchemaSync => {
-                        if ui.button("生成 Schema 差异 DDL 示例").clicked() {
+                        if antd_button(ui, "生成 Schema 差异 DDL 示例", Some(Icon::SchemaSync), BtnKind::Primary, self.dark_mode).clicked() {
                             let src = vec![db_core::schema_diff::SchemaTableSnapshot {
                                 schema: "public".into(),
                                 name: "roads".into(),
@@ -2263,14 +2274,15 @@ impl DbStudioNextApp {
                             self.diff_result_text = diffs.iter().map(|d| format!("-- {}\n{}", d.detail, d.ddl)).collect::<Vec<_>>().join("\n\n");
                         }
                         if !self.diff_result_text.is_empty() {
+                            ui.add_space(8.0);
                             ui.add(egui::TextEdit::multiline(&mut self.diff_result_text).code_editor().desired_rows(12).desired_width(f32::INFINITY));
                         }
                     }
                     RightDrawer::TableDesigner => {
                         ui.horizontal(|ui| {
                             ui.label("表名:");
-                            ui.text_edit_singleline(&mut self.designer_table_name);
-                            if ui.small_button("+ 新增列").clicked() {
+                            antd_input(ui, &mut self.designer_table_name, "public.new_table", 240.0, false, self.dark_mode);
+                            if antd_button(ui, "新增列", Some(Icon::Plus), BtnKind::Default, self.dark_mode).clicked() {
                                 self.designer_cols.push(DesignerCol {
                                     name: format!("col_{}", self.designer_cols.len() + 1),
                                     data_type: "VARCHAR(128)".into(),
@@ -2280,24 +2292,28 @@ impl DbStudioNextApp {
                                 });
                             }
                         });
+                        ui.add_space(6.0);
                         ui.separator();
+                        ui.add_space(6.0);
                         let mut remove_idx: Option<usize> = None;
-                        for (i, col) in self.designer_cols.iter_mut().enumerate() {
-                            ui.horizontal(|ui| {
-                                antd_input(ui, &mut col.name, "列名", 140.0, false, self.dark_mode);
-                                antd_input(ui, &mut col.data_type, "类型", 130.0, false, self.dark_mode);
-                                antd_checkbox(ui, &mut col.nullable, "空", self.dark_mode);
-                                antd_checkbox(ui, &mut col.primary_key, "PK", self.dark_mode);
-                                if antd_button(ui, "删除", None, BtnKind::Danger, self.dark_mode).clicked() {
-                                    remove_idx = Some(i);
-                                }
-                            });
-                        }
+                        ScrollArea::vertical().id_salt("designer_cols_scroll").max_height(220.0).show(ui, |ui| {
+                            for (i, col) in self.designer_cols.iter_mut().enumerate() {
+                                ui.horizontal(|ui| {
+                                    antd_input(ui, &mut col.name, "列名", 160.0, false, self.dark_mode);
+                                    antd_input(ui, &mut col.data_type, "类型", 150.0, false, self.dark_mode);
+                                    antd_checkbox(ui, &mut col.nullable, "空", self.dark_mode);
+                                    antd_checkbox(ui, &mut col.primary_key, "PK", self.dark_mode);
+                                    if antd_button(ui, "删除", None, BtnKind::Danger, self.dark_mode).clicked() {
+                                        remove_idx = Some(i);
+                                    }
+                                });
+                            }
+                        });
                         if let Some(i) = remove_idx {
                             self.designer_cols.remove(i);
                         }
-                        ui.add_space(6.0);
-                        if ui.button("预览建表 DDL").clicked() {
+                        ui.add_space(8.0);
+                        if antd_button(ui, "预览建表 DDL", Some(Icon::Code), BtnKind::Primary, self.dark_mode).clicked() {
                             let cols_sql: Vec<String> = self.designer_cols.iter().map(|c| {
                                 let pk = if c.primary_key { " PRIMARY KEY" } else { "" };
                                 let nn = if !c.nullable && !c.primary_key { " NOT NULL" } else { "" };
@@ -2306,13 +2322,14 @@ impl DbStudioNextApp {
                             self.designer_ddl = format!("CREATE TABLE {} (\n{}\n);", self.designer_table_name, cols_sql.join(",\n"));
                         }
                         if !self.designer_ddl.is_empty() {
-                            ui.add(egui::TextEdit::multiline(&mut self.designer_ddl).code_editor().desired_rows(8).desired_width(f32::INFINITY));
+                            ui.add_space(6.0);
+                            ui.add(egui::TextEdit::multiline(&mut self.designer_ddl).code_editor().desired_rows(7).desired_width(f32::INFINITY));
                         }
                     }
                     RightDrawer::Automation => {
                         ui.horizontal(|ui| {
-                            antd_input(ui, &mut self.auto_new_name, "任务名称...", 220.0, false, self.dark_mode);
-                            ui.add(egui::DragValue::new(&mut self.auto_new_interval).range(5..=1440).suffix(" 分钟"));
+                            antd_input(ui, &mut self.auto_new_name, "任务名称...", 260.0, false, self.dark_mode);
+                            ui.add_sized([90.0, 30.0], egui::DragValue::new(&mut self.auto_new_interval).range(5..=1440).suffix(" 分钟"));
                             if antd_button(ui, "添加", Some(Icon::Plus), BtnKind::Primary, self.dark_mode).clicked() && !self.auto_new_name.trim().is_empty() {
                                 self.automations.push(AutomationTask {
                                     id: Uuid::new_v4().to_string(),
@@ -2331,13 +2348,17 @@ impl DbStudioNextApp {
                                 self.auto_new_name.clear();
                             }
                         });
+                        ui.add_space(6.0);
                         ui.separator();
-                        for task in &mut self.automations {
-                            ui.horizontal(|ui| {
-                                antd_switch(ui, &mut task.enabled, &task.name, self.dark_mode);
-                                ui.label(RichText::new(&task.schedule_cron).small().weak());
-                            });
-                        }
+                        ui.add_space(6.0);
+                        ScrollArea::vertical().id_salt("auto_tasks_scroll").max_height(260.0).show(ui, |ui| {
+                            for task in &mut self.automations {
+                                ui.horizontal(|ui| {
+                                    antd_switch(ui, &mut task.enabled, &task.name, self.dark_mode);
+                                    ui.label(RichText::new(&task.schedule_cron).small().weak());
+                                });
+                            }
+                        });
                     }
                     RightDrawer::BiCharts => {
                         ui.horizontal(|ui| {
@@ -2346,6 +2367,7 @@ impl DbStudioNextApp {
                                 ui.selectable_value(&mut self.bi_chart_type, t.into(), t);
                             }
                         });
+                        ui.add_space(6.0);
                         let active_vals: Vec<(f64, f64)> = self
                             .tabs
                             .get(self.active_tab_idx)
@@ -2360,7 +2382,7 @@ impl DbStudioNextApp {
                                 if pts.is_empty() { None } else { Some(pts) }
                             })
                             .unwrap_or_else(|| vec![(1.0, 25.6), (2.0, 50.8), (3.0, 135.0), (4.0, 26.6)]);
-                        Plot::new("bi_drawer_plot").height(320.0).show(ui, |plot_ui| {
+                        Plot::new("bi_drawer_plot").height(340.0).show(ui, |plot_ui| {
                             if self.bi_chart_type == "折线" {
                                 plot_ui.line(Line::new(PlotPoints::from_iter(active_vals.iter().map(|&(x, y)| [x, y]))).color(BRAND_SKY));
                             } else {
@@ -2370,7 +2392,7 @@ impl DbStudioNextApp {
                         });
                     }
                     RightDrawer::AiAssistant => {
-                        ScrollArea::vertical().id_salt("ai_chat_scroll").max_height(ui.available_height() - 56.0).show(ui, |ui| {
+                        ScrollArea::vertical().id_salt("ai_chat_scroll").max_height(360.0).show(ui, |ui| {
                             for (role, text) in &self.ai_messages {
                                 ui.group(|ui| {
                                     let color = if role == "user" { BRAND_SKY } else { BRAND_EMERALD };
@@ -2379,8 +2401,9 @@ impl DbStudioNextApp {
                                 });
                             }
                         });
+                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            antd_input(ui, &mut self.ai_input, "输入问题...", (ui.available_width() - 80.0).max(160.0), false, self.dark_mode);
+                            antd_input(ui, &mut self.ai_input, "输入问题...", (def_w - 130.0).max(200.0), false, self.dark_mode);
                             if antd_button(ui, "发送", Some(Icon::Sparkles), BtnKind::Primary, self.dark_mode).clicked() && !self.ai_busy && !self.ai_input.trim().is_empty() {
                                 let prompt = self.ai_input.trim().to_string();
                                 self.ai_input.clear();
@@ -2408,11 +2431,13 @@ impl DbStudioNextApp {
                         });
                     }
                     RightDrawer::QueryHistory => {
-                        antd_input(ui, &mut self.history_filter, "筛选历史 SQL / 连接...", (ui.available_width() - 16.0).max(200.0), false, self.dark_mode);
+                        antd_input(ui, &mut self.history_filter, "筛选历史 SQL / 连接...", def_w - 40.0, false, self.dark_mode);
+                        ui.add_space(6.0);
                         ui.separator();
+                        ui.add_space(4.0);
                         let mut apply_sql: Option<String> = None;
                         let hterm = self.history_filter.trim().to_ascii_lowercase();
-                        ScrollArea::vertical().id_salt("history_drawer_scroll").show(ui, |ui| {
+                        ScrollArea::vertical().id_salt("history_drawer_scroll").max_height(360.0).show(ui, |ui| {
                             for entry in self.history.entries.iter().rev().take(100) {
                                 if !hterm.is_empty()
                                     && !entry.sql.to_ascii_lowercase().contains(&hterm)
@@ -2425,7 +2450,7 @@ impl DbStudioNextApp {
                                         ui.label(RichText::new(&entry.connection_name).small().strong());
                                         ui.label(RichText::new(format!("{} ms", entry.duration_ms)).small().weak());
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            if ui.small_button("载入").clicked() {
+                                            if antd_button(ui, "载入", None, BtnKind::Default, self.dark_mode).clicked() {
                                                 apply_sql = Some(entry.sql.clone());
                                             }
                                         });
@@ -2440,13 +2465,20 @@ impl DbStudioNextApp {
                                 tab.sql = sql;
                                 self.workspace = WorkspaceMode::SqlEditor;
                             }
+                            body_close = true;
                         }
                     }
                     RightDrawer::GisAgent => {}
                     RightDrawer::None => {}
                 }
-            });
-        if !open {
+            },
+            Some(|ui: &mut egui::Ui| {
+                if antd_button(ui, "关闭", None, BtnKind::Default, dark).clicked() {
+                    footer_close = true;
+                }
+            }),
+        );
+        if closed || body_close || footer_close {
             self.drawer = RightDrawer::None;
         }
     }
@@ -2758,117 +2790,196 @@ impl DbStudioNextApp {
         if self.modal == ActiveModal::None {
             return;
         }
-        let mut open = true;
+        let dark = self.dark_mode;
         let mut close_now = false;
         match self.modal {
             ActiveModal::ConnectionForm => {
-                egui::Window::new("新建数据库连接").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                    egui::Grid::new("modal_conn_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                        ui.label("名称"); ui.text_edit_singleline(&mut self.new_conn_name); ui.end_row();
-                        ui.label("引擎");
-                        egui::ComboBox::from_id_salt("modal_eng_cb").selected_text(self.new_conn_engine.display_name()).show_ui(ui, |ui| {
-                            for e in [
-                                DatabaseEngine::Postgres, DatabaseEngine::Mysql, DatabaseEngine::Mariadb,
-                                DatabaseEngine::Sqlserver, DatabaseEngine::Oracle, DatabaseEngine::Mongodb, DatabaseEngine::Sqlite,
-                            ] {
-                                ui.selectable_value(&mut self.new_conn_engine, e, e.display_name());
-                            }
+                let mut do_save = false;
+                let closed = antd_modal_show(
+                    ctx,
+                    "connection_form_modal",
+                    480.0,
+                    Some(Icon::Database),
+                    "新建数据库连接",
+                    Some("支持 PostgreSQL/PostGIS、MySQL、MariaDB、SQL Server、Oracle、MongoDB 与 SQLite"),
+                    dark,
+                    |ui| {
+                        let label_w = 80.0_f32;
+                        let field_w = 344.0_f32;
+                        let row = |ui: &mut egui::Ui, label: &str, add_field: &mut dyn FnMut(&mut egui::Ui)| {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([label_w, 30.0], egui::Label::new(RichText::new(label).size(12.0)));
+                                add_field(ui);
+                            });
+                        };
+                        row(ui, "名称", &mut |ui| {
+                            antd_input(ui, &mut self.new_conn_name, "例如：本地 PostgreSQL", field_w, false, dark);
                         });
-                        ui.end_row();
+                        row(ui, "引擎", &mut |ui| {
+                            antd_select(ui, "modal_eng_cb", self.new_conn_engine.display_name(), field_w, dark, |ui| {
+                                for e in [
+                                    DatabaseEngine::Postgres, DatabaseEngine::Mysql, DatabaseEngine::Mariadb,
+                                    DatabaseEngine::Sqlserver, DatabaseEngine::Oracle, DatabaseEngine::Mongodb, DatabaseEngine::Sqlite,
+                                ] {
+                                    ui.selectable_value(&mut self.new_conn_engine, e, e.display_name());
+                                }
+                            });
+                        });
                         if self.new_conn_engine == DatabaseEngine::Sqlite {
-                            ui.label("文件路径"); ui.text_edit_singleline(&mut self.new_conn_path); ui.end_row();
+                            row(ui, "文件路径", &mut |ui| {
+                                antd_input(ui, &mut self.new_conn_path, ":memory: 或本地 .db 路径", field_w, false, dark);
+                            });
                         } else {
-                            ui.label("主机"); ui.text_edit_singleline(&mut self.new_conn_host); ui.end_row();
-                            ui.label("端口"); ui.text_edit_singleline(&mut self.new_conn_port); ui.end_row();
-                            ui.label("数据库"); ui.text_edit_singleline(&mut self.new_conn_db); ui.end_row();
-                            ui.label("用户名"); ui.text_edit_singleline(&mut self.new_conn_user); ui.end_row();
-                            ui.label("密码"); ui.add(egui::TextEdit::singleline(&mut self.new_conn_pass).password(true)); ui.end_row();
+                            row(ui, "主机", &mut |ui| {
+                                antd_input(ui, &mut self.new_conn_host, "127.0.0.1", field_w, false, dark);
+                            });
+                            row(ui, "端口", &mut |ui| {
+                                antd_input(ui, &mut self.new_conn_port, "5432", field_w, false, dark);
+                            });
+                            row(ui, "数据库", &mut |ui| {
+                                antd_input(ui, &mut self.new_conn_db, "postgres", field_w, false, dark);
+                            });
+                            row(ui, "用户名", &mut |ui| {
+                                antd_input(ui, &mut self.new_conn_user, "postgres", field_w, false, dark);
+                            });
+                            row(ui, "密码", &mut |ui| {
+                                antd_input(ui, &mut self.new_conn_pass, "输入连接密码", field_w, true, dark);
+                            });
                         }
-                    });
-                    ui.add_space(8.0);
-                    if ui.button("保存并激活连接").clicked() {
-                        let name = if self.new_conn_name.trim().is_empty() {
-                            format!("{} 连接", self.new_conn_engine.display_name())
-                        } else {
-                            self.new_conn_name.trim().to_string()
-                        };
-                        let profile = if self.new_conn_engine == DatabaseEngine::Sqlite {
-                            ConnectionProfile::new_sqlite(name, if self.new_conn_path.is_empty() { ":memory:" } else { self.new_conn_path.trim() })
-                        } else {
-                            let now = Utc::now();
-                            ConnectionProfile {
-                                id: Uuid::new_v4().to_string(),
-                                name,
-                                engine: self.new_conn_engine,
-                                host: Some(self.new_conn_host.trim().to_string()),
-                                port: self.new_conn_port.trim().parse().ok(),
-                                database: Some(self.new_conn_db.trim().to_string()),
-                                user: Some(self.new_conn_user.trim().to_string()),
-                                password: Some(self.new_conn_pass.clone()),
-                                path: None,
-                                ssl: false,
-                                tls_mode: storage_core::TlsMode::Disable,
-                                read_only: false,
-                                ssh: None,
-                                service_name: None,
-                                created_at: now,
-                                updated_at: now,
-                            }
-                        };
-                        self.active_conn_id = Some(profile.id.clone());
-                        if let Some(edit_id) = self.editing_conn_id.take() {
-                            if let Some(slot) = self.connections.iter_mut().find(|c| c.id == edit_id) {
-                                let mut updated = profile;
-                                updated.id = edit_id.clone();
-                                *slot = updated;
-                                self.active_conn_id = Some(edit_id);
-                            } else {
-                                self.connections.push(profile);
-                            }
+                    },
+                    Some(|ui: &mut egui::Ui| {
+                        if antd_button(ui, "保存并激活连接", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
+                            do_save = true;
+                        }
+                        ui.add_space(8.0);
+                        if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
+                            close_now = true;
+                        }
+                    }),
+                );
+                if do_save {
+                    let name = if self.new_conn_name.trim().is_empty() {
+                        format!("{} 连接", self.new_conn_engine.display_name())
+                    } else {
+                        self.new_conn_name.trim().to_string()
+                    };
+                    let profile = if self.new_conn_engine == DatabaseEngine::Sqlite {
+                        ConnectionProfile::new_sqlite(name, if self.new_conn_path.is_empty() { ":memory:" } else { self.new_conn_path.trim() })
+                    } else {
+                        let now = Utc::now();
+                        ConnectionProfile {
+                            id: Uuid::new_v4().to_string(),
+                            name,
+                            engine: self.new_conn_engine,
+                            host: Some(self.new_conn_host.trim().to_string()),
+                            port: self.new_conn_port.trim().parse().ok(),
+                            database: Some(self.new_conn_db.trim().to_string()),
+                            user: Some(self.new_conn_user.trim().to_string()),
+                            password: Some(self.new_conn_pass.clone()),
+                            path: None,
+                            ssl: false,
+                            tls_mode: storage_core::TlsMode::Disable,
+                            read_only: false,
+                            ssh: None,
+                            service_name: None,
+                            created_at: now,
+                            updated_at: now,
+                        }
+                    };
+                    self.active_conn_id = Some(profile.id.clone());
+                    if let Some(edit_id) = self.editing_conn_id.take() {
+                        if let Some(slot) = self.connections.iter_mut().find(|c| c.id == edit_id) {
+                            let mut updated = profile;
+                            updated.id = edit_id.clone();
+                            *slot = updated;
+                            self.active_conn_id = Some(edit_id);
                         } else {
                             self.connections.push(profile);
                         }
-                        let _ = self.store.save_connections(&self.connections);
-                        self.refresh_tables();
-                        close_now = true;
+                    } else {
+                        self.connections.push(profile);
                     }
-                });
+                    let _ = self.store.save_connections(&self.connections);
+                    self.refresh_tables();
+                    close_now = true;
+                }
+                if closed {
+                    close_now = true;
+                }
             }
             ActiveModal::QueryBuilder => {
-                egui::Window::new("可视化查询构建器").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                    egui::Grid::new("qb_grid").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
-                        ui.label("表名"); ui.text_edit_singleline(&mut self.qb_table); ui.end_row();
-                        ui.label("列（逗号分隔）"); ui.text_edit_singleline(&mut self.qb_columns); ui.end_row();
-                        ui.label("WHERE 条件"); ui.text_edit_singleline(&mut self.qb_where); ui.end_row();
-                        ui.label("ORDER BY"); ui.text_edit_singleline(&mut self.qb_order_by); ui.end_row();
-                        ui.label("LIMIT"); ui.add(egui::DragValue::new(&mut self.qb_limit).range(1..=50_000)); ui.end_row();
-                    });
-                    antd_checkbox(ui, &mut self.qb_desc, "降序排列 (DESC)", self.dark_mode);
-                    ui.add_space(6.0);
-                    if antd_button(ui, "生成并插入 SQL", Some(Icon::Code), BtnKind::Primary, self.dark_mode).clicked() && !self.qb_table.trim().is_empty() {
-                        let engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
-                        let cols: Vec<String> = if self.qb_columns.trim() == "*" || self.qb_columns.trim().is_empty() {
-                            Vec::new()
-                        } else {
-                            self.qb_columns.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                let mut do_apply = false;
+                let closed = antd_modal_show(
+                    ctx,
+                    "query_builder_modal",
+                    520.0,
+                    Some(Icon::Braces),
+                    "可视化查询构建器",
+                    Some("快速组装 SELECT 查询并插入当前 SQL 编辑器"),
+                    dark,
+                    |ui| {
+                        let label_w = 104.0_f32;
+                        let field_w = 360.0_f32;
+                        let row = |ui: &mut egui::Ui, label: &str, add_field: &mut dyn FnMut(&mut egui::Ui)| {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([label_w, 30.0], egui::Label::new(RichText::new(label).size(12.0)));
+                                add_field(ui);
+                            });
                         };
-                        let sql = db_core::query_builder::build_select_sql(&db_core::query_builder::SelectBuilderInput {
-                            engine,
-                            schema: None,
-                            table: self.qb_table.trim().to_string(),
-                            columns: cols,
-                            where_clause: if self.qb_where.trim().is_empty() { None } else { Some(self.qb_where.trim().to_string()) },
-                            order_by: if self.qb_order_by.trim().is_empty() { None } else { Some(self.qb_order_by.trim().to_string()) },
-                            order_desc: self.qb_desc,
-                            limit: Some(self.qb_limit),
+                        row(ui, "表名", &mut |ui| {
+                            antd_input(ui, &mut self.qb_table, "public.roads", field_w, false, dark);
                         });
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-                            tab.sql = sql;
+                        row(ui, "列（逗号分隔）", &mut |ui| {
+                            antd_input(ui, &mut self.qb_columns, "* 或 id, name", field_w, false, dark);
+                        });
+                        row(ui, "WHERE 条件", &mut |ui| {
+                            antd_input(ui, &mut self.qb_where, "例如：id > 10", field_w, false, dark);
+                        });
+                        row(ui, "ORDER BY", &mut |ui| {
+                            antd_input(ui, &mut self.qb_order_by, "例如：id", field_w, false, dark);
+                        });
+                        row(ui, "LIMIT", &mut |ui| {
+                            ui.add_sized([120.0, 30.0], egui::DragValue::new(&mut self.qb_limit).range(1..=50_000));
+                        });
+                        ui.add_space(4.0);
+                        antd_checkbox(ui, &mut self.qb_desc, "降序排列 (DESC)", dark);
+                    },
+                    Some(|ui: &mut egui::Ui| {
+                        if antd_button(ui, "生成并插入 SQL", Some(Icon::Code), BtnKind::Primary, dark).clicked() {
+                            do_apply = true;
                         }
-                        self.workspace = WorkspaceMode::SqlEditor;
-                        close_now = true;
+                        ui.add_space(8.0);
+                        if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
+                            close_now = true;
+                        }
+                    }),
+                );
+                if do_apply && !self.qb_table.trim().is_empty() {
+                    let engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
+                    let cols: Vec<String> = if self.qb_columns.trim() == "*" || self.qb_columns.trim().is_empty() {
+                        Vec::new()
+                    } else {
+                        self.qb_columns.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+                    };
+                    let sql = db_core::query_builder::build_select_sql(&db_core::query_builder::SelectBuilderInput {
+                        engine,
+                        schema: None,
+                        table: self.qb_table.trim().to_string(),
+                        columns: cols,
+                        where_clause: if self.qb_where.trim().is_empty() { None } else { Some(self.qb_where.trim().to_string()) },
+                        order_by: if self.qb_order_by.trim().is_empty() { None } else { Some(self.qb_order_by.trim().to_string()) },
+                        order_desc: self.qb_desc,
+                        limit: Some(self.qb_limit),
+                    });
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                        tab.sql = sql;
                     }
-                });
+                    self.workspace = WorkspaceMode::SqlEditor;
+                    close_now = true;
+                }
+                if closed {
+                    close_now = true;
+                }
             }
             ActiveModal::AiSettings => {
                 match settings_modals::render_ai_settings_modal(ctx, &mut self.ai_modal, self.dark_mode) {
@@ -2894,17 +3005,41 @@ impl DbStudioNextApp {
                 }
             }
             ActiveModal::AuditDiagnostics => {
-                egui::Window::new("审计与诊断").open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-                    ui.label(format!("引擎: {} v{}", self.engine_info.name, self.engine_info.version));
-                    ui.label(format!("并行核心: {}", self.engine_info.rayon_threads));
-                    ui.label(format!("平台: {}-{}", self.engine_info.platform, self.engine_info.arch));
-                    ui.label(format!("冷启动耗时: {} ms", self.startup_ms));
-                    ui.label(format!("配置目录: {}", self.store.root().display()));
-                });
+                let closed = antd_modal_show(
+                    ctx,
+                    "audit_diagnostics_modal",
+                    480.0,
+                    Some(Icon::ShieldCheck),
+                    "审计与诊断",
+                    Some("纯 Rust 原生引擎运行时与本机配置状态"),
+                    dark,
+                    |ui| {
+                        let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
+                        let row = |ui: &mut egui::Ui, k: &str, v: String| {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([92.0, 22.0], egui::Label::new(RichText::new(k).size(12.0).color(muted)));
+                                ui.label(RichText::new(v).size(12.0).strong());
+                            });
+                        };
+                        row(ui, "引擎版本", format!("{} v{}", self.engine_info.name, self.engine_info.version));
+                        row(ui, "并行核心", format!("{} 线程", self.engine_info.rayon_threads));
+                        row(ui, "运行平台", format!("{}-{}", self.engine_info.platform, self.engine_info.arch));
+                        row(ui, "冷启动耗时", format!("{} ms", self.startup_ms));
+                        row(ui, "配置目录", self.store.root().display().to_string());
+                    },
+                    Some(|ui: &mut egui::Ui| {
+                        if antd_button(ui, "关闭", None, BtnKind::Default, dark).clicked() {
+                            close_now = true;
+                        }
+                    }),
+                );
+                if closed {
+                    close_now = true;
+                }
             }
             ActiveModal::None => {}
         }
-        if !open || close_now {
+        if close_now {
             self.modal = ActiveModal::None;
         }
     }
