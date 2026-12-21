@@ -67,6 +67,20 @@ unsafe impl Sync for GeosLibrary {}
 
 static GEOS_INSTANCE: OnceLock<std::result::Result<GeosLibrary, String>> = OnceLock::new();
 
+fn push_bundled_geos_candidates(dirs: &mut Vec<PathBuf>, base: &Path) {
+    dirs.push(base.to_path_buf());
+    let mut cur = Some(base);
+    for _ in 0..6 {
+        let Some(anc) = cur else { break };
+        dirs.push(anc.join("gdal").join("bin"));
+        dirs.push(anc.join("resources").join("gdal").join("bin"));
+        dirs.push(anc.join("apps").join("desktop").join("resources").join("gdal").join("bin"));
+        dirs.push(anc.join("src-tauri").join("target").join("release").join("gdal").join("bin"));
+        dirs.push(anc.join("src-tauri").join("target").join("debug").join("gdal").join("bin"));
+        cur = anc.parent();
+    }
+}
+
 fn find_geos_dll(gdal_bin: Option<&str>) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(dir) = gdal_bin {
@@ -78,6 +92,14 @@ fn find_geos_dll(gdal_bin: Option<&str>) -> Option<PathBuf> {
         if !env_bin.trim().is_empty() {
             dirs.push(PathBuf::from(env_bin));
         }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            push_bundled_geos_candidates(&mut dirs, exe_dir);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_bundled_geos_candidates(&mut dirs, &cwd);
     }
     if let Ok(path_var) = std::env::var("PATH") {
         for part in std::env::split_paths(&path_var) {

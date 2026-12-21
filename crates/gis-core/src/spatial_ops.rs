@@ -496,3 +496,153 @@ pub fn geos_spatial_filter(req: &GeosSpatialFilterRequest) -> Result<usize> {
 
     Ok(written)
 }
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeosClipRequest {
+    pub target_path: String,
+    #[serde(default)]
+    pub target_layer: Option<String>,
+    pub mask_path: String,
+    #[serde(default)]
+    pub mask_layer: Option<String>,
+    pub output_path: String,
+    #[serde(default)]
+    pub driver_name: Option<String>,
+    #[serde(default)]
+    pub output_layer_name: Option<String>,
+    #[serde(default)]
+    pub gdal_bin: Option<String>,
+}
+
+/// Clips every target feature against all mask geometries in memory via GEOS
+/// `GEOSIntersection_r`, preserving the target schema and CRS in a GPKG output.
+pub fn geos_clip_layers(req: &GeosClipRequest) -> Result<usize> {
+    let gdal_lib = gdal(req.gdal_bin.as_deref())?;
+    let geos_lib = geos(req.gdal_bin.as_deref())?;
+    let c_mask = CString::new(req.mask_path.as_str())
+        .map_err(|_| GisCoreError::InvalidArgument("Mask path contains NUL".into()))?;
+    let c_mask_layer = req.mask_layer.as_ref().and_then(|s| CString::new(s.as_str()).ok());
+
+    // 1. Read all mask geometries as WKB.
+    let mut mask_wkbs: Vec<Vec<u8>> = Vec::new();
+    unsafe {
+        let mask_ds = (gdal_lib.GDALOpenEx)(
+            c_mask.as_ptr(), GDAL_OF_VECTOR | GDAL_OF_READONLY, ptr::null(), ptr::null(), ptr::null(),
+        );
+        if mask_ds.is_null() {
+            return Err(GisCoreError::GdalError("Unable to open mask dataset".into()));
+        }
+        let mask_layer = if let Some(ref c) = c_mask_layer {
+            (gdal_lib.GDALDatasetGetLayerByName)(mask_ds, c.as_ptr())
+        } else {
+            (gdal_lib.GDALDatasetGetLayer)(mask_ds, 0)
+        };
+        if mask_layer.is_null() {
+            (gdal_lib.GDALClose)(mask_ds);
+            return Err(GisCoreError::GdalError("Mask layer not found".into()));
+        }
+        (gdal_lib.OGR_L_ResetReading)(mask_layer);
+        loop {
+            let feat = (gdal_lib.OGR_L_GetNextFeature)(mask_layer);
+            if feat.is_null() { break; }
+            let geom = (gdal_lib.OGR_F_GetGeometryRef)(feat);
+            if let Some(wkb) = ogr_geom_to_wkb(gdal_lib, geom) {
+                mask_wkbs.push(wkb);
+            }
+            (gdal_lib.OGR_F_Destroy)(feat);
+        }
+        (gdal_lib.GDALClose)(mask_ds);
+    }
+    if mask_wkbs.is_empty() {
+        return Err(GisCoreError::InvalidArgument("Mask layer has no geometries".into()));
+    }
+
+    let c_in = CString::new(req.target_path.as_str())
+        .map_err(|_| GisCoreError::InvalidArgument("Target path contains NUL".into()))?;
+    let c_out = CString::new(req.output_path.as_str())
+        .map_err(|_| GisCoreError::InvalidArgument("Output path contains NUL".into()))?;
+    let c_drv = CString::new(req.driver_name.as_deref().unwrap_or("GPKG"))
+        .map_err(|_| GisCoreError::InvalidArgument("Driver contains NUL".into()))?;
+    let c_target_layer = req.target_layer.as_ref().and_then(|s| CString::new(s.as_str()).ok());
+
+    let mut written = 0usize;
+    unsafe {
+        let src_ds = (gdal_lib.GDALOpenEx)(
+            c_in.as_ptr(), GDAL_OF_VECTOR | GDAL_OF_READONLY, ptr::null(), ptr::null(), ptr::null(),
+        );
+        if src_ds.is_null() {
+            return Err(GisCoreError::GdalError("Unable to open target dataset".into()));
+        }
+        let src_layer = if let Some(ref c) = c_target_layer {
+            (gdal_lib.GDALDatasetGetLayerByName)(src_ds, c.as_ptr())
+        } else {
+            (gdal_lib.GDALDatasetGetLayer)(src_ds, 0)
+        };
+        if src_layer.is_null() {
+            (gdal_lib.GDALClose)(src_ds);
+            return Err(GisCoreError::GdalError("Target layer not found".into()));
+        }
+        let drv = (gdal_lib.GDALGetDriverByName)(c_drv.as_ptr());
+        let dst_ds = (gdal_lib.GDALCreate)(drv, c_out.as_ptr(), 0, 0, 0, 0, ptr::null());
+        if dst_ds.is_null() {
+            (gdal_lib.GDALClose)(src_ds);
+            return Err(GisCoreError::GdalError("Unable to create clip output dataset".into()));
+        }
+        let out_layer_c = req.output_layer_name.as_ref().and_then(|s| CString::new(s.as_str()).ok());
+        let layer_name_ptr: *const c_char = out_layer_c.as_ref().map(|c| c.as_ptr())
+            .unwrap_or_else(|| (gdal_lib.OGR_L_GetName)(src_layer));
+        let src_srs = (gdal_lib.OGR_L_GetSpatialRef)(src_layer);
+        let dst_layer = (gdal_lib.GDALDatasetCreateLayer)(dst_ds, layer_name_ptr, src_srs, 0, ptr::null());
+        if dst_layer.is_null() {
+            (gdal_lib.GDALClose)(dst_ds);
+            (gdal_lib.GDALClose)(src_ds);
+            return Err(GisCoreError::GdalError("Unable to create clip output layer".into()));
+        }
+        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
+        let field_count = (gdal_lib.OGR_FD_GetFieldCount)(src_defn);
+        for fi in 0..field_count {
+            let fd = (gdal_lib.OGR_FD_GetFieldDefn)(src_defn, fi);
+            let _ = (gdal_lib.OGR_L_CreateField)(dst_layer, fd, 1);
+        }
+        let dst_defn = (gdal_lib.OGR_L_GetLayerDefn)(dst_layer);
+        let ctx = GeosCtx::new(geos_lib)?;
+        let mask_geoms: Vec<_> = mask_wkbs.iter().filter_map(|wkb| ctx.from_wkb(wkb).ok()).collect();
+        let _ = (gdal_lib.OGR_L_StartTransaction)(dst_layer);
+        (gdal_lib.OGR_L_ResetReading)(src_layer);
+        loop {
+            let src_feat = (gdal_lib.OGR_L_GetNextFeature)(src_layer);
+            if src_feat.is_null() { break; }
+            let geom = (gdal_lib.OGR_F_GetGeometryRef)(src_feat);
+            if let Some(t_wkb) = ogr_geom_to_wkb(gdal_lib, geom) {
+                if let Ok(t_geom) = ctx.from_wkb(&t_wkb) {
+                    for mg in &mask_geoms {
+                        let inter = (geos_lib.GEOSIntersection_r)(ctx.handle, t_geom, *mg);
+                        if inter.is_null() { continue; }
+                        if let Ok(out_wkb) = ctx.to_wkb(inter) {
+                            if out_wkb.len() > 16 {
+                                if let Some(ogr_g) = wkb_to_ogr_geom(gdal_lib, &out_wkb) {
+                                    let dst_feat = (gdal_lib.OGR_F_Create)(dst_defn);
+                                    let _ = (gdal_lib.OGR_F_SetFrom)(dst_feat, src_feat, 1);
+                                    let _ = (gdal_lib.OGR_F_SetGeometry)(dst_feat, ogr_g);
+                                    (gdal_lib.OGR_G_DestroyGeometry)(ogr_g);
+                                    let _ = (gdal_lib.OGR_L_CreateFeature)(dst_layer, dst_feat);
+                                    (gdal_lib.OGR_F_Destroy)(dst_feat);
+                                    written += 1;
+                                }
+                            }
+                        }
+                        ctx.destroy(inter);
+                    }
+                    ctx.destroy(t_geom);
+                }
+            }
+            (gdal_lib.OGR_F_Destroy)(src_feat);
+        }
+        for g in mask_geoms { ctx.destroy(g); }
+        let _ = (gdal_lib.OGR_L_CommitTransaction)(dst_layer);
+        (gdal_lib.GDALClose)(dst_ds);
+        (gdal_lib.GDALClose)(src_ds);
+    }
+    Ok(written)
+}
