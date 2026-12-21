@@ -143,6 +143,22 @@ pub async fn execute_query(
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, max_rows, PREVIEW_MAX_BYTES).await
+}
+
+pub async fn execute_query_full(
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, usize::MAX / 4, usize::MAX / 4).await
+}
+
+async fn execute_query_inner(
+    profile: &ConnectionProfile,
+    sql: &str,
+    max_rows: usize,
+    max_bytes: usize,
+) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim().trim_end_matches(';');
     if trimmed.is_empty() {
@@ -159,7 +175,7 @@ pub async fn execute_query(
     let mut total_bytes = 0usize;
     let mut omitted_rows = 0usize;
     for row in &res.rows {
-        if out_rows.len() >= max_rows || total_bytes >= PREVIEW_MAX_BYTES {
+        if out_rows.len() >= max_rows || total_bytes >= max_bytes {
             omitted_rows += 1;
             continue;
         }
@@ -174,7 +190,7 @@ pub async fn execute_query(
 
     Ok(QueryResult {
         columns,
-        row_count: out_rows.len(),
+        row_count: out_rows.len() + omitted_rows,
         rows: out_rows,
         duration_ms: started.elapsed().as_millis() as u64,
         command: trimmed

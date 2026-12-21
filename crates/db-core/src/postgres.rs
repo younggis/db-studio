@@ -1,12 +1,171 @@
 //! PostgreSQL / PostGIS async adapter powered by `tokio-postgres`.
 
+use std::sync::Arc;
 use std::time::Instant;
 
-use serde_json::{Map, Number, Value};
-use storage_core::ConnectionProfile;
-use tokio_postgres::{types::Type, Client, NoTls, Row};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::verify_server_cert_signed_by_trust_anchor;
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
+use serde_json::{Map, Value};
+use storage_core::{ConnectionProfile, TlsMode};
+use tokio_postgres::{Client, NoTls};
+use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::{ColumnInfo, DbError, QueryPreviewMeta, QueryResult, Result, TableInfo, PREVIEW_MAX_BYTES};
+
+#[derive(Debug)]
+struct AcceptAnyServerCert {
+    supported: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for AcceptAnyServerCert {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+#[derive(Debug)]
+struct VerifyCaOnlyServerCert {
+    roots: Arc<RootCertStore>,
+    supported: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for VerifyCaOnlyServerCert {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
+        verify_server_cert_signed_by_trust_anchor(
+            &parsed,
+            &self.roots,
+            intermediates,
+            now,
+            self.supported.all,
+        )?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+fn build_pg_tls_config(profile: &ConnectionProfile) -> Result<rustls::ClientConfig> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let provider = rustls::crypto::ring::default_provider();
+
+    let mut roots = RootCertStore::empty();
+    if let Some(ca) = profile.tls_ca_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut parsed_any = false;
+        for cert in rustls_pemfile::certs(&mut ca.as_bytes()) {
+            let cert = cert.map_err(|e| DbError::Connection(format!("解析 PostgreSQL CA 证书失败：{e}")))?;
+            roots
+                .add(cert)
+                .map_err(|e| DbError::Connection(format!("加载 PostgreSQL CA 证书失败：{e}")))?;
+            parsed_any = true;
+        }
+        if !parsed_any {
+            return Err(DbError::Connection("CA PEM 中未找到有效证书".into()));
+        }
+    } else {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+
+    let cert_pem = profile.tls_client_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let key_pem = profile.tls_client_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let builder = rustls::ClientConfig::builder().with_root_certificates(roots.clone());
+    let mut config = match (cert_pem, key_pem) {
+        (Some(cert), Some(key)) => {
+            let certs: std::result::Result<Vec<_>, _> = rustls_pemfile::certs(&mut cert.as_bytes()).collect();
+            let certs = certs.map_err(|e| DbError::Connection(format!("解析客户端证书失败：{e}")))?;
+            if certs.is_empty() {
+                return Err(DbError::Connection("客户端证书 PEM 为空或格式无效".into()));
+            }
+            let key = rustls_pemfile::private_key(&mut key.as_bytes())
+                .map_err(|e| DbError::Connection(format!("解析客户端私钥失败：{e}")))?
+                .ok_or_else(|| DbError::Connection("客户端私钥 PEM 为空或格式无效".into()))?;
+            builder
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| DbError::Connection(format!("加载客户端证书/私钥失败：{e}")))?
+        }
+        (None, None) => builder.with_no_client_auth(),
+        _ => return Err(DbError::Connection("客户端证书与客户端私钥必须同时填写".into())),
+    };
+
+    match profile.tls_mode {
+        TlsMode::Disable | TlsMode::VerifyFull => {}
+        TlsMode::Require => {
+            config
+                .dangerous()
+                .set_certificate_verifier(Arc::new(AcceptAnyServerCert {
+                    supported: provider.signature_verification_algorithms,
+                }));
+        }
+        TlsMode::VerifyCa => {
+            config
+                .dangerous()
+                .set_certificate_verifier(Arc::new(VerifyCaOnlyServerCert {
+                    roots: Arc::new(roots),
+                    supported: provider.signature_verification_algorithms,
+                }));
+        }
+    }
+    Ok(config)
+}
 
 async fn connect_pg(profile: &ConnectionProfile) -> Result<Client> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
@@ -17,11 +176,28 @@ async fn connect_pg(profile: &ConnectionProfile) -> Result<Client> {
 
     let mut cfg = tokio_postgres::Config::new();
     cfg.host(host).port(port).user(user).password(password).dbname(dbname);
+    if profile.tls_mode != TlsMode::Disable {
+        cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
+    }
 
-    let (client, connection) = cfg.connect(NoTls).await?;
+    if profile.tls_mode == TlsMode::Disable {
+        let (client, connection) = cfg.connect(NoTls).await?;
+        tokio::spawn(async move {
+            if let Err(err) = connection.await {
+                eprintln!("[db-core/pg] connection closed: {err}");
+            }
+        });
+        return Ok(client);
+    }
+
+    let tls_config = build_pg_tls_config(profile)?;
+    let (client, connection) = cfg
+        .connect(MakeRustlsConnect::new(tls_config))
+        .await
+        .map_err(|e| DbError::Connection(format!("PostgreSQL TLS 连接失败：{e}")))?;
     tokio::spawn(async move {
         if let Err(err) = connection.await {
-            eprintln!("[db-core/pg] connection closed: {err}");
+            eprintln!("[db-core/pg] TLS connection closed: {err}");
         }
     });
     Ok(client)
@@ -109,44 +285,26 @@ pub async fn list_columns(
         .collect())
 }
 
-fn pg_cell_to_json(row: &Row, idx: usize, col_type: &Type) -> Value {
-    match *col_type {
-        Type::BOOL => row.try_get::<_, Option<bool>>(idx).ok().flatten().map(Value::Bool).unwrap_or(Value::Null),
-        Type::INT2 => row.try_get::<_, Option<i16>>(idx).ok().flatten().map(Value::from).unwrap_or(Value::Null),
-        Type::INT4 => row.try_get::<_, Option<i32>>(idx).ok().flatten().map(Value::from).unwrap_or(Value::Null),
-        Type::INT8 => row.try_get::<_, Option<i64>>(idx).ok().flatten().map(Value::from).unwrap_or(Value::Null),
-        Type::FLOAT4 => row
-            .try_get::<_, Option<f32>>(idx)
-            .ok()
-            .flatten()
-            .and_then(|v| Number::from_f64(v as f64).map(Value::Number))
-            .unwrap_or(Value::Null),
-        Type::FLOAT8 => row
-            .try_get::<_, Option<f64>>(idx)
-            .ok()
-            .flatten()
-            .and_then(|v| Number::from_f64(v).map(Value::Number))
-            .unwrap_or(Value::Null),
-        Type::JSON | Type::JSONB => row.try_get::<_, Option<Value>>(idx).ok().flatten().unwrap_or(Value::Null),
-        Type::BYTEA => row
-            .try_get::<_, Option<Vec<u8>>>(idx)
-            .ok()
-            .flatten()
-            .map(|b| Value::String(format!("<BYTEA {} bytes>", b.len())))
-            .unwrap_or(Value::Null),
-        _ => row
-            .try_get::<_, Option<String>>(idx)
-            .ok()
-            .flatten()
-            .map(Value::String)
-            .unwrap_or(Value::Null),
-    }
-}
-
 pub async fn execute_query(
     profile: &ConnectionProfile,
     sql: &str,
     max_rows: usize,
+) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, max_rows, PREVIEW_MAX_BYTES).await
+}
+
+pub async fn execute_query_full(
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, usize::MAX / 4, usize::MAX / 4).await
+}
+
+async fn execute_query_inner(
+    profile: &ConnectionProfile,
+    sql: &str,
+    max_rows: usize,
+    max_bytes: usize,
 ) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim();
@@ -154,32 +312,63 @@ pub async fn execute_query(
         return Err(DbError::Query("SQL statement is empty".into()));
     }
     let client = connect_pg(profile).await?;
-    let rows = client.query(trimmed, &[]).await?;
-    let columns: Vec<String> = rows
-        .first()
-        .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-        .unwrap_or_default();
+    // Use PostgreSQL simple query protocol so ALL column types—including PostGIS
+    // `geometry`/`geography` (EWKB hex), `numeric`, `timestamp`, `uuid`, arrays,
+    // and custom types—are returned cleanly in text format instead of failing
+    // binary `String::from_sql` type checks.
+    let messages = client.simple_query(trimmed).await?;
 
-    let mut out_rows = Vec::with_capacity(rows.len().min(max_rows));
+    let mut columns: Vec<String> = Vec::new();
+    let mut out_rows = Vec::new();
     let mut total_bytes = 0usize;
     let mut omitted_rows = 0usize;
-    for row in &rows {
-        if out_rows.len() >= max_rows || total_bytes >= PREVIEW_MAX_BYTES {
-            omitted_rows += 1;
-            continue;
+    let mut last_affected: Option<u64> = None;
+
+    for msg in messages {
+        match msg {
+            tokio_postgres::SimpleQueryMessage::Row(row) => {
+                if columns.is_empty() {
+                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                }
+                if out_rows.len() >= max_rows || total_bytes >= max_bytes {
+                    omitted_rows += 1;
+                    continue;
+                }
+                let mut obj = Map::with_capacity(columns.len());
+                for (i, col_name) in columns.iter().enumerate() {
+                    let val = match row.get(i) {
+                        Some(text) => {
+                            total_bytes += text.len() + col_name.len() + 3;
+                            Value::String(text.to_string())
+                        }
+                        None => {
+                            total_bytes += col_name.len() + 7;
+                            Value::Null
+                        }
+                    };
+                    obj.insert(col_name.clone(), val);
+                }
+                out_rows.push(obj);
+            }
+            tokio_postgres::SimpleQueryMessage::CommandComplete(n) => {
+                last_affected = Some(n);
+            }
+            _ => {}
         }
-        let mut obj = Map::with_capacity(columns.len());
-        for (i, col) in row.columns().iter().enumerate() {
-            let val = pg_cell_to_json(row, i, col.type_());
-            total_bytes += val.to_string().len() + col.name().len() + 3;
-            obj.insert(col.name().to_string(), val);
+    }
+
+    if columns.is_empty() {
+        if let Some(affected) = last_affected {
+            columns.push("affected_rows".into());
+            let mut m = Map::new();
+            m.insert("affected_rows".into(), Value::from(affected));
+            out_rows.push(m);
         }
-        out_rows.push(obj);
     }
 
     Ok(QueryResult {
         columns,
-        row_count: out_rows.len(),
+        row_count: out_rows.len() + omitted_rows,
         rows: out_rows,
         duration_ms: started.elapsed().as_millis() as u64,
         command: trimmed

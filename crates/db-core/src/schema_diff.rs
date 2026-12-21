@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use storage_core::DatabaseEngine;
+use storage_core::{ConnectionProfile, DatabaseEngine};
 
 use crate::query_builder::quote_ident;
 use crate::ColumnInfo;
@@ -25,10 +25,39 @@ pub struct SchemaDiffItem {
     pub ddl: String,
 }
 
+pub async fn capture_schema_snapshot(
+    profile: &ConnectionProfile,
+    schema: &str,
+) -> crate::Result<Vec<SchemaTableSnapshot>> {
+    let tables = crate::list_tables(profile, schema, 1000).await?;
+    let mut out = Vec::new();
+    for t in tables {
+        if t.table_type == "view" {
+            continue;
+        }
+        let columns = crate::list_columns(profile, schema, &t.name).await?;
+        out.push(SchemaTableSnapshot {
+            schema: schema.to_string(),
+            name: t.name,
+            columns,
+        });
+    }
+    Ok(out)
+}
+
 pub fn diff_tables(
     engine: DatabaseEngine,
     source: &[SchemaTableSnapshot],
     target: &[SchemaTableSnapshot],
+) -> Vec<SchemaDiffItem> {
+    diff_tables_with_drops(engine, source, target, false)
+}
+
+pub fn diff_tables_with_drops(
+    engine: DatabaseEngine,
+    source: &[SchemaTableSnapshot],
+    target: &[SchemaTableSnapshot],
+    include_drops: bool,
 ) -> Vec<SchemaDiffItem> {
     let mut items = Vec::new();
     let src_map: BTreeMap<&str, &SchemaTableSnapshot> =
@@ -82,6 +111,32 @@ pub fn diff_tables(
                         _ => {}
                     }
                 }
+                if include_drops {
+                    for tcol in &tgt_tbl.columns {
+                        if !src_tbl.columns.iter().any(|sc| sc.name == tcol.name) {
+                            let qc = quote_ident(engine, &tcol.name);
+                            items.push(SchemaDiffItem {
+                                kind: "drop_column".into(),
+                                target: format!("{name}.{}", tcol.name),
+                                detail: format!("Drop extra column {} in target", tcol.name),
+                                ddl: format!("ALTER TABLE {qt} DROP COLUMN {qc};"),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if include_drops {
+        for (name, _tgt_tbl) in &tgt_map {
+            if !src_map.contains_key(name) {
+                let qt = quote_ident(engine, name);
+                items.push(SchemaDiffItem {
+                    kind: "drop_table".into(),
+                    target: name.to_string(),
+                    detail: format!("Extra table {} in target", name),
+                    ddl: format!("DROP TABLE {qt};"),
+                });
             }
         }
     }

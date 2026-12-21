@@ -87,7 +87,7 @@ fn value_ref_to_json(v: ValueRef<'_>) -> (Value, usize) {
             (Value::String(s), len)
         }
         ValueRef::Blob(bytes) => {
-            let hex = if bytes.len() <= 4096 {
+            let hex = if bytes.len() <= 256 * 1024 {
                 let mut h = String::with_capacity(2 + bytes.len() * 2);
                 h.push_str("0x");
                 for b in bytes {
@@ -105,6 +105,14 @@ fn value_ref_to_json(v: ValueRef<'_>) -> (Value, usize) {
 }
 
 pub fn execute_query(path: &str, sql: &str, max_rows: usize) -> Result<QueryResult> {
+    execute_query_inner(path, sql, max_rows, PREVIEW_MAX_BYTES)
+}
+
+pub fn execute_query_full(path: &str, sql: &str) -> Result<QueryResult> {
+    execute_query_inner(path, sql, usize::MAX / 4, usize::MAX / 4)
+}
+
+fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -158,10 +166,10 @@ pub fn execute_query(path: &str, sql: &str, max_rows: usize) -> Result<QueryResu
     let mut omitted_rows = 0usize;
 
     while let Some(row) = rows_iter.next()? {
-        if rows.len() >= max_rows || total_bytes >= PREVIEW_MAX_BYTES {
+        if rows.len() >= max_rows || total_bytes >= max_bytes {
             has_more = true;
             omitted_rows += 1;
-            break;
+            continue;
         }
         let mut obj = Map::with_capacity(col_count);
         for (i, col_name) in columns.iter().enumerate() {
@@ -172,7 +180,7 @@ pub fn execute_query(path: &str, sql: &str, max_rows: usize) -> Result<QueryResu
         rows.push(obj);
     }
 
-    let row_count = rows.len();
+    let row_count = rows.len() + omitted_rows;
     Ok(QueryResult {
         columns,
         rows,

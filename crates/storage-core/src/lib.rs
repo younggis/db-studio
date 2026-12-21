@@ -89,6 +89,10 @@ pub struct SshTunnelConfig {
     pub password: Option<String>,
     #[serde(default)]
     pub private_key_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host_fingerprint: Option<String>,
     #[serde(default)]
     pub passphrase: Option<String>,
 }
@@ -115,10 +119,27 @@ pub struct ConnectionProfile {
     pub password: Option<String>,
     #[serde(default)]
     pub path: Option<String>,
+    /// MongoDB full connection URI (may embed credentials). Kept only in the local encrypted store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    /// SQL Server: force an encrypted TDS connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encrypt: Option<bool>,
+    /// SQL Server: trust the server certificate without CA validation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_server_certificate: Option<bool>,
     #[serde(default)]
     pub ssl: bool,
     #[serde(default)]
     pub tls_mode: TlsMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_ca_pem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_client_cert_pem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_client_key_pem: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_client_key_passphrase: Option<String>,
     #[serde(default)]
     pub read_only: bool,
     #[serde(default)]
@@ -144,8 +165,15 @@ impl ConnectionProfile {
             user: None,
             password: None,
             path: Some(path.into()),
+            uri: None,
+            encrypt: None,
+            trust_server_certificate: None,
             ssl: false,
             tls_mode: TlsMode::Disable,
+            tls_ca_pem: None,
+            tls_client_cert_pem: None,
+            tls_client_key_pem: None,
+            tls_client_key_passphrase: None,
             read_only: false,
             ssh: None,
             service_name: None,
@@ -195,6 +223,10 @@ pub struct QueryFavorite {
     #[serde(default)]
     pub connection_id: Option<String>,
     #[serde(default)]
+    pub connection_name: String,
+    #[serde(default)]
+    pub engine: String,
+    #[serde(default)]
     pub tags: Vec<String>,
     pub updated_at: DateTime<Utc>,
 }
@@ -206,10 +238,12 @@ pub struct QueryHistoryStore {
     pub favorites: Vec<QueryFavorite>,
     #[serde(default = "default_retention")]
     pub retention_limit: usize,
+    #[serde(default)]
+    pub retention_days: Option<u32>,
 }
 
 fn default_retention() -> usize {
-    500
+    80
 }
 
 impl Default for QueryHistoryStore {
@@ -218,8 +252,27 @@ impl Default for QueryHistoryStore {
             entries: Vec::new(),
             favorites: Vec::new(),
             retention_limit: default_retention(),
+            retention_days: None,
         }
     }
+}
+
+/// Apply retention policy (days then max entries) in place. Oldest entries are dropped first.
+pub fn trim_history(store: &mut QueryHistoryStore) {
+    if store.retention_limit == 0 {
+        store.retention_limit = 1;
+    }
+    if let Some(days) = store.retention_days {
+        if days >= 1 {
+            let cutoff = Utc::now() - chrono::Duration::days(days as i64);
+            store.entries.retain(|entry| entry.executed_at >= cutoff);
+        }
+    }
+    if store.entries.len() > store.retention_limit {
+        let excess = store.entries.len() - store.retention_limit;
+        store.entries.drain(0..excess);
+    }
+    store.favorites.truncate(20);
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -227,6 +280,7 @@ impl Default for QueryHistoryStore {
 pub enum ChartKind {
     Bar,
     Line,
+    Area,
     Scatter,
     Pie,
 }
@@ -241,6 +295,8 @@ pub struct BiChartConfig {
     pub chart_kind: ChartKind,
     pub x_column: String,
     pub y_column: String,
+    #[serde(default)]
+    pub aggregation: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -272,6 +328,27 @@ pub struct AuditLogEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct ChatModelConfig {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    pub model: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_temp")]
+    pub temperature: f32,
+    #[serde(default = "default_max_tokens")]
+    pub max_output_tokens: u32,
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+    #[serde(default = "default_true")]
+    pub streaming: bool,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AiModelSettings {
     pub base_url: String,
     pub model: String,
@@ -283,6 +360,38 @@ pub struct AiModelSettings {
     pub max_output_tokens: u32,
     #[serde(default = "default_timeout_ms")]
     pub timeout_ms: u64,
+    #[serde(default)]
+    pub chat_models: Vec<ChatModelConfig>,
+    #[serde(default)]
+    pub default_chat_id: Option<String>,
+    #[serde(default)]
+    pub emb_enabled: bool,
+    #[serde(default = "default_emb_provider")]
+    pub emb_provider: String,
+    #[serde(default = "default_emb_model")]
+    pub emb_model: String,
+    #[serde(default = "default_base_url")]
+    pub emb_base_url: String,
+    #[serde(default)]
+    pub emb_api_key: String,
+    #[serde(default = "default_emb_dimensions")]
+    pub emb_dimensions: u32,
+    #[serde(default = "default_emb_batch_size")]
+    pub emb_batch_size: u32,
+    #[serde(default = "default_timeout_ms")]
+    pub emb_timeout_ms: u64,
+    #[serde(default)]
+    pub rerank_enabled: bool,
+    #[serde(default = "default_rerank_provider")]
+    pub rerank_provider: String,
+    #[serde(default = "default_rerank_model")]
+    pub rerank_model: String,
+    #[serde(default = "default_base_url")]
+    pub rerank_base_url: String,
+    #[serde(default)]
+    pub rerank_api_key: String,
+    #[serde(default = "default_timeout_ms")]
+    pub rerank_timeout_ms: u64,
 }
 
 fn default_temp() -> f32 {
@@ -294,16 +403,56 @@ fn default_max_tokens() -> u32 {
 fn default_timeout_ms() -> u64 {
     60_000
 }
+fn default_true() -> bool {
+    true
+}
+fn default_base_url() -> String {
+    "https://dashscope.aliyuncs.com/compatible-mode/v1".into()
+}
+fn default_emb_provider() -> String {
+    "openai-compatible".into()
+}
+fn default_emb_model() -> String {
+    "text-embedding-v4".into()
+}
+fn default_emb_dimensions() -> u32 {
+    1024
+}
+fn default_emb_batch_size() -> u32 {
+    10
+}
+fn default_rerank_provider() -> String {
+    "dashscope".into()
+}
+fn default_rerank_model() -> String {
+    "gte-rerank-v2".into()
+}
 
 impl Default for AiModelSettings {
     fn default() -> Self {
         Self {
-            base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1".into(),
+            base_url: default_base_url(),
             model: "qwen3.6-flash".into(),
             api_key: String::new(),
             temperature: default_temp(),
             max_output_tokens: default_max_tokens(),
             timeout_ms: default_timeout_ms(),
+            chat_models: Vec::new(),
+            default_chat_id: None,
+            emb_enabled: false,
+            emb_provider: default_emb_provider(),
+            emb_model: default_emb_model(),
+            emb_base_url: default_base_url(),
+            emb_api_key: String::new(),
+            emb_dimensions: default_emb_dimensions(),
+            emb_batch_size: default_emb_batch_size(),
+            emb_timeout_ms: default_timeout_ms(),
+            rerank_enabled: false,
+            rerank_provider: default_rerank_provider(),
+            rerank_model: default_rerank_model(),
+            rerank_base_url: default_base_url(),
+            rerank_api_key: String::new(),
+            rerank_timeout_ms: default_timeout_ms(),
         }
     }
 }
@@ -315,8 +464,21 @@ pub struct BasemapConfig {
     pub name: String,
     pub url_template: String,
     pub crs: String, // "EPSG:3857" | "GCJ02" | "BD09"
+    #[serde(default = "default_min_zoom")]
+    pub min_zoom: u8,
     pub max_zoom: u8,
+    #[serde(default = "default_opacity")]
+    pub opacity: f32,
+    #[serde(default)]
+    pub subdomains: String,
     pub enabled: bool,
+}
+
+fn default_min_zoom() -> u8 {
+    0
+}
+fn default_opacity() -> f32 {
+    1.0
 }
 
 impl BasemapConfig {
@@ -327,7 +489,10 @@ impl BasemapConfig {
                 name: "OpenStreetMap".into(),
                 url_template: "https://tile.openstreetmap.org/{z}/{x}/{y}.png".into(),
                 crs: "EPSG:3857".into(),
+                min_zoom: 0,
                 max_zoom: 19,
+                opacity: 1.0,
+                subdomains: String::new(),
                 enabled: true,
             },
             Self {
@@ -335,7 +500,10 @@ impl BasemapConfig {
                 name: "CartoDB Positron (浅色)".into(),
                 url_template: "https://basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png".into(),
                 crs: "EPSG:3857".into(),
+                min_zoom: 0,
                 max_zoom: 20,
+                opacity: 1.0,
+                subdomains: String::new(),
                 enabled: true,
             },
             Self {
@@ -343,10 +511,38 @@ impl BasemapConfig {
                 name: "高德矢量 (GCJ-02)".into(),
                 url_template: "https://webrd01.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=8&x={x}&y={y}&z={z}".into(),
                 crs: "GCJ02".into(),
+                min_zoom: 0,
                 max_zoom: 18,
+                opacity: 1.0,
+                subdomains: String::new(),
                 enabled: true,
             },
         ]
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiLayoutState {
+    #[serde(default = "default_sidebar_width")]
+    pub sidebar_width: f32,
+    #[serde(default = "default_sidebar_conn_height")]
+    pub sidebar_conn_height: f32,
+}
+
+fn default_sidebar_width() -> f32 {
+    300.0
+}
+fn default_sidebar_conn_height() -> f32 {
+    384.0
+}
+
+impl Default for UiLayoutState {
+    fn default() -> Self {
+        Self {
+            sidebar_width: default_sidebar_width(),
+            sidebar_conn_height: default_sidebar_conn_height(),
+        }
     }
 }
 
@@ -405,10 +601,7 @@ impl LocalStore {
 
     pub fn save_history(&self, store: &QueryHistoryStore) -> Result<()> {
         let mut trimmed = store.clone();
-        if trimmed.entries.len() > trimmed.retention_limit {
-            let excess = trimmed.entries.len() - trimmed.retention_limit;
-            trimmed.entries.drain(0..excess);
-        }
+        trim_history(&mut trimmed);
         self.write_json("query-history.json", &trimmed)
     }
 
@@ -454,6 +647,22 @@ impl LocalStore {
         self.write_json("basemaps.json", &basemaps)
     }
 
+    pub fn load_ui_layout(&self) -> Result<UiLayoutState> {
+        let state: UiLayoutState = self.read_json("ui-layout.json")?;
+        Ok(UiLayoutState {
+            sidebar_width: state.sidebar_width.clamp(220.0, 480.0),
+            sidebar_conn_height: state.sidebar_conn_height.clamp(110.0, 1200.0),
+        })
+    }
+
+    pub fn save_ui_layout(&self, layout: &UiLayoutState) -> Result<()> {
+        let clamped = UiLayoutState {
+            sidebar_width: layout.sidebar_width.clamp(220.0, 480.0),
+            sidebar_conn_height: layout.sidebar_conn_height.clamp(110.0, 1200.0),
+        };
+        self.write_json("ui-layout.json", &clamped)
+    }
+
     pub fn append_audit(&self, category: &str, action: &str, detail: &str, outcome: &str) -> Result<()> {
         let mut entries: Vec<AuditLogEntry> = self.read_json("audit-log.json")?;
         entries.push(AuditLogEntry {
@@ -473,6 +682,10 @@ impl LocalStore {
 
     pub fn load_audit_log(&self) -> Result<Vec<AuditLogEntry>> {
         self.read_json("audit-log.json")
+    }
+
+    pub fn clear_audit_log(&self) -> Result<()> {
+        self.write_json("audit-log.json", &Vec::<AuditLogEntry>::new())
     }
 }
 
@@ -512,6 +725,144 @@ mod tests {
         let loaded_hist = store.load_history().unwrap();
         assert_eq!(loaded_hist.entries.len(), 2);
         assert_eq!(loaded_hist.entries[0].id, "h3");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn history_retention_days_and_favorite_metadata_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-storage-hist-test-{}", Uuid::new_v4()));
+        let store = LocalStore::open(&dir).unwrap();
+        let now = Utc::now();
+        let mut hist = QueryHistoryStore {
+            retention_limit: 10,
+            retention_days: Some(5),
+            ..Default::default()
+        };
+        hist.entries.push(QueryHistoryEntry {
+            id: "old".into(),
+            connection_id: "c1".into(),
+            connection_name: "PG".into(),
+            sql: "SELECT 1".into(),
+            executed_at: now - chrono::Duration::days(10),
+            duration_ms: 1,
+            row_count: Some(1),
+            status: "success".into(),
+            error: None,
+        });
+        hist.entries.push(QueryHistoryEntry {
+            id: "new".into(),
+            connection_id: "c1".into(),
+            connection_name: "PG".into(),
+            sql: "SELECT 2".into(),
+            executed_at: now - chrono::Duration::days(1),
+            duration_ms: 2,
+            row_count: Some(1),
+            status: "success".into(),
+            error: None,
+        });
+        hist.favorites.push(QueryFavorite {
+            id: "f1".into(),
+            name: "demo".into(),
+            sql: "SELECT 2".into(),
+            connection_id: Some("c1".into()),
+            connection_name: "PG".into(),
+            engine: "postgres".into(),
+            tags: Vec::new(),
+            updated_at: now,
+        });
+        store.save_history(&hist).unwrap();
+        let loaded = store.load_history().unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].id, "new");
+        assert_eq!(loaded.retention_limit, 10);
+        assert_eq!(loaded.retention_days, Some(5));
+        assert_eq!(loaded.favorites.len(), 1);
+        assert_eq!(loaded.favorites[0].connection_name, "PG");
+        assert_eq!(loaded.favorites[0].engine, "postgres");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_ai_basemap_json_and_audit_clear_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-storage-i-test-{}", Uuid::new_v4()));
+        let store = LocalStore::open(&dir).unwrap();
+
+        // Legacy files saved before chat/emb/rerank grouping and basemap detail fields.
+        let legacy_ai = r#"{"baseUrl":"https://dashscope.aliyuncs.com/compatible-mode/v1","model":"qwen3.8-flash","apiKey":"k","temperature":0.2,"maxOutputTokens":2048,"timeoutMs":60000}"#;
+        let ai: AiModelSettings = serde_json::from_str(legacy_ai).unwrap();
+        assert_eq!(ai.model, "qwen3.8-flash");
+        assert!(ai.chat_models.is_empty());
+        assert_eq!(ai.emb_provider, "openai-compatible");
+        assert_eq!(ai.emb_model, "text-embedding-v4");
+        assert_eq!(ai.emb_dimensions, 1024);
+        assert_eq!(ai.emb_timeout_ms, 60_000);
+        assert_eq!(ai.rerank_provider, "dashscope");
+        assert_eq!(ai.rerank_model, "gte-rerank-v2");
+        assert_eq!(ai.rerank_timeout_ms, 60_000);
+
+        let legacy_basemap = r#"{"id":"osm","name":"OpenStreetMap","urlTemplate":"https://tile.openstreetmap.org/{z}/{x}/{y}.png","crs":"EPSG:3857","maxZoom":19,"enabled":true}"#;
+        let bm: BasemapConfig = serde_json::from_str(legacy_basemap).unwrap();
+        assert_eq!(bm.min_zoom, 0);
+        assert!((bm.opacity - 1.0).abs() < 1e-6);
+        assert!(bm.subdomains.is_empty());
+
+        let saved = vec![
+            BasemapConfig {
+                id: "custom".into(),
+                name: "Custom".into(),
+                url_template: "https://{s}.example.com/{z}/{x}/{y}.png".into(),
+                crs: "EPSG:3857".into(),
+                min_zoom: 2,
+                max_zoom: 18,
+                opacity: 0.55,
+                subdomains: "a,b,c".into(),
+                enabled: true,
+            }
+        ];
+        store.save_basemaps(&saved).unwrap();
+        let loaded = store.load_basemaps().unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].subdomains, "a,b,c");
+        assert!((loaded[0].opacity - 0.55).abs() < 1e-6);
+
+        store.append_audit("query", "执行 SQL", "SELECT 1", "success").unwrap();
+        store.append_audit("ddl", "执行 DDL", "CREATE TABLE t(id int)", "success").unwrap();
+        let logs = store.load_audit_log().unwrap();
+        assert_eq!(logs.len(), 2);
+        store.clear_audit_log().unwrap();
+        assert!(store.load_audit_log().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ui_layout_state_defaults_clamps_and_persists() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-storage-ui-test-{}", Uuid::new_v4()));
+        let store = LocalStore::open(&dir).unwrap();
+        let defaults = store.load_ui_layout().unwrap_or_default();
+        assert_eq!(defaults.sidebar_width, 300.0);
+        assert_eq!(defaults.sidebar_conn_height, 384.0);
+
+        store
+            .save_ui_layout(&UiLayoutState {
+                sidebar_width: 420.0,
+                sidebar_conn_height: 510.0,
+            })
+            .unwrap();
+        let loaded = store.load_ui_layout().unwrap();
+        assert_eq!(loaded.sidebar_width, 420.0);
+        assert_eq!(loaded.sidebar_conn_height, 510.0);
+
+        // Out-of-range values are clamped consistently on save and load.
+        store
+            .save_ui_layout(&UiLayoutState {
+                sidebar_width: 9999.0,
+                sidebar_conn_height: 5.0,
+            })
+            .unwrap();
+        let clamped = store.load_ui_layout().unwrap();
+        assert_eq!(clamped.sidebar_width, 480.0);
+        assert_eq!(clamped.sidebar_conn_height, 110.0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

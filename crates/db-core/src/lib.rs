@@ -23,6 +23,7 @@ pub mod query_builder;
 pub mod schema_diff;
 pub mod sqlite;
 pub mod sqlserver;
+pub mod ssh_tunnel;
 
 use std::time::Instant;
 
@@ -30,8 +31,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use storage_core::{ConnectionProfile, DatabaseEngine};
 
-pub const PREVIEW_MAX_ROWS: usize = 1_000;
-pub const PREVIEW_MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const PREVIEW_MAX_ROWS: usize = 100_000;
+pub const PREVIEW_MAX_BYTES: usize = 512 * 1024 * 1024;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DbError {
@@ -105,6 +106,66 @@ pub struct QueryResult {
     pub preview: Option<QueryPreviewMeta>,
 }
 
+/// Memory-compact flat row-major table storage (`values[row * cols + col]`).
+/// Eliminates per-row `Map<String, Value>` allocations and duplicate column-name
+/// strings when holding 10k–100k+ query rows in memory.
+#[derive(Debug, Clone)]
+pub struct CompactTable {
+    pub columns: Vec<String>,
+    pub values: Vec<Value>,
+    pub row_count: usize,
+}
+
+impl CompactTable {
+    pub fn from_query_result(qr: &QueryResult) -> Self {
+        let cols = qr.columns.len();
+        let row_count = qr.rows.len();
+        let mut values = Vec::with_capacity(row_count.saturating_mul(cols));
+        for row in &qr.rows {
+            for col in &qr.columns {
+                values.push(row.get(col).cloned().unwrap_or(Value::Null));
+            }
+        }
+        Self {
+            columns: qr.columns.clone(),
+            values,
+            row_count,
+        }
+    }
+
+    #[inline]
+    pub fn col_count(&self) -> usize {
+        self.columns.len()
+    }
+
+    #[inline]
+    pub fn get(&self, row: usize, col: usize) -> Option<&Value> {
+        let cols = self.columns.len();
+        if row >= self.row_count || col >= cols {
+            return None;
+        }
+        self.values.get(row * cols + col)
+    }
+
+    pub fn get_by_name(&self, row: usize, name: &str) -> Option<&Value> {
+        let col = self.columns.iter().position(|c| c == name)?;
+        self.get(row, col)
+    }
+
+    pub fn to_row_map(&self, row: usize) -> Option<Map<String, Value>> {
+        let cols = self.columns.len();
+        if row >= self.row_count {
+            return None;
+        }
+        let start = row * cols;
+        let mut map = Map::with_capacity(cols);
+        for (i, col) in self.columns.iter().enumerate() {
+            map.insert(col.clone(), self.values[start + i].clone());
+        }
+        Some(map)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionTestResult {
@@ -118,6 +179,8 @@ pub struct ConnectionTestResult {
 /// Tests connectivity for any supported database profile.
 pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTestResult> {
     let started = Instant::now();
+    let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+    let profile = &_tunnel.effective_profile;
     match profile.engine {
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
@@ -187,6 +250,8 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
 
 /// Lists schemas for a connection profile.
 pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
+    let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+    let profile = &_tunnel.effective_profile;
     match profile.engine {
         DatabaseEngine::Sqlite => Ok(vec!["main".into()]),
         DatabaseEngine::Postgres => postgres::list_schemas(profile).await,
@@ -203,6 +268,8 @@ pub async fn list_tables(
     schema: &str,
     limit: usize,
 ) -> Result<Vec<TableInfo>> {
+    let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+    let profile = &_tunnel.effective_profile;
     let schema = schema.to_string();
     match profile.engine {
         DatabaseEngine::Sqlite => {
@@ -225,6 +292,8 @@ pub async fn list_columns(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnInfo>> {
+    let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+    let profile = &_tunnel.effective_profile;
     let schema = schema.to_string();
     let table = table.to_string();
     match profile.engine {
@@ -242,12 +311,304 @@ pub async fn list_columns(
     }
 }
 
+/// Cross-database table migration used by the GIS Exchange "???????" mode.
+/// Reads the source table in pages and writes batches into a newly created target table.
+pub async fn migrate_table(
+    source: &ConnectionProfile,
+    source_schema: &str,
+    source_table: &str,
+    target: &ConnectionProfile,
+    target_schema: &str,
+    target_table: &str,
+    batch_size: usize,
+) -> Result<usize> {
+    if source.engine == DatabaseEngine::Mongodb || target.engine == DatabaseEngine::Mongodb {
+        return Err(DbError::Unsupported("MongoDB 表迁移请使用 Mongo 文档工作台的导入/导出功能".into()));
+    }
+    let batch_size = batch_size.clamp(1, 5000);
+    let columns = list_columns(source, source_schema, source_table).await?;
+    if columns.is_empty() {
+        return Err(DbError::Query(format!("源表 {source_table} 未读取到字段定义")));
+    }
+    let target_qualified = qualified_ident(target.engine, target_schema, target_table);
+    let col_defs: Vec<String> = columns
+        .iter()
+        .map(|c| format!("{} {}", ident(target.engine, &c.name), map_migration_type(target.engine, &c.data_type)))
+        .collect();
+    let create_sql = format!("CREATE TABLE {target_qualified} ({});", col_defs.join(", "));
+    execute_query(target, &create_sql, 1).await.map_err(|e| {
+        DbError::Query(format!("创建目标表 {} 失败：{e}", target_qualified))
+    })?;
+
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    loop {
+        let page_sql = migration_select_sql(source.engine, source_schema, source_table, batch_size, offset);
+        let page = execute_query(source, &page_sql, batch_size).await?;
+        if page.rows.is_empty() {
+            break;
+        }
+        let got = page.rows.len();
+        let col_names: Vec<String> = columns.iter().map(|c| ident(target.engine, &c.name)).collect();
+        let header = format!("INSERT INTO {target_qualified} ({}) VALUES ", col_names.join(", "));
+        let mut values_sql: Vec<String> = Vec::with_capacity(got);
+        for row in &page.rows {
+            let vals: Vec<String> = columns
+                .iter()
+                .map(|c| sql_literal(target.engine, row.get(&c.name).unwrap_or(&Value::Null)))
+                .collect();
+            values_sql.push(format!("({})", vals.join(", ")));
+        }
+        let insert_sql = format!("{header}{};", values_sql.join(", "));
+        execute_query(target, &insert_sql, 1).await.map_err(|e| {
+            DbError::Query(format!("写入目标表 {} 第 {} 行起批次失败：{e}", target_qualified, offset + 1))
+        })?;
+        total += got;
+        offset += got;
+        if got < batch_size {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+fn ident(engine: DatabaseEngine, name: &str) -> String {
+    match engine {
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => format!("`{}`", name.replace('`', "``")),
+        DatabaseEngine::Sqlserver => format!("[{}]", name.replace(']', "]]")),
+        _ => format!("\"{}\"", name.replace('"', "\"\"")),
+    }
+}
+
+fn qualified_ident(engine: DatabaseEngine, schema: &str, table: &str) -> String {
+    if schema.trim().is_empty() || engine == DatabaseEngine::Sqlite {
+        ident(engine, table)
+    } else {
+        format!("{}.{}", ident(engine, schema), ident(engine, table))
+    }
+}
+
+fn migration_select_sql(engine: DatabaseEngine, schema: &str, table: &str, limit: usize, offset: usize) -> String {
+    let q = qualified_ident(engine, schema, table);
+    match engine {
+        DatabaseEngine::Sqlserver => format!(
+            "SELECT * FROM {q} ORDER BY (SELECT NULL) OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+        ),
+        DatabaseEngine::Oracle => format!(
+            "SELECT * FROM {q} OFFSET {offset} ROWS FETCH NEXT {limit} ROWS ONLY"
+        ),
+        _ => format!("SELECT * FROM {q} LIMIT {limit} OFFSET {offset}"),
+    }
+}
+
+/// Cross-database table data sync into an existing or new target table.
+/// `replace=true` clears the target table first; `false` appends rows.
+pub async fn sync_table(
+    source: &ConnectionProfile,
+    source_schema: &str,
+    source_table: &str,
+    target: &ConnectionProfile,
+    target_schema: &str,
+    target_table: &str,
+    replace: bool,
+    batch_size: usize,
+) -> Result<usize> {
+    sync_table_with(
+        source,
+        source_schema,
+        source_table,
+        target,
+        target_schema,
+        target_table,
+        replace,
+        batch_size,
+        None,
+        |_| {},
+    )
+    .await
+}
+
+/// Cross-database table sync with optional column mappings and batch progress callback.
+///
+/// `mappings` is a list of `(source_column, target_column)` pairs. When `None`,
+/// every source column is copied to a target column with the same name.
+/// The target table is created automatically when it does not exist.
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_table_with(
+    source: &ConnectionProfile,
+    source_schema: &str,
+    source_table: &str,
+    target: &ConnectionProfile,
+    target_schema: &str,
+    target_table: &str,
+    replace: bool,
+    batch_size: usize,
+    mappings: Option<&[(String, String)]>,
+    mut on_progress: impl FnMut(usize) + Send,
+) -> Result<usize> {
+    if source.engine == DatabaseEngine::Mongodb || target.engine == DatabaseEngine::Mongodb {
+        return Err(DbError::Unsupported("MongoDB 数据同步请使用 Mongo 文档工作台导入导出".into()));
+    }
+    let batch_size = batch_size.clamp(1, 5000);
+    let columns = list_columns(source, source_schema, source_table).await?;
+    if columns.is_empty() {
+        return Err(DbError::Query(format!("源表 {source_table} 未读取到字段定义")));
+    }
+    let pairs: Vec<(String, String)> = match mappings {
+        Some(list) => {
+            let mut out: Vec<(String, String)> = Vec::new();
+            for (src_col, dst_col) in list {
+                if dst_col.trim().is_empty() {
+                    continue;
+                }
+                if !columns.iter().any(|c| &c.name == src_col) {
+                    return Err(DbError::Query(format!("源表不存在映射字段：{src_col}")));
+                }
+                if out.iter().any(|(_, existing)| existing == dst_col.trim()) {
+                    return Err(DbError::Query(format!("目标字段映射重复：{dst_col}")));
+                }
+                out.push((src_col.clone(), dst_col.trim().to_string()));
+            }
+            if out.is_empty() {
+                return Err(DbError::Query("字段映射为空，无法同步".into()));
+            }
+            out
+        }
+        None => columns.iter().map(|c| (c.name.clone(), c.name.clone())).collect(),
+    };
+    let target_qualified = qualified_ident(target.engine, target_schema, target_table);
+    let existing_cols = list_columns(target, target_schema, target_table).await.unwrap_or_default();
+    if existing_cols.is_empty() {
+        let col_defs: Vec<String> = pairs
+            .iter()
+            .map(|(src_col, dst_col)| {
+                let src_type = columns
+                    .iter()
+                    .find(|c| &c.name == src_col)
+                    .map(|c| c.data_type.as_str())
+                    .unwrap_or("text");
+                format!("{} {}", ident(target.engine, dst_col), map_migration_type(target.engine, src_type))
+            })
+            .collect();
+        let create_sql = format!("CREATE TABLE {target_qualified} ({});", col_defs.join(", "));
+        execute_query(target, &create_sql, 1).await.map_err(|e| {
+            DbError::Query(format!("创建目标表 {} 失败：{e}", target_qualified))
+        })?;
+    } else {
+        for (_, dst_col) in &pairs {
+            if !existing_cols.iter().any(|c| &c.name == dst_col) {
+                return Err(DbError::Query(format!(
+                    "目标表 {} 不存在映射字段：{dst_col}",
+                    target_qualified
+                )));
+            }
+        }
+        if replace {
+            execute_query(target, &format!("DELETE FROM {target_qualified}"), 1).await.map_err(|e| {
+                DbError::Query(format!("清空目标表 {} 失败：{e}", target_qualified))
+            })?;
+        }
+    }
+
+    let mut offset = 0usize;
+    let mut total = 0usize;
+    loop {
+        let page_sql = migration_select_sql(source.engine, source_schema, source_table, batch_size, offset);
+        let page = execute_query(source, &page_sql, batch_size).await?;
+        if page.rows.is_empty() {
+            break;
+        }
+        let got = page.rows.len();
+        let col_names: Vec<String> = pairs.iter().map(|(_, dst)| ident(target.engine, dst)).collect();
+        let header = format!("INSERT INTO {target_qualified} ({}) VALUES ", col_names.join(", "));
+        let mut values_sql: Vec<String> = Vec::with_capacity(got);
+        for row in &page.rows {
+            let vals: Vec<String> = pairs
+                .iter()
+                .map(|(src_col, _)| sql_literal(target.engine, row.get(src_col).unwrap_or(&Value::Null)))
+                .collect();
+            values_sql.push(format!("({})", vals.join(", ")));
+        }
+        let insert_sql = format!("{header}{};", values_sql.join(", "));
+        execute_query(target, &insert_sql, 1).await.map_err(|e| {
+            DbError::Query(format!("写入目标表 {} 从 {} 行起批次失败：{e}", target_qualified, offset + 1))
+        })?;
+        total += got;
+        offset += got;
+        on_progress(total);
+        if got < batch_size {
+            break;
+        }
+    }
+    Ok(total)
+}
+
+fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
+    let t = source_type.to_ascii_lowercase();
+    let kind = if t.contains("int") {
+        0
+    } else if t.contains("bool") || t == "bit" {
+        1
+    } else if t.contains("real") || t.contains("double") || t.contains("float") || t.contains("numeric") || t.contains("decimal") || t.contains("number") {
+        2
+    } else if t.contains("bytea") || t.contains("blob") || t.contains("binary") || t.contains("image") {
+        3
+    } else {
+        4
+    };
+    match engine {
+        DatabaseEngine::Sqlite => ["INTEGER", "INTEGER", "REAL", "BLOB", "TEXT"][kind].into(),
+        DatabaseEngine::Postgres => ["BIGINT", "BOOLEAN", "DOUBLE PRECISION", "BYTEA", "TEXT"][kind].into(),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => ["BIGINT", "TINYINT(1)", "DOUBLE", "LONGBLOB", "LONGTEXT"][kind].into(),
+        DatabaseEngine::Sqlserver => ["BIGINT", "BIT", "FLOAT", "VARBINARY(MAX)", "NVARCHAR(MAX)"][kind].into(),
+        DatabaseEngine::Oracle => ["NUMBER", "NUMBER(1)", "BINARY_DOUBLE", "BLOB", "CLOB"][kind].into(),
+        DatabaseEngine::Mongodb => "TEXT".into(),
+    }
+}
+
+fn sql_literal(engine: DatabaseEngine, value: &Value) -> String {
+    match value {
+        Value::Null => "NULL".into(),
+        Value::Bool(b) => {
+            if engine == DatabaseEngine::Sqlite {
+                if *b { "1".into() } else { "0".into() }
+            } else if *b { "TRUE".into() } else { "FALSE".into() }
+        }
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => format!("'{}'", s.replace('\'', "''")),
+        other => format!("'{}'", other.to_string().replace('\'', "''")),
+    }
+}
+
+/// Executes a read query without the interactive preview row/byte limits.
+/// Used by "执行并导出" to stream the complete result set to disk.
+pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Result<QueryResult> {
+    let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+    let profile = &_tunnel.effective_profile;
+    let sql = sql.to_string();
+    match profile.engine {
+        DatabaseEngine::Sqlite => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            tokio::task::spawn_blocking(move || sqlite::execute_query_full(&path, &sql))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))?
+        }
+        DatabaseEngine::Postgres => postgres::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => mysql::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Sqlserver => sqlserver::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Mongodb => mongodb::run_command(profile, &sql, usize::MAX / 4).await,
+        DatabaseEngine::Oracle => oracle::execute_query_full(profile, &sql).await,
+    }
+}
+
 /// Executes a SQL query with automatic preview row/byte bounds.
 pub async fn execute_query(
     profile: &ConnectionProfile,
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResult> {
+    let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+    let profile = &_tunnel.effective_profile;
     let sql = sql.to_string();
     match profile.engine {
         DatabaseEngine::Sqlite => {
@@ -262,4 +623,52 @@ pub async fn execute_query(
         DatabaseEngine::Mongodb => mongodb::run_command(profile, &sql, max_rows).await,
         DatabaseEngine::Oracle => oracle::execute_query(profile, &sql, max_rows).await,
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn export_full_returns_rows_beyond_preview_limit() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-export-full-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("full.sqlite");
+        let profile = ConnectionProfile::new_sqlite("full", file.display().to_string());
+        execute_query(&profile, "CREATE TABLE t (id INTEGER, v TEXT)", 1).await.unwrap();
+        let mut values = String::new();
+        for i in 1..=1500 {
+            if i > 1 { values.push(','); }
+            values.push_str(&format!("({i}, 'row-{i}')"));
+        }
+        execute_query(&profile, &format!("INSERT INTO t VALUES {values}"), 1).await.unwrap();
+        let preview = execute_query(&profile, "SELECT * FROM t ORDER BY id", 1000).await.unwrap();
+        assert_eq!(preview.rows.len(), 1000);
+        let omitted = preview.preview.as_ref().map(|p| p.omitted_rows).unwrap_or(0);
+        assert_eq!(omitted, 500);
+        let full = execute_query_full(&profile, "SELECT * FROM t ORDER BY id").await.unwrap();
+        assert_eq!(full.rows.len(), 1500);
+        assert!(full.preview.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn migrates_sqlite_table_in_batches() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-migrate-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.sqlite");
+        let dst = dir.join("dst.sqlite");
+        let src_profile = ConnectionProfile::new_sqlite("src", src.display().to_string());
+        let dst_profile = ConnectionProfile::new_sqlite("dst", dst.display().to_string());
+        execute_query(&src_profile, "CREATE TABLE t (id INTEGER, name TEXT, score REAL)", 1).await.unwrap();
+        execute_query(&src_profile, "INSERT INTO t VALUES (1, 'alpha', 1.5), (2, 'beta', 2.5), (3, 'gamma', 3.5)", 1).await.unwrap();
+        let n = migrate_table(&src_profile, "", "t", &dst_profile, "", "t_copy", 2).await.unwrap();
+        assert_eq!(n, 3);
+        let res = execute_query(&dst_profile, "SELECT * FROM t_copy ORDER BY id", 10).await.unwrap();
+        assert_eq!(res.rows.len(), 3);
+        assert_eq!(res.rows[0].get("name").and_then(|v| v.as_str()), Some("alpha"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

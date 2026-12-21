@@ -22,8 +22,19 @@ async fn connect_sqlserver(profile: &ConnectionProfile) -> Result<Client<Compat<
     cfg.port(port);
     cfg.database(db);
     cfg.authentication(AuthMethod::sql_server(user, pass));
-    cfg.encryption(EncryptionLevel::NotSupported);
-    cfg.trust_cert();
+    let encrypt = profile.encrypt.unwrap_or(false);
+    let trust_cert = profile.trust_server_certificate.unwrap_or(true);
+    if encrypt {
+        cfg.encryption(EncryptionLevel::Required);
+        if trust_cert {
+            cfg.trust_cert();
+        }
+    } else {
+        cfg.encryption(EncryptionLevel::NotSupported);
+        if trust_cert {
+            cfg.trust_cert();
+        }
+    }
 
     let tcp = TcpStream::connect(cfg.get_addr())
         .await
@@ -165,6 +176,22 @@ pub async fn execute_query(
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, max_rows, PREVIEW_MAX_BYTES).await
+}
+
+pub async fn execute_query_full(
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, usize::MAX / 4, usize::MAX / 4).await
+}
+
+async fn execute_query_inner(
+    profile: &ConnectionProfile,
+    sql: &str,
+    max_rows: usize,
+    max_bytes: usize,
+) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -189,7 +216,7 @@ pub async fn execute_query(
     let mut total_bytes = 0usize;
     let mut omitted_rows = 0usize;
     for row in &rows {
-        if out_rows.len() >= max_rows || total_bytes >= PREVIEW_MAX_BYTES {
+        if out_rows.len() >= max_rows || total_bytes >= max_bytes {
             omitted_rows += 1;
             continue;
         }
@@ -204,7 +231,7 @@ pub async fn execute_query(
 
     Ok(QueryResult {
         columns,
-        row_count: out_rows.len(),
+        row_count: out_rows.len() + omitted_rows,
         rows: out_rows,
         duration_ms: started.elapsed().as_millis() as u64,
         command: trimmed

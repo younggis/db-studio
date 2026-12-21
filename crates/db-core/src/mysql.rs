@@ -1,13 +1,157 @@
 //! MySQL / MariaDB async adapter powered by `mysql_async`.
 
+use std::sync::Arc;
 use std::time::Instant;
 
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::verify_server_cert_signed_by_trust_anchor;
+use rustls::crypto::{verify_tls12_signature, verify_tls13_signature, WebPkiSupportedAlgorithms};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 use mysql_async::prelude::*;
-use mysql_async::{Conn, OptsBuilder, Pool, Value as MyVal};
+use mysql_async::{ClientIdentity, Conn, OptsBuilder, Pool, SslOpts, Value as MyVal};
 use serde_json::{Map, Number, Value};
 use storage_core::ConnectionProfile;
 
 use crate::{ColumnInfo, DbError, QueryPreviewMeta, QueryResult, Result, TableInfo, PREVIEW_MAX_BYTES};
+
+#[derive(Debug)]
+struct MysqlCaOnlyVerifier {
+    roots: Arc<RootCertStore>,
+    supported: WebPkiSupportedAlgorithms,
+}
+
+impl ServerCertVerifier for MysqlCaOnlyVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let parsed = rustls::server::ParsedCertificate::try_from(end_entity)?;
+        verify_server_cert_signed_by_trust_anchor(&parsed, &self.roots, intermediates, now, self.supported.all)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, dss, &self.supported)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.supported)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.supported.supported_schemes()
+    }
+}
+
+/// mysql_async 0.34's rustls adapter fails to recognize rustls 0.23's NotValidForName
+/// error text when skip-domain-validation is requested. For VerifyCa we therefore do an
+/// explicit CA-only TLS preflight with rustls, then let mysql_async encrypt the session.
+async fn verify_mysql_ca_preflight(profile: &ConnectionProfile, host: &str, port: u16) -> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let provider = rustls::crypto::ring::default_provider();
+    let mut roots = RootCertStore::empty();
+    if let Some(ca) = profile.tls_ca_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        let mut count = 0usize;
+        for cert in rustls_pemfile::certs(&mut ca.as_bytes()) {
+            let cert = cert.map_err(|e| DbError::Connection(format!("解析 MySQL CA 证书失败：{e}")))?;
+            roots
+                .add(cert)
+                .map_err(|e| DbError::Connection(format!("加载 MySQL CA 证书失败：{e}")))?;
+            count += 1;
+        }
+        if count == 0 {
+            return Err(DbError::Connection("MySQL CA PEM 中未找到有效证书".into()));
+        }
+    } else {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    }
+
+    let builder = rustls::ClientConfig::builder().with_root_certificates(roots.clone());
+    let cert = profile.tls_client_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let key = profile.tls_client_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let mut tls_cfg = match (cert, key) {
+        (Some(cert), Some(key)) => {
+            let certs: std::result::Result<Vec<_>, _> = rustls_pemfile::certs(&mut cert.as_bytes()).collect();
+            let certs = certs.map_err(|e| DbError::Connection(format!("解析 MySQL 客户端证书失败：{e}")))?;
+            if certs.is_empty() {
+                return Err(DbError::Connection("MySQL 客户端证书 PEM 无效".into()));
+            }
+            let key = rustls_pemfile::private_key(&mut key.as_bytes())
+                .map_err(|e| DbError::Connection(format!("解析 MySQL 客户端私钥失败：{e}")))?
+                .ok_or_else(|| DbError::Connection("MySQL 客户端私钥 PEM 无效".into()))?;
+            builder
+                .with_client_auth_cert(certs, key)
+                .map_err(|e| DbError::Connection(format!("加载 MySQL 客户端证书失败：{e}")))?
+        }
+        (None, None) => builder.with_no_client_auth(),
+        _ => return Err(DbError::Connection("MySQL 客户端证书与私钥必须同时填写".into())),
+    };
+    tls_cfg
+        .dangerous()
+        .set_certificate_verifier(Arc::new(MysqlCaOnlyVerifier {
+            roots: Arc::new(roots),
+            supported: provider.signature_verification_algorithms,
+        }));
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let connector = tokio_rustls::TlsConnector::from(Arc::new(tls_cfg));
+    let mut stream = tokio::net::TcpStream::connect((host, port))
+        .await
+        .map_err(|e| DbError::Connection(format!("MySQL CA 校验连接 {host}:{port} 失败：{e}")))?;
+    // MySQL starts with a plaintext server greeting packet; the client then sends
+    // a 32-byte SSLRequest packet (sequence id = 1) before upgrading the socket to TLS.
+    let mut hdr = [0u8; 4];
+    stream
+        .read_exact(&mut hdr)
+        .await
+        .map_err(|e| DbError::Connection(format!("读取 MySQL 握手包失败：{e}")))?;
+    let greeting_len = (hdr[0] as usize) | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
+    if greeting_len < 10 || greeting_len > 4096 {
+        return Err(DbError::Connection("MySQL 握手包长度异常".into()));
+    }
+    let mut greeting = vec![0u8; greeting_len];
+    stream
+        .read_exact(&mut greeting)
+        .await
+        .map_err(|e| DbError::Connection(format!("读取 MySQL 握手内容失败：{e}")))?;
+    let mut ssl_req = [0u8; 4 + 32];
+    ssl_req[0] = 32;
+    ssl_req[3] = 1; // sequence id
+    let client_flags: u32 = 0x0008_AA05; // PROTOCOL_41|SSL|SECURE_CONNECTION|PLUGIN_AUTH|LONG_PASSWORD|LONG_FLAG|TRANSACTIONS
+    ssl_req[4..8].copy_from_slice(&client_flags.to_le_bytes());
+    ssl_req[8..12].copy_from_slice(&16_777_216u32.to_le_bytes());
+    ssl_req[12] = 45; // utf8mb4_general_ci
+    stream
+        .write_all(&ssl_req)
+        .await
+        .map_err(|e| DbError::Connection(format!("发送 MySQL SSLRequest 失败：{e}")))?;
+    stream
+        .flush()
+        .await
+        .map_err(|e| DbError::Connection(format!("发送 MySQL SSLRequest 失败：{e}")))?;
+    let server_name = ServerName::try_from(host.to_string())
+        .or_else(|_| ServerName::try_from("localhost".to_string()))
+        .map_err(|e| DbError::Connection(format!("MySQL TLS 主机名无效：{e}")))?;
+    connector
+        .connect(server_name, stream)
+        .await
+        .map_err(|e| DbError::Connection(format!("MySQL CA 证书校验失败：{e}")))?;
+    Ok(())
+}
 
 async fn connect_mysql(profile: &ConnectionProfile) -> Result<(Pool, Conn)> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
@@ -23,6 +167,43 @@ async fn connect_mysql(profile: &ConnectionProfile) -> Result<(Pool, Conn)> {
         .pass(Some(pass));
     if !db.is_empty() {
         opts = opts.db_name(Some(db));
+    }
+
+    if profile.tls_mode != storage_core::TlsMode::Disable {
+        let mut ssl = SslOpts::default();
+        match profile.tls_mode {
+            storage_core::TlsMode::Disable | storage_core::TlsMode::VerifyFull => {}
+            storage_core::TlsMode::Require => {
+                ssl = ssl
+                    .with_danger_accept_invalid_certs(true)
+                    .with_danger_skip_domain_validation(true);
+            }
+            storage_core::TlsMode::VerifyCa => {
+                verify_mysql_ca_preflight(profile, host, port).await?;
+                ssl = ssl
+                    .with_danger_accept_invalid_certs(true)
+                    .with_danger_skip_domain_validation(true);
+            }
+        }
+        if let Some(ca) = profile.tls_ca_pem.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if !ca.contains("-----BEGIN CERTIFICATE-----") {
+                return Err(DbError::Connection("MySQL CA PEM 格式无效".into()));
+            }
+            ssl = ssl.with_root_certs(vec![ca.as_bytes().to_vec().into()]);
+        }
+        let cert = profile.tls_client_cert_pem.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        let key = profile.tls_client_key_pem.as_deref().map(str::trim).filter(|s| !s.is_empty());
+        match (cert, key) {
+            (Some(cert), Some(key)) => {
+                ssl = ssl.with_client_identity(Some(ClientIdentity::new(
+                    cert.as_bytes().to_vec().into(),
+                    key.as_bytes().to_vec().into(),
+                )));
+            }
+            (None, None) => {}
+            _ => return Err(DbError::Connection("MySQL 客户端证书与私钥必须同时填写".into())),
+        }
+        opts = opts.ssl_opts(Some(ssl));
     }
 
     let pool = Pool::new(opts);
@@ -142,6 +323,22 @@ pub async fn execute_query(
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, max_rows, PREVIEW_MAX_BYTES).await
+}
+
+pub async fn execute_query_full(
+    profile: &ConnectionProfile,
+    sql: &str,
+) -> Result<QueryResult> {
+    execute_query_inner(profile, sql, usize::MAX / 4, usize::MAX / 4).await
+}
+
+async fn execute_query_inner(
+    profile: &ConnectionProfile,
+    sql: &str,
+    max_rows: usize,
+    max_bytes: usize,
+) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -170,7 +367,7 @@ pub async fn execute_query(
     let mut total_bytes = 0usize;
     let mut omitted_rows = 0usize;
     for mut row in rows {
-        if out_rows.len() >= max_rows || total_bytes >= PREVIEW_MAX_BYTES {
+        if out_rows.len() >= max_rows || total_bytes >= max_bytes {
             omitted_rows += 1;
             continue;
         }
@@ -185,7 +382,7 @@ pub async fn execute_query(
 
     Ok(QueryResult {
         columns,
-        row_count: out_rows.len(),
+        row_count: out_rows.len() + omitted_rows,
         rows: out_rows,
         duration_ms: started.elapsed().as_millis() as u64,
         command: trimmed

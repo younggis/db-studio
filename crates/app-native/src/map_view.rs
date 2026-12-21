@@ -2,21 +2,171 @@
 //!
 //! Renders GeoJSON geometries directly via `egui::Painter` / `wgpu`:
 //! - Smooth pan & wheel-zoom anchored at cursor
-//! - Fit-to-extent button
+//! - Fit-to-extent & fit-to-geometry helpers
 //! - Points, LineStrings, Polygons, Multi*, GeometryCollection
-//! - Live world coordinate readout & Haversine distance measurement mode
+//! - Per-feature thematic colors & radial heatmap mode
+//! - Click-to-pick feature selection & amber highlight
+//! - Live world coordinate readout, Haversine distance & geodesic/planar area measurement
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
-use serde_json::Value;
+use serde_json::{Map, Value};
 
+use crate::gpu_map::{
+    self, color_to_rgba_f32, push_f32, push_u32, GpuLayerData, GpuMapCallback, GpuMapLayerEntry,
+};
 use crate::theme::{BRAND_EMERALD, BRAND_SKY};
+
+type TileKey = (String, u32, u32, u32);
+type TileResult = (TileKey, Result<(usize, usize, Vec<u8>), String>);
+
+pub struct TileCache {
+    textures: BTreeMap<TileKey, egui::TextureHandle>,
+    inflight: BTreeSet<TileKey>,
+    failed: BTreeSet<TileKey>,
+    tx: Sender<TileResult>,
+    rx: Receiver<TileResult>,
+}
+
+impl Default for TileCache {
+    fn default() -> Self {
+        let (tx, rx) = mpsc::channel();
+        Self {
+            textures: BTreeMap::new(),
+            inflight: BTreeSet::new(),
+            failed: BTreeSet::new(),
+            tx,
+            rx,
+        }
+    }
+}
+
+impl TileCache {
+    pub fn poll_uploads(&mut self, ctx: &egui::Context) {
+        let mut uploaded = false;
+        while let Ok((key, res)) = self.rx.try_recv() {
+            self.inflight.remove(&key);
+            match res {
+                Ok((w, h, rgba)) => {
+                    if self.textures.len() >= 160 {
+                        if let Some(first_k) = self.textures.keys().next().cloned() {
+                            self.textures.remove(&first_k);
+                        }
+                    }
+                    let img = egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba);
+                    let name = format!("xyz_{}_{}_{}", key.1, key.2, key.3);
+                    let handle = ctx.load_texture(name, img, egui::TextureOptions::LINEAR);
+                    self.textures.insert(key, handle);
+                    uploaded = true;
+                }
+                Err(_) => {
+                    self.failed.insert(key);
+                }
+            }
+        }
+        if uploaded {
+            ctx.request_repaint();
+        }
+    }
+
+    fn request_tile(&mut self, key: TileKey, url: String, rt: &tokio::runtime::Runtime) {
+        if self.textures.contains_key(&key) || self.inflight.contains(&key) || self.failed.contains(&key) {
+            return;
+        }
+        self.inflight.insert(key.clone());
+        let tx = self.tx.clone();
+        rt.spawn(async move {
+            let client = reqwest::Client::builder()
+                .user_agent("DB-Studio-Next/0.1")
+                .timeout(std::time::Duration::from_secs(8))
+                .build();
+            let res = match client {
+                Ok(c) => match c.get(&url).send().await {
+                    Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                        Ok(bytes) => match image::load_from_memory(&bytes) {
+                            Ok(dyn_img) => {
+                                let rgba = dyn_img.to_rgba8();
+                                Ok((rgba.width() as usize, rgba.height() as usize, rgba.into_raw()))
+                            }
+                            Err(e) => Err(e.to_string()),
+                        },
+                        Err(e) => Err(e.to_string()),
+                    },
+                    Ok(resp) => Err(format!("HTTP {}", resp.status())),
+                    Err(e) => Err(e.to_string()),
+                },
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send((key, res));
+        });
+    }
+}
+
+fn lon_lat_to_tile_f(lon: f64, lat: f64, z: u32) -> (f64, f64) {
+    let n = (1u64 << z) as f64;
+    let lat_clamped = lat.clamp(-85.05112878, 85.05112878).to_radians();
+    let x = (lon + 180.0) / 360.0 * n;
+    let y = (1.0 - (lat_clamped.tan() + 1.0 / lat_clamped.cos()).ln() / std::f64::consts::PI) * 0.5 * n;
+    (x, y)
+}
+
+fn tile_xy_to_lon_lat(x: u32, y: u32, z: u32) -> (f64, f64) {
+    let n = (1u64 << z) as f64;
+    let lon = x as f64 / n * 360.0 - 180.0;
+    let lat_rad = (std::f64::consts::PI * (1.0 - 2.0 * y as f64 / n)).sinh().atan();
+    (lon, lat_rad.to_degrees())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MapToolMode {
+    #[default]
+    Select,
+    Distance,
+    Area,
+}
 
 #[derive(Debug, Clone)]
 pub struct MapLayer {
+    #[allow(dead_code)]
     pub name: String,
     pub geometries: Vec<Value>,
+    pub properties: Vec<Map<String, Value>>,
+    pub feature_colors: Vec<Color32>,
+    pub heatmap: bool,
     pub color: Color32,
     pub visible: bool,
+}
+
+#[derive(Debug, Clone)]
+struct CachedPolygon {
+    outer: Vec<[f64; 2]>,
+    tris: Vec<[u32; 3]>,
+    holes: Vec<Vec<[f64; 2]>>,
+    bbox: [f64; 4],
+}
+
+#[derive(Debug, Clone)]
+enum CachedPart {
+    Point([f64; 2]),
+    Line { pts: Vec<[f64; 2]>, bbox: [f64; 4] },
+    Polygon(CachedPolygon),
+}
+
+#[derive(Debug, Clone)]
+struct CachedFeature {
+    parts: Vec<CachedPart>,
+    heat_pts: Vec<[f64; 2]>,
+    bbox: [f64; 4],
+}
+
+#[derive(Debug, Clone)]
+struct CachedLayer {
+    fingerprint: u64,
+    features: Vec<CachedFeature>,
+    gpu_data: Arc<GpuLayerData>,
 }
 
 #[derive(Debug, Clone)]
@@ -24,9 +174,11 @@ pub struct MapCanvasState {
     pub center_x: f64,
     pub center_y: f64,
     pub scale: f64, // screen pixels per world unit
-    pub measure_mode: bool,
+    pub tool_mode: MapToolMode,
     pub measure_pts: Vec<[f64; 2]>,
     pub hover_world: Option<[f64; 2]>,
+    pub selected_feature: Option<(usize, usize)>, // (layer_idx, feature_idx)
+    layer_cache: BTreeMap<usize, CachedLayer>,
 }
 
 impl Default for MapCanvasState {
@@ -35,9 +187,11 @@ impl Default for MapCanvasState {
             center_x: 116.4,
             center_y: 39.9,
             scale: 40.0,
-            measure_mode: false,
+            tool_mode: MapToolMode::Select,
             measure_pts: Vec::new(),
             hover_world: None,
+            selected_feature: None,
+            layer_cache: BTreeMap::new(),
         }
     }
 }
@@ -67,6 +221,28 @@ impl MapCanvasState {
         let sx = (viewport.x as f64 * 0.82) / dx;
         let sy = (viewport.y as f64 * 0.82) / dy;
         self.scale = sx.min(sy).clamp(1e-6, 1e8);
+    }
+
+    pub fn fit_geometry(&mut self, geom: &Value, viewport: Vec2) {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        expand_geom_bbox(geom, &mut min_x, &mut min_y, &mut max_x, &mut max_y);
+        if !min_x.is_finite() || !max_x.is_finite() {
+            return;
+        }
+        self.center_x = 0.5 * (min_x + max_x);
+        self.center_y = 0.5 * (min_y + max_y);
+        let dx = max_x - min_x;
+        let dy = max_y - min_y;
+        if dx < 1e-7 && dy < 1e-7 {
+            self.scale = self.scale.max(4_000.0).clamp(1e-6, 1e8);
+        } else {
+            let sx = (viewport.x as f64 * 0.65) / dx.max(1e-6);
+            let sy = (viewport.y as f64 * 0.65) / dy.max(1e-6);
+            self.scale = sx.min(sy).clamp(1e-6, 1e8);
+        }
     }
 
     #[inline]
@@ -129,24 +305,547 @@ fn haversine_km(a: [f64; 2], b: [f64; 2]) -> f64 {
     2.0 * r * h.sqrt().asin()
 }
 
-fn draw_geom(
-    painter: &egui::Painter,
-    state: &MapCanvasState,
-    rect: Rect,
-    geom: &Value,
-    color: Color32,
+/// Computes polygon area using local equirectangular projection (m²) for WGS84-like coords,
+/// or planar Shoelace units² for projected coordinates.
+fn polygon_area(pts: &[[f64; 2]]) -> (f64, bool) {
+    if pts.len() < 3 {
+        return (0.0, true);
+    }
+    let is_geo = pts.iter().all(|p| p[0].abs() <= 180.0 && p[1].abs() <= 90.0);
+    if is_geo {
+        let mean_lat = pts.iter().map(|p| p[1]).sum::<f64>() / pts.len() as f64;
+        let m_per_deg_lat = 110_574.0_f64;
+        let m_per_deg_lon = 111_320.0_f64 * mean_lat.to_radians().cos();
+        let mut sum = 0.0_f64;
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            let x1 = a[0] * m_per_deg_lon;
+            let y1 = a[1] * m_per_deg_lat;
+            let x2 = b[0] * m_per_deg_lon;
+            let y2 = b[1] * m_per_deg_lat;
+            sum += x1 * y2 - x2 * y1;
+        }
+        (0.5 * sum.abs(), true)
+    } else {
+        let mut sum = 0.0_f64;
+        for i in 0..pts.len() {
+            let a = pts[i];
+            let b = pts[(i + 1) % pts.len()];
+            sum += a[0] * b[1] - b[0] * a[1];
+        }
+        (0.5 * sum.abs(), false)
+    }
+}
+
+fn dist_point_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq < 1e-6 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+fn dist_to_polyline(pts: &[Pos2], click: Pos2) -> f32 {
+    let mut best = f32::INFINITY;
+    for w in pts.windows(2) {
+        let d = dist_point_to_segment(click, w[0], w[1]);
+        if d < best {
+            best = d;
+        }
+    }
+    best
+}
+
+fn point_in_polygon(pts: &[Pos2], p: Pos2) -> bool {
+    if pts.len() < 3 {
+        return false;
+    }
+    let mut inside = false;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let xi = pts[i].x;
+        let yi = pts[i].y;
+        let xj = pts[j].x;
+        let yj = pts[j].y;
+        let intersect = ((yi > p.y) != (yj > p.y))
+            && (p.x < (xj - xi) * (p.y - yi) / (yj - yi + 1e-6) + xi);
+        if intersect {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+fn clean_screen_pts(pts: &[Pos2], closed: bool, min_dist_sq: f32) -> Vec<Pos2> {
+    let mut out: Vec<Pos2> = Vec::with_capacity(pts.len());
+    for &p in pts {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            continue;
+        }
+        if let Some(&last) = out.last() {
+            if (p - last).length_sq() < min_dist_sq {
+                continue;
+            }
+        }
+        out.push(p);
+    }
+    if closed {
+        while out.len() > 2 && (out[out.len() - 1] - out[0]).length_sq() < min_dist_sq {
+            out.pop();
+        }
+    }
+    out
+}
+
+#[inline]
+fn cross_2d(a: Pos2, b: Pos2, c: Pos2) -> f32 {
+    (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x)
+}
+
+#[inline]
+fn point_in_tri_strict(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
+    let c1 = cross_2d(a, b, p);
+    let c2 = cross_2d(b, c, p);
+    let c3 = cross_2d(c, a, p);
+    // Use a tiny negative tolerance so interior points are always caught while
+    // vertices touching an adjacent boundary edge do not falsely block valid ears.
+    c1 > 1e-6 && c2 > 1e-6 && c3 > 1e-6
+}
+
+/// Fast pure-Rust ear-clipping triangulator for arbitrary concave polygons.
+/// Uses:
+/// 1. O(n) convexity fast-path (fan triangulation).
+/// 2. Uniform 2D spatial grid indexing active vertices when `n > 64` + ear AABB
+///    fast-rejection, dropping large GIS rings from O(n^3) to near-linear time
+///    with 100% exact original vertices.
+fn triangulate_ear_clip(pts: &[Pos2]) -> Vec<[u32; 3]> {
+    let n = pts.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    if n == 3 {
+        return vec![[0, 1, 2]];
+    }
+    // Compute signed area to orient indices positively (CCW in screen coords)
+    let mut area2 = 0.0_f64;
+    for i in 0..n {
+        let a = pts[i];
+        let b = pts[(i + 1) % n];
+        area2 += (a.x as f64) * (b.y as f64) - (b.x as f64) * (a.y as f64);
+    }
+    let indices: Vec<usize> = if area2 >= 0.0 {
+        (0..n).collect()
+    } else {
+        (0..n).rev().collect()
+    };
+
+    // Strip consecutive duplicate vertices from the working index list so zero-length
+    // edges cannot poison ear tests (original `pts` array indices remain untouched).
+    let mut cleaned: Vec<usize> = Vec::with_capacity(n);
+    for idx in indices {
+        if let Some(&prev_idx) = cleaned.last() {
+            if (pts[idx] - pts[prev_idx]).length_sq() <= 1e-8 {
+                continue;
+            }
+        }
+        cleaned.push(idx);
+    }
+    while cleaned.len() > 2 && (pts[cleaned[cleaned.len() - 1]] - pts[cleaned[0]]).length_sq() <= 1e-8 {
+        cleaned.pop();
+    }
+    let mut indices = cleaned;
+    if indices.len() < 3 {
+        return Vec::new();
+    }
+    if indices.len() == 3 {
+        return vec![[indices[0] as u32, indices[1] as u32, indices[2] as u32]];
+    }
+
+    // Remove near-collinear interior vertices from the working list (zero-area ears)
+    // so they cannot block valid ears or trigger the degenerate fallback.
+    let mut changed = true;
+    while changed && indices.len() > 3 {
+        changed = false;
+        let m = indices.len();
+        let mut next = Vec::with_capacity(m);
+        for i in 0..m {
+            let ia = indices[(i + m - 1) % m];
+            let ib = indices[i];
+            let ic = indices[(i + 1) % m];
+            let a = pts[ia];
+            let b = pts[ib];
+            let c = pts[ic];
+            let ab = b - a;
+            let bc = c - b;
+            let cr = cross_2d(a, b, c).abs();
+            let scale_len = ab.length() * bc.length();
+            if cr <= 1e-5 * scale_len.max(1.0) && ab.dot(bc) >= 0.0 {
+                changed = true;
+                continue;
+            }
+            next.push(ib);
+        }
+        if next.len() >= 3 && next.len() < indices.len() {
+            indices = next;
+        } else {
+            break;
+        }
+    }
+    let m0 = indices.len();
+    if m0 < 3 {
+        return Vec::new();
+    }
+    if m0 == 3 {
+        return vec![[indices[0] as u32, indices[1] as u32, indices[2] as u32]];
+    }
+
+    // Fast-path: convex polygon -> O(n) fan triangulation.
+    let mut is_convex = true;
+    for i in 0..m0 {
+        let a = pts[indices[(i + m0 - 1) % m0]];
+        let b = pts[indices[i]];
+        let c = pts[indices[(i + 1) % m0]];
+        if cross_2d(a, b, c) < -1e-6 {
+            is_convex = false;
+            break;
+        }
+    }
+    if is_convex {
+        let mut tris = Vec::with_capacity(m0 - 2);
+        let root = indices[0] as u32;
+        for i in 1..(m0 - 1) {
+            tris.push([root, indices[i] as u32, indices[i + 1] as u32]);
+        }
+        return tris;
+    }
+
+    // Track which original vertices are still alive so spatial grid queries stay O(1).
+    let mut alive = vec![true; n];
+    // Optional uniform 2D spatial grid for large polygons (n > 64).
+    let use_grid = n > 64;
+    let (grid_dim, min_x, min_y, inv_w, inv_h, grid): (usize, f32, f32, f32, f32, Vec<Vec<usize>>) =
+        if use_grid {
+            let mut x0 = f32::INFINITY;
+            let mut y0 = f32::INFINITY;
+            let mut x1 = f32::NEG_INFINITY;
+            let mut y1 = f32::NEG_INFINITY;
+            for &p in pts {
+                if p.x < x0 { x0 = p.x; }
+                if p.y < y0 { y0 = p.y; }
+                if p.x > x1 { x1 = p.x; }
+                if p.y > y1 { y1 = p.y; }
+            }
+            let dim = ((n as f32).sqrt().round() as usize).clamp(8, 64);
+            let span_x = (x1 - x0).max(1e-6);
+            let span_y = (y1 - y0).max(1e-6);
+            let iw = dim as f32 / span_x;
+            let ih = dim as f32 / span_y;
+            let mut cells = vec![Vec::<usize>::new(); dim * dim];
+            for &idx in &indices {
+                let p = pts[idx];
+                let cx = ((p.x - x0) * iw).floor().clamp(0.0, (dim - 1) as f32) as usize;
+                let cy = ((p.y - y0) * ih).floor().clamp(0.0, (dim - 1) as f32) as usize;
+                cells[cy * dim + cx].push(idx);
+            }
+            (dim, x0, y0, iw, ih, cells)
+        } else {
+            (0, 0.0, 0.0, 0.0, 0.0, Vec::new())
+        };
+
+    let mut tris = Vec::with_capacity(n - 2);
+    let max_guard = n.saturating_mul(2) + 8;
+    let mut guard = 0usize;
+    let mut start = 0usize;
+
+    while indices.len() > 3 && guard < max_guard {
+        guard += 1;
+        let m = indices.len();
+        let mut clipped = false;
+        let base_i = start % m;
+        for step in 0..m {
+            let i = (base_i + step) % m;
+            let ia = indices[(i + m - 1) % m];
+            let ib = indices[i];
+            let ic = indices[(i + 1) % m];
+            let a = pts[ia];
+            let b = pts[ib];
+            let c = pts[ic];
+            if cross_2d(a, b, c) <= 1e-6 {
+                continue;
+            }
+            let ear_min_x = a.x.min(b.x).min(c.x);
+            let ear_max_x = a.x.max(b.x).max(c.x);
+            let ear_min_y = a.y.min(b.y).min(c.y);
+            let ear_max_y = a.y.max(b.y).max(c.y);
+
+            let mut has_inside = false;
+            if use_grid {
+                let cx0 = ((ear_min_x - min_x) * inv_w).floor().clamp(0.0, (grid_dim - 1) as f32) as usize;
+                let cx1 = ((ear_max_x - min_x) * inv_w).floor().clamp(0.0, (grid_dim - 1) as f32) as usize;
+                let cy0 = ((ear_min_y - min_y) * inv_h).floor().clamp(0.0, (grid_dim - 1) as f32) as usize;
+                let cy1 = ((ear_max_y - min_y) * inv_h).floor().clamp(0.0, (grid_dim - 1) as f32) as usize;
+                'grid_check: for cy in cy0..=cy1 {
+                    let row = cy * grid_dim;
+                    for cx in cx0..=cx1 {
+                        for &ip in &grid[row + cx] {
+                            if !alive[ip] || ip == ia || ip == ib || ip == ic {
+                                continue;
+                            }
+                            let p = pts[ip];
+                            if p.x < ear_min_x || p.x > ear_max_x || p.y < ear_min_y || p.y > ear_max_y {
+                                continue;
+                            }
+                            if point_in_tri_strict(p, a, b, c) {
+                                has_inside = true;
+                                break 'grid_check;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for &ip in &indices {
+                    if ip == ia || ip == ib || ip == ic {
+                        continue;
+                    }
+                    let p = pts[ip];
+                    if p.x < ear_min_x || p.x > ear_max_x || p.y < ear_min_y || p.y > ear_max_y {
+                        continue;
+                    }
+                    if point_in_tri_strict(p, a, b, c) {
+                        has_inside = true;
+                        break;
+                    }
+                }
+            }
+            if !has_inside {
+                tris.push([ia as u32, ib as u32, ic as u32]);
+                alive[ib] = false;
+                indices.remove(i);
+                start = i;
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            // Degenerate / self-intersecting ring fallback: remove the sharpest convex or collinear vertex
+            let mut best_i = 0usize;
+            let mut best_cross = f32::NEG_INFINITY;
+            for i in 0..m {
+                let ia = indices[(i + m - 1) % m];
+                let ib = indices[i];
+                let ic = indices[(i + 1) % m];
+                let cr = cross_2d(pts[ia], pts[ib], pts[ic]);
+                if cr > best_cross {
+                    best_cross = cr;
+                    best_i = i;
+                }
+            }
+            let ia = indices[(best_i + m - 1) % m];
+            let ib = indices[best_i];
+            let ic = indices[(best_i + 1) % m];
+            if best_cross > 1e-6 {
+                tris.push([ia as u32, ib as u32, ic as u32]);
+            }
+            alive[ib] = false;
+            indices.remove(best_i);
+            start = best_i;
+        }
+    }
+    if indices.len() == 3 {
+        tris.push([indices[0] as u32, indices[1] as u32, indices[2] as u32]);
+    }
+    tris
+}
+
+fn draw_segments_spike_free(painter: &egui::Painter, pts: &[Pos2], closed: bool, stroke: Stroke) {
+    if pts.len() < 2 {
+        return;
+    }
+    for w in pts.windows(2) {
+        painter.line_segment([w[0], w[1]], stroke);
+    }
+    if closed && pts.len() >= 3 {
+        painter.line_segment([pts[pts.len() - 1], pts[0]], stroke);
+    }
+}
+
+#[allow(dead_code)]
+pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: &[MapLayer], height: f32) {
+    render_map_canvas_inner(ui, state, layers, height, None);
+}
+
+/// Rendering spec for a configured basemap layer (name already resolved by caller).
+#[derive(Debug, Clone, Copy)]
+pub struct BasemapSpec<'a> {
+    pub url_template: &'a str,
+    /// Comma-separated subdomain list for `{s}` placeholders; empty falls back to a/b/c.
+    pub subdomains: &'a str,
+    pub min_zoom: u8,
+    pub max_zoom: u8,
+    pub opacity: f32,
+}
+
+pub fn render_map_canvas_with_basemap(
+    ui: &mut egui::Ui,
+    state: &mut MapCanvasState,
+    layers: &[MapLayer],
+    height: f32,
+    basemap: Option<BasemapSpec<'_>>,
+    tile_cache: &mut TileCache,
+    rt: &tokio::runtime::Runtime,
 ) {
+    render_map_canvas_inner(ui, state, layers, height, basemap.map(|s| (s, tile_cache, rt)));
+}
+
+#[inline]
+fn fnv_update(hash: &mut u64, bytes: &[u8]) {
+    for &b in bytes {
+        *hash ^= b as u64;
+        *hash = hash.wrapping_mul(0x100000001b3);
+    }
+}
+
+fn hash_geom_summary(geom: &Value, hash: &mut u64) {
+    let gtype = geom.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    fnv_update(hash, gtype.as_bytes());
+    if let Some(arr) = geom.get("coordinates").and_then(|v| v.as_array()) {
+        fnv_update(hash, &arr.len().to_le_bytes());
+        if let Some(first) = arr.first() {
+            if let Some(f) = first.as_f64() {
+                fnv_update(hash, &f.to_bits().to_le_bytes());
+            } else if let Some(sub) = first.as_array() {
+                fnv_update(hash, &sub.len().to_le_bytes());
+                if let Some(v0) = sub.first().and_then(|v| v.as_f64()) {
+                    fnv_update(hash, &v0.to_bits().to_le_bytes());
+                }
+            }
+        }
+        if let Some(last) = arr.last() {
+            if let Some(f) = last.as_f64() {
+                fnv_update(hash, &f.to_bits().to_le_bytes());
+            }
+        }
+    }
+    if let Some(Value::Array(geoms)) = geom.get("geometries") {
+        fnv_update(hash, &geoms.len().to_le_bytes());
+        if let Some(first) = geoms.first() {
+            hash_geom_summary(first, hash);
+        }
+        if geoms.len() > 1 {
+            if let Some(last) = geoms.last() {
+                hash_geom_summary(last, hash);
+            }
+        }
+    }
+}
+
+fn layer_fingerprint(layer: &MapLayer) -> u64 {
+    let mut hash = 0xcbf29ce484222325_u64;
+    fnv_update(&mut hash, layer.name.as_bytes());
+    fnv_update(&mut hash, &layer.geometries.len().to_le_bytes());
+    fnv_update(&mut hash, &layer.feature_colors.len().to_le_bytes());
+    fnv_update(&mut hash, &layer.color.to_array());
+    fnv_update(&mut hash, &[layer.heatmap as u8]);
+    for c in &layer.feature_colors {
+        fnv_update(&mut hash, &c.to_array());
+    }
+    for geom in &layer.geometries {
+        hash_geom_summary(geom, &mut hash);
+    }
+    hash
+}
+
+#[inline]
+fn empty_bbox() -> [f64; 4] {
+    [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]
+}
+
+#[inline]
+fn expand_bbox_pt(bbox: &mut [f64; 4], x: f64, y: f64) {
+    if x < bbox[0] { bbox[0] = x; }
+    if y < bbox[1] { bbox[1] = y; }
+    if x > bbox[2] { bbox[2] = x; }
+    if y > bbox[3] { bbox[3] = y; }
+}
+
+#[inline]
+fn expand_bbox_box(dst: &mut [f64; 4], src: &[f64; 4]) {
+    if src[0].is_finite() && src[2].is_finite() {
+        expand_bbox_pt(dst, src[0], src[1]);
+        expand_bbox_pt(dst, src[2], src[3]);
+    }
+}
+
+#[inline]
+fn bbox_intersects(a: &[f64; 4], b: &[f64; 4]) -> bool {
+    a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1]
+}
+
+fn extract_world_ring(coords: Option<&Value>, closed: bool) -> (Vec<[f64; 2]>, [f64; 4]) {
+    let Some(arr) = coords.and_then(|v| v.as_array()) else {
+        return (Vec::new(), empty_bbox());
+    };
+    let mut pts = Vec::with_capacity(arr.len());
+    let mut bbox = empty_bbox();
+    for item in arr {
+        if let Some(c) = item.as_array() {
+            if let (Some(x), Some(y)) = (
+                c.first().and_then(|v| v.as_f64()),
+                c.get(1).and_then(|v| v.as_f64()),
+            ) {
+                if x.is_finite() && y.is_finite() {
+                    pts.push([x, y]);
+                    expand_bbox_pt(&mut bbox, x, y);
+                }
+            }
+        }
+    }
+    if closed {
+        while pts.len() > 2 && pts[pts.len() - 1] == pts[0] {
+            pts.pop();
+        }
+    }
+    (pts, bbox)
+}
+
+/// Triangulate a world-space ring normalized to `[-512, 512]` around its bbox
+/// center so ear-clipping epsilons are completely scale-invariant across WGS84
+/// degrees (`0.0001°`), Web Mercator meters (`1e7`), and local CAD coordinates.
+/// Only executes once when the layer changes (never per frame).
+fn triangulate_world_ring(outer: &[[f64; 2]], bbox: [f64; 4]) -> Vec<[u32; 3]> {
+    if outer.len() < 3 || !bbox[0].is_finite() || !bbox[2].is_finite() {
+        return Vec::new();
+    }
+    let cx = 0.5 * (bbox[0] + bbox[2]);
+    let cy = 0.5 * (bbox[1] + bbox[3]);
+    let span = (bbox[2] - bbox[0]).max(bbox[3] - bbox[1]);
+    if !span.is_finite() || span <= 1e-12 {
+        return Vec::new();
+    }
+    let inv = 1024.0 / span;
+    let local: Vec<Pos2> = outer
+        .iter()
+        .map(|p| Pos2::new(((p[0] - cx) * inv) as f32, ((p[1] - cy) * inv) as f32))
+        .collect();
+    triangulate_ear_clip(&local)
+}
+
+fn push_cached_geom(geom: &Value, parts: &mut Vec<CachedPart>, feat_bbox: &mut [f64; 4]) {
     let gtype = geom.get("type").and_then(|v| v.as_str()).unwrap_or("");
     match gtype {
         "Point" => {
             if let Some(arr) = geom.get("coordinates").and_then(|v| v.as_array()) {
-                if arr.len() >= 2 {
-                    if let (Some(x), Some(y)) = (arr[0].as_f64(), arr[1].as_f64()) {
-                        let p = state.to_screen(rect, x, y);
-                        if rect.expand(8.0).contains(p) {
-                            painter.circle_filled(p, 4.0, color);
-                            painter.circle_stroke(p, 4.0, Stroke::new(1.2_f32, Color32::WHITE));
-                        }
+                if let (Some(x), Some(y)) = (
+                    arr.first().and_then(|v| v.as_f64()),
+                    arr.get(1).and_then(|v| v.as_f64()),
+                ) {
+                    if x.is_finite() && y.is_finite() {
+                        expand_bbox_pt(feat_bbox, x, y);
+                        parts.push(CachedPart::Point([x, y]));
                     }
                 }
             }
@@ -155,10 +854,13 @@ fn draw_geom(
             if let Some(pts) = geom.get("coordinates").and_then(|v| v.as_array()) {
                 for pt in pts {
                     if let Some(arr) = pt.as_array() {
-                        if let (Some(x), Some(y)) = (arr.first().and_then(|v| v.as_f64()), arr.get(1).and_then(|v| v.as_f64())) {
-                            let p = state.to_screen(rect, x, y);
-                            if rect.expand(8.0).contains(p) {
-                                painter.circle_filled(p, 3.5, color);
+                        if let (Some(x), Some(y)) = (
+                            arr.first().and_then(|v| v.as_f64()),
+                            arr.get(1).and_then(|v| v.as_f64()),
+                        ) {
+                            if x.is_finite() && y.is_finite() {
+                                expand_bbox_pt(feat_bbox, x, y);
+                                parts.push(CachedPart::Point([x, y]));
                             }
                         }
                     }
@@ -166,29 +868,63 @@ fn draw_geom(
             }
         }
         "LineString" => {
-            draw_ring(painter, state, rect, geom.get("coordinates"), Stroke::new(1.8_f32, color), None);
+            let (pts, bbox) = extract_world_ring(geom.get("coordinates"), false);
+            if pts.len() >= 2 {
+                expand_bbox_box(feat_bbox, &bbox);
+                parts.push(CachedPart::Line { pts, bbox });
+            }
         }
         "MultiLineString" => {
             if let Some(lines) = geom.get("coordinates").and_then(|v| v.as_array()) {
                 for line in lines {
-                    draw_ring(painter, state, rect, Some(line), Stroke::new(1.8_f32, color), None);
+                    let (pts, bbox) = extract_world_ring(Some(line), false);
+                    if pts.len() >= 2 {
+                        expand_bbox_box(feat_bbox, &bbox);
+                        parts.push(CachedPart::Line { pts, bbox });
+                    }
                 }
             }
         }
         "Polygon" => {
             if let Some(rings) = geom.get("coordinates").and_then(|v| v.as_array()) {
-                let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 65);
-                if let Some(outer) = rings.first() {
-                    draw_ring(painter, state, rect, Some(outer), Stroke::new(1.5_f32, color), Some(fill));
+                if let Some(outer_val) = rings.first() {
+                    let (outer, bbox) = extract_world_ring(Some(outer_val), true);
+                    if outer.len() >= 3 {
+                        let tris = triangulate_world_ring(&outer, bbox);
+                        let holes = rings
+                            .iter()
+                            .skip(1)
+                            .filter_map(|hv| {
+                                let (h, _) = extract_world_ring(Some(hv), true);
+                                (h.len() >= 3).then_some(h)
+                            })
+                            .collect();
+                        expand_bbox_box(feat_bbox, &bbox);
+                        parts.push(CachedPart::Polygon(CachedPolygon { outer, tris, holes, bbox }));
+                    }
                 }
             }
         }
         "MultiPolygon" => {
             if let Some(polys) = geom.get("coordinates").and_then(|v| v.as_array()) {
-                let fill = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 65);
                 for poly in polys {
-                    if let Some(outer) = poly.as_array().and_then(|r| r.first()) {
-                        draw_ring(painter, state, rect, Some(outer), Stroke::new(1.5_f32, color), Some(fill));
+                    if let Some(rings) = poly.as_array() {
+                        if let Some(outer_val) = rings.first() {
+                            let (outer, bbox) = extract_world_ring(Some(outer_val), true);
+                            if outer.len() >= 3 {
+                                let tris = triangulate_world_ring(&outer, bbox);
+                                let holes = rings
+                                    .iter()
+                                    .skip(1)
+                                    .filter_map(|hv| {
+                                        let (h, _) = extract_world_ring(Some(hv), true);
+                                        (h.len() >= 3).then_some(h)
+                                    })
+                                    .collect();
+                                expand_bbox_box(feat_bbox, &bbox);
+                                parts.push(CachedPart::Polygon(CachedPolygon { outer, tris, holes, bbox }));
+                            }
+                        }
                     }
                 }
             }
@@ -196,7 +932,7 @@ fn draw_geom(
         "GeometryCollection" => {
             if let Some(Value::Array(geoms)) = geom.get("geometries") {
                 for g in geoms {
-                    draw_geom(painter, state, rect, g, color);
+                    push_cached_geom(g, parts, feat_bbox);
                 }
             }
         }
@@ -204,39 +940,345 @@ fn draw_geom(
     }
 }
 
-fn draw_ring(
-    painter: &egui::Painter,
-    state: &MapCanvasState,
-    rect: Rect,
-    coords: Option<&Value>,
-    stroke: Stroke,
-    fill: Option<Color32>,
+fn pack_line_segment(
+    buf: &mut Vec<u8>,
+    origin: [f64; 2],
+    a: [f64; 2],
+    b: [f64; 2],
+    rgba: [f32; 4],
+    width_px: f32,
 ) {
-    let Some(arr) = coords.and_then(|v| v.as_array()) else { return };
-    if arr.len() < 2 {
-        return;
+    push_f32(buf, (a[0] - origin[0]) as f32);
+    push_f32(buf, (a[1] - origin[1]) as f32);
+    push_f32(buf, (b[0] - origin[0]) as f32);
+    push_f32(buf, (b[1] - origin[1]) as f32);
+    push_f32(buf, rgba[0]);
+    push_f32(buf, rgba[1]);
+    push_f32(buf, rgba[2]);
+    push_f32(buf, rgba[3]);
+    push_f32(buf, width_px);
+}
+
+fn build_gpu_layer_data(layer: &MapLayer, features: &[CachedFeature], fingerprint: u64) -> Arc<GpuLayerData> {
+    let mut layer_bbox = empty_bbox();
+    for feat in features {
+        expand_bbox_box(&mut layer_bbox, &feat.bbox);
     }
-    let mut pts: Vec<Pos2> = Vec::with_capacity(arr.len());
-    for item in arr {
-        if let Some(c) = item.as_array() {
-            if let (Some(x), Some(y)) = (c.first().and_then(|v| v.as_f64()), c.get(1).and_then(|v| v.as_f64())) {
-                pts.push(state.to_screen(rect, x, y));
+    let origin = if layer_bbox[0].is_finite() && layer_bbox[2].is_finite() {
+        [0.5 * (layer_bbox[0] + layer_bbox[2]), 0.5 * (layer_bbox[1] + layer_bbox[3])]
+    } else {
+        [0.0, 0.0]
+    };
+
+    let mut data = GpuLayerData {
+        fingerprint,
+        origin,
+        ..Default::default()
+    };
+
+    if layer.heatmap {
+        return Arc::new(data);
+    }
+
+    // Pre-reserve buffer capacity to avoid repeated reallocations on large layers.
+    let mut est_fill_verts = 0usize;
+    let mut est_fill_indices = 0usize;
+    let mut est_lines = 0usize;
+    let mut est_points = 0usize;
+    for feat in features {
+        for part in &feat.parts {
+            match part {
+                CachedPart::Point(_) => est_points += 1,
+                CachedPart::Line { pts, .. } => est_lines += pts.len().saturating_sub(1),
+                CachedPart::Polygon(poly) => {
+                    est_fill_verts += poly.outer.len();
+                    est_fill_indices += poly.tris.len() * 3;
+                    est_lines += poly.outer.len();
+                    for hole in &poly.holes {
+                        est_lines += hole.len();
+                    }
+                }
             }
         }
     }
-    if pts.len() < 2 {
-        return;
-    }
-    if let Some(fill_color) = fill {
-        if pts.len() >= 3 {
-            painter.add(egui::Shape::convex_polygon(pts.clone(), fill_color, stroke));
-            return;
+    data.fill_verts.reserve(est_fill_verts * 24);
+    data.fill_indices.reserve(est_fill_indices * 4);
+    data.line_instances.reserve(est_lines * 36);
+    data.point_instances.reserve(est_points * 32);
+
+    let mut fill_vert_count: u32 = 0;
+    for (fi, feat) in features.iter().enumerate() {
+        let col = layer.feature_colors.get(fi).copied().unwrap_or(layer.color);
+        let stroke_rgba = color_to_rgba_f32(col);
+        let fill_rgba = color_to_rgba_f32(Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), 65));
+        let single_point = feat.parts.len() == 1;
+
+        for part in &feat.parts {
+            match part {
+                CachedPart::Point([x, y]) => {
+                    push_f32(&mut data.point_instances, (*x - origin[0]) as f32);
+                    push_f32(&mut data.point_instances, (*y - origin[1]) as f32);
+                    push_f32(&mut data.point_instances, stroke_rgba[0]);
+                    push_f32(&mut data.point_instances, stroke_rgba[1]);
+                    push_f32(&mut data.point_instances, stroke_rgba[2]);
+                    push_f32(&mut data.point_instances, stroke_rgba[3]);
+                    push_f32(&mut data.point_instances, 4.0);
+                    push_f32(&mut data.point_instances, if single_point { 1.2 } else { 0.0 });
+                    data.point_count += 1;
+                }
+                CachedPart::Line { pts, .. } => {
+                    for w in pts.windows(2) {
+                        pack_line_segment(&mut data.line_instances, origin, w[0], w[1], stroke_rgba, 1.8);
+                        data.line_count += 1;
+                    }
+                }
+                CachedPart::Polygon(poly) => {
+                    if !poly.tris.is_empty() {
+                        let base = fill_vert_count;
+                        for p in &poly.outer {
+                            push_f32(&mut data.fill_verts, (p[0] - origin[0]) as f32);
+                            push_f32(&mut data.fill_verts, (p[1] - origin[1]) as f32);
+                            push_f32(&mut data.fill_verts, fill_rgba[0]);
+                            push_f32(&mut data.fill_verts, fill_rgba[1]);
+                            push_f32(&mut data.fill_verts, fill_rgba[2]);
+                            push_f32(&mut data.fill_verts, fill_rgba[3]);
+                            fill_vert_count += 1;
+                        }
+                        for &[a, b, c] in &poly.tris {
+                            push_u32(&mut data.fill_indices, base + a);
+                            push_u32(&mut data.fill_indices, base + b);
+                            push_u32(&mut data.fill_indices, base + c);
+                            data.fill_index_count += 3;
+                        }
+                    }
+                    if poly.outer.len() >= 2 {
+                        for w in poly.outer.windows(2) {
+                            pack_line_segment(&mut data.line_instances, origin, w[0], w[1], stroke_rgba, 1.5);
+                            data.line_count += 1;
+                        }
+                        if poly.outer.len() >= 3 {
+                            pack_line_segment(
+                                &mut data.line_instances,
+                                origin,
+                                poly.outer[poly.outer.len() - 1],
+                                poly.outer[0],
+                                stroke_rgba,
+                                1.5,
+                            );
+                            data.line_count += 1;
+                        }
+                    }
+                    for hole in &poly.holes {
+                        if hole.len() >= 2 {
+                            for w in hole.windows(2) {
+                                pack_line_segment(&mut data.line_instances, origin, w[0], w[1], stroke_rgba, 1.5);
+                                data.line_count += 1;
+                            }
+                            if hole.len() >= 3 {
+                                pack_line_segment(
+                                    &mut data.line_instances,
+                                    origin,
+                                    hole[hole.len() - 1],
+                                    hole[0],
+                                    stroke_rgba,
+                                    1.5,
+                                );
+                                data.line_count += 1;
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
-    painter.add(egui::Shape::line(pts, stroke));
+
+    Arc::new(data)
 }
 
-pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: &[MapLayer], height: f32) {
+fn build_cached_layer(layer: &MapLayer, fingerprint: u64) -> CachedLayer {
+    let mut features = Vec::with_capacity(layer.geometries.len());
+    for geom in &layer.geometries {
+        let mut parts = Vec::new();
+        let mut bbox = empty_bbox();
+        push_cached_geom(geom, &mut parts, &mut bbox);
+        let gtype = geom.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let heat_pts = if gtype == "Point" || gtype == "MultiPoint" {
+            parts
+                .iter()
+                .filter_map(|p| match p {
+                    CachedPart::Point(xy) => Some(*xy),
+                    _ => None,
+                })
+                .collect()
+        } else if bbox[0].is_finite() && bbox[2].is_finite() {
+            vec![[0.5 * (bbox[0] + bbox[2]), 0.5 * (bbox[1] + bbox[3])]]
+        } else {
+            Vec::new()
+        };
+        features.push(CachedFeature { parts, heat_pts, bbox });
+    }
+    let gpu_data = build_gpu_layer_data(layer, &features, fingerprint);
+    CachedLayer { fingerprint, features, gpu_data }
+}
+
+fn hit_test_cached(
+    state: &MapCanvasState,
+    rect: Rect,
+    feature: &CachedFeature,
+    view_bbox: [f64; 4],
+    click: Pos2,
+) -> bool {
+    if !bbox_intersects(&feature.bbox, &view_bbox) {
+        return false;
+    }
+    for part in &feature.parts {
+        match part {
+            CachedPart::Point([x, y]) => {
+                if state.to_screen(rect, *x, *y).distance(click) <= 10.0 {
+                    return true;
+                }
+            }
+            CachedPart::Line { pts, bbox } => {
+                if !bbox_intersects(bbox, &view_bbox) {
+                    continue;
+                }
+                let screen: Vec<Pos2> = pts.iter().map(|p| state.to_screen(rect, p[0], p[1])).collect();
+                if dist_to_polyline(&screen, click) <= 8.0 {
+                    return true;
+                }
+            }
+            CachedPart::Polygon(poly) => {
+                if !bbox_intersects(&poly.bbox, &view_bbox) {
+                    continue;
+                }
+                let screen: Vec<Pos2> = poly.outer.iter().map(|p| state.to_screen(rect, p[0], p[1])).collect();
+                if point_in_polygon(&screen, click) || dist_to_polyline(&screen, click) <= 6.0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn draw_cached_feature(
+    painter: &egui::Painter,
+    fill_mesh: &mut egui::Mesh,
+    state: &MapCanvasState,
+    rect: Rect,
+    view_bbox: [f64; 4],
+    feature: &CachedFeature,
+    color: Color32,
+    highlight: bool,
+) {
+    if !bbox_intersects(&feature.bbox, &view_bbox) {
+        return;
+    }
+    let col = if highlight { Color32::from_rgb(0xF5, 0x9E, 0x0B) } else { color };
+    let line_w = if highlight { 3.0_f32 } else { 1.8_f32 };
+    let poly_w = if highlight { 2.8_f32 } else { 1.5_f32 };
+    let pt_r = if highlight { 6.5_f32 } else { 4.0_f32 };
+    let fill_alpha = if highlight { 110 } else { 65 };
+    let fill_color = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), fill_alpha);
+
+    for part in &feature.parts {
+        match part {
+            CachedPart::Point([x, y]) => {
+                let p = state.to_screen(rect, *x, *y);
+                if rect.expand(10.0).contains(p) {
+                    painter.circle_filled(p, pt_r, col);
+                    if highlight || feature.parts.len() == 1 {
+                        painter.circle_stroke(
+                            p,
+                            pt_r,
+                            Stroke::new(if highlight { 2.0_f32 } else { 1.2_f32 }, Color32::WHITE),
+                        );
+                    }
+                }
+            }
+            CachedPart::Line { pts, bbox } => {
+                if !bbox_intersects(bbox, &view_bbox) {
+                    continue;
+                }
+                let raw: Vec<Pos2> = pts.iter().map(|p| state.to_screen(rect, p[0], p[1])).collect();
+                // Preserve all vertices on screen; only filter non-finite and exact duplicates.
+                let screen = clean_screen_pts(&raw, false, 1e-4);
+                draw_segments_spike_free(painter, &screen, false, Stroke::new(line_w, col));
+            }
+            CachedPart::Polygon(poly) => {
+                if !bbox_intersects(&poly.bbox, &view_bbox) {
+                    continue;
+                }
+                let p_min = state.to_screen(rect, poly.bbox[0], poly.bbox[3]);
+                let p_max = state.to_screen(rect, poly.bbox[2], poly.bbox[1]);
+                let px_w = (p_max.x - p_min.x).abs();
+                let px_h = (p_max.y - p_min.y).abs();
+                if px_w < 1.25 && px_h < 1.25 {
+                    let c = Pos2::new((p_min.x + p_max.x) * 0.5, (p_min.y + p_max.y) * 0.5);
+                    if rect.expand(2.0).contains(c) {
+                        painter.circle_filled(c, 0.9_f32.max(px_w.max(px_h) * 0.5 + 0.55), col);
+                    }
+                    continue;
+                }
+                let screen: Vec<Pos2> = poly.outer.iter().map(|p| state.to_screen(rect, p[0], p[1])).collect();
+                if !poly.tris.is_empty() {
+                    if fill_mesh.vertices.len() + screen.len() > 50_000 {
+                        let flushed = std::mem::take(fill_mesh);
+                        painter.add(egui::Shape::mesh(flushed));
+                    }
+                    let base = fill_mesh.vertices.len() as u32;
+                    for &pos in &screen {
+                        fill_mesh.vertices.push(egui::epaint::Vertex {
+                            pos,
+                            uv: egui::epaint::WHITE_UV,
+                            color: fill_color,
+                        });
+                    }
+                    for &[a, b, c] in &poly.tris {
+                        fill_mesh.add_triangle(base + a, base + b, base + c);
+                    }
+                }
+                // Preserve every original vertex when rendering visible polygon outlines
+                // so zooming in reveals full geometric detail.
+                let outline = clean_screen_pts(&screen, true, 1e-4);
+                let outline_ref = if outline.len() >= 3 { &outline } else { &screen };
+                draw_segments_spike_free(painter, outline_ref, true, Stroke::new(poly_w, col));
+                for hole in &poly.holes {
+                    let raw_hole: Vec<Pos2> = hole.iter().map(|p| state.to_screen(rect, p[0], p[1])).collect();
+                    if raw_hole.len() >= 3 {
+                        let dedup_hole = clean_screen_pts(&raw_hole, true, 1e-4);
+                        let hole_ref = if dedup_hole.len() >= 3 { &dedup_hole } else { &raw_hole };
+                        draw_segments_spike_free(painter, hole_ref, true, Stroke::new(poly_w, col));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn draw_cached_heatmap(
+    painter: &egui::Painter,
+    state: &MapCanvasState,
+    rect: Rect,
+    feature: &CachedFeature,
+) {
+    for &[x, y] in &feature.heat_pts {
+        let p = state.to_screen(rect, x, y);
+        if rect.expand(30.0).contains(p) {
+            painter.circle_filled(p, 26.0, Color32::from_rgba_unmultiplied(250, 204, 21, 20));
+            painter.circle_filled(p, 16.0, Color32::from_rgba_unmultiplied(249, 115, 22, 36));
+            painter.circle_filled(p, 7.5, Color32::from_rgba_unmultiplied(220, 38, 38, 72));
+        }
+    }
+}
+
+fn render_map_canvas_inner(
+    ui: &mut egui::Ui,
+    state: &mut MapCanvasState,
+    layers: &[MapLayer],
+    height: f32,
+    basemap: Option<(BasemapSpec<'_>, &mut TileCache, &tokio::runtime::Runtime)>,
+) {
     let desired = Vec2::new(ui.available_width(), height.max(180.0));
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
     let painter = ui.painter_at(rect);
@@ -265,8 +1307,87 @@ pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: 
         y += step;
     }
 
+    // Async Web Mercator XYZ Basemap Tile Rendering (WGS84 / EPSG:4326 view)
+    if let Some((spec, cache, rt)) = basemap {
+        let tpl = spec.url_template;
+        if !tpl.trim().is_empty() && state.center_x.abs() <= 180.0 && state.center_y.abs() <= 85.1 {
+            let max_z = (spec.max_zoom as i32).clamp(1, 18);
+            let min_z = (spec.min_zoom as i32).clamp(1, max_z);
+            let z = ((state.scale * 360.0 / 256.0).log2().round() as i32).clamp(min_z, max_z) as u32;
+            let n = (1u32 << z).max(1);
+            let tl = state.to_world(rect, rect.left_top());
+            let br = state.to_world(rect, rect.right_bottom());
+            let (tx0, ty0) = lon_lat_to_tile_f(tl[0].clamp(-180.0, 180.0), tl[1].clamp(-85.05, 85.05), z);
+            let (tx1, ty1) = lon_lat_to_tile_f(br[0].clamp(-180.0, 180.0), br[1].clamp(-85.05, 85.05), z);
+            let x_min = (tx0.min(tx1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+            let x_max = (tx0.max(tx1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+            let y_min = (ty0.min(ty1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+            let y_max = (ty0.max(ty1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+            let subdomains: Vec<&str> = spec
+                .subdomains
+                .split(',')
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .collect();
+            let opacity = spec.opacity.clamp(0.05, 1.0);
+            let tint = Color32::from_white_alpha((opacity * 255.0).round().clamp(0.0, 255.0) as u8);
+            let mut drawn = 0usize;
+            'tiles: for ty in y_min..=y_max {
+                for tx in x_min..=x_max {
+                    if drawn >= 36 {
+                        break 'tiles;
+                    }
+                    drawn += 1;
+                    let (lon_w, lat_n) = tile_xy_to_lon_lat(tx, ty, z);
+                    let (lon_e, lat_s) = tile_xy_to_lon_lat(tx + 1, ty + 1, z);
+                    let p_tl = state.to_screen(rect, lon_w, lat_n);
+                    let p_br = state.to_screen(rect, lon_e, lat_s);
+                    let tile_rect = Rect::from_min_max(p_tl, p_br);
+                    let key: TileKey = (tpl.to_string(), z, tx, ty);
+                    if let Some(tex) = cache.textures.get(&key) {
+                        painter.image(
+                            tex.id(),
+                            tile_rect,
+                            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                            tint,
+                        );
+                    } else {
+                        let sub = if subdomains.is_empty() {
+                            ["a", "b", "c"][(tx as usize + ty as usize) % 3]
+                        } else {
+                            subdomains[(tx as usize + ty as usize) % subdomains.len()]
+                        };
+                        let url = tpl
+                            .replace("{z}", &z.to_string())
+                            .replace("{x}", &tx.to_string())
+                            .replace("{y}", &ty.to_string())
+                            .replace("{s}", sub);
+                        cache.request_tile(key, url, rt);
+                    }
+                }
+            }
+        }
+    }
+
+    // Keep cached flattened geometry & triangulation in sync with visible layers.
+    state.layer_cache.retain(|&idx, _| idx < layers.len());
+    for (li, layer) in layers.iter().enumerate() {
+        if !layer.visible {
+            continue;
+        }
+        let fp = layer_fingerprint(layer);
+        let needs_rebuild = state
+            .layer_cache
+            .get(&li)
+            .map(|c| c.fingerprint != fp)
+            .unwrap_or(true);
+        if needs_rebuild {
+            state.layer_cache.insert(li, build_cached_layer(layer, fp));
+        }
+    }
+
     // Pan & wheel zoom
-    if response.dragged() && !state.measure_mode {
+    if response.dragged() && state.tool_mode == MapToolMode::Select {
         let delta = response.drag_delta();
         state.center_x -= delta.x as f64 / state.scale;
         state.center_y += delta.y as f64 / state.scale;
@@ -282,32 +1403,134 @@ pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: 
             state.center_x += world[0] - after[0];
             state.center_y += world[1] - after[1];
         }
-        if state.measure_mode && response.clicked() {
-            state.measure_pts.push(world);
+    }
+
+    // World-space viewport bbox (with small margin) for fast culling & hit-testing.
+    let tl_w = state.to_world(rect, rect.left_top() - Vec2::splat(16.0));
+    let br_w = state.to_world(rect, rect.right_bottom() + Vec2::splat(16.0));
+    let view_bbox = [
+        tl_w[0].min(br_w[0]),
+        tl_w[1].min(br_w[1]),
+        tl_w[0].max(br_w[0]),
+        tl_w[1].max(br_w[1]),
+    ];
+
+    if let Some(hover) = response.hover_pos() {
+        if response.clicked() {
+            let world = state.to_world(rect, hover);
+            match state.tool_mode {
+                MapToolMode::Select => {
+                    let mut hit: Option<(usize, usize)> = None;
+                    'outer: for (li, layer) in layers.iter().enumerate().rev() {
+                        if !layer.visible {
+                            continue;
+                        }
+                        if let Some(cached) = state.layer_cache.get(&li) {
+                            for (fi, feat) in cached.features.iter().enumerate().rev() {
+                                if hit_test_cached(state, rect, feat, view_bbox, hover) {
+                                    hit = Some((li, fi));
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                    state.selected_feature = hit;
+                }
+                MapToolMode::Distance | MapToolMode::Area => {
+                    state.measure_pts.push(world);
+                }
+            }
         }
     }
 
-    // Render all visible vector layers
-    for layer in layers {
+    // Render visible vector layers directly from persistent GPU buffers (`wgpu`).
+    // Pan and wheel-zoom only update a 32-byte uniform buffer per layer — zero CPU
+    // vertex projection or mesh rebuilding per frame.
+    let mut gpu_entries: Vec<GpuMapLayerEntry> = Vec::new();
+    for (li, layer) in layers.iter().enumerate() {
         if !layer.visible {
             continue;
         }
-        for geom in &layer.geometries {
-            draw_geom(&painter, state, rect, geom, layer.color);
+        let Some(cached) = state.layer_cache.get(&li) else {
+            continue;
+        };
+        if layer.heatmap {
+            for feat in &cached.features {
+                draw_cached_heatmap(&painter, state, rect, feat);
+            }
+        } else if !cached.gpu_data.is_empty() {
+            gpu_entries.push(GpuMapLayerEntry {
+                slot: li,
+                data: Arc::clone(&cached.gpu_data),
+            });
+        }
+    }
+    if !gpu_entries.is_empty() {
+        let callback = GpuMapCallback {
+            center_x: state.center_x,
+            center_y: state.center_y,
+            scale: state.scale,
+            viewport: [rect.width(), rect.height()],
+            layers: gpu_entries,
+        };
+        painter.add(gpu_map::make_gpu_map_shape(rect, callback));
+    }
+
+    // Highlight selected feature on top via egui painter
+    let mut fill_mesh = egui::Mesh::default();
+    if let Some((li, fi)) = state.selected_feature {
+        if let Some(layer) = layers.get(li) {
+            if layer.visible {
+                if let Some(feat) = state.layer_cache.get(&li).and_then(|c| c.features.get(fi)) {
+                    draw_cached_feature(
+                        &painter,
+                        &mut fill_mesh,
+                        state,
+                        rect,
+                        view_bbox,
+                        feat,
+                        Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                        true,
+                    );
+                    if !fill_mesh.is_empty() {
+                        painter.add(egui::Shape::mesh(std::mem::take(&mut fill_mesh)));
+                    }
+                }
+            }
         }
     }
 
-    // Measurement overlay
+    // Measurement overlay (Distance polyline or Area polygon)
     if state.measure_pts.len() >= 2 {
         let screen_pts: Vec<Pos2> = state
             .measure_pts
             .iter()
             .map(|p| state.to_screen(rect, p[0], p[1]))
             .collect();
-        painter.add(egui::Shape::line(screen_pts, Stroke::new(2.0_f32, BRAND_EMERALD)));
+        if state.tool_mode == MapToolMode::Area && screen_pts.len() >= 3 {
+            let fill = Color32::from_rgba_unmultiplied(BRAND_EMERALD.r(), BRAND_EMERALD.g(), BRAND_EMERALD.b(), 48);
+            // Use the same spike-free ear-clipping triangulator as vector polygons
+            // so concave measurement polygons never render with rays.
+            let tris = triangulate_ear_clip(&screen_pts);
+            if !tris.is_empty() {
+                let mut mesh = egui::Mesh::default();
+                for &pos in &screen_pts {
+                    mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: fill });
+                }
+                for [a, b, c] in tris {
+                    mesh.add_triangle(a, b, c);
+                }
+                painter.add(egui::Shape::mesh(mesh));
+            }
+            draw_segments_spike_free(&painter, &screen_pts, true, Stroke::new(2.0_f32, BRAND_EMERALD));
+        } else {
+            painter.add(egui::Shape::line(screen_pts, Stroke::new(2.0_f32, BRAND_EMERALD)));
+        }
     }
     for pt in &state.measure_pts {
-        painter.circle_filled(state.to_screen(rect, pt[0], pt[1]), 4.5, BRAND_EMERALD);
+        let sp = state.to_screen(rect, pt[0], pt[1]);
+        painter.circle_filled(sp, 4.5, BRAND_EMERALD);
+        painter.circle_stroke(sp, 4.5, Stroke::new(1.2_f32, Color32::WHITE));
     }
 
     // HUD overlay
@@ -315,18 +1538,38 @@ pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: 
     if let Some([lx, ly]) = state.hover_world {
         hud.push_str(&format!("{lx:.5}, {ly:.5}"));
     }
-    if state.measure_pts.len() >= 2 {
-        let mut total_km = 0.0;
-        for w in state.measure_pts.windows(2) {
-            total_km += haversine_km(w[0], w[1]);
+    match state.tool_mode {
+        MapToolMode::Distance if state.measure_pts.len() >= 2 => {
+            let mut total_km = 0.0;
+            for w in state.measure_pts.windows(2) {
+                total_km += haversine_km(w[0], w[1]);
+            }
+            if total_km < 1.0 {
+                hud.push_str(&format!("  |  距离: {:.1} m", total_km * 1000.0));
+            } else {
+                hud.push_str(&format!("  |  距离: {total_km:.3} km"));
+            }
         }
-        hud.push_str(&format!("  |  测量总距: {total_km:.3} km"));
+        MapToolMode::Area if state.measure_pts.len() >= 3 => {
+            let (area, is_geo) = polygon_area(&state.measure_pts);
+            if is_geo {
+                if area >= 1_000_000.0 {
+                    hud.push_str(&format!("  |  面积: {:.3} km²", area / 1_000_000.0));
+                } else {
+                    hud.push_str(&format!("  |  面积: {:.1} m²", area));
+                }
+            } else {
+                hud.push_str(&format!("  |  面积: {:.2} u²", area));
+            }
+        }
+        _ => {}
     }
     if !hud.is_empty() {
+        let hud_w = (hud.chars().count() as f32 * 7.2 + 24.0).clamp(180.0, (rect.width() - 16.0).max(180.0));
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.bottom() - 28.0), Vec2::new(290.0, 22.0)),
+            Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.bottom() - 28.0), Vec2::new(hud_w, 22.0)),
             4.0,
-            Color32::from_rgba_unmultiplied(15, 23, 42, 185),
+            Color32::from_rgba_unmultiplied(15, 23, 42, 195),
         );
         painter.text(
             Pos2::new(rect.left() + 14.0, rect.bottom() - 17.0),
@@ -337,5 +1580,159 @@ pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: 
         );
     }
 
-    painter.rect_stroke(rect, 8.0, Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(BRAND_SKY.r(), BRAND_SKY.g(), BRAND_SKY.b(), 80)), egui::StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(BRAND_SKY.r(), BRAND_SKY.g(), BRAND_SKY.b(), 80)),
+        egui::StrokeKind::Inside,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_layer(geometries: Vec<Value>) -> MapLayer {
+        MapLayer {
+            name: "test_layer".into(),
+            geometries,
+            properties: Vec::new(),
+            feature_colors: Vec::new(),
+            heatmap: false,
+            color: BRAND_SKY,
+            visible: true,
+        }
+    }
+
+    #[test]
+    fn caches_all_geometry_types_and_triangulates_polygons() {
+        let layer = sample_layer(vec![
+            json!({ "type": "Point", "coordinates": [116.4, 39.9] }),
+            json!({ "type": "MultiPoint", "coordinates": [[116.0, 39.0], [117.0, 40.0]] }),
+            json!({ "type": "LineString", "coordinates": [[116.0, 39.0], [116.5, 39.5], [117.0, 40.0]] }),
+            // Concave L-shaped polygon with explicit closing vertex and one hole
+            json!({
+                "type": "Polygon",
+                "coordinates": [
+                    [[0.0, 0.0], [4.0, 0.0], [4.0, 1.0], [1.0, 1.0], [1.0, 4.0], [0.0, 4.0], [0.0, 0.0]],
+                    [[0.2, 0.2], [0.8, 0.2], [0.8, 0.8], [0.2, 0.8], [0.2, 0.2]]
+                ]
+            }),
+            json!({
+                "type": "GeometryCollection",
+                "geometries": [
+                    { "type": "Point", "coordinates": [10.0, 20.0] },
+                    { "type": "LineString", "coordinates": [[10.0, 20.0], [11.0, 21.0]] }
+                ]
+            }),
+        ]);
+
+        let fp = layer_fingerprint(&layer);
+        let cached = build_cached_layer(&layer, fp);
+        assert_eq!(cached.features.len(), 5);
+        assert_eq!(cached.features[0].parts.len(), 1);
+        assert_eq!(cached.features[1].parts.len(), 2);
+        assert_eq!(cached.features[2].parts.len(), 1);
+        assert_eq!(cached.features[4].parts.len(), 2);
+
+        match &cached.features[3].parts[0] {
+            CachedPart::Polygon(poly) => {
+                assert_eq!(poly.outer.len(), 6, "closing duplicate should be stripped");
+                assert_eq!(poly.holes.len(), 1);
+                assert_eq!(poly.tris.len(), 4, "6-vertex simple polygon triangulates to 4 triangles");
+                for &[a, b, c] in &poly.tris {
+                    assert!((a as usize) < poly.outer.len());
+                    assert!((b as usize) < poly.outer.len());
+                    assert!((c as usize) < poly.outer.len());
+                }
+            }
+            _ => panic!("expected polygon part"),
+        }
+    }
+
+    #[test]
+    fn fingerprint_is_stable_on_clone_and_changes_on_edit() {
+        let layer_a = sample_layer(vec![json!({ "type": "Point", "coordinates": [116.4, 39.9] })]);
+        let layer_b = layer_a.clone();
+        let layer_c = sample_layer(vec![json!({ "type": "Point", "coordinates": [116.5, 39.9] })]);
+        assert_eq!(layer_fingerprint(&layer_a), layer_fingerprint(&layer_b));
+        assert_ne!(layer_fingerprint(&layer_a), layer_fingerprint(&layer_c));
+    }
+
+    #[test]
+    fn bbox_culling_and_cached_hit_test_work() {
+        let layer = sample_layer(vec![json!({
+            "type": "Polygon",
+            "coordinates": [[[100.0, 20.0], [102.0, 20.0], [102.0, 22.0], [100.0, 22.0], [100.0, 20.0]]]
+        })]);
+        let cached = build_cached_layer(&layer, layer_fingerprint(&layer));
+        let state = MapCanvasState {
+            center_x: 101.0,
+            center_y: 21.0,
+            scale: 100.0,
+            ..Default::default()
+        };
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 400.0));
+        let view_bbox = [98.0, 19.0, 104.0, 23.0];
+        assert!(hit_test_cached(&state, rect, &cached.features[0], view_bbox, rect.center()));
+        assert!(!hit_test_cached(&state, rect, &cached.features[0], [0.0, 0.0, 1.0, 1.0], rect.center()));
+    }
+
+    #[test]
+    fn grid_triangulation_handles_large_concave_star() {
+        let count = 200;
+        let pts: Vec<Pos2> = (0..count)
+            .map(|i| {
+                let angle = (i as f32) * std::f32::consts::TAU / (count as f32);
+                let r = if i % 2 == 0 { 100.0 } else { 45.0 };
+                Pos2::new(r * angle.cos(), r * angle.sin())
+            })
+            .collect();
+        let tris = triangulate_ear_clip(&pts);
+        assert_eq!(tris.len(), count - 2);
+        for &[a, b, c] in &tris {
+            assert!((a as usize) < count);
+            assert!((b as usize) < count);
+            assert!((c as usize) < count);
+        }
+    }
+
+    #[test]
+    fn triangulates_tiny_wgs84_concave_polygon_without_gaps() {
+        // Real Chengdu-scale WGS84 polygon (~0.002° span where raw cross_2d << 1e-4)
+        let outer = vec![
+            [103.9550, 30.6840],
+            [103.9570, 30.6840],
+            [103.9570, 30.6845],
+            [103.9556, 30.6845],
+            [103.9556, 30.6860],
+            [103.9550, 30.6860],
+        ];
+        let mut bbox = empty_bbox();
+        for p in &outer {
+            expand_bbox_pt(&mut bbox, p[0], p[1]);
+        }
+        let tris = triangulate_world_ring(&outer, bbox);
+        assert_eq!(tris.len(), outer.len() - 2);
+
+        let poly_area2: f64 = (0..outer.len())
+            .map(|i| {
+                let a = outer[i];
+                let b = outer[(i + 1) % outer.len()];
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum::<f64>()
+            .abs();
+        let tri_area2_sum: f64 = tris
+            .iter()
+            .map(|&[i, j, k]| {
+                let a = outer[i as usize];
+                let b = outer[j as usize];
+                let c = outer[k as usize];
+                ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs()
+            })
+            .sum();
+        assert!((poly_area2 - tri_area2_sum).abs() < poly_area2 * 1e-6);
+    }
 }
