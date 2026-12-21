@@ -210,6 +210,20 @@ static GDAL_INSTANCE: OnceLock<std::result::Result<GdalLibrary, String>> = OnceL
 // Serialize GDAL dataset open/translate calls that touch non-thread-local driver state.
 static GDAL_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
+fn push_bundled_gdal_candidates(dirs: &mut Vec<PathBuf>, base: &Path) {
+    dirs.push(base.to_path_buf());
+    let mut cur = Some(base);
+    for _ in 0..6 {
+        let Some(anc) = cur else { break };
+        dirs.push(anc.join("gdal").join("bin"));
+        dirs.push(anc.join("resources").join("gdal").join("bin"));
+        dirs.push(anc.join("apps").join("desktop").join("resources").join("gdal").join("bin"));
+        dirs.push(anc.join("src-tauri").join("target").join("release").join("gdal").join("bin"));
+        dirs.push(anc.join("src-tauri").join("target").join("debug").join("gdal").join("bin"));
+        cur = anc.parent();
+    }
+}
+
 fn find_gdal_dll(gdal_bin: Option<&str>) -> Option<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(dir) = gdal_bin {
@@ -221,6 +235,14 @@ fn find_gdal_dll(gdal_bin: Option<&str>) -> Option<PathBuf> {
         if !env_bin.trim().is_empty() {
             dirs.push(PathBuf::from(env_bin));
         }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            push_bundled_gdal_candidates(&mut dirs, exe_dir);
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_bundled_gdal_candidates(&mut dirs, &cwd);
     }
     if let Ok(path_var) = std::env::var("PATH") {
         for part in std::env::split_paths(&path_var) {
@@ -412,8 +434,45 @@ pub fn gdal(gdal_bin: Option<&str>) -> Result<&'static GdalLibrary> {
                 OGR_L_StartTransaction: sym!(lib, "OGR_L_StartTransaction"),
                 OGR_L_CommitTransaction: sym!(lib, "OGR_L_CommitTransaction"),
                 _lib: lib,
-                dll_path,
+                dll_path: dll_path.clone(),
             };
+            // Auto-configure bundled GDAL_DATA and PROJ_DATA relative to `.../gdal/bin/gdal*.dll`.
+            // Support both upstream layouts: `<root>/share/{gdal,proj}` and the desktop
+            // resource bundle layout `<root>/{data,proj}`.
+            if let Some(gdal_root) = dll_path.parent().and_then(|p| p.parent()) {
+                let gdal_data = [
+                    gdal_root.join("share").join("gdal"),
+                    gdal_root.join("data"),
+                ]
+                .into_iter()
+                .find(|p| p.is_dir());
+                if let Some(gdal_data) = gdal_data {
+                    if let Ok(c_val) = CString::new(gdal_data.to_string_lossy().as_bytes()) {
+                        if let Ok(c_key) = CString::new("GDAL_DATA") {
+                            (loaded.CPLSetConfigOption)(c_key.as_ptr(), c_val.as_ptr());
+                        }
+                    }
+                    std::env::set_var("GDAL_DATA", &gdal_data);
+                }
+                let proj_data = [
+                    gdal_root.join("share").join("proj"),
+                    gdal_root.join("proj"),
+                ]
+                .into_iter()
+                .find(|p| p.is_dir());
+                if let Some(proj_data) = proj_data {
+                    if let Ok(c_val) = CString::new(proj_data.to_string_lossy().as_bytes()) {
+                        if let Ok(c_key) = CString::new("PROJ_DATA") {
+                            (loaded.CPLSetConfigOption)(c_key.as_ptr(), c_val.as_ptr());
+                        }
+                        if let Ok(c_key) = CString::new("PROJ_LIB") {
+                            (loaded.CPLSetConfigOption)(c_key.as_ptr(), c_val.as_ptr());
+                        }
+                    }
+                    std::env::set_var("PROJ_DATA", &proj_data);
+                    std::env::set_var("PROJ_LIB", &proj_data);
+                }
+            }
             (loaded.GDALAllRegister)();
             Ok(loaded)
         }
@@ -973,7 +1032,7 @@ pub fn gdal_preview_attributes(req: &GdalPreviewRequest) -> Result<NativePreview
     let mut opt_ptrs: Vec<*const c_char> = c_opts.iter().map(|s| s.as_ptr()).collect();
     opt_ptrs.push(ptr::null());
 
-    let max_bytes = req.max_bytes.unwrap_or(48 * 1024 * 1024);
+    let max_bytes = req.max_bytes.unwrap_or(512 * 1024 * 1024);
 
     let outcome = unsafe {
         let ds = (lib.GDALOpenEx)(
@@ -1181,10 +1240,40 @@ pub fn gdal_vector_translate(req: &GdalVectorTranslateRequest) -> Result<()> {
     let mut open_ptrs: Vec<*const c_char> = c_open_opts.iter().map(|s| s.as_ptr()).collect();
     open_ptrs.push(ptr::null());
 
-    let c_args: Vec<CString> = req
-        .args
+    // Support `--config KEY VALUE` pairs in args by applying them as thread-local GDAL
+    // configuration options before invoking GDALVectorTranslateOptionsNew.
+    let mut config_opts: Vec<(CString, CString)> = Vec::new();
+    let mut filtered_args: Vec<&str> = Vec::new();
+    let mut ai = 0usize;
+    while ai < req.args.len() {
+        let arg = req.args[ai].as_str();
+        if arg == "--config" && ai + 2 < req.args.len() {
+            if let (Ok(k), Ok(v)) = (
+                CString::new(req.args[ai + 1].as_str()),
+                CString::new(req.args[ai + 2].as_str()),
+            ) {
+                config_opts.push((k, v));
+            }
+            ai += 3;
+        } else if let Some(kv) = arg.strip_prefix("--config=") {
+            if let Some((k, v)) = kv.split_once('=') {
+                if let (Ok(ck), Ok(cv)) = (CString::new(k), CString::new(v)) {
+                    config_opts.push((ck, cv));
+                }
+            }
+            ai += 1;
+        } else {
+            filtered_args.push(arg);
+            ai += 1;
+        }
+    }
+    for (k, v) in &config_opts {
+        unsafe { (lib.CPLSetThreadLocalConfigOption)(k.as_ptr(), v.as_ptr()) };
+    }
+
+    let c_args: Vec<CString> = filtered_args
         .iter()
-        .filter_map(|s| CString::new(s.as_str()).ok())
+        .filter_map(|s| CString::new(*s).ok())
         .collect();
     let mut arg_ptrs: Vec<*mut c_char> = c_args.iter().map(|s| s.as_ptr() as *mut c_char).collect();
     arg_ptrs.push(ptr::null_mut());
@@ -1240,6 +1329,9 @@ pub fn gdal_vector_translate(req: &GdalVectorTranslateRequest) -> Result<()> {
     };
 
     clear_thread_local_env(lib, &req.env);
+    for (k, _) in &config_opts {
+        unsafe { (lib.CPLSetThreadLocalConfigOption)(k.as_ptr(), ptr::null()) };
+    }
     outcome
 }
 
@@ -1907,5 +1999,178 @@ pub fn gdal_inspect_raster(req: &GdalInspectRasterRequest) -> Result<NativeRaste
     };
 
     clear_thread_local_env(lib, &req.env);
+    outcome
+}
+
+
+// ---------------------------------------------------------------------------
+// GDAL utility discovery + generic raster band reader (for catalog raster tools)
+// ---------------------------------------------------------------------------
+
+/// Directory containing the loaded GDAL DLL (which also ships bundled GDAL CLI utilities).
+pub fn gdal_bin_dir() -> Option<PathBuf> {
+    find_gdal_dll(None).and_then(|p| p.parent().map(|d| d.to_path_buf()))
+}
+
+/// Resolves a bundled GDAL CLI utility (e.g. `gdaldem`, `gdalwarp`) next to the GDAL DLL or on PATH.
+pub fn gdal_tool_path(tool: &str) -> Option<PathBuf> {
+    let exe = if cfg!(windows) { format!("{tool}.exe") } else { tool.to_string() };
+    if let Some(dir) = gdal_bin_dir() {
+        let cand = dir.join(&exe);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+    if let Ok(path_var) = std::env::var("PATH") {
+        for part in std::env::split_paths(&path_var) {
+            let cand = part.join(&exe);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+    None
+}
+
+/// Runs a bundled GDAL CLI utility with GDAL_DATA/PROJ_DATA configured, capturing stdout/stderr.
+pub fn gdal_run_utility(tool: &str, args: &[String]) -> Result<String> {
+    let exe = gdal_tool_path(tool)
+        .ok_or_else(|| GisCoreError::GdalUnavailable(format!("GDAL utility '{tool}' not found")))?;
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.args(args);
+    if let Some(dir) = exe.parent() {
+        if let Some(root) = dir.parent() {
+            if let Some(gdal_data) = [root.join("share").join("gdal"), root.join("data")]
+                .into_iter()
+                .find(|p| p.is_dir())
+            {
+                cmd.env("GDAL_DATA", &gdal_data);
+            }
+            if let Some(proj_data) = [root.join("share").join("proj"), root.join("proj")]
+                .into_iter()
+                .find(|p| p.is_dir())
+            {
+                cmd.env("PROJ_DATA", &proj_data);
+                cmd.env("PROJ_LIB", &proj_data);
+            }
+        }
+        if let Ok(path_var) = std::env::var("PATH") {
+            let sep = if cfg!(windows) { ";" } else { ":" };
+            cmd.env("PATH", format!("{}{}{}", dir.display(), sep, path_var));
+        } else {
+            cmd.env("PATH", dir);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let out = cmd
+        .output()
+        .map_err(|e| GisCoreError::GdalError(format!("Failed to run {}: {e}", exe.display())))?;
+    let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !out.status.success() {
+        let msg = if !stderr.is_empty() {
+            stderr
+        } else if !stdout.is_empty() {
+            stdout
+        } else {
+            format!("exit code {:?}", out.status.code())
+        };
+        return Err(GisCoreError::GdalError(format!("{tool} failed: {msg}")));
+    }
+    Ok(if stdout.is_empty() {
+        stderr
+    } else if stderr.is_empty() {
+        stdout
+    } else {
+        format!("{stdout}\n{stderr}")
+    })
+}
+
+#[derive(Debug, Clone)]
+pub struct RasterBandArray {
+    pub width: i32,
+    pub height: i32,
+    pub geotransform: [f64; 6],
+    pub crs: Option<String>,
+    pub nodata: Option<f64>,
+    pub values: Vec<f64>,
+}
+
+/// Reads an entire raster band into a row-major `f64` buffer for local analysis.
+/// Refuses rasters above `max_pixels` to keep memory bounded.
+pub fn gdal_read_raster_band(path: &str, band_no: i32, max_pixels: u64) -> Result<RasterBandArray> {
+    let lib = gdal(None)?;
+    let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
+    let c_path = CString::new(path).map_err(|_| GisCoreError::InvalidArgument("Raster path contains NUL".into()))?;
+    let outcome = unsafe {
+        let ds = (lib.GDALOpenEx)(
+            c_path.as_ptr(),
+            GDAL_OF_RASTER | GDAL_OF_READONLY,
+            ptr::null(),
+            ptr::null(),
+            ptr::null(),
+        );
+        if ds.is_null() {
+            let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
+            return Err(GisCoreError::GdalError(if err.is_empty() {
+                format!("Unable to open raster dataset: {path}")
+            } else {
+                err
+            }));
+        }
+        let width = (lib.GDALGetRasterXSize)(ds);
+        let height = (lib.GDALGetRasterYSize)(ds);
+        let band = (lib.GDALGetRasterBand)(ds, band_no);
+        let mut gt = [0.0f64; 6];
+        if band.is_null() || width <= 0 || height <= 0 {
+            (lib.GDALClose)(ds);
+            return Err(GisCoreError::GdalError("Invalid raster dimensions or band".into()));
+        }
+        if (width as u64) * (height as u64) > max_pixels {
+            (lib.GDALClose)(ds);
+            return Err(GisCoreError::GdalError(format!(
+                "Raster {}x{} exceeds analysis limit {} pixels",
+                width, height, max_pixels
+            )));
+        }
+        let has_gt = (lib.GDALGetGeoTransform)(ds, gt.as_mut_ptr()) == 0;
+        let srs = (lib.GDALGetSpatialRef)(ds);
+        let crs = extract_crs(lib, srs);
+        let mut has_nd: c_int = 0;
+        let nd = (lib.GDALGetRasterNoDataValue)(band, &mut has_nd);
+        let nodata = if has_nd != 0 && nd.is_finite() { Some(nd) } else { None };
+        let count = (width as usize) * (height as usize);
+        let mut buf = vec![0.0f64; count];
+        let err = (lib.GDALRasterIO)(
+            band,
+            GF_READ,
+            0,
+            0,
+            width,
+            height,
+            buf.as_mut_ptr() as *mut c_void,
+            width,
+            height,
+            GDT_FLOAT64,
+            0,
+            0,
+        );
+        (lib.GDALClose)(ds);
+        if err != 0 {
+            return Err(GisCoreError::GdalError("GDALRasterIO read failed".into()));
+        }
+        Ok(RasterBandArray {
+            width,
+            height,
+            geotransform: if has_gt { gt } else { [0.0, 1.0, 0.0, 0.0, 0.0, 1.0] },
+            crs,
+            nodata,
+            values: buf,
+        })
+    };
     outcome
 }

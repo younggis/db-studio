@@ -1,0 +1,20 @@
+[package]
+name = "gis-agent"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Controlled 54-tool GIS AI Agent runtime (descriptors, guardrails, approval gate, sessions, templates) for DB Studio Next"
+license = "MIT"
+
+[dependencies]
+ai-core = { path = "../ai-core" }
+chrono = { version = "0.4", features = ["clock"] }
+gis-core = { path = "../gis-core" }
+storage-core = { path = "../storage-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

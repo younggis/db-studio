@@ -1,0 +1,31 @@
+[package]
+name = "db-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Pure Rust multi-database engine layer (SQLite, PostgreSQL/PostGIS, MySQL/MariaDB, SQL Server, Oracle, MongoDB) for DB Studio Next"
+license = "MIT"
+
+[dependencies]
+chrono = { version = "0.4", features = ["serde"] }
+futures-util = "0.3"
+mongodb = "3"
+mysql_async = { version = "0.34", default-features = false, features = ["minimal-rust", "rustls-tls"] }
+oracle-rs = "0.1"
+rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+storage-core = { path = "../storage-core" }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+thiserror = "2"
+tiberius = { version = "0.12", default-features = false, features = ["tokio", "rustls", "chrono"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
+tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }
