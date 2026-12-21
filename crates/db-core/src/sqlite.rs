@@ -112,6 +112,30 @@ pub fn execute_query_full(path: &str, sql: &str) -> Result<QueryResult> {
     execute_query_inner(path, sql, usize::MAX / 4, usize::MAX / 4)
 }
 
+fn strip_leading_sql_comments(mut s: &str) -> &str {
+    loop {
+        s = s.trim_start();
+        if let Some(rest) = s.strip_prefix("--") {
+            s = rest.split_once('\n').map(|(_, after)| after).unwrap_or("");
+        } else if let Some(rest) = s.strip_prefix("/*") {
+            s = rest.split_once("*/").map(|(_, after)| after).unwrap_or("");
+        } else {
+            return s;
+        }
+    }
+}
+
+fn is_read_query(sql: &str) -> bool {
+    let lead = strip_leading_sql_comments(sql);
+    let upper = lead.to_ascii_uppercase();
+    upper.starts_with("SELECT")
+        || upper.starts_with("WITH")
+        || upper.starts_with("PRAGMA")
+        || upper.starts_with("EXPLAIN")
+        || upper.starts_with("VALUES")
+        || upper.starts_with('(')
+}
+
 fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim();
@@ -126,13 +150,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
         });
     }
 
-    let is_read = {
-        let upper = trimmed.to_ascii_uppercase();
-        upper.starts_with("SELECT")
-            || upper.starts_with("WITH")
-            || upper.starts_with("PRAGMA")
-            || upper.starts_with("EXPLAIN")
-    };
+    let is_read = is_read_query(trimmed);
 
     let conn = open_sqlite(path, false)?;
     if !is_read {
@@ -157,7 +175,9 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
     }
 
     let mut stmt = conn.prepare(trimmed)?;
-    let columns: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let columns: Vec<String> = crate::unique_columns(
+        stmt.column_names().iter().map(|s| s.to_string()).collect(),
+    );
     let col_count = columns.len();
     let mut rows_iter = stmt.query([])?;
     let mut rows = Vec::with_capacity(max_rows.min(1024));
@@ -226,5 +246,15 @@ mod tests {
         assert_eq!(res.preview.as_ref().unwrap().has_more, true);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn is_read_query_skips_leading_comments_and_recognizes_values() {
+        assert!(is_read_query("-- comment\nSELECT 1"));
+        assert!(is_read_query("/* block */\n  /* nested */ WITH cte AS (SELECT 1) SELECT * FROM cte"));
+        assert!(is_read_query("VALUES (1, 2), (3, 4)"));
+        assert!(is_read_query("(SELECT 1) UNION (SELECT 2)"));
+        assert!(!is_read_query("/* comment */ INSERT INTO t VALUES (1)"));
+        assert!(!is_read_query("-- c\nUPDATE t SET a = 1"));
     }
 }

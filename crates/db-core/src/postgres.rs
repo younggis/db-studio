@@ -324,37 +324,60 @@ async fn execute_query_inner(
     let mut omitted_rows = 0usize;
     let mut last_affected: Option<u64> = None;
 
+    // For multi-statement SQL, keep the last result set that returned rows so
+    // a later statement never inherits an earlier statement's column names.
+    let mut cur_columns: Vec<String> = Vec::new();
+    let mut cur_rows = Vec::new();
+    let mut cur_bytes = 0usize;
+    let mut cur_omitted = 0usize;
+
     for msg in messages {
         match msg {
             tokio_postgres::SimpleQueryMessage::Row(row) => {
-                if columns.is_empty() {
-                    columns = row.columns().iter().map(|c| c.name().to_string()).collect();
+                if cur_columns.is_empty() {
+                    cur_columns = crate::unique_columns(
+                        row.columns().iter().map(|c| c.name().to_string()).collect(),
+                    );
                 }
-                if out_rows.len() >= max_rows || total_bytes >= max_bytes {
-                    omitted_rows += 1;
+                if cur_rows.len() >= max_rows || cur_bytes >= max_bytes {
+                    cur_omitted += 1;
                     continue;
                 }
-                let mut obj = Map::with_capacity(columns.len());
-                for (i, col_name) in columns.iter().enumerate() {
+                let mut obj = Map::with_capacity(cur_columns.len());
+                for (i, col_name) in cur_columns.iter().enumerate() {
                     let val = match row.get(i) {
                         Some(text) => {
-                            total_bytes += text.len() + col_name.len() + 3;
+                            cur_bytes += text.len() + col_name.len() + 3;
                             Value::String(text.to_string())
                         }
                         None => {
-                            total_bytes += col_name.len() + 7;
+                            cur_bytes += col_name.len() + 7;
                             Value::Null
                         }
                     };
                     obj.insert(col_name.clone(), val);
                 }
-                out_rows.push(obj);
+                cur_rows.push(obj);
             }
             tokio_postgres::SimpleQueryMessage::CommandComplete(n) => {
                 last_affected = Some(n);
+                if !cur_columns.is_empty() || !cur_rows.is_empty() {
+                    columns = std::mem::take(&mut cur_columns);
+                    out_rows = std::mem::take(&mut cur_rows);
+                    total_bytes = cur_bytes;
+                    omitted_rows = cur_omitted;
+                    cur_bytes = 0;
+                    cur_omitted = 0;
+                }
             }
             _ => {}
         }
+    }
+    if !cur_columns.is_empty() || !cur_rows.is_empty() {
+        columns = cur_columns;
+        out_rows = cur_rows;
+        total_bytes = cur_bytes;
+        omitted_rows = cur_omitted;
     }
 
     if columns.is_empty() {

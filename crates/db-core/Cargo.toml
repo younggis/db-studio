@@ -22,7 +22,7 @@ tokio-postgres-rustls = { version = "0.14", features = ["ring"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 webpki-roots = "1"
 thiserror = "2"
-tiberius = { version = "0.12", default-features = false, features = ["tokio", "rustls", "chrono"] }
+tiberius = { version = "0.12", default-features = false, features = ["tokio", "rustls", "chrono", "tds73"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync"] }
 tokio-postgres = { version = "0.7", features = ["with-chrono-0_4", "with-serde_json-1"] }
 tokio-util = { version = "0.7", features = ["compat"] }

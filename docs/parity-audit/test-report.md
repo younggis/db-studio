@@ -588,3 +588,31 @@ GUI 实测证据：`.cache/ui_compare/hscroll4-grid-crop.png`（12 列 × 50 行
 - Round 12 K10 栅格/K18 L3 GUI 证据：`.cache/test-k10-gis-core.log`、`.cache/test-k10-agent-final.log`、`.cache/test-k10-raster-lib.log`、`.cache/test-k10-app-final.log`、`.cache/build-k10-raster.log`、`.cache/test-k18-l3-gui-db.log`；GUI 截图 `.cache/ui_compare/r11-k18-l3-modal1.png`、`r11-k18-l3-modal2-l2.png`、`r11-k18-l3-modal3-ddl-crop.png`、`r11-k18-l3-granted.png`、`r11-k18-l3-src-selected.png`、`r11-k18-l3-tools-open.png`、`r11-k18-l3-tools-scrolled.png`、`r11-k18-l3-tool-filtered-crop.png`、`r11-k18-l3-approval-card.png`、`r11-k18-l3-approved-result.png`。
 - Round 16/17 证据：`.cache/ui_compare/tabctx-0.txt`、`tabctx-1.txt`；历史抽屉 `.cache/ui_compare/new3-hist-recent.png`、`new3-hist-favorites.png`、`new3-hist-favorite_modal.png`、`new3-hist-retention.png`、`new3-hist-clear_confirm.png`、`new3-hist-remove_confirm.png`、`new3-hist-empty.png`、`new3-hist-filtered.png`；旧版对照 `.cache/ui_compare/old-hist-open.png`、`old-hist-favorites.png`、`old-hist-favmodal.png`、`old-hist-retention.png`、`old-hist-clear-confirm.png`；合并对照 `cmp-hist-recent-final.png`、`cmp-hist-retention-final.png`、`cmp-hist-favmodal-final.png`、`cmp-hist-clear-final.png`；单测日志 `.cache/test-round17e.log`、`.cache/test-storage17a.log`、`.cache/build-round17-release.log`。
 - 文档：`docs/parity-audit/feature-inventory.md`、本报告。
+
+## 二·补18、Round 18 空间预览选择属性布局对齐
+
+- 双端基线 GUI 对照使用同一条 8 要素只读查询。Web 版已是地图右侧「要素属性」面板，显示行号、几何类型、可用 SRID 与属性；Rust 版原先把属性放在地图下方横向卡片，且缺少行号与 SRID。基线截图：`.cache/ui_compare/spatial-rust-before-rebuild.png`。
+- `[rust-only]` 已将 Rust 版选择属性改为 Web 对照的 268px 右侧纵向面板，按 92px 属性名列显示源结果行号、几何类型、EWKB/EWKT/GeoJSON 可用 SRID 与属性；未选中时显示 Web 版提示；选中要素缩放移入地图工具栏。进一步对齐工具栏背景、底边与内边距，MVT 控件与主工具栏保持同一背景带；属性行间距和字号也已调整。分类图例改为 Web 版的横向圆点样式，长属性值和图例可悬浮查看完整内容；无底图时的画布底色、网格颜色、64px 网格间距和直角边缘也与 Web 主题对齐；测距/测面覆盖线与节点使用 Web 版橙色系，选中点半径、描边宽度与多边形填充透明度按 Web 参数收敛；底部按 Rust 自身预览上限显示几何类别、原始几何未简化状态及当前要素数。`feature-inventory.md` 的 E08 验收描述已同步更新；Web 版未修改。
+- `cargo check --manifest-path crates/Cargo.toml -p app-native` 通过；`cargo build --manifest-path crates/Cargo.toml --release -p app-native` 通过，构建产物位于 `crates/target/release/db-studio-next.exe`。
+- 最新空间工具栏/图例/画布/测量样式调整已重新通过 release 构建并复制到目标 `release-native/db-studio-next-0.1.0-win64/db-studio-next.exe`，与 `crates/target/release/db-studio-next.exe` 的 SHA-256 一致（`72944C1B19EE8E307674C56C84EE81C86F751FB0E95BCB41F66180D2FDD502AA`）。本轮最终构建尚未重启；`computer-use/node_repl` 初始化仍返回 `Transport closed`，按技能恢复步骤停止窗口输入。测试 PostGIS 容器实际为 healthy，`127.0.0.1:25432` 端口映射存在；容器内只读核验确认 `sample_points` 820 行、`sample_lines` 与 `sample_polygons` 各 3752 行，SRID 均为 4326。受限命令环境的 TCP 探测失败，但宿主环境检查端口成功，数据库可用于 GUI 复核。此前 Web 窗口截图仍被系统文件选择器遮挡，最终构建下的选中态 GUI 截图复核尚未完成。未改 Web 版，未运行测试。
+
+## 二·补19、Round 19 测距/测面操作对齐
+
+- `[rust-only]` 依据 Web 版测量流程补齐金色状态提示、“完成测量”与清除状态：点数未达门槛时提示至少需要 2/3 点，达到门槛后显示测量值；测距至少 2 点、测面至少 3 点后可完成；未完成的测量线显示橙色虚线，完成后转为实线；面填充透明度随完成状态对应 Web 样式；测量模式下“清除”保持可见并可点。完成后再次点击地图会从新点开始测量；地图 HUD 复用同一测量值格式，切换工具、增加测量点或清除都会复位完成状态。测距/测面工具改用专属图标；空间字段/渲染/专题字段/底图及 MVT Z/X/Y 输入宽度按 Web 控件规格对齐；底部提示同步显示空间字段名。
+- `cargo check --manifest-path crates/Cargo.toml -p app-native` 与 `cargo build --manifest-path crates/Cargo.toml --release -p app-native` 均通过；仅有既存 `rustls` 弃用警告。已复制最新 release 到 `release-native/db-studio-next-0.1.0-win64/db-studio-next.exe`，与 Cargo 产物 SHA-256 一致：`1AEF199E03569D0504CFF3CC55942076B6AF413D06CBEF2CE9238E10B0401C2B`。目标 exe 覆盖成功。
+- 最终界面仍待实机复核：用户确认重启后，`computer-use/node_repl` 初始化、kernel reset 及重试仍返回 `Transport closed`，尚未能启动桌面自动化，也没有最终 Web/Rust 选中态对照截图。已有 `.cache/ui_compare/spatial-rust-built-window.png` 只显示 SQL 工作区和连接失败；`e-measure-distance.png` 与 `next-08-spatial-drawer.png` 是没有新版右侧属性面板的旧 Web 画面，均不作为本轮最终验收证据。PostGIS 测试数据可用，详见 Round 18；未运行测试，未修改 Web 版。
+
+## 二·补20、Round 20 空间预览属性面板重启后实机复核
+
+- 用户重启 Rust 程序后，重新定位到指定发布目录的 `db-studio-next.exe` 并检查窗口。通过 Windows 桌面分别核对已安装 Web 版和 Rust 版的空间预览；两端均以 8 个点要素打开预览并选择首个要素。Web 使用 `generate_series` 样例，Rust 使用只读查询 `SELECT ogc_fid, geom, osm_id, code, fclass, name FROM public.sample_points ORDER BY ogc_fid LIMIT 8`。检查重点为右侧属性面板的层级、行号、几何类型、SRID 与属性排列。
+- `[rust-only]` 复核后收敛 Rust 版的属性布局差异：空间预览抽屉不再显示 Web 版没有的副标题；属性面板内行距归零以配合每行原有的 5px 内边距；92px 属性名列明确左对齐。复核后的面板宽度为 268px，行号、`Point`、`SRID 4326` 和要素属性均可见，布局与 Web 版基本一致。`feature-inventory.md` 的 E08 已记录该验收细节。
+- 并排 GUI 复核还发现 Web 版在 PostgreSQL 结果下显示“保存为命名图层…”入口，Rust 版原先缺少该操作。Rust 现已补齐同样的入口和命名对话框：确认后在新查询标签页生成带 schema/表名引用的 `CREATE VIEW` 草稿，不自动执行；查询不是单条 `SELECT` / `WITH` 时提示用户。`feature-inventory.md` 新增 E15。
+- 对 `sample_points` 初次使用不存在的 `id` 列时，数据库返回错误；改用表中真实主键列 `ogc_fid` 后查询成功，属性面板显示首要素的 `ogc_fid=1`、`osm_id=274389775`、`code=5601`、`fclass=railway_station`、`name=漫水湾`。这是核对查询列名时发现的表结构差异，不是预览渲染故障。
+- 最新 Cargo release 已重新打开实机核验：Rust 的命名图层按钮/对话框可用；确认后新标签显示 `CREATE VIEW "public"."spatial_query_layer" AS` 与当前 SELECT，未执行数据库写入。`cargo check --manifest-path crates/Cargo.toml -p app-native` 与 `cargo build --manifest-path crates/Cargo.toml --release -p app-native` 均通过，只有既存 `rustls` 弃用警告。release 文件已复制到 `release-native/db-studio-next-0.1.0-win64/db-studio-next.exe`，并从指定路径启动成功；与 Cargo 产物 SHA-256 一致：`B9597DCAB211332D3ED03A625F2D80C89618C3500A9E6CB4BA82C36D30C7294A`。`git diff --check` 通过；未运行测试。Web 源码未修改。
+
+## 二·补21、Round 21 GIS 交换页面布局与控件复核
+
+- `[rust-only]` 为 GIS 交换工作区单独设置 424px 默认对象栏宽度，避免复用其他工作区侧栏宽度后造成表单区横向错位；导入/导出/转换/迁移页头标题与副标题按 Web 文案校准。导入页在尚无文件预览、加载或错误时隐藏预览卡；四种模式的主滚动区在内容较短时收缩，使模式状态行紧跟卡片，内容较长时仍可滚动。
+- `[rust-only]` 迁移目标数据库控件按 Web 的可切换引擎范围显示（PostgreSQL、MySQL、MariaDB、SQL Server）；目标连接的数据库列表异步加载，选中值写回迁移目标连接。SQLite、Oracle、MongoDB 不显示不可切换的目标库下拉。
+- 在 2048×1232 桌面窗口启动指定路径的最新 exe 后逐项检查四种模式：导入空态不再出现空预览卡；四个模式的状态行均紧跟内容卡片；导出卡片底部落在操作按钮附近；转换页 15 种输出格式可见；迁移目标数据库下拉实际加载并显示 `dbstudio_test`、`information_schema`、`performance_schema`。迁移页字段顺序、卡片宽度和两列位置与同尺寸 Web 页面一致；未执行导入、导出或数据库迁移。
+- `cargo check --manifest-path crates/Cargo.toml -p app-native`、`cargo build --manifest-path crates/Cargo.toml --release -p app-native` 和 `git diff --check` 均通过；仅有既存 `rustls` 弃用警告。最新 release 已复制到 `release-native/db-studio-next-0.1.0-win64/db-studio-next.exe` 并从该路径启动，SHA-256 与 `crates/target/release/db-studio-next.exe` 一致：`28443086A1B667128A7C0C81B93274AF3F2867E263A73C2298D9D5CEE400320C`。未运行测试；Web 源码未修改。

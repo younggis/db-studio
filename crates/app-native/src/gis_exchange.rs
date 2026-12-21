@@ -247,6 +247,157 @@ pub fn parse_extra_args(text: &str) -> Vec<String> {
 }
 
 #[derive(Debug, Clone)]
+pub struct FieldMappingSpec {
+    pub source: String,
+    pub target: String,
+    pub include: bool,
+    pub target_type: Option<String>,
+    pub target_width: Option<u32>,
+}
+
+fn field_type_cast(target_type: &str) -> Result<&'static str, String> {
+    match target_type {
+        "string" => Ok("character"),
+        "integer" => Ok("integer"),
+        "integer64" => Ok("bigint"),
+        "real" => Ok("float"),
+        "date" => Ok("date"),
+        "time" => Ok("time"),
+        "datetime" => Ok("timestamp"),
+        other => Err(format!("目标字段类型不受支持：{other}")),
+    }
+}
+
+fn ogr_quote_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Builds an OGR SQL projection from structured field mappings, matching the
+/// web edition's `buildFieldProjectionSql` semantics (skip / rename / cast / width).
+fn build_field_projection_sql(
+    layer_name: &str,
+    source_fields: &[String],
+    source_string_fields: &[String],
+    mappings: &[FieldMappingSpec],
+    widen_string_width: Option<u32>,
+) -> Result<Option<String>, String> {
+    let mut by_source: BTreeMap<&str, &FieldMappingSpec> = BTreeMap::new();
+    for mapping in mappings {
+        if mapping.source.trim().is_empty() {
+            return Err("字段映射的源字段不能为空".into());
+        }
+        if by_source.insert(mapping.source.as_str(), mapping).is_some() {
+            return Err(format!("字段映射重复：{}", mapping.source));
+        }
+        if !source_fields.iter().any(|f| f == &mapping.source) {
+            return Err(format!("源字段不存在：{}", mapping.source));
+        }
+        if mapping.include && mapping.target.trim().is_empty() {
+            return Err(format!("目标字段名不能为空：{}", mapping.source));
+        }
+        if let Some(ref tt) = mapping.target_type {
+            if !tt.trim().is_empty() {
+                field_type_cast(tt.trim())?;
+            }
+        }
+        if let Some(width) = mapping.target_width {
+            if width == 0 || width > 10_485_760 {
+                return Err(format!("字符长度必须为正整数：{}", mapping.source));
+            }
+        }
+    }
+
+    let included: Vec<&String> = source_fields
+        .iter()
+        .filter(|field| by_source.get(field.as_str()).map(|m| m.include).unwrap_or(true))
+        .collect();
+    let mut targets = BTreeSet::new();
+    for field in &included {
+        let target = by_source
+            .get(field.as_str())
+            .map(|m| m.target.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(field.as_str());
+        let normalized = target.to_ascii_lowercase();
+        if !targets.insert(normalized) {
+            return Err(format!("目标字段名重复：{target}"));
+        }
+    }
+
+    let has_changes = mappings.iter().any(|m| {
+        !m.include
+            || m.source != m.target.trim()
+            || m.target_type.as_deref().map(|t| !t.trim().is_empty()).unwrap_or(false)
+            || m.target_width.is_some()
+    });
+    let string_set: BTreeSet<&str> = source_string_fields.iter().map(|s| s.as_str()).collect();
+    let has_widen = widen_string_width.is_some()
+        && included.iter().any(|field| string_set.contains(field.as_str()));
+    if !has_changes && !has_widen {
+        return Ok(None);
+    }
+
+    let mut exprs = Vec::new();
+    for field in included {
+        let mapping = by_source.get(field.as_str()).copied();
+        let target = mapping
+            .map(|m| m.target.trim())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(field.as_str());
+        let source = ogr_quote_ident(field);
+        let is_source_string = string_set.contains(field.as_str());
+        let target_type = mapping
+            .and_then(|m| m.target_type.as_deref())
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let cast = if let Some(tt) = target_type {
+            if tt == "string" {
+                let width = mapping
+                    .and_then(|m| m.target_width)
+                    .or(widen_string_width)
+                    .unwrap_or(255);
+                format!("character({width})")
+            } else {
+                field_type_cast(tt)?.to_string()
+            }
+        } else if let Some(width) = mapping.and_then(|m| m.target_width) {
+            if is_source_string {
+                format!("character({width})")
+            } else {
+                String::new()
+            }
+        } else if let Some(width) = widen_string_width {
+            if is_source_string {
+                format!("character({width})")
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let expression = if cast.is_empty() {
+            source
+        } else {
+            format!("CAST({source} AS {cast})")
+        };
+        if target == field && cast.is_empty() {
+            exprs.push(expression);
+        } else {
+            exprs.push(format!("{expression} AS {}", ogr_quote_ident(target)));
+        }
+    }
+    if exprs.is_empty() {
+        // All attribute fields omitted: keep the layer geometry so the dataset is still valid.
+        exprs.push("*".into());
+    }
+    Ok(Some(format!(
+        "SELECT {} FROM {}",
+        exprs.join(", "),
+        ogr_quote_ident(layer_name)
+    )))
+}
+
+#[derive(Debug, Clone)]
 pub struct ImportSpec {
     pub profile: ConnectionProfile,
     pub input_path: String,
@@ -260,6 +411,7 @@ pub struct ImportSpec {
     pub src_crs: String,
     pub dst_crs: String,
     pub field_map: String,
+    pub field_mappings: Vec<FieldMappingSpec>,
     pub gdal_options: String,
     pub extra_args: String,
     pub make_valid: bool,
@@ -326,23 +478,35 @@ pub fn build_import_request(spec: &ImportSpec) -> Result<GdalVectorTranslateRequ
         args.push(spec.dst_crs.trim().to_string());
     }
     let text_set: BTreeSet<String> = spec.source_string_fields.iter().cloned().collect();
-    let sql_needed = field_mapping_changed(&spec.field_map)
-        || (matches!(spec.profile.engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb)
-            && !text_set.is_empty());
-    if sql_needed && !spec.source_fields.is_empty() {
-        let use_wide_cast = matches!(spec.profile.engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb);
-        let no_cast = BTreeSet::new();
-        let sql = build_select_sql_with_cast(
-            DatabaseEngine::Postgres,
-            "",
+    let use_wide_cast = matches!(spec.profile.engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb);
+    if !spec.field_mappings.is_empty() && !spec.source_fields.is_empty() {
+        if let Some(sql) = build_field_projection_sql(
             &spec.layer_name,
             &spec.source_fields,
-            &spec.field_map,
-            None,
-            if use_wide_cast { &text_set } else { &no_cast },
-        );
-        args.push("-sql".into());
-        args.push(sql);
+            &spec.source_string_fields,
+            &spec.field_mappings,
+            if use_wide_cast { Some(255) } else { None },
+        )? {
+            args.push("-sql".into());
+            args.push(sql);
+        }
+    } else {
+        let sql_needed = field_mapping_changed(&spec.field_map)
+            || (use_wide_cast && !text_set.is_empty());
+        if sql_needed && !spec.source_fields.is_empty() {
+            let no_cast = BTreeSet::new();
+            let sql = build_select_sql_with_cast(
+                DatabaseEngine::Postgres,
+                "",
+                &spec.layer_name,
+                &spec.source_fields,
+                &spec.field_map,
+                None,
+                if use_wide_cast { &text_set } else { &no_cast },
+            );
+            args.push("-sql".into());
+            args.push(sql);
+        }
     }
     args.extend(parse_creation_options(&spec.gdal_options));
     args.extend(parse_extra_args(&spec.extra_args));
@@ -610,6 +774,7 @@ mod tests {
             src_crs: "EPSG:4326".into(),
             dst_crs: "EPSG:4326".into(),
             field_map: "NAME=district_name, -CODE".into(),
+            field_mappings: Vec::new(),
             gdal_options: "PRECISION=NO\n-lco SPATIAL_INDEX=GIST".into(),
             extra_args: "--config OGR_SQLITE_SYNCHRONOUS OFF\n-where \"NAME IS NOT NULL\"".into(),
             make_valid: true,
@@ -625,6 +790,38 @@ mod tests {
         assert!(req.args.iter().any(|a| a.contains("district_name")));
         assert!(req.args.windows(2).any(|w| w[0] == "-lco" && w[1] == "PRECISION=NO"));
         assert!(req.args.windows(3).any(|w| w[0] == "--config" && w[1] == "OGR_SQLITE_SYNCHRONOUS"));
+    }
+
+    #[test]
+    fn builds_structured_field_projection_with_skip_rename_and_cast() {
+        let spec = ImportSpec {
+            profile: profile(DatabaseEngine::Postgres),
+            input_path: r"F:\temp\city_0125.shp".into(),
+            layer_name: "source layer".into(),
+            source_fields: vec!["名称".into(), "rank".into(), "note".into()],
+            source_string_fields: vec!["名称".into(), "note".into()],
+            target_table: "public.city_import".into(),
+            import_mode: "create".into(),
+            geom_col: "geom".into(),
+            encoding: "".into(),
+            src_crs: "".into(),
+            dst_crs: "".into(),
+            field_map: "".into(),
+            field_mappings: vec![
+                FieldMappingSpec { source: "名称".into(), target: "display name".into(), include: true, target_type: None, target_width: None },
+                FieldMappingSpec { source: "rank".into(), target: "rank".into(), include: true, target_type: Some("integer64".into()), target_width: None },
+                FieldMappingSpec { source: "note".into(), target: "note".into(), include: false, target_type: None, target_width: None },
+            ],
+            gdal_options: "".into(),
+            extra_args: "".into(),
+            make_valid: false,
+        };
+        let req = build_import_request(&spec).unwrap();
+        let sql = req.args.iter().position(|a| a == "-sql").map(|i| req.args[i + 1].clone()).unwrap();
+        assert_eq!(
+            sql,
+            r#"SELECT "名称" AS "display name", CAST("rank" AS bigint) AS "rank" FROM "source layer""#
+        );
     }
 
     #[test]
@@ -751,6 +948,7 @@ mod tests {
                 src_crs: "EPSG:4326".into(),
                 dst_crs: "EPSG:4326".into(),
                 field_map: "NAME=district_name, -CODE".into(),
+                field_mappings: Vec::new(),
                 gdal_options: "PRECISION=NO".into(),
                 extra_args: "--config OGR_SQLITE_SYNCHRONOUS OFF".into(),
                 make_valid: false,
@@ -832,6 +1030,7 @@ mod tests {
                 src_crs: "EPSG:4326".into(),
                 dst_crs: "EPSG:4326".into(),
                 field_map: "NAME=district_name, -CODE".into(),
+                field_mappings: Vec::new(),
                 gdal_options: "".into(),
                 extra_args: "".into(),
                 make_valid: false,

@@ -93,6 +93,31 @@ pub struct QueryPreviewMeta {
     pub total_bytes: usize,
 }
 
+/// Deduplicate result column names by reserving explicit names before assigning
+/// `_1`, `_2`, ... suffixes to duplicates. Matches `packages/database/src/result-columns.ts`.
+pub fn unique_columns(names: Vec<String>) -> Vec<String> {
+    let mut used: std::collections::HashSet<String> = names.iter().cloned().collect();
+    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    names
+        .into_iter()
+        .map(|name| {
+            let Some(mut suffix) = next.get(&name).copied() else {
+                next.insert(name.clone(), 1);
+                return name;
+            };
+            loop {
+                let candidate = format!("{name}_{suffix}");
+                if !used.contains(&candidate) {
+                    used.insert(candidate.clone());
+                    next.insert(name, suffix + 1);
+                    return candidate;
+                }
+                suffix += 1;
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
@@ -131,6 +156,42 @@ impl CompactTable {
             values,
             row_count,
         }
+    }
+
+    /// Consumes a `QueryResult` without cloning values, dropping every per-row
+    /// `Map<String, Value>` allocation immediately.
+    pub fn from_query_result_owned(qr: QueryResult) -> Self {
+        let cols = qr.columns.len();
+        let row_count = qr.rows.len();
+        let mut values = Vec::with_capacity(row_count.saturating_mul(cols));
+        for mut row in qr.rows {
+            for col in &qr.columns {
+                values.push(row.remove(col).unwrap_or(Value::Null));
+            }
+        }
+        Self {
+            columns: qr.columns,
+            values,
+            row_count,
+        }
+    }
+
+    /// Converts all rows back into `Vec<Map<String, Value>>` when interfacing
+    /// with legacy JSON/export APIs.
+    pub fn into_row_maps(self) -> (Vec<String>, Vec<Map<String, Value>>) {
+        let cols = self.columns.len();
+        let mut rows = Vec::with_capacity(self.row_count);
+        let mut iter = self.values.into_iter();
+        for _ in 0..self.row_count {
+            let mut map = Map::with_capacity(cols);
+            for col in &self.columns {
+                if let Some(v) = iter.next() {
+                    map.insert(col.clone(), v);
+                }
+            }
+            rows.push(map);
+        }
+        (self.columns, rows)
     }
 
     #[inline]
@@ -668,6 +729,50 @@ mod tests {
         let res = execute_query(&dst_profile, "SELECT * FROM t_copy ORDER BY id", 10).await.unwrap();
         assert_eq!(res.rows.len(), 3);
         assert_eq!(res.rows[0].get("name").and_then(|v| v.as_str()), Some("alpha"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unique_columns_deduplicates_and_reserves_explicit_names() {
+        assert_eq!(
+            unique_columns(vec!["time", "sum", "sum", "sum"].into_iter().map(String::from).collect()),
+            vec!["time", "sum", "sum_1", "sum_2"]
+        );
+        assert_eq!(
+            unique_columns(vec!["sum", "sum", "sum_1"].into_iter().map(String::from).collect()),
+            vec!["sum", "sum_2", "sum_1"]
+        );
+        assert_eq!(
+            unique_columns(vec!["a", "b", "c"].into_iter().map(String::from).collect()),
+            vec!["a", "b", "c"]
+        );
+    }
+
+    #[tokio::test]
+    async fn sqlite_preserves_duplicate_column_values_and_compact_table() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-dup-cols-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("dup.sqlite");
+        let profile = ConnectionProfile::new_sqlite("dup", file.display().to_string());
+
+        let res = execute_query(&profile, "SELECT 366457 AS sum, 360254 AS sum, 364932 AS sum", 10).await.unwrap();
+        assert_eq!(res.columns, vec!["sum", "sum_1", "sum_2"]);
+        assert_eq!(res.rows.len(), 1);
+        assert_eq!(res.rows[0].get("sum").and_then(|v| v.as_i64()), Some(366457));
+        assert_eq!(res.rows[0].get("sum_1").and_then(|v| v.as_i64()), Some(360254));
+        assert_eq!(res.rows[0].get("sum_2").and_then(|v| v.as_i64()), Some(364932));
+
+        let compact = CompactTable::from_query_result_owned(res);
+        assert_eq!(compact.get(0, 0).and_then(|v| v.as_i64()), Some(366457));
+        assert_eq!(compact.get(0, 1).and_then(|v| v.as_i64()), Some(360254));
+        assert_eq!(compact.get(0, 2).and_then(|v| v.as_i64()), Some(364932));
+
+        let res2 = execute_query(&profile, "SELECT 1 AS sum, 2 AS sum, 3 AS sum_1", 10).await.unwrap();
+        assert_eq!(res2.columns, vec!["sum", "sum_2", "sum_1"]);
+        assert_eq!(res2.rows[0].get("sum").and_then(|v| v.as_i64()), Some(1));
+        assert_eq!(res2.rows[0].get("sum_2").and_then(|v| v.as_i64()), Some(2));
+        assert_eq!(res2.rows[0].get("sum_1").and_then(|v| v.as_i64()), Some(3));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

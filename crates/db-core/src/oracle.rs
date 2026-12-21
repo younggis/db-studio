@@ -170,7 +170,9 @@ async fn execute_query_inner(
         .await
         .map_err(|e| DbError::Query(e.to_string()))?;
 
-    let columns: Vec<String> = res.columns.iter().map(|c| c.name.clone()).collect();
+    let columns: Vec<String> = crate::unique_columns(
+        res.columns.iter().map(|c| c.name.clone()).collect(),
+    );
     let mut out_rows = Vec::with_capacity(res.rows.len().min(max_rows));
     let mut total_bytes = 0usize;
     let mut omitted_rows = 0usize;

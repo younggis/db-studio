@@ -71,6 +71,39 @@ fn mssql_cell_to_json(row: &Row, idx: usize) -> Value {
     if let Ok(Some(v)) = row.try_get::<bool, _>(idx) {
         return Value::Bool(v);
     }
+    if let Ok(Some(v)) = row.try_get::<tiberius::numeric::Numeric, _>(idx) {
+        return Value::String(v.to_string());
+    }
+    if let Ok(Some(v)) = row.try_get::<chrono::NaiveDateTime, _>(idx) {
+        return Value::String(v.format("%Y-%m-%d %H:%M:%S%.f").to_string());
+    }
+    if let Ok(Some(v)) = row.try_get::<chrono::NaiveDate, _>(idx) {
+        return Value::String(v.format("%Y-%m-%d").to_string());
+    }
+    if let Ok(Some(v)) = row.try_get::<chrono::NaiveTime, _>(idx) {
+        return Value::String(v.format("%H:%M:%S%.f").to_string());
+    }
+    if let Ok(Some(v)) = row.try_get::<chrono::DateTime<chrono::FixedOffset>, _>(idx) {
+        return Value::String(v.format("%Y-%m-%d %H:%M:%S%.f %:z").to_string());
+    }
+    if let Ok(Some(v)) = row.try_get::<chrono::DateTime<chrono::Utc>, _>(idx) {
+        return Value::String(v.format("%Y-%m-%d %H:%M:%S%.f +00:00").to_string());
+    }
+    if let Ok(Some(v)) = row.try_get::<tiberius::Uuid, _>(idx) {
+        return Value::String(v.to_string());
+    }
+    if let Ok(Some(bytes)) = row.try_get::<&[u8], _>(idx) {
+        if bytes.len() <= 256 * 1024 {
+            let mut h = String::with_capacity(2 + bytes.len() * 2);
+            h.push_str("0x");
+            for b in bytes {
+                use std::fmt::Write;
+                let _ = write!(&mut h, "{b:02x}");
+            }
+            return Value::String(h);
+        }
+        return Value::String(format!("<BLOB {} bytes>", bytes.len()));
+    }
     Value::Null
 }
 
@@ -207,10 +240,11 @@ async fn execute_query_inner(
         .await
         .map_err(|e| DbError::Query(e.to_string()))?;
 
-    let columns: Vec<String> = rows
-        .first()
-        .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-        .unwrap_or_default();
+    let columns: Vec<String> = crate::unique_columns(
+        rows.first()
+            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
+            .unwrap_or_default(),
+    );
 
     let mut out_rows = Vec::with_capacity(rows.len().min(max_rows));
     let mut total_bytes = 0usize;

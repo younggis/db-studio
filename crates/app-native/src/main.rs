@@ -45,7 +45,7 @@ use antd_ui::{
 };
 use gis_agent::{all_tool_descriptors, AgentSession, PlanStepStatus, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
-use map_view::{render_map_canvas_with_basemap, BasemapSpec, MapCanvasState, MapLayer, MapToolMode, TileCache};
+use map_view::{measurement_value_text, render_map_canvas_with_basemap, BasemapSpec, MapCanvasState, MapLayer, MapToolMode, TileCache};
 use storage_core::{
     AiModelSettings, AutomationTask, BasemapConfig, BiChartConfig, ChartKind, ConnectionProfile,
     trim_history, DatabaseEngine, LocalStore, QueryFavorite, QueryHistoryEntry, QueryHistoryStore,
@@ -112,6 +112,16 @@ struct SyncMappingRow {
     source: String,
     target: String,
     enabled: bool,
+}
+
+#[derive(Debug, Clone)]
+struct GisFieldMappingRow {
+    source: String,
+    target: String,
+    include: bool,
+    source_type: String,
+    target_type: String,
+    target_width: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,16 +233,20 @@ enum BgEvent {
     SchemasLoaded { conn_id: String, schemas: Result<Vec<String>, String> },
     TablesLoaded { conn_id: String, tables: Result<Vec<TableInfo>, String> },
     ColumnsLoaded { table: String, columns: Result<Vec<ColumnInfo>, String> },
+    GisExportColumnsLoaded { table: String, columns: Result<Vec<ColumnInfo>, String> },
     ConnectionTested { msg: String, ok: bool },
     GisInspectDone(Result<gis_core::gdal_ffi::NativeInspectResult, String>),
+    GisGeometryCheckDone { layer: String, result: Result<(usize, usize), String> },
     LayerHealthDone {
         path: String,
         inspect: Result<gis_core::gdal_ffi::NativeInspectResult, String>,
         invalid_count: Option<usize>,
     },
+    GisPreviewBatch { name: String, batch: gis_core::gdal_ffi::NativePreviewResult, is_first: bool },
     GisPreviewDone { name: String, result: Result<gis_core::gdal_ffi::NativePreviewResult, String> },
     GisOpDone(Result<String, String>),
     MigrateDone(Result<String, String>),
+    GisMigrateDatabasesLoaded { conn_id: String, databases: Result<Vec<String>, String> },
     GisAgentModelPlanDone { prompt: String, preferred: String, result: Result<Vec<gis_agent::ModelPlanStep>, String> },
     ExportDone(Result<String, String>),
     IndexDiagDone(Result<QueryResult, String>),
@@ -245,6 +259,8 @@ enum BgEvent {
     PostgisSecondaryColsLoaded { table: String, cols: Result<Vec<ColumnInfo>, String> },
     DatabasesLoaded { conn_id: String, databases: Result<Vec<String>, String> },
     MongoIoDone { ok: bool, message: String, reload: bool },
+    MongoDatabasesLoaded(Result<Vec<String>, String>),
+    MongoCollectionsLoaded { db: String, result: Result<Vec<String>, String> },
     MongoIndexesLoaded(Result<Vec<Value>, String>),
     MongoIndexCreated(Result<String, String>),
     MongoAiReply(Result<String, String>),
@@ -390,6 +406,7 @@ struct DbStudioNextApp {
     active_schema: String,
     sidebar_conn_height: f32,
     sidebar_width: f32,
+    gis_sidebar_width: f32,
     ui_layout_dirty: bool,
     focus_table_filter: bool,
     tables: Vec<TableInfo>,
@@ -441,6 +458,9 @@ struct DbStudioNextApp {
     spatial_preview_legend: Vec<(String, Color32)>,
     spatial_preview_basemap: String,
     spatial_preview_layer: Option<MapLayer>,
+    spatial_preview_row_indices: Vec<usize>,
+    spatial_preview_srids: Vec<Option<u32>>,
+    spatial_preview_geometry_class: spatial_preview::SpatialGeometryClass,
     spatial_preview_notice: Option<String>,
     mvt_is_active: bool,
     mvt_layers_available: Vec<String>,
@@ -472,9 +492,19 @@ struct DbStudioNextApp {
     gis_dst_crs: String,
     gis_encoding: String,
     gis_inspect: Option<gis_core::gdal_ffi::NativeInspectResult>,
+    gis_selected_layer: String,
     gis_preview_loading: bool,
     gis_preview_error: Option<String>,
+    gis_preview_page: usize,
+    gis_geometry_report: Option<(String, usize, usize)>,
+    gis_target_table_touched: bool,
+    gis_field_mappings: Vec<GisFieldMappingRow>,
+    gis_export_fields: Vec<SyncMappingRow>,
+    gis_export_fields_table: String,
     gis_migrate_busy: bool,
+    gis_migrate_databases: BTreeMap<String, Vec<String>>,
+    gis_migrate_db_loading: BTreeSet<String>,
+    gis_migrate_db_errors: BTreeMap<String, String>,
     gis_transfer_busy: bool,
     ai_testing: bool,
     sync_mapping_loading: bool,
@@ -494,6 +524,10 @@ struct DbStudioNextApp {
     // MongoDB Documents workspace (Compass-inspired 3-card layout)
     mongo_db: String,
     mongo_coll: String,
+    mongo_databases: Vec<String>,
+    mongo_collections: Vec<String>,
+    mongo_meta_loading: bool,
+    mongo_meta_loaded_once: bool,
     mongo_mode_agg: bool,
     mongo_filter: String,
     mongo_projection: String,
@@ -642,6 +676,59 @@ struct DbStudioNextApp {
     tde_loading: bool,
     tde_saving: bool,
     tde_error: Option<String>,
+}
+
+fn spatial_preview_srid(value: &Value) -> Option<u32> {
+    if let Some(obj) = value.as_object() {
+        if let Some(srid) = obj.get("srid").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok()) {
+            return Some(srid);
+        }
+        if let Some(name) = obj
+            .get("crs")
+            .and_then(|crs| crs.get("properties"))
+            .and_then(|properties| properties.get("name"))
+            .and_then(Value::as_str)
+        {
+            if let Some(srid) = name.rsplit(':').next().and_then(|tail| tail.parse::<u32>().ok()) {
+                return Some(srid);
+            }
+        }
+    }
+
+    let raw = value.as_str()?.trim();
+    if raw.get(..5).is_some_and(|prefix| prefix.eq_ignore_ascii_case("SRID=")) {
+        return raw.get(5..)?.split_once(';')?.0.trim().parse::<u32>().ok();
+    }
+
+    let hex = raw
+        .strip_prefix("0x")
+        .or_else(|| raw.strip_prefix("0X"))
+        .or_else(|| raw.strip_prefix("\\x"))
+        .unwrap_or(raw);
+    let header = hex.get(..18)?;
+    let mut bytes = [0u8; 9];
+    for (idx, byte) in bytes.iter_mut().enumerate() {
+        let start = idx * 2;
+        *byte = u8::from_str_radix(header.get(start..start + 2)?, 16).ok()?;
+    }
+    let little_endian = match bytes[0] {
+        0 => false,
+        1 => true,
+        _ => return None,
+    };
+    let raw_type = if little_endian {
+        u32::from_le_bytes(bytes[1..5].try_into().ok()?)
+    } else {
+        u32::from_be_bytes(bytes[1..5].try_into().ok()?)
+    };
+    if raw_type & 0x2000_0000 == 0 {
+        return None;
+    }
+    Some(if little_endian {
+        u32::from_le_bytes(bytes[5..9].try_into().ok()?)
+    } else {
+        u32::from_be_bytes(bytes[5..9].try_into().ok()?)
+    })
 }
 
 impl DbStudioNextApp {
@@ -803,6 +890,7 @@ impl DbStudioNextApp {
             active_schema: String::new(),
             sidebar_conn_height: ui_layout.sidebar_conn_height,
             sidebar_width: ui_layout.sidebar_width,
+            gis_sidebar_width: 424.0,
             ui_layout_dirty: false,
             focus_table_filter: false,
             tables: Vec::new(),
@@ -854,6 +942,9 @@ impl DbStudioNextApp {
             spatial_preview_legend: Vec::new(),
             spatial_preview_basemap: "无底图".into(),
             spatial_preview_layer: None,
+            spatial_preview_row_indices: Vec::new(),
+            spatial_preview_srids: Vec::new(),
+            spatial_preview_geometry_class: spatial_preview::SpatialGeometryClass::Mixed,
             spatial_preview_notice: None,
             mvt_is_active: false,
             mvt_layers_available: Vec::new(),
@@ -881,9 +972,19 @@ impl DbStudioNextApp {
             gis_dst_crs: String::new(),
             gis_encoding: String::new(),
             gis_inspect: None,
+            gis_selected_layer: String::new(),
             gis_preview_loading: false,
             gis_preview_error: None,
+            gis_preview_page: 0,
+            gis_geometry_report: None,
+            gis_target_table_touched: false,
+            gis_field_mappings: Vec::new(),
+            gis_export_fields: Vec::new(),
+            gis_export_fields_table: String::new(),
             gis_migrate_busy: false,
+            gis_migrate_databases: BTreeMap::new(),
+            gis_migrate_db_loading: BTreeSet::new(),
+            gis_migrate_db_errors: BTreeMap::new(),
             gis_transfer_busy: false,
             ai_testing: false,
             sync_mapping_loading: false,
@@ -901,6 +1002,10 @@ impl DbStudioNextApp {
             ai_diff_sql: None,
             mongo_db: "dbstudio_test".into(),
             mongo_coll: String::new(),
+            mongo_databases: Vec::new(),
+            mongo_collections: Vec::new(),
+            mongo_meta_loading: false,
+            mongo_meta_loaded_once: false,
             mongo_mode_agg: false,
             mongo_filter: "{}".into(),
             mongo_projection: String::new(),
@@ -1267,6 +1372,27 @@ impl DbStudioNextApp {
                         }
                     }
                 }
+                BgEvent::GisExportColumnsLoaded { table, columns } => {
+                    if self.gis_export_fields_table == table {
+                        match columns {
+                            Ok(cols) => {
+                                self.gis_export_fields = cols
+                                    .iter()
+                                    .filter(|c| !gis_exchange::is_geometry_data_type(&c.data_type))
+                                    .map(|c| SyncMappingRow {
+                                        source: c.name.clone(),
+                                        target: c.name.clone(),
+                                        enabled: true,
+                                    })
+                                    .collect();
+                            }
+                            Err(e) => {
+                                self.gis_export_fields.clear();
+                                self.push_toast(ToastKind::Error, format!("加载源表字段失败：{e}"));
+                            }
+                        }
+                    }
+                }
                 BgEvent::ConnectionTested { msg, ok } => {
                     let display = if ok { format!("连接测试通过：{msg}") } else { format!("连接测试失败：{msg}") };
                     self.status_text = display.clone();
@@ -1283,27 +1409,7 @@ impl DbStudioNextApp {
                         self.gis_inspect = Some(info);
                         self.gis_preview_error = None;
                         if let Some(layer_name) = first_layer {
-                            let path_str = self.gis_input_path.trim().to_string();
-                            if !path_str.is_empty() {
-                                self.gis_preview_loading = true;
-                                let tx = self.tx.clone();
-                                let name_for_ev = layer_name.clone();
-                                self.rt.spawn_blocking(move || {
-                                    let res = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
-                                        path: path_str,
-                                        layer_name,
-                                        limit: 100_000,
-                                        max_bytes: Some(512 * 1024 * 1024),
-                                        open_options: Vec::new(),
-                                        gdal_bin: None,
-                                        env: BTreeMap::new(),
-                                    })
-                                    .map_err(|e| e.to_string());
-                                    let _ = tx.send(BgEvent::GisPreviewDone { name: name_for_ev, result: res });
-                                });
-                            } else {
-                                self.gis_preview_loading = false;
-                            }
+                            self.select_gis_layer(layer_name);
                         } else {
                             self.gis_preview_loading = false;
                         }
@@ -1314,6 +1420,20 @@ impl DbStudioNextApp {
                         self.map_layers.clear();
                         let msg = format!("GIS 检视失败：{e}");
                         self.gis_preview_error = Some(msg.clone());
+                        self.status_text = msg.clone();
+                        self.push_toast(ToastKind::Error, msg);
+                    }
+                },
+                BgEvent::GisGeometryCheckDone { layer, result } => match result {
+                    Ok((feature_count, invalid_count)) => {
+                        let msg = format!("拓扑检查完成：{feature_count} 要素，{invalid_count} 无效几何");
+                        self.status_text = msg.clone();
+                        self.gis_geometry_report = Some((layer, feature_count, invalid_count));
+                        self.push_toast(if invalid_count > 0 { ToastKind::Warning } else { ToastKind::Success }, msg);
+                    }
+                    Err(e) => {
+                        let msg = format!("几何检查失败：{e}");
+                        self.gis_geometry_report = None;
                         self.status_text = msg.clone();
                         self.push_toast(ToastKind::Error, msg);
                     }
@@ -1334,23 +1454,72 @@ impl DbStudioNextApp {
                         }
                     }
                 }
+                BgEvent::GisPreviewBatch { name, batch, is_first } => {
+                    self.gis_preview_error = None;
+                    if is_first {
+                        self.map_layers = vec![MapLayer {
+                            name: name.clone(),
+                            geometries: batch.geometries,
+                            properties: batch.rows,
+                            feature_colors: Vec::new(),
+                            heatmap: false,
+                            color: BRAND_SKY,
+                            visible: true,
+                        }];
+                        self.map_state.selected_feature = None;
+                        self.gis_preview_page = 0;
+                        self.map_state.fit_layers(&self.map_layers, Vec2::new(720.0, 280.0));
+                        if self.gis_field_mappings.is_empty() {
+                            if let Some(layer) = self.gis_inspect.as_ref()
+                                .and_then(|info| info.layers.iter().find(|l| l.name == name || l.name == self.gis_selected_layer))
+                                .cloned()
+                            {
+                                self.populate_gis_field_mappings(&layer);
+                            }
+                        }
+                    } else if let Some(layer) = self.map_layers.first_mut() {
+                        if layer.name == name {
+                            layer.geometries.extend(batch.geometries);
+                            layer.properties.extend(batch.rows);
+                        }
+                    }
+                    let loaded = self.map_layers.first().map(|l| l.geometries.len()).unwrap_or(0);
+                    self.status_text = format!("正在流式加载图层「{name}」（已显示 {loaded} 要素）...");
+                }
                 BgEvent::GisPreviewDone { name, result } => {
                     self.gis_preview_loading = false;
                     match result {
                         Ok(prev) => {
-                            let feat_count = prev.geometries.len();
+                            let same_layer = self.map_layers.first().is_some_and(|l| l.name == name);
                             self.gis_preview_error = None;
-                            self.map_layers = vec![MapLayer {
-                                name: name.clone(),
-                                geometries: prev.geometries,
-                                properties: prev.rows,
-                                feature_colors: Vec::new(),
-                                heatmap: false,
-                                color: BRAND_SKY,
-                                visible: true,
-                            }];
-                            self.map_state.selected_feature = None;
-                            self.map_state.fit_layers(&self.map_layers, Vec2::new(720.0, 280.0));
+                            if same_layer {
+                                if let Some(layer) = self.map_layers.first_mut() {
+                                    layer.geometries.extend(prev.geometries);
+                                    layer.properties.extend(prev.rows);
+                                }
+                            } else {
+                                self.map_layers = vec![MapLayer {
+                                    name: name.clone(),
+                                    geometries: prev.geometries,
+                                    properties: prev.rows,
+                                    feature_colors: Vec::new(),
+                                    heatmap: false,
+                                    color: BRAND_SKY,
+                                    visible: true,
+                                }];
+                                self.map_state.selected_feature = None;
+                                self.gis_preview_page = 0;
+                                self.map_state.fit_layers(&self.map_layers, Vec2::new(720.0, 280.0));
+                            }
+                            let feat_count = self.map_layers.first().map(|l| l.geometries.len()).unwrap_or(0);
+                            if self.gis_field_mappings.is_empty() {
+                                if let Some(layer) = self.gis_inspect.as_ref()
+                                    .and_then(|info| info.layers.iter().find(|l| l.name == name || l.name == self.gis_selected_layer))
+                                    .cloned()
+                                {
+                                    self.populate_gis_field_mappings(&layer);
+                                }
+                            }
                             self.status_text = format!("已加载图层「{name}」至空间预览（{feat_count} 要素）");
                         }
                         Err(e) => {
@@ -1562,6 +1731,18 @@ impl DbStudioNextApp {
                         }
                     }
                 }
+                BgEvent::GisMigrateDatabasesLoaded { conn_id, databases } => {
+                    self.gis_migrate_db_loading.remove(&conn_id);
+                    match databases {
+                        Ok(dbs) => {
+                            self.gis_migrate_db_errors.remove(&conn_id);
+                            self.gis_migrate_databases.insert(conn_id, dbs);
+                        }
+                        Err(error) => {
+                            self.gis_migrate_db_errors.insert(conn_id, error);
+                        }
+                    }
+                }
                 BgEvent::MongoIoDone { ok, message, reload } => {
                     self.mongo_io_busy = false;
                     if ok && reload {
@@ -1569,6 +1750,49 @@ impl DbStudioNextApp {
                     }
                     self.status_text = message.clone();
                     self.push_toast(if ok { ToastKind::Success } else { ToastKind::Error }, message);
+                }
+                BgEvent::MongoDatabasesLoaded(res) => {
+                    self.mongo_meta_loading = false;
+                    match res {
+                        Ok(list) => {
+                            let mut merged = list;
+                            let default_db = self
+                                .connections
+                                .iter()
+                                .find(|c| c.engine == DatabaseEngine::Mongodb)
+                                .and_then(|c| c.database.clone())
+                                .unwrap_or_else(|| "admin".into());
+                            if !merged.iter().any(|d| d == &default_db) {
+                                merged.insert(0, default_db.clone());
+                            }
+                            self.mongo_databases = merged;
+                            if self.mongo_db.trim().is_empty() {
+                                self.mongo_db = self.mongo_databases.first().cloned().unwrap_or_else(|| default_db);
+                                self.mongo_coll.clear();
+                            }
+                            self.load_mongo_collections();
+                        }
+                        Err(e) => {
+                            self.push_toast(ToastKind::Error, format!("加载 MongoDB 数据库失败：{e}"));
+                        }
+                    }
+                }
+                BgEvent::MongoCollectionsLoaded { db, result } => {
+                    self.mongo_meta_loading = false;
+                    if db == self.mongo_db {
+                        match result {
+                            Ok(names) => {
+                                self.mongo_collections = names;
+                                if self.mongo_coll.is_empty() || !self.mongo_collections.iter().any(|c| c == &self.mongo_coll) {
+                                    self.mongo_coll = self.mongo_collections.first().cloned().unwrap_or_default();
+                                }
+                            }
+                            Err(e) => {
+                                self.mongo_collections.clear();
+                                self.push_toast(ToastKind::Error, format!("加载 MongoDB 集合失败：{e}"));
+                            }
+                        }
+                    }
                 }
                 BgEvent::MongoIndexesLoaded(res) => {
                     self.mongo_indexes_loading = false;
@@ -2013,6 +2237,39 @@ impl DbStudioNextApp {
         });
     }
 
+    fn load_gis_migrate_databases(&mut self, profile: &ConnectionProfile) {
+        if !matches!(profile.engine, DatabaseEngine::Postgres | DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Sqlserver) {
+            return;
+        }
+        let conn_id = profile.id.clone();
+        if self.gis_migrate_databases.contains_key(&conn_id)
+            || self.gis_migrate_db_loading.contains(&conn_id)
+            || self.gis_migrate_db_errors.contains_key(&conn_id)
+        {
+            return;
+        }
+        let Some(sql) = sql_drafts::build_list_databases_sql(profile.engine) else { return };
+        self.gis_migrate_db_loading.insert(conn_id.clone());
+        let profile = profile.clone();
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let databases = db_core::execute_query(&profile, &sql, 200)
+                .await
+                .map(|qr| {
+                    let mut names = qr
+                        .rows
+                        .iter()
+                        .filter_map(|row| row.values().next().and_then(|value| value.as_str()).map(str::to_owned))
+                        .collect::<Vec<_>>();
+                    names.sort_unstable();
+                    names.dedup();
+                    names
+                })
+                .map_err(|error| error.to_string());
+            let _ = tx.send(BgEvent::GisMigrateDatabasesLoaded { conn_id, databases });
+        });
+    }
+
     fn refresh_schemas_and_tables(&mut self) {
         self.refresh_schemas_and_tables_with_schema(None);
     }
@@ -2110,6 +2367,138 @@ impl DbStudioNextApp {
         });
     }
 
+    fn gis_open_options_for_encoding(encoding: &str) -> Vec<String> {
+        let trimmed = encoding.trim();
+        if trimmed.is_empty() {
+            Vec::new()
+        } else {
+            vec![format!("ENCODING={trimmed}")]
+        }
+    }
+
+    fn start_gis_inspect(&mut self, path: String) {
+        self.gis_input_path = path.clone();
+        self.gis_preview_loading = true;
+        self.gis_preview_error = None;
+        self.gis_inspect = None;
+        self.gis_selected_layer.clear();
+        self.gis_field_mappings.clear();
+        self.gis_preview_page = 0;
+        self.gis_geometry_report = None;
+        self.map_layers.clear();
+        self.map_state.selected_feature = None;
+        let open_options = Self::gis_open_options_for_encoding(&self.gis_encoding);
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                path,
+                open_options,
+                gdal_bin: None,
+                env: BTreeMap::new(),
+            })
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::GisInspectDone(res));
+        });
+    }
+
+    fn start_gis_preview(&mut self, layer_name: String) {
+        let path_str = self.gis_input_path.trim().to_string();
+        if path_str.is_empty() {
+            self.gis_preview_loading = false;
+            return;
+        }
+        self.gis_preview_loading = true;
+        self.gis_preview_error = None;
+        let tx = self.tx.clone();
+        let open_options = Self::gis_open_options_for_encoding(&self.gis_encoding);
+        let name_for_ev = layer_name.clone();
+        self.rt.spawn_blocking(move || {
+            let mut is_first = true;
+            let tx_batch = tx.clone();
+            let name_batch = name_for_ev.clone();
+            let res = gis_core::gdal_ffi::gdal_preview_attributes_streaming(
+                &gis_core::gdal_ffi::GdalPreviewRequest {
+                    path: path_str,
+                    layer_name,
+                    limit: 100_000,
+                    max_bytes: Some(512 * 1024 * 1024),
+                    open_options,
+                    gdal_bin: None,
+                    env: BTreeMap::new(),
+                },
+                2_000,
+                10_000,
+                |batch| {
+                    let ok = tx_batch
+                        .send(BgEvent::GisPreviewBatch {
+                            name: name_batch.clone(),
+                            batch,
+                            is_first,
+                        })
+                        .is_ok();
+                    is_first = false;
+                    ok
+                },
+            )
+            .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::GisPreviewDone { name: name_for_ev, result: res });
+        });
+    }
+
+    fn populate_gis_field_mappings(&mut self, layer: &gis_core::gdal_ffi::NativeLayerInfo) {
+        self.gis_field_mappings = layer
+            .fields
+            .iter()
+            .map(|f| GisFieldMappingRow {
+                source: f.name.clone(),
+                target: f.name.clone(),
+                include: true,
+                source_type: format_gis_source_field_type(f),
+                target_type: String::new(),
+                target_width: String::new(),
+            })
+            .collect();
+    }
+
+    fn select_gis_layer(&mut self, layer_name: String) {
+        self.gis_selected_layer = layer_name.clone();
+        self.gis_preview_page = 0;
+        self.gis_geometry_report = None;
+        self.map_layers.clear();
+        self.map_state.selected_feature = None;
+        let layer = self
+            .gis_inspect
+            .as_ref()
+            .and_then(|info| info.layers.iter().find(|l| l.name == layer_name))
+            .cloned();
+        if let Some(layer) = layer {
+            self.gis_src_crs = layer.crs.clone().unwrap_or_default();
+            self.populate_gis_field_mappings(&layer);
+            if !self.gis_target_table_touched {
+                if let Some(profile) = self.effective_profile() {
+                    self.gis_target_table = suggest_gis_target_table(&layer_name, &profile);
+                }
+            }
+        }
+        self.start_gis_preview(layer_name);
+    }
+
+    fn load_gis_export_fields(&mut self, table_spec: String) {
+        let Some(profile) = self.effective_profile() else { return };
+        let (schema_opt, table) = gis_exchange::split_qualified_name(&table_spec);
+        let schema = schema_opt.unwrap_or_else(|| self.current_schema());
+        self.gis_export_fields_table = table_spec.clone();
+        self.gis_export_fields.clear();
+        self.gis_field_map.clear();
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let res = db_core::list_columns(&profile, &schema, &table)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::GisExportColumnsLoaded { table: table_spec, columns: res });
+        });
+    }
+
     fn open_layer_health_picker(&mut self) {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("矢量文件", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab", "gml"])
@@ -2164,6 +2553,42 @@ impl DbStudioNextApp {
         self.named_draft_schema = schema;
         self.named_draft_target = target;
         self.modal = ActiveModal::NamedSqlDraft;
+    }
+
+    fn open_spatial_query_layer_draft(&mut self) {
+        if self.active_profile().map(|profile| profile.engine) != Some(DatabaseEngine::Postgres) {
+            return;
+        }
+        let Some(tab) = self.tabs.get(self.active_tab_idx) else {
+            return;
+        };
+        let query = tab.sql.trim().trim_end_matches(';').trim().to_string();
+        let is_select_or_with = ["select", "with"].iter().any(|keyword| {
+            query
+                .get(..keyword.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(keyword))
+                && query
+                    .get(keyword.len()..)
+                    .and_then(|rest| rest.chars().next())
+                    .is_none_or(|next| next.is_whitespace() || next == '(')
+        });
+        if query.is_empty() || !is_select_or_with {
+            self.status_text = "命名空间图层需要由单条 SELECT 查询生成。".into();
+            return;
+        }
+        let schema = if tab.schema.trim().is_empty() {
+            "public".to_string()
+        } else {
+            tab.schema.trim().to_string()
+        };
+        self.open_named_draft(
+            "spatial_query_view",
+            "保存为命名图层".into(),
+            "命名图层名称".into(),
+            "spatial_query_layer".into(),
+            schema,
+            query,
+        );
     }
 
     fn open_sql_tab_with(&mut self, title: String, sql: String, auto_run: bool) {
@@ -2260,8 +2685,11 @@ impl DbStudioNextApp {
     }
 
     fn rebuild_spatial_preview_layer(&mut self) {
+        self.spatial_preview_geometry_class = spatial_preview::SpatialGeometryClass::Mixed;
         let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) else {
             self.spatial_preview_layer = None;
+            self.spatial_preview_row_indices.clear();
+            self.spatial_preview_srids.clear();
             self.spatial_preview_legend.clear();
             self.spatial_preview_notice = None;
             self.map_state.selected_feature = None;
@@ -2273,6 +2701,8 @@ impl DbStudioNextApp {
         }
         if self.spatial_preview_col.is_empty() {
             self.spatial_preview_layer = None;
+            self.spatial_preview_row_indices.clear();
+            self.spatial_preview_srids.clear();
             self.spatial_preview_legend.clear();
             self.spatial_preview_notice = None;
             self.map_state.selected_feature = None;
@@ -2329,11 +2759,12 @@ impl DbStudioNextApp {
         } else {
             spatial_preview::SpatialGeometryClass::Mixed
         };
+        self.spatial_preview_geometry_class = geometry_class;
         let preview_limit = spatial_preview::spatial_preview_feature_limit(geometry_class);
         let row_indices = spatial_preview::sample_spatial_preview_row_indices(qr.rows.len(), preview_limit);
         let sampled_rows = row_indices.len() < qr.rows.len();
 
-        let mut raw_features: Vec<(Value, serde_json::Map<String, Value>)> = Vec::new();
+        let mut raw_features: Vec<(Value, serde_json::Map<String, Value>, usize, Option<u32>)> = Vec::new();
         let mut mvt_detected = false;
         let mut layer_set = BTreeSet::new();
         for row_idx in &row_indices {
@@ -2360,7 +2791,7 @@ impl DbStudioNextApp {
                                 }
                             }
                         }
-                        raw_features.push((feat.geometry, p));
+                        raw_features.push((feat.geometry, p, *row_idx + 1, row_zxy.map(|_| 3857)));
                     }
                     continue;
                 }
@@ -2372,7 +2803,7 @@ impl DbStudioNextApp {
                         p.insert(ac.clone(), v.clone());
                     }
                 }
-                raw_features.push((g, p));
+                raw_features.push((g, p, *row_idx + 1, spatial_preview_srid(cell_val)));
             }
         }
 
@@ -2380,10 +2811,14 @@ impl DbStudioNextApp {
         // viewport bbox culling and cached triangulation in map_view keep panning smooth.
         let mut geoms = Vec::with_capacity(raw_features.len());
         let mut props = Vec::with_capacity(raw_features.len());
-        for (geometry, properties) in raw_features {
+        let mut source_rows = Vec::with_capacity(raw_features.len());
+        let mut srids = Vec::with_capacity(raw_features.len());
+        for (geometry, properties, source_row, srid) in raw_features {
             if !geometry.is_null() {
                 geoms.push(geometry);
                 props.push(properties);
+                source_rows.push(source_row);
+                srids.push(srid);
             }
         }
 
@@ -2516,6 +2951,8 @@ impl DbStudioNextApp {
             visible: true,
         };
         self.spatial_preview_legend = legend;
+        self.spatial_preview_row_indices = source_rows;
+        self.spatial_preview_srids = srids;
         self.map_state.selected_feature = None;
         self.map_state.fit_layers(std::slice::from_ref(&layer), Vec2::new(960.0, 560.0));
         self.spatial_preview_layer = Some(layer);
@@ -5218,8 +5655,8 @@ impl DbStudioNextApp {
                                                     let req = gis_core::export::ExportRowsRequest {
                                                         output_path,
                                                         format: "csv".into(),
-                                                        columns: full.columns.clone(),
-                                                        rows: full.rows.clone(),
+                                                        columns: full.columns,
+                                                        rows: full.rows,
                                                         include_bom: true,
                                                         append: false,
                                                     };
@@ -5790,6 +6227,7 @@ impl DbStudioNextApp {
     }
 
     fn render_gis_exchange(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(12.0);
         self.render_workspace_head(ui, Icon::Layers, "GIS 数据交换", "查看矢量元数据，与多种空间数据库双向交换");
 
         let dark = self.dark_mode;
@@ -5804,18 +6242,25 @@ impl DbStudioNextApp {
         let muted = if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) };
 
         let active_conn_display = self
-            .active_profile()
+            .effective_profile()
             .map(|p| format!("① {} · {}", p.name, p.database.as_deref().unwrap_or("main")))
             .unwrap_or_else(|| "未选择连接".into());
-        let active_conn_short = self.active_profile().map(|p| p.name.clone()).unwrap_or_else(|| "未选择".into());
-        let active_db = self.active_profile().and_then(|p| p.database.clone()).unwrap_or_else(|| "main".into());
+        let active_conn_short = self.effective_profile().map(|p| p.name.clone()).unwrap_or_else(|| "未选择".into());
+        let active_db = self.effective_profile().and_then(|p| p.database.clone()).unwrap_or_else(|| "main".into());
+        let active_db_options: Vec<String> = {
+            let mut list = self.databases.clone();
+            if !active_db.is_empty() && !list.iter().any(|d| d == &active_db) {
+                list.insert(0, active_db.clone());
+            }
+            list
+        };
 
         // ---- Sub-header: Title + Subtitle (left) | 4-mode segmented track (right) ----
         let (mode_title, mode_sub) = match self.gis_mode {
             GisExchangeMode::Import => ("导入矢量数据".to_string(), format!("矢量文件 → 空间数据表 · 导入到 ① {active_conn_short}")),
-            GisExchangeMode::Export => ("从数据库导出".to_string(), format!("空间数据表 → 矢量文件 · 源库 ① {active_conn_short}")),
-            GisExchangeMode::Convert => ("矢量文件转换".to_string(), "15+ 矢量格式互转 · 支持编码与国内 CRS 纠偏".to_string()),
-            GisExchangeMode::Migrate => ("数据库之间迁移".to_string(), "跨数据库空间表与属性数据批量迁移".to_string()),
+            GisExchangeMode::Export => ("导出矢量数据".to_string(), format!("空间数据表 → 矢量文件 · 来自 {active_conn_short}")),
+            GisExchangeMode::Convert => ("矢量文件转换".to_string(), "本地矢量文件格式互转（SHP / TAB / GeoJSON / GPKG / FileGDB 等 15 种格式）".to_string()),
+            GisExchangeMode::Migrate => ("数据库之间迁移".to_string(), "跨数据库连接批量迁移数据表与空间字段".to_string()),
         };
         let header_w = (ui.available_width() - 4.0).max(520.0);
         let tab_specs = [
@@ -5836,7 +6281,7 @@ impl DbStudioNextApp {
         }
         let track_w = total_tabs_inner_w + 8.0; // inner margin 3*2 + stroke 1*2
         let track_h = 36.0_f32;
-        let row_h = 42.0_f32;
+        let row_h = 46.0_f32;
         let (row_rect, _) = ui.allocate_exact_size(Vec2::new(header_w, row_h), egui::Sense::hover());
 
         // Left block: Title + Subtitle
@@ -5891,7 +6336,7 @@ impl DbStudioNextApp {
             }
             cursor_x += item_w + 2.0;
         }
-        ui.add_space(6.0);
+        ui.add_space(23.0);
 
         // Helper for square numbered step badge (matches Image 3: rounded soft-blue square)
         let step_head = |ui: &mut egui::Ui, num: &str, title: &str| {
@@ -5909,7 +6354,8 @@ impl DbStudioNextApp {
         // Strict bounded total width so NOTHING ever overflows right edge!
         let total_w = (ui.available_width() - 16.0).max(520.0);
         let inner_w = (total_w - 36.0).max(460.0);
-        let half_w = ((inner_w - 16.0) * 0.5).max(180.0);
+        // ui.horizontal with add_space(12.0) adds item_spacing.x (8px) on each side => 28px total gap.
+        let half_w = ((inner_w - 28.0) * 0.5).max(160.0);
         let body_h = (ui.available_height() - 48.0).max(200.0);
         let format_list: [(&str, &str); 15] = [
             (".gpkg", "GeoPackage"), (".geojson", "GeoJSON"), (".shp", "Shapefile"),
@@ -5943,17 +6389,52 @@ impl DbStudioNextApp {
             .as_ref()
             .map(|p| format!("{} · {}", p.name, p.database.as_deref().unwrap_or("main")))
             .unwrap_or_else(|| "选择目标连接".into());
-        let migrate_dst_db = migrate_dst_profile
+        let migrate_dst_can_switch = migrate_dst_profile.as_ref().is_some_and(|p| {
+            matches!(p.engine, DatabaseEngine::Postgres | DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Sqlserver)
+        });
+        if migrate_dst_can_switch {
+            if let Some(profile) = migrate_dst_profile.as_ref() {
+                self.load_gis_migrate_databases(profile);
+            }
+        }
+        let mut migrate_dst_db_options = self
+            .gis_migrate_databases
+            .get(&migrate_dst_conn)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(default_db) = migrate_dst_profile.as_ref().and_then(|p| p.database.as_deref()).filter(|db| !db.trim().is_empty()) {
+            if !migrate_dst_db_options.iter().any(|db| db == default_db) {
+                migrate_dst_db_options.insert(0, default_db.to_string());
+            }
+        }
+        let initial_migrate_db = migrate_dst_profile
             .as_ref()
             .and_then(|p| p.database.clone())
-            .unwrap_or_else(|| "main".into());
+            .filter(|db| !db.trim().is_empty())
+            .or_else(|| migrate_dst_db_options.first().cloned())
+            .unwrap_or_default();
+        let migrate_dst_db_key = ctx_id.with(("mig_dst_db", migrate_dst_conn.clone()));
+        let mut migrate_dst_db = ui.ctx().data_mut(|d| {
+            d.get_temp_mut_or_insert_with(migrate_dst_db_key, || initial_migrate_db.clone()).clone()
+        });
+        if !migrate_dst_db.is_empty() && !migrate_dst_db_options.iter().any(|db| db == &migrate_dst_db) {
+            migrate_dst_db_options.insert(0, migrate_dst_db.clone());
+        }
+        if migrate_dst_db.is_empty() {
+            migrate_dst_db = migrate_dst_db_options.first().cloned().unwrap_or_default();
+        }
 
-        ScrollArea::vertical().id_salt("gx_main_scroll").max_height(body_h).auto_shrink([false, false]).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("gx_main_scroll").max_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
             match self.gis_mode {
                 // =========================================================================
                 // 1) IMPORT (3 cards: 源文件 / 目标数据库 / 导入参数)
                 // =========================================================================
                 GisExchangeMode::Import => {
+                    let sel_layer: Option<gis_core::gdal_ffi::NativeLayerInfo> = self
+                        .gis_inspect
+                        .as_ref()
+                        .and_then(|info| info.layers.iter().find(|l| l.name == self.gis_selected_layer).or_else(|| info.layers.first()))
+                        .cloned();
                     // Card 1: 源文件
                     egui::Frame::new()
                         .fill(card_bg)
@@ -5982,38 +6463,22 @@ impl DbStudioNextApp {
                                     .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab", "tif", "tiff"])
                                     .pick_file()
                                 {
-                                    self.gis_input_path = p.display().to_string();
-                                    self.gis_preview_loading = true;
-                                    self.gis_preview_error = None;
-                                    self.gis_inspect = None;
-                                    self.map_layers.clear();
-                                    let path_str = self.gis_input_path.clone();
-                                    let tx = self.tx.clone();
-                                    self.rt.spawn_blocking(move || {
-                                        let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                                            path: path_str, open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                                        }).map_err(|e| e.to_string());
-                                        let _ = tx.send(BgEvent::GisInspectDone(res));
-                                    });
+                                    self.gis_target_table_touched = false;
+                                    self.gis_target_table.clear();
+                                    self.gis_src_crs.clear();
+                                    self.gis_field_map.clear();
+                                    self.start_gis_inspect(p.display().to_string());
                                 }
                             }
                             ui.add_space(10.0);
                             ui.horizontal(|ui| {
                                 if antd_button(ui, "选择文件夹（.gdb 等目录型数据）", Some(Icon::FolderOpen), BtnKind::Default, dark).clicked() {
                                     if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                                        self.gis_input_path = d.display().to_string();
-                                        self.gis_preview_loading = true;
-                                        self.gis_preview_error = None;
-                                        self.gis_inspect = None;
-                                        self.map_layers.clear();
-                                        let path_str = self.gis_input_path.clone();
-                                        let tx = self.tx.clone();
-                                        self.rt.spawn_blocking(move || {
-                                            let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                                                path: path_str, open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                                            }).map_err(|e| e.to_string());
-                                            let _ = tx.send(BgEvent::GisInspectDone(res));
-                                        });
+                                        self.gis_target_table_touched = false;
+                                        self.gis_target_table.clear();
+                                        self.gis_src_crs.clear();
+                                        self.gis_field_map.clear();
+                                        self.start_gis_inspect(d.display().to_string());
                                     }
                                 }
                                 ui.add_space(6.0);
@@ -6026,101 +6491,45 @@ impl DbStudioNextApp {
                                     ui.label(RichText::new("普通矢量文件请直接点上方区域选择文件").size(11.0).color(muted));
                                 }
                             });
-                        });
-
-                    ui.add_space(12.0);
-
-                    // Default-visible Spatial & Attribute Preview card (matching GisExchangePage.tsx)
-                    egui::Frame::new()
-                        .fill(card_bg)
-                        .stroke(Stroke::new(1.0_f32, border_col))
-                        .corner_radius(CornerRadius::same(8))
-                        .inner_margin(Margin::same(16))
-                        .show(ui, |ui| {
-                            ui.set_width(inner_w);
-                            let bm_opts = self.basemap_options();
-                            ui.allocate_ui_with_layout(
-                                Vec2::new(inner_w, 28.0),
-                                egui::Layout::left_to_right(egui::Align::Center),
-                                |ui| {
-                                    let badge_txt = if self.gis_preview_loading { "…" } else if !self.map_layers.is_empty() { "✓" } else { "◎" };
-                                    let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), egui::Sense::hover());
-                                    ui.painter().rect_filled(r, CornerRadius::same(4), soft_bg);
-                                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, badge_txt, FontId::proportional(11.0), accent);
-                                    ui.label(RichText::new("数据与空间预览").strong().size(13.0).color(fg));
-                                    if let Some(info) = &self.gis_inspect {
-                                        if let Some(layer) = info.layers.first() {
-                                            ui.add_space(8.0);
-                                            let mut meta_parts = vec![format!("图层：{}", layer.name)];
-                                            if let Some(ref gtype) = layer.geometry_type { meta_parts.push(gtype.clone()); }
-                                            if let Some(fc) = layer.feature_count { meta_parts.push(format!("{fc} 要素")); }
-                                            if let Some(ref crs) = layer.crs { meta_parts.push(crs.clone()); }
-                                            ui.label(RichText::new(meta_parts.join(" · ")).size(11.0).color(muted));
+                            let layers_meta: Vec<(String, Option<i64>)> = self
+                                .gis_inspect
+                                .as_ref()
+                                .map(|info| info.layers.iter().map(|l| (l.name.clone(), l.feature_count)).collect())
+                                .unwrap_or_default();
+                            if !layers_meta.is_empty() {
+                                let current = if layers_meta.iter().any(|(n, _)| n == &self.gis_selected_layer) {
+                                    self.gis_selected_layer.clone()
+                                } else {
+                                    layers_meta[0].0.clone()
+                                };
+                                let layer_label = layers_meta
+                                    .iter()
+                                    .find(|(n, _)| n == &current)
+                                    .map(|(n, fc)| format!("{} · {} 要素", n, fc.map(|v| v.to_string()).unwrap_or_else(|| "?".into())))
+                                    .unwrap_or_else(|| current.clone());
+                                ui.add_space(8.0);
+                                antd_field_label(ui, "源图层", false, dark);
+                                let mut pick_layer: Option<String> = None;
+                                antd_select(ui, "gx_imp_src_layer", &layer_label, half_w, dark, |ui| {
+                                    for (name, fc) in &layers_meta {
+                                        let item = format!("{} · {} 要素", name, fc.map(|v| v.to_string()).unwrap_or_else(|| "?".into()));
+                                        if ui.selectable_label(current == *name, item).clicked() {
+                                            pick_layer = Some(name.clone());
                                         }
                                     }
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        if tool_btn(ui, Icon::Maximize, None, fg, false).on_hover_text("缩放至全图").clicked() && !self.map_layers.is_empty() {
-                                            self.map_state.fit_layers(&self.map_layers, Vec2::new(inner_w, 280.0));
-                                        }
-                                        if antd_button(ui, "−", None, BtnKind::Default, dark).on_hover_text("缩小一级").clicked() {
-                                            self.map_state.scale = (self.map_state.scale * 0.5).clamp(1e-6, 1e8);
-                                        }
-                                        if antd_button(ui, "+", None, BtnKind::Default, dark).on_hover_text("放大一级").clicked() {
-                                            self.map_state.scale = (self.map_state.scale * 2.0).clamp(1e-6, 1e8);
-                                        }
-                                        let bm_lbl = self.spatial_preview_basemap.clone();
-                                        antd_select(ui, "gx_basemap_cb", &bm_lbl, 112.0, dark, |ui| {
-                                            ui.selectable_value(&mut self.spatial_preview_basemap, "无底图".into(), "无底图");
-                                            for (name, _, _) in &bm_opts {
-                                                ui.selectable_value(&mut self.spatial_preview_basemap, name.clone(), name);
-                                            }
-                                        });
-                                    });
-                                },
-                            );
-                            ui.add_space(8.0);
-                            if self.gis_preview_loading {
-                                egui::Frame::new()
-                                    .fill(subtle_bg)
-                                    .stroke(Stroke::new(1.0_f32, border_col))
-                                    .corner_radius(CornerRadius::same(6))
-                                    .inner_margin(Margin::symmetric(16, 40))
-                                    .show(ui, |ui| {
-                                        ui.set_width((inner_w - 32.0).max(200.0));
-                                        ui.vertical_centered(|ui| {
-                                            ui.spinner();
-                                            ui.add_space(6.0);
-                                            ui.label(RichText::new("正在加载图层几何与属性预览，大文件请稍候…").size(12.0).color(muted));
-                                        });
-                                    });
-                            } else if let Some(ref err) = self.gis_preview_error {
-                                antd_alert(ui, AlertKind::Danger, err, dark);
-                            } else if !self.map_layers.is_empty() {
-                                let bm = self.resolve_basemap(&self.spatial_preview_basemap);
-                                let bm_spec = bm.as_ref().map(|b| BasemapSpec {
-                                    url_template: &b.url,
-                                    subdomains: &b.subdomains,
-                                    min_zoom: b.min_zoom,
-                                    max_zoom: b.max_zoom,
-                                    opacity: b.opacity,
                                 });
-                                render_map_canvas_with_basemap(
-                                    ui,
-                                    &mut self.map_state,
-                                    &self.map_layers,
-                                    280.0,
-                                    bm_spec,
-                                    &mut self.tile_cache,
-                                    &self.rt,
-                                );
-                            } else {
-                                antd_empty_state(
-                                    ui,
-                                    "选择矢量文件后，此处将自动展示地图空间预览、底图叠加与图层元数据",
-                                    160.0,
-                                    dark,
-                                );
+                                if let Some(name) = pick_layer {
+                                    if name != self.gis_selected_layer {
+                                        self.select_gis_layer(name);
+                                    }
+                                }
+                                let enc_summary = if self.gis_encoding.trim().is_empty() {
+                                    detect_gis_encoding_summary(&self.gis_input_path)
+                                } else {
+                                    format!("{} · 手动指定", self.gis_encoding.trim())
+                                };
+                                ui.add_space(6.0);
+                                ui.label(RichText::new(format!("编码：{enc_summary} · 可在「导入参数」中手动切换并重新读取")).size(11.0).color(muted));
                             }
                         });
 
@@ -6149,14 +6558,28 @@ impl DbStudioNextApp {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "数据库", false, dark);
+                                    let mut picked_db: Option<String> = None;
                                     antd_select(ui, "gx_imp_db", &active_db, half_w, dark, |ui| {
-                                        let _ = ui.selectable_label(true, &active_db);
+                                        for db in &active_db_options {
+                                            if ui.selectable_label(*db == active_db, db).clicked() {
+                                                picked_db = Some(db.clone());
+                                            }
+                                        }
                                     });
+                                    if let Some(db) = picked_db {
+                                        let default_db = self.active_profile().and_then(|p| p.database.clone());
+                                        self.active_db_override = if default_db.as_deref() == Some(db.as_str()) { None } else { Some(db) };
+                                        self.refresh_tables();
+                                        self.capture_active_tab_context();
+                                    }
                                 });
                             });
                             ui.add_space(8.0);
                             antd_field_label(ui, "目标表（schema.table）", false, dark);
-                            framed_text_input(ui, &mut self.gis_target_table, "public.roads", half_w, dark);
+                            let target_resp = antd_input(ui, &mut self.gis_target_table, "public.roads", half_w, false, dark);
+                            if target_resp.changed() {
+                                self.gis_target_table_touched = true;
+                            }
                             ui.add_space(8.0);
                             antd_field_label(ui, "导入模式", false, dark);
                             egui::Frame::new().fill(track_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::same(3)).show(ui, |ui| {
@@ -6191,15 +6614,31 @@ impl DbStudioNextApp {
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "文件编码", false, dark);
-                                    framed_text_input(ui, &mut self.gis_encoding, "自动识别；例如 UTF-8、CP936", half_w, dark);
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        antd_input(ui, &mut self.gis_encoding, "自动识别；例如 UTF-8、CP936", (half_w - 104.0).max(120.0), false, dark);
+                                        if antd_button(ui, "应用并重读", Some(Icon::Refresh), BtnKind::Default, dark)
+                                            .on_hover_text("使用当前编码重新读取图层元数据与属性预览")
+                                            .clicked()
+                                            && !self.gis_input_path.trim().is_empty()
+                                        {
+                                            let path = self.gis_input_path.clone();
+                                            self.start_gis_inspect(path);
+                                        }
+                                    });
                                 });
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "自动识别结果", false, dark);
+                                    let detected = if self.gis_encoding.trim().is_empty() {
+                                        detect_gis_encoding_summary(&self.gis_input_path)
+                                    } else {
+                                        format!("{} · 手动指定", self.gis_encoding.trim())
+                                    };
                                     egui::Frame::new().fill(subtle_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                                         ui.set_width((half_w - 20.0).max(80.0));
                                         ui.set_min_height(16.0);
-                                        ui.label(RichText::new(if self.gis_inspect.is_some() { "UTF-8 · 已解析" } else { "—" }).size(12.0).color(muted));
+                                        ui.label(RichText::new(if self.gis_inspect.is_some() { detected } else { "—".into() }).size(12.0).color(muted));
                                     });
                                 });
                             });
@@ -6221,16 +6660,23 @@ impl DbStudioNextApp {
                                     let req = gis_core::spatial_ops::GeosSingleLayerOpRequest {
                                         operation: "check_geometry".into(),
                                         input_path: self.gis_input_path.trim().to_string(),
-                                        output_path: None, driver_name: None, layer_name: None, output_layer_name: None,
+                                        output_path: None, driver_name: None,
+                                        layer_name: if self.gis_selected_layer.trim().is_empty() { None } else { Some(self.gis_selected_layer.clone()) },
+                                        output_layer_name: None,
                                         distance: None, quad_segs: None, tolerance: None, preserve_topology: false,
                                         gdal_bin: None, env: BTreeMap::new(),
                                     };
                                     let tx = self.tx.clone();
+                                    let check_layer = if self.gis_selected_layer.trim().is_empty() {
+                                        sel_layer.as_ref().map(|l| l.name.clone()).unwrap_or_default()
+                                    } else {
+                                        self.gis_selected_layer.clone()
+                                    };
                                     self.rt.spawn_blocking(move || {
                                         let res = gis_core::spatial_ops::geos_single_layer_op(&req)
-                                            .map(|r| format!("拓扑检查完成：{} 要素，{} 无效几何", r.feature_count, r.invalid_count))
+                                            .map(|r| (r.feature_count, r.invalid_count))
                                             .map_err(|e| e.to_string());
-                                        let _ = tx.send(BgEvent::GisOpDone(res));
+                                        let _ = tx.send(BgEvent::GisGeometryCheckDone { layer: check_layer, result: res });
                                     });
                                 }
                                 ui.add_space(8.0);
@@ -6242,6 +6688,108 @@ impl DbStudioNextApp {
                             antd_field_label(ui, "几何列名", false, dark);
                             framed_text_input(ui, &mut self.gis_geom_col, "geom", half_w, dark);
                             ui.add_space(8.0);
+
+                            // Field mapping & selection: always visible once a vector file is loaded (responsive widths)
+                            if !self.gis_field_mappings.is_empty() {
+                                let fm_inner_w = (inner_w - 22.0).max(320.0);
+                                let check_w = 22.0_f32;
+                                let arrow_w = 14.0_f32;
+                                let width_col_w = 56.0_f32;
+                                let target_type_w = 96.0_f32;
+                                let gap_total = 6.0 * 6.0;
+                                let flex_w = (fm_inner_w - 16.0 - check_w - arrow_w - width_col_w - target_type_w - gap_total).max(180.0);
+                                let src_name_w = (flex_w * 0.36).floor().max(72.0);
+                                let src_type_w = (flex_w * 0.28).floor().max(64.0);
+                                let tgt_name_w = (flex_w - src_name_w - src_type_w).max(72.0);
+                                egui::Frame::new()
+                                    .fill(subtle_bg)
+                                    .stroke(Stroke::new(1.0_f32, border_col))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.set_width(fm_inner_w);
+                                        let enabled_count = self.gis_field_mappings.iter().filter(|m| m.include).count();
+                                        let total_count = self.gis_field_mappings.len();
+                                        let mut select_all = false;
+                                        let mut select_none = false;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("字段选择、类型与长度映射（已选 {enabled_count} / {total_count}，长度留空默认不限）"))
+                                                    .strong()
+                                                    .size(11.5)
+                                                    .color(fg),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if antd_button(ui, "全不选", None, BtnKind::Default, dark).clicked() {
+                                                    select_none = true;
+                                                }
+                                                if antd_button(ui, "全选", None, BtnKind::Default, dark).clicked() {
+                                                    select_all = true;
+                                                }
+                                            });
+                                        });
+                                        if select_all {
+                                            for m in &mut self.gis_field_mappings { m.include = true; }
+                                        }
+                                        if select_none {
+                                            for m in &mut self.gis_field_mappings { m.include = false; }
+                                        }
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 6.0;
+                                            ui.add_space(check_w);
+                                            ui.add_sized([src_name_w, 18.0], egui::Label::new(RichText::new("源字段").strong().size(10.5).color(muted)));
+                                            ui.add_sized([src_type_w, 18.0], egui::Label::new(RichText::new("源类型").strong().size(10.5).color(muted)));
+                                            ui.add_space(arrow_w);
+                                            ui.add_sized([tgt_name_w, 18.0], egui::Label::new(RichText::new("目标字段").strong().size(10.5).color(muted)));
+                                            ui.add_sized([target_type_w, 18.0], egui::Label::new(RichText::new("目标类型").strong().size(10.5).color(muted)));
+                                            ui.add_sized([width_col_w, 18.0], egui::Label::new(RichText::new("字符长度").strong().size(10.5).color(muted)));
+                                        });
+                                        ScrollArea::vertical()
+                                            .id_salt("gx_imp_field_map_scroll")
+                                            .max_height(240.0)
+                                            .min_scrolled_height(240.0)
+                                            .show(ui, |ui| {
+                                            for (i, row) in self.gis_field_mappings.iter_mut().enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    antd_checkbox(ui, &mut row.include, "", dark);
+                                                    ui.add_sized(
+                                                        [src_name_w, 22.0],
+                                                        egui::Label::new(RichText::new(row.source.as_str()).size(11.0).color(if row.include { fg } else { muted }))
+                                                            .truncate()
+                                                            .selectable(false),
+                                                    ).on_hover_text(row.source.as_str());
+                                                    ui.add_sized(
+                                                        [src_type_w, 22.0],
+                                                        egui::Label::new(RichText::new(row.source_type.as_str()).size(10.5).color(muted))
+                                                            .truncate()
+                                                            .selectable(false),
+                                                    ).on_hover_text(row.source_type.as_str());
+                                                    ui.add_sized([arrow_w, 22.0], egui::Label::new(RichText::new("→").size(11.0).color(muted)));
+                                                    antd_input(ui, &mut row.target, "目标字段名", tgt_name_w, false, dark);
+                                                    let tt_label = gis_target_type_label(&row.target_type).to_string();
+                                                    antd_select(ui, ("gx_imp_fm_type", i), &tt_label, target_type_w, dark, |ui| {
+                                                        for (val, lbl) in [
+                                                            ("", "原类型"), ("string", "String"), ("integer", "Integer"), ("integer64", "Integer64"),
+                                                            ("real", "Real"), ("date", "Date"), ("time", "Time"), ("datetime", "DateTime"),
+                                                        ] {
+                                                            ui.selectable_value(&mut row.target_type, val.to_string(), lbl);
+                                                        }
+                                                    });
+                                                    let is_string_effective = row.target_type == "string"
+                                                        || (row.target_type.is_empty() && row.source_type.to_ascii_lowercase().starts_with("string"));
+                                                    if is_string_effective && row.include {
+                                                        antd_input(ui, &mut row.target_width, "不限", width_col_w, false, dark);
+                                                    } else {
+                                                        ui.add_sized([width_col_w, 22.0], egui::Label::new(RichText::new("-").size(11.0).color(muted)));
+                                                    }
+                                                });
+                                            }
+                                        });
+                                    });
+                                ui.add_space(8.0);
+                            }
 
                             egui::Frame::new().fill(card_bg).stroke(Stroke::new(1.0_f32, border_col)).corner_radius(CornerRadius::same(6)).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
                                 ui.set_width(inner_w - 20.0);
@@ -6301,25 +6849,28 @@ impl DbStudioNextApp {
                                         }
                                     });
                                     ui.add_space(8.0);
-                                    antd_field_label(ui, "字段映射 / 筛选（旧名=新名, -排除字段, 逗号分隔）", false, dark);
-                                    ui.add(egui::TextEdit::singleline(&mut self.gis_field_map).desired_width(inner_w - 20.0).hint_text("NAME=district_name, -CODE"));
+                                    if self.gis_field_mappings.is_empty() {
+                                        antd_field_label(ui, "字段映射 / 筛选（旧名=新名, -排除字段, 逗号分隔）", false, dark);
+                                        ui.add(egui::TextEdit::singleline(&mut self.gis_field_map).desired_width((inner_w - 40.0).max(180.0)).hint_text("NAME=district_name, -CODE"));
+                                    }
                                     ui.add_space(6.0);
                                     antd_field_label(ui, "GDAL 创建选项（每行 KEY=VALUE 或 -lco 参数）", false, dark);
-                                    ui.add(egui::TextEdit::multiline(&mut self.gis_gdal_options).code_editor().desired_rows(2).desired_width(inner_w - 20.0).hint_text("PRECISION=NO"));
+                                    ui.add(egui::TextEdit::multiline(&mut self.gis_gdal_options).code_editor().desired_rows(2).desired_width((inner_w - 40.0).max(180.0)).hint_text("PRECISION=NO"));
                                     ui.add_space(6.0);
                                     antd_field_label(ui, "额外 GDAL / PROJ 参数（每行，如 --config KEY VALUE / -where ...）", false, dark);
-                                    ui.add(egui::TextEdit::multiline(&mut self.gis_extra_args).code_editor().desired_rows(2).desired_width(inner_w - 20.0).hint_text("--config OGR_SQLITE_SYNCHRONOUS OFF"));
+                                    ui.add(egui::TextEdit::multiline(&mut self.gis_extra_args).code_editor().desired_rows(2).desired_width((inner_w - 40.0).max(180.0)).hint_text("--config OGR_SQLITE_SYNCHRONOUS OFF"));
                                 }
                             });
                             ui.add_space(12.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let action_row_width = ui.available_width();
+                            ui.allocate_ui_with_layout(Vec2::new(action_row_width, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let ready = !self.gis_input_path.trim().is_empty()
                                     && !self.gis_target_table.trim().is_empty()
                                     && !self.gis_transfer_busy;
                                 if antd_button(ui, if self.gis_transfer_busy { "正在导入..." } else { "导入数据" }, Some(Icon::Play), if ready { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() && ready {
                                     if let Some(profile) = self.effective_profile() {
                                         let layer = self.gis_inspect.as_ref()
-                                            .and_then(|i| i.layers.first())
+                                            .and_then(|i| i.layers.iter().find(|l| l.name == self.gis_selected_layer).or_else(|| i.layers.first()))
                                             .map(|l| (
                                                 l.name.clone(),
                                                 l.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>(),
@@ -6333,6 +6884,24 @@ impl DbStudioNextApp {
                                                     .file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
                                                 (stem, Vec::new(), Vec::new())
                                             });
+                                        let structured_mappings: Vec<gis_exchange::FieldMappingSpec> = self.gis_field_mappings
+                                            .iter()
+                                            .map(|m| gis_exchange::FieldMappingSpec {
+                                                source: m.source.clone(),
+                                                target: m.target.clone(),
+                                                include: m.include,
+                                                target_type: {
+                                                    let t = m.target_type.trim();
+                                                    if t.is_empty() { None } else { Some(t.to_string()) }
+                                                },
+                                                target_width: m.target_width.trim().parse::<u32>().ok(),
+                                            })
+                                            .collect();
+                                        let legacy_field_map = if structured_mappings.is_empty() {
+                                            self.gis_field_map.clone()
+                                        } else {
+                                            String::new()
+                                        };
                                         let spec = gis_exchange::ImportSpec {
                                             profile: profile.clone(),
                                             input_path: self.gis_input_path.trim().to_string(),
@@ -6345,7 +6914,8 @@ impl DbStudioNextApp {
                                             encoding: self.gis_encoding.trim().to_string(),
                                             src_crs: self.gis_src_crs.trim().to_string(),
                                             dst_crs: self.gis_dst_crs.trim().to_string(),
-                                            field_map: self.gis_field_map.clone(),
+                                            field_map: legacy_field_map,
+                                            field_mappings: structured_mappings,
                                             gdal_options: self.gis_gdal_options.clone(),
                                             extra_args: self.gis_extra_args.clone(),
                                             make_valid: self.gis_make_valid,
@@ -6402,6 +6972,397 @@ impl DbStudioNextApp {
                                 }
                             });
                         });
+
+                    // Match the Web page: preview card appears only after a file/layer is available,
+                    // or while its preview is loading / reporting an error.
+                    if self.gis_inspect.is_some() || self.gis_preview_loading || self.gis_preview_error.is_some() {
+                        ui.add_space(12.0);
+                        egui::Frame::new()
+                            .fill(card_bg)
+                            .stroke(Stroke::new(1.0_f32, border_col))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(16))
+                            .show(ui, |ui| {
+                            ui.set_width(inner_w);
+                            let bm_opts = self.basemap_options();
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(inner_w, 28.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let badge_txt = if self.gis_preview_loading { "…" } else if !self.map_layers.is_empty() { "✓" } else { "◎" };
+                                    let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 20.0), egui::Sense::hover());
+                                    ui.painter().rect_filled(r, CornerRadius::same(4), soft_bg);
+                                    ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, badge_txt, FontId::proportional(11.0), accent);
+                                    ui.label(RichText::new("数据与字段预览").strong().size(13.0).color(fg));
+                                    if let Some(layer) = &sel_layer {
+                                        ui.add_space(8.0);
+                                        let mut meta_parts = vec![format!("图层：{}", layer.name)];
+                                        if let Some(ref gtype) = layer.geometry_type { meta_parts.push(gtype.clone()); }
+                                        if let Some(fc) = layer.feature_count { meta_parts.push(format!("{fc} 要素")); }
+                                        if let Some(ref crs) = layer.crs { meta_parts.push(crs.clone()); }
+                                        ui.label(RichText::new(meta_parts.join(" · ")).size(11.0).color(muted));
+                                    }
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 4.0;
+                                        if tool_btn(ui, Icon::Maximize, None, fg, false).on_hover_text("缩放至全图").clicked() && !self.map_layers.is_empty() {
+                                            self.map_state.fit_layers(&self.map_layers, Vec2::new(inner_w, 280.0));
+                                        }
+                                        if antd_button(ui, "−", None, BtnKind::Default, dark).on_hover_text("缩小一级").clicked() {
+                                            self.map_state.scale = (self.map_state.scale * 0.5).clamp(1e-6, 1e8);
+                                        }
+                                        if antd_button(ui, "+", None, BtnKind::Default, dark).on_hover_text("放大一级").clicked() {
+                                            self.map_state.scale = (self.map_state.scale * 2.0).clamp(1e-6, 1e8);
+                                        }
+                                        let bm_lbl = self.spatial_preview_basemap.clone();
+                                        antd_select(ui, "gx_basemap_cb", &bm_lbl, 112.0, dark, |ui| {
+                                            ui.selectable_value(&mut self.spatial_preview_basemap, "无底图".into(), "无底图");
+                                            for (name, _, _) in &bm_opts {
+                                                ui.selectable_value(&mut self.spatial_preview_basemap, name.clone(), name);
+                                            }
+                                        });
+                                    });
+                                },
+                            );
+                            ui.add_space(8.0);
+                            if self.gis_preview_loading {
+                                egui::Frame::new()
+                                    .fill(subtle_bg)
+                                    .stroke(Stroke::new(1.0_f32, border_col))
+                                    .corner_radius(CornerRadius::same(6))
+                                    .inner_margin(Margin::symmetric(16, 40))
+                                    .show(ui, |ui| {
+                                        ui.set_width((inner_w - 32.0).max(200.0));
+                                        ui.vertical_centered(|ui| {
+                                            ui.spinner();
+                                            ui.add_space(6.0);
+                                            ui.label(RichText::new("正在加载图层几何与属性预览，大文件请稍候…").size(12.0).color(muted));
+                                        });
+                                    });
+                            } else if let Some(ref err) = self.gis_preview_error {
+                                antd_alert(ui, AlertKind::Danger, err, dark);
+                            } else if !self.map_layers.is_empty() {
+                                let mut fields_meta: Vec<(String, String)> = sel_layer
+                                    .as_ref()
+                                    .map(|layer| layer.fields.iter().map(|f| (f.name.clone(), format_gis_source_field_type(f))).collect())
+                                    .unwrap_or_default();
+                                if fields_meta.is_empty() {
+                                    if let Some(first) = self.map_layers.first().and_then(|l| l.properties.first()) {
+                                        fields_meta = first.keys().map(|k| (k.clone(), String::new())).collect();
+                                    }
+                                }
+                                let row_count = self.map_layers.first().map(|l| l.properties.len()).unwrap_or(0);
+                                let page_size = 100usize;
+                                let total_pages = if row_count == 0 { 1 } else { (row_count + page_size - 1) / page_size };
+                                if self.gis_preview_page >= total_pages {
+                                    self.gis_preview_page = total_pages.saturating_sub(1);
+                                }
+                                let page_start = self.gis_preview_page * page_size;
+                                let page_rows: Vec<(usize, Vec<String>)> = self
+                                    .map_layers
+                                    .first()
+                                    .map(|layer| {
+                                        layer
+                                            .properties
+                                            .iter()
+                                            .enumerate()
+                                            .skip(page_start)
+                                            .take(page_size)
+                                            .map(|(idx, props)| {
+                                                let cells = fields_meta
+                                                    .iter()
+                                                    .map(|(name, _)| format_gis_preview_value(props.get(name)))
+                                                    .collect();
+                                                (idx, cells)
+                                            })
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let selected_feature = self
+                                    .map_state
+                                    .selected_feature
+                                    .and_then(|(li, fi)| if li == 0 { Some(fi) } else { None });
+                                let selected_row: Option<(usize, Vec<(String, String)>)> = selected_feature.and_then(|fi| {
+                                    self.map_layers.first().and_then(|layer| {
+                                        layer.properties.get(fi).map(|props| {
+                                            (
+                                                fi,
+                                                fields_meta
+                                                    .iter()
+                                                    .map(|(name, _)| (name.clone(), format_gis_preview_value(props.get(name))))
+                                                    .collect(),
+                                            )
+                                        })
+                                    })
+                                });
+
+                                let sidebar_w = 232.0_f32;
+                                let map_w = (inner_w - sidebar_w - 12.0).max(260.0);
+                                let bm = self.resolve_basemap(&self.spatial_preview_basemap);
+                                let bm_spec = bm.as_ref().map(|b| BasemapSpec {
+                                    url_template: &b.url,
+                                    subdomains: &b.subdomains,
+                                    min_zoom: b.min_zoom,
+                                    max_zoom: b.max_zoom,
+                                    opacity: b.opacity,
+                                });
+                                ui.horizontal_top(|ui| {
+                                    ui.vertical(|ui| {
+                                        ui.set_width(map_w);
+                                        render_map_canvas_with_basemap(
+                                            ui,
+                                            &mut self.map_state,
+                                            &self.map_layers,
+                                            280.0,
+                                            bm_spec,
+                                            &mut self.tile_cache,
+                                            &self.rt,
+                                        );
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(if self.map_state.selected_feature.is_some() {
+                                                    "已选中要素：点击右侧属性表或地图继续定位"
+                                                } else {
+                                                    "拖动框选导入范围 · 仅对导入操作生效"
+                                                })
+                                                .size(10.5)
+                                                .color(muted),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let crs_label = self.gis_src_crs.clone();
+                                                let crs_label = if crs_label.trim().is_empty() {
+                                                    sel_layer.as_ref().and_then(|l| l.crs.clone()).unwrap_or_else(|| "未定义".into())
+                                                } else {
+                                                    crs_label
+                                                };
+                                                ui.label(RichText::new(crs_label).size(10.5).color(muted));
+                                            });
+                                        });
+                                    });
+                                    ui.add_space(8.0);
+                                    ui.vertical(|ui| {
+                                        ui.set_width(sidebar_w);
+                                        egui::Frame::new()
+                                            .fill(subtle_bg)
+                                            .stroke(Stroke::new(1.0_f32, border_col))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_width((sidebar_w - 22.0).max(120.0));
+                                                ui.label(RichText::new("图层").strong().size(11.5).color(fg));
+                                                let layer_name = sel_layer.as_ref().map(|l| l.name.clone()).unwrap_or_default();
+                                                ui.label(RichText::new(layer_name).size(11.0).color(fg));
+                                                ui.add_space(4.0);
+                                                let geom_type = sel_layer
+                                                    .as_ref()
+                                                    .and_then(|l| l.geometry_type.clone())
+                                                    .unwrap_or_else(|| "未知".into());
+                                                let crs_val = if self.gis_src_crs.trim().is_empty() {
+                                                    sel_layer.as_ref().and_then(|l| l.crs.clone()).unwrap_or_else(|| "未定义".into())
+                                                } else {
+                                                    self.gis_src_crs.trim().to_string()
+                                                };
+                                                let feature_total = sel_layer
+                                                    .as_ref()
+                                                    .and_then(|l| l.feature_count)
+                                                    .map(|v| v.to_string())
+                                                    .unwrap_or_else(|| "未知".into());
+                                                egui::Grid::new("gis_preview_layer_meta").num_columns(2).spacing([10.0, 3.0]).show(ui, |ui| {
+                                                    ui.label(RichText::new("几何").size(10.5).color(muted));
+                                                    ui.label(RichText::new(geom_type).size(10.5).color(fg));
+                                                    ui.end_row();
+                                                    ui.label(RichText::new("坐标系").size(10.5).color(muted));
+                                                    ui.label(RichText::new(crs_val).size(10.5).color(fg));
+                                                    ui.end_row();
+                                                    ui.label(RichText::new("要素总数").size(10.5).color(muted));
+                                                    ui.label(RichText::new(feature_total).size(10.5).color(fg));
+                                                    ui.end_row();
+                                                    ui.label(RichText::new("字段数").size(10.5).color(muted));
+                                                    ui.label(RichText::new(format!("{}", fields_meta.len())).size(10.5).color(fg));
+                                                    ui.end_row();
+                                                });
+                                            });
+                                        ui.add_space(6.0);
+                                        egui::Frame::new()
+                                            .fill(subtle_bg)
+                                            .stroke(Stroke::new(1.0_f32, border_col))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_width((sidebar_w - 22.0).max(120.0));
+                                                ui.horizontal(|ui| {
+                                                    ui.label(RichText::new("识别结果").strong().size(11.5).color(fg));
+                                                    if let Some((fi, _)) = &selected_row {
+                                                        ui.label(RichText::new(format!("#{}", fi + 1)).size(10.5).color(accent));
+                                                    }
+                                                });
+                                                if let Some((_, attrs)) = &selected_row {
+                                                    ScrollArea::vertical().id_salt("gis_preview_identify_scroll").max_height(150.0).show(ui, |ui| {
+                                                        egui::Grid::new("gis_preview_identify_grid").num_columns(2).spacing([8.0, 3.0]).striped(true).show(ui, |ui| {
+                                                            for (name, value) in attrs {
+                                                                ui.label(RichText::new(name.as_str()).size(10.5).strong().color(muted)).on_hover_text(name);
+                                                                ui.label(RichText::new(truncate_gis_preview_cell(value, 40)).size(10.5).color(fg)).on_hover_text(value);
+                                                                ui.end_row();
+                                                            }
+                                                        });
+                                                    });
+                                                } else {
+                                                    ui.label(
+                                                        RichText::new("切换到「识别要素」后点击地图，或选择下方属性表中的一行。")
+                                                            .size(10.5)
+                                                            .color(muted),
+                                                    );
+                                                }
+                                                ui.add_space(4.0);
+                                                ui.label(RichText::new("只检查当前预览样本，不会查询整层数据。").size(10.0).color(muted));
+                                            });
+                                    });
+                                });
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("属性表").strong().size(12.0).color(fg));
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "显示 {} 条样本 / {} 个要素 · 点击行定位地图",
+                                            row_count,
+                                            sel_layer
+                                                .as_ref()
+                                                .and_then(|l| l.feature_count)
+                                                .map(|v| v.to_string())
+                                                .unwrap_or_else(|| "未知".into())
+                                        ))
+                                        .size(10.5)
+                                        .color(muted),
+                                    );
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if antd_button(ui, "下一页", None, BtnKind::Default, dark).clicked() && self.gis_preview_page + 1 < total_pages {
+                                            self.gis_preview_page += 1;
+                                        }
+                                        ui.label(RichText::new(format!("第 {} / {} 页", self.gis_preview_page + 1, total_pages)).size(10.5).color(muted));
+                                        if antd_button(ui, "上一页", None, BtnKind::Default, dark).clicked() && self.gis_preview_page > 0 {
+                                            self.gis_preview_page -= 1;
+                                        }
+                                    });
+                                });
+                                ui.add_space(4.0);
+                                if fields_meta.is_empty() {
+                                    ui.label(RichText::new("该图层没有属性字段").size(11.0).color(muted));
+                                } else {
+                                    let mut clicked_row: Option<usize> = None;
+                                    egui::Frame::new()
+                                        .fill(subtle_bg)
+                                        .stroke(Stroke::new(1.0_f32, border_col))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(8, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width((inner_w - 18.0).max(200.0));
+                                            ScrollArea::both()
+                                                .id_salt("gis_preview_attrs_scroll")
+                                                .max_height(250.0)
+                                                .min_scrolled_height(250.0)
+                                                .show(ui, |ui| {
+                                                egui::Grid::new("gis_preview_attrs_grid").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                                                    for (name, stype) in &fields_meta {
+                                                        let title = if stype.is_empty() { name.clone() } else { format!("{name} · {stype}") };
+                                                        ui.label(RichText::new(title).strong().size(11.0).color(fg)).on_hover_text(format!("字段：{name}\n类型：{}", if stype.is_empty() { "未知" } else { stype.as_str() }));
+                                                    }
+                                                    ui.end_row();
+                                                    for (row_idx, cells) in &page_rows {
+                                                        let is_sel = selected_feature == Some(*row_idx);
+                                                        for cell in cells {
+                                                            let shown = truncate_gis_preview_cell(cell, 48);
+                                                            let text = if is_sel { format!("▸ {shown}") } else { shown };
+                                                            let resp = ui
+                                                                .add(
+                                                                    egui::Label::new(RichText::new(text).size(11.0).color(if is_sel { accent } else { fg }))
+                                                                        .sense(egui::Sense::click()),
+                                                                )
+                                                                .on_hover_text(cell);
+                                                            if resp.clicked() {
+                                                                clicked_row = Some(*row_idx);
+                                                            }
+                                                        }
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                            });
+                                        });
+                                    if let Some(idx) = clicked_row {
+                                        self.map_state.selected_feature = Some((0, idx));
+                                    }
+                                }
+                            } else if let Some(layer) = &sel_layer {
+                                let preview_fields: Vec<(String, String)> = layer
+                                    .fields
+                                    .iter()
+                                    .map(|f| (f.name.clone(), format_gis_source_field_type(f)))
+                                    .collect();
+                                ui.label(RichText::new(format!("已读取图层「{}」结构（{} 个字段），暂无可渲染几何预览。", layer.name, preview_fields.len())).size(11.5).color(muted));
+                                if !preview_fields.is_empty() {
+                                    ui.add_space(6.0);
+                                    egui::Frame::new()
+                                        .fill(subtle_bg)
+                                        .stroke(Stroke::new(1.0_f32, border_col))
+                                        .corner_radius(CornerRadius::same(6))
+                                        .inner_margin(Margin::symmetric(10, 6))
+                                        .show(ui, |ui| {
+                                            ui.set_width((inner_w - 22.0).max(200.0));
+                                            ScrollArea::vertical().id_salt("gis_preview_schema_only_scroll").max_height(200.0).show(ui, |ui| {
+                                                egui::Grid::new("gis_preview_schema_only_grid").num_columns(2).striped(true).spacing([18.0, 4.0]).show(ui, |ui| {
+                                                    ui.label(RichText::new("字段名").strong().size(11.0).color(muted));
+                                                    ui.label(RichText::new("源类型").strong().size(11.0).color(muted));
+                                                    ui.end_row();
+                                                    for (fname, ftype) in &preview_fields {
+                                                        ui.label(RichText::new(fname).size(11.0).color(fg));
+                                                        ui.label(RichText::new(ftype).size(10.5).color(muted));
+                                                        ui.end_row();
+                                                    }
+                                                });
+                                            });
+                                        });
+                                }
+                            } else {
+                                antd_empty_state(
+                                    ui,
+                                    "选择矢量文件后，此处将自动展示地图空间预览、底图叠加与图层元数据",
+                                    160.0,
+                                    dark,
+                                );
+                            }
+                            });
+                    }
+
+                    if let Some((layer, feature_count, invalid_count)) = &self.gis_geometry_report {
+                        ui.add_space(12.0);
+                        egui::Frame::new()
+                            .fill(card_bg)
+                            .stroke(Stroke::new(1.0_f32, border_col))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(16))
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                step_head(ui, "✓", &format!("几何检查报告 · {layer}"));
+                                let message = if *invalid_count > 0 {
+                                    format!("发现 {invalid_count} 个几何问题")
+                                } else {
+                                    "未发现可检查的几何问题".to_string()
+                                };
+                                antd_alert(
+                                    ui,
+                                    if *invalid_count > 0 { AlertKind::Warning } else { AlertKind::Success },
+                                    &format!("{message} · 要素 {feature_count} · 无效几何 {invalid_count}"),
+                                    dark,
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    RichText::new("可勾选「导入前修复无效几何」以在导入时自动修复无效几何。")
+                                        .size(10.5)
+                                        .color(muted),
+                                );
+                            });
+                    }
+
+                    ui.add_space(12.0);
+
                 }
 
                 // =========================================================================
@@ -6429,6 +7390,9 @@ impl DbStudioNextApp {
                                     });
                                     if let Some(id) = switched_conn {
                                         self.active_conn_id = Some(id);
+                                        self.gis_target_table.clear();
+                                        self.gis_export_fields.clear();
+                                        self.gis_export_fields_table.clear();
                                         self.refresh_tables();
                                         self.capture_active_tab_context();
                                     }
@@ -6436,21 +7400,40 @@ impl DbStudioNextApp {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "数据库", false, dark);
+                                    let mut picked_db: Option<String> = None;
                                     antd_select(ui, "gx_exp_db", &active_db, half_w, dark, |ui| {
-                                        let _ = ui.selectable_label(true, &active_db);
+                                        for db in &active_db_options {
+                                            if ui.selectable_label(*db == active_db, db).clicked() {
+                                                picked_db = Some(db.clone());
+                                            }
+                                        }
                                     });
+                                    if let Some(db) = picked_db {
+                                        let default_db = self.active_profile().and_then(|p| p.database.clone());
+                                        self.active_db_override = if default_db.as_deref() == Some(db.as_str()) { None } else { Some(db) };
+                                        self.gis_target_table.clear();
+                                        self.gis_export_fields.clear();
+                                        self.gis_export_fields_table.clear();
+                                        self.refresh_tables();
+                                        self.capture_active_tab_context();
+                                    }
                                 });
                             });
                             ui.add_space(8.0);
                             antd_field_label(ui, "源表", false, dark);
                             let tbl_sel = if self.gis_target_table.is_empty() { "选择要导出的源表".to_string() } else { self.gis_target_table.clone() };
+                            let mut picked_export_table: Option<String> = None;
                             antd_select(ui, "gx_exp_tbl", &tbl_sel, half_w, dark, |ui| {
                                 for name in &table_names {
                                     if ui.selectable_label(self.gis_target_table == *name, name).clicked() {
-                                        self.gis_target_table = name.clone();
+                                        picked_export_table = Some(name.clone());
                                     }
                                 }
                             });
+                            if let Some(name) = picked_export_table {
+                                self.gis_target_table = name.clone();
+                                self.load_gis_export_fields(name);
+                            }
                             ui.add_space(8.0);
                             if antd_button(ui, "刷新表清单", Some(Icon::Refresh), BtnKind::Default, dark).clicked() {
                                 self.refresh_tables();
@@ -6526,18 +7509,72 @@ impl DbStudioNextApp {
                                 }
                                 if self.gis_advanced_open {
                                     ui.add_space(4.0);
-                                    antd_field_label(ui, "字段筛选 / 映射（旧名=新名, -排除字段, 逗号分隔）", false, dark);
-                                    ui.add(egui::TextEdit::singleline(&mut self.gis_field_map).desired_width(inner_w - 20.0).hint_text("name=district_name, -code"));
+                                    if self.gis_export_fields.is_empty() {
+                                        antd_field_label(ui, "字段筛选 / 映射（旧名=新名, -排除字段, 逗号分隔）", false, dark);
+                                        ui.add(egui::TextEdit::singleline(&mut self.gis_field_map).desired_width(inner_w - 20.0).hint_text("name=district_name, -code"));
+                                        if !self.gis_target_table.trim().is_empty() && self.gis_export_fields_table != self.gis_target_table {
+                                            ui.add_space(4.0);
+                                            if antd_button(ui, "加载源表字段", Some(Icon::Refresh), BtnKind::Default, dark).clicked() {
+                                                let t = self.gis_target_table.clone();
+                                                self.load_gis_export_fields(t);
+                                            }
+                                        }
+                                    } else {
+                                        let enabled_count = self.gis_export_fields.iter().filter(|m| m.enabled).count();
+                                        let total_count = self.gis_export_fields.len();
+                                        let mut select_all = false;
+                                        let mut select_none = false;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                RichText::new(format!("导出字段（已选 {enabled_count} / {total_count}，未勾选字段不导出）"))
+                                                    .size(11.5)
+                                                    .color(fg),
+                                            );
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                if antd_button(ui, "全不选", None, BtnKind::Default, dark).clicked() {
+                                                    select_none = true;
+                                                }
+                                                if antd_button(ui, "全选", None, BtnKind::Default, dark).clicked() {
+                                                    select_all = true;
+                                                }
+                                            });
+                                        });
+                                        if select_all {
+                                            for m in &mut self.gis_export_fields { m.enabled = true; }
+                                        }
+                                        if select_none {
+                                            for m in &mut self.gis_export_fields { m.enabled = false; }
+                                        }
+                                        ScrollArea::vertical().id_salt("gx_exp_field_map_scroll").max_height(200.0).show(ui, |ui| {
+                                            let exp_row_w = (inner_w - 40.0).max(320.0);
+                                            let exp_col_w = ((exp_row_w - 22.0 - 18.0 - 18.0) * 0.5).max(110.0);
+                                            for row in self.gis_export_fields.iter_mut() {
+                                                ui.horizontal(|ui| {
+                                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                                    antd_checkbox(ui, &mut row.enabled, "", dark);
+                                                    ui.add_sized(
+                                                        [exp_col_w, 22.0],
+                                                        egui::Label::new(RichText::new(row.source.as_str()).size(11.0).color(if row.enabled { fg } else { muted }))
+                                                            .truncate()
+                                                            .selectable(false),
+                                                    ).on_hover_text(row.source.as_str());
+                                                    ui.label(RichText::new("→").size(11.0).color(muted));
+                                                    antd_input(ui, &mut row.target, "目标字段名", exp_col_w, false, dark);
+                                                });
+                                            }
+                                        });
+                                    }
                                     ui.add_space(6.0);
                                     antd_field_label(ui, "GDAL 创建选项（每行 KEY=VALUE 或 -lco 参数）", false, dark);
-                                    ui.add(egui::TextEdit::multiline(&mut self.gis_gdal_options).code_editor().desired_rows(2).desired_width(inner_w - 20.0).hint_text("PRECISION=NO"));
+                                    ui.add(egui::TextEdit::multiline(&mut self.gis_gdal_options).code_editor().desired_rows(2).desired_width((inner_w - 40.0).max(180.0)).hint_text("PRECISION=NO"));
                                     ui.add_space(6.0);
                                     antd_field_label(ui, "额外 GDAL / PROJ 参数（每行，如 --config KEY VALUE / -where ...）", false, dark);
-                                    ui.add(egui::TextEdit::multiline(&mut self.gis_extra_args).code_editor().desired_rows(2).desired_width(inner_w - 20.0).hint_text("-where \"code IS NOT NULL\""));
+                                    ui.add(egui::TextEdit::multiline(&mut self.gis_extra_args).code_editor().desired_rows(2).desired_width((inner_w - 40.0).max(180.0)).hint_text("-where \"code IS NOT NULL\""));
                                 }
                             });
                             ui.add_space(12.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let action_row_width = ui.available_width();
+                            ui.allocate_ui_with_layout(Vec2::new(action_row_width, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let can_export = !self.gis_target_table.trim().is_empty() && !self.gis_transfer_busy;
                                 if antd_button(ui, if self.gis_transfer_busy { "正在导出..." } else { "选择路径并导出" }, Some(Icon::Upload), if can_export { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() && can_export {
                                     if self.gis_output_path.trim().is_empty() {
@@ -6561,7 +7598,28 @@ impl DbStudioNextApp {
                                         let src_crs = self.gis_src_crs.trim().to_string();
                                         let dst_crs = self.gis_dst_crs.trim().to_string();
                                         let encoding = dst_encoding.trim().to_string();
-                                        let field_map = self.gis_field_map.clone();
+                                        let derived_field_map = self
+                                            .gis_export_fields
+                                            .iter()
+                                            .filter_map(|m| {
+                                                if !m.enabled {
+                                                    Some(format!("-{}", m.source))
+                                                } else {
+                                                    let target = m.target.trim();
+                                                    if !target.is_empty() && target != m.source {
+                                                        Some(format!("{}={}", m.source, target))
+                                                    } else {
+                                                        None
+                                                    }
+                                                }
+                                            })
+                                            .collect::<Vec<_>>()
+                                            .join(", ");
+                                        let field_map = if !self.gis_field_map.trim().is_empty() {
+                                            self.gis_field_map.clone()
+                                        } else {
+                                            derived_field_map
+                                        };
                                         let gdal_options = self.gis_gdal_options.clone();
                                         let extra_args = self.gis_extra_args.clone();
                                         let tx = self.tx.clone();
@@ -6631,36 +7689,12 @@ impl DbStudioNextApp {
                                         .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab"])
                                         .pick_file()
                                     {
-                                        self.gis_input_path = p.display().to_string();
-                                        self.gis_preview_loading = true;
-                                        self.gis_preview_error = None;
-                                        self.gis_inspect = None;
-                                        self.map_layers.clear();
-                                        let path_str = self.gis_input_path.clone();
-                                        let tx = self.tx.clone();
-                                        self.rt.spawn_blocking(move || {
-                                            let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                                                path: path_str, open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                                            }).map_err(|e| e.to_string());
-                                            let _ = tx.send(BgEvent::GisInspectDone(res));
-                                        });
+                                        self.start_gis_inspect(p.display().to_string());
                                     }
                                 }
                                 if antd_button(ui, ".gdb 目录", Some(Icon::Folder), BtnKind::Default, dark).clicked() {
                                     if let Some(d) = rfd::FileDialog::new().pick_folder() {
-                                        self.gis_input_path = d.display().to_string();
-                                        self.gis_preview_loading = true;
-                                        self.gis_preview_error = None;
-                                        self.gis_inspect = None;
-                                        self.map_layers.clear();
-                                        let path_str = self.gis_input_path.clone();
-                                        let tx = self.tx.clone();
-                                        self.rt.spawn_blocking(move || {
-                                            let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                                                path: path_str, open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                                            }).map_err(|e| e.to_string());
-                                            let _ = tx.send(BgEvent::GisInspectDone(res));
-                                        });
+                                        self.start_gis_inspect(d.display().to_string());
                                     }
                                 }
                             });
@@ -6755,7 +7789,8 @@ impl DbStudioNextApp {
                                 });
                             });
                             ui.add_space(12.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let action_row_width = ui.available_width();
+                            ui.allocate_ui_with_layout(Vec2::new(action_row_width, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let ready = !self.gis_input_path.trim().is_empty() && !self.gis_output_path.trim().is_empty();
                                 if antd_button(ui, "开始转换", Some(Icon::DataSync), if ready { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() && ready {
                                     let input_path = self.gis_input_path.trim().to_string();
@@ -6841,9 +7876,20 @@ impl DbStudioNextApp {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "源数据库", false, dark);
+                                    let mut picked_db: Option<String> = None;
                                     antd_select(ui, "gx_mig_src_db", &active_db, half_w, dark, |ui| {
-                                        let _ = ui.selectable_label(true, &active_db);
+                                        for db in &active_db_options {
+                                            if ui.selectable_label(*db == active_db, db).clicked() {
+                                                picked_db = Some(db.clone());
+                                            }
+                                        }
                                     });
+                                    if let Some(db) = picked_db {
+                                        let default_db = self.active_profile().and_then(|p| p.database.clone());
+                                        self.active_db_override = if default_db.as_deref() == Some(db.as_str()) { None } else { Some(db) };
+                                        self.refresh_tables();
+                                        self.capture_active_tab_context();
+                                    }
                                 });
                             });
                             ui.add_space(8.0);
@@ -6886,9 +7932,19 @@ impl DbStudioNextApp {
                                 ui.add_space(12.0);
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "目标数据库", false, dark);
-                                    antd_select(ui, "gx_mig_dst_db", &migrate_dst_db, half_w, dark, |ui| {
-                                        let _ = ui.selectable_label(true, &migrate_dst_db);
-                                    });
+                                    if migrate_dst_can_switch {
+                                        let db_label = if migrate_dst_db.is_empty() { "选择目标数据库".to_string() } else { migrate_dst_db.clone() };
+                                        antd_select(ui, "gx_mig_dst_db", &db_label, half_w, dark, |ui| {
+                                            for database in &migrate_dst_db_options {
+                                                if ui.selectable_label(*database == migrate_dst_db, database).clicked() {
+                                                    migrate_dst_db = database.clone();
+                                                }
+                                            }
+                                            if migrate_dst_db_options.is_empty() && self.gis_migrate_db_loading.contains(&migrate_dst_conn) {
+                                                ui.label(RichText::new("正在加载数据库列表…").size(11.0).color(muted));
+                                            }
+                                        });
+                                    }
                                 });
                             });
                             ui.add_space(8.0);
@@ -6898,10 +7954,17 @@ impl DbStudioNextApp {
                             antd_field_label(ui, "每批写入行数（pageSize）", false, dark);
                             framed_text_input(ui, &mut migrate_batch_size, "500", half_w, dark);
                             ui.add_space(12.0);
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let ready = !self.gis_target_table.trim().is_empty() && !out_layer_name.trim().is_empty() && !self.gis_migrate_busy;
+                            let action_row_width = ui.available_width();
+                            ui.allocate_ui_with_layout(Vec2::new(action_row_width, 34.0), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let ready = !self.gis_target_table.trim().is_empty()
+                                    && !out_layer_name.trim().is_empty()
+                                    && (!migrate_dst_can_switch || !migrate_dst_db.is_empty())
+                                    && !self.gis_migrate_busy;
                                 if antd_button(ui, if self.gis_migrate_busy { "正在迁移..." } else { "开始迁移" }, Some(Icon::SchemaSync), if ready { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() && ready {
-                                    if let (Some(src_profile), Some(dst_profile)) = (self.effective_profile(), migrate_dst_profile.clone()) {
+                                    if let (Some(src_profile), Some(mut dst_profile)) = (self.effective_profile(), migrate_dst_profile.clone()) {
+                                        if migrate_dst_can_switch && !migrate_dst_db.is_empty() {
+                                            dst_profile.database = Some(migrate_dst_db.clone());
+                                        }
                                         let src_schema = self.current_schema();
                                         let src_table = self.gis_target_table.trim().to_string();
                                         let dst_engine = dst_profile.engine;
@@ -6944,6 +8007,7 @@ impl DbStudioNextApp {
             d.insert_temp(ctx_id.with("src_layer"), src_layer_sel);
             d.insert_temp(ctx_id.with("mig_dst_conn"), migrate_dst_conn);
             d.insert_temp(ctx_id.with("mig_batch"), migrate_batch_size);
+            d.insert_temp(migrate_dst_db_key, migrate_dst_db);
         });
 
         // Inner footer + floating dark-blue GIS AI Assistant pill (exact match to Image 3!)
@@ -6971,6 +8035,44 @@ impl DbStudioNextApp {
         profile.engine = DatabaseEngine::Mongodb;
         profile.database = Some(db.to_string());
         Some(profile)
+    }
+
+    fn load_mongo_databases(&mut self) {
+        if self.mongo_meta_loading {
+            return;
+        }
+        let Some(profile) = self.mongo_connection(&self.mongo_db) else {
+            self.push_toast(ToastKind::Error, "未找到可用的 MongoDB 连接");
+            return;
+        };
+        self.mongo_meta_loading = true;
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let res = db_core::mongodb::list_databases(&profile).await.map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::MongoDatabasesLoaded(res));
+        });
+    }
+
+    fn load_mongo_collections(&mut self) {
+        let db = self.mongo_db.trim().to_string();
+        if db.is_empty() {
+            self.mongo_collections.clear();
+            return;
+        }
+        let Some(profile) = self.mongo_connection(&db) else {
+            self.mongo_collections.clear();
+            return;
+        };
+        self.mongo_meta_loading = true;
+        let tx = self.tx.clone();
+        let db_for_ev = db.clone();
+        self.rt.spawn(async move {
+            let res = db_core::mongodb::list_collections(&profile, &db, 1000)
+                .await
+                .map(|items| items.into_iter().map(|t| t.name).collect::<Vec<_>>())
+                .map_err(|e| e.to_string());
+            let _ = tx.send(BgEvent::MongoCollectionsLoaded { db: db_for_ev, result: res });
+        });
     }
 
     fn load_mongo_indexes(&mut self) {
@@ -7166,6 +8268,10 @@ impl DbStudioNextApp {
             antd_empty_state(ui, "选择一个 MongoDB 连接以浏览文档", empty_h, dark);
             return;
         }
+        if !self.mongo_meta_loaded_once {
+            self.mongo_meta_loaded_once = true;
+            self.load_mongo_databases();
+        }
 
         // ---- Card 1: Compass-style Topbar (.mongo-topbar) ----
         egui::Frame::new()
@@ -7177,6 +8283,18 @@ impl DbStudioNextApp {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     // Labeled select: 数据库
+                    let mut picked_db: Option<String> = None;
+                    let mut db_options = self.mongo_databases.clone();
+                    if !self.mongo_db.trim().is_empty() && !db_options.iter().any(|d| d == &self.mongo_db) {
+                        db_options.insert(0, self.mongo_db.clone());
+                    }
+                    let db_label = if self.mongo_meta_loading && db_options.is_empty() {
+                        "加载中…".to_string()
+                    } else if self.mongo_db.trim().is_empty() {
+                        "选择数据库".to_string()
+                    } else {
+                        self.mongo_db.clone()
+                    };
                     egui::Frame::new()
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border_strong))
@@ -7186,10 +8304,38 @@ impl DbStudioNextApp {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("数据库").size(11.0).strong().color(accent));
                                 ui.separator();
-                                ui.add(egui::TextEdit::singleline(&mut self.mongo_db).frame(false).desired_width(115.0));
+                                antd_select(ui, "mongo_db_select", &db_label, 168.0, dark, |ui| {
+                                    if db_options.is_empty() {
+                                        ui.label(RichText::new("暂无数据库").size(11.0).color(muted));
+                                    }
+                                    for d in &db_options {
+                                        if ui.selectable_label(self.mongo_db == *d, d).clicked() {
+                                            picked_db = Some(d.clone());
+                                        }
+                                    }
+                                });
                             });
                         });
+                    if let Some(d) = picked_db {
+                        if self.mongo_db != d {
+                            self.mongo_db = d;
+                            self.mongo_coll.clear();
+                            self.mongo_result = None;
+                            self.mongo_collections.clear();
+                            self.load_mongo_collections();
+                        }
+                    }
                     // Labeled select: 集合
+                    let mut picked_coll: Option<String> = None;
+                    let mut coll_options = self.mongo_collections.clone();
+                    if !self.mongo_coll.trim().is_empty() && !coll_options.iter().any(|c| c == &self.mongo_coll) {
+                        coll_options.insert(0, self.mongo_coll.clone());
+                    }
+                    let coll_label = if self.mongo_coll.trim().is_empty() {
+                        if self.mongo_meta_loading { "加载中…".to_string() } else { "选择集合".to_string() }
+                    } else {
+                        self.mongo_coll.clone()
+                    };
                     egui::Frame::new()
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border_strong))
@@ -7199,9 +8345,24 @@ impl DbStudioNextApp {
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("集合").size(11.0).strong().color(accent));
                                 ui.separator();
-                                ui.add(egui::TextEdit::singleline(&mut self.mongo_coll).frame(false).desired_width(120.0).hint_text("选择集合"));
+                                antd_select(ui, "mongo_coll_select", &coll_label, 176.0, dark, |ui| {
+                                    if coll_options.is_empty() {
+                                        ui.label(RichText::new("暂无集合").size(11.0).color(muted));
+                                    }
+                                    for c in &coll_options {
+                                        if ui.selectable_label(self.mongo_coll == *c, c).clicked() {
+                                            picked_coll = Some(c.clone());
+                                        }
+                                    }
+                                });
                             });
                         });
+                    if let Some(c) = picked_coll {
+                        if self.mongo_coll != c {
+                            self.mongo_coll = c;
+                            self.mongo_result = None;
+                        }
+                    }
                     // Segmented Find / Aggregate
                     egui::Frame::new()
                         .fill(track_bg)
@@ -7258,6 +8419,12 @@ impl DbStudioNextApp {
                             mongo_open_indexes = true;
                         }
                         if ui.small_button("Ping").on_hover_text("填入 ping 命令并执行").clicked() { self.mongo_filter = r#"{"ping": 1}"#.into(); run_clicked = true; }
+                        if ui.small_button("刷新").on_hover_text("刷新数据库与集合列表").clicked() {
+                            self.mongo_meta_loading = false;
+                            self.mongo_databases.clear();
+                            self.mongo_collections.clear();
+                            self.load_mongo_databases();
+                        }
                     });
                 });
             });
@@ -10402,6 +11569,7 @@ impl DbStudioNextApp {
         let mut repick_layer_health = false;
         let mut rebuild_spatial = false;
         let mut open_gis_agent_from_spatial = false;
+        let mut open_named_spatial_layer = false;
         let mut send_sql_to_editor: Option<(String, String)> = None;
         let active_conn_name = self.active_profile().map(|p| p.name.clone()).unwrap_or_else(|| "未选择连接".into());
         let active_engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
@@ -10433,7 +11601,11 @@ impl DbStudioNextApp {
         let header_history_fav_clicked = std::cell::Cell::new(false);
         let header_tool_color = if dark { pal.text } else { Color32::from_rgb(0x23, 0x29, 0x25) };
         let header_icon = if show_history_fav_btn { None } else { Some(icon) };
-        let header_subtitle = if show_history_fav_btn { None } else { Some(subtitle) };
+        let header_subtitle = if show_history_fav_btn || drawer_kind == RightDrawer::SpatialPreview {
+            None
+        } else {
+            Some(subtitle)
+        };
         let closed = antd_drawer_show(
             ctx,
             "right_tool_drawer",
@@ -11628,6 +12800,11 @@ impl DbStudioNextApp {
                         }
                     }
                     RightDrawer::SpatialPreview => {
+                        let toolbar_bg = if dark {
+                            Color32::from_rgb(0x26, 0x2D, 0x2A)
+                        } else {
+                            Color32::from_rgb(0xF7, 0xF8, 0xF6)
+                        };
                         let geom_cols: Vec<String> = self
                             .tabs
                             .get(self.active_tab_idx)
@@ -11666,15 +12843,19 @@ impl DbStudioNextApp {
                             &self.map_layers
                         };
                         let feat_count: usize = active_layers.iter().map(|l| l.geometries.len()).sum();
+                        let selected_geometry = self
+                            .map_state
+                            .selected_feature
+                            .and_then(|(li, fi)| active_layers.get(li).and_then(|layer| layer.geometries.get(fi)))
+                            .cloned();
 
                         // Spatial toolbar matching desktop SpatialResultPanel.tsx
-                        egui::Frame::new()
-                            .fill(pal.subtle)
-                            .stroke(Stroke::new(1.0_f32, pal.border))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
+                        let toolbar = egui::Frame::new()
+                            .fill(toolbar_bg)
+                            .inner_margin(Margin::symmetric(12, 6))
                             .show(ui, |ui| {
-                                ui.set_width((cw - 22.0).max(200.0));
+                                ui.set_width((cw - 24.0).max(200.0));
+                                ui.set_min_height(28.0);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     ui.label(RichText::new("空间字段").size(11.5).color(pal.text_muted));
@@ -11683,7 +12864,7 @@ impl DbStudioNextApp {
                                     } else {
                                         self.spatial_preview_col.clone()
                                     };
-                                    antd_select(ui, "sp_geom_col_cb", &col_lbl, 140.0, dark, |ui| {
+                                    antd_select(ui, "sp_geom_col_cb", &col_lbl, 185.0, dark, |ui| {
                                         for c in &geom_cols {
                                             if ui.selectable_label(self.spatial_preview_col == *c, c).clicked() {
                                                 self.spatial_preview_col = c.clone();
@@ -11692,7 +12873,7 @@ impl DbStudioNextApp {
                                         }
                                     });
                                     let rend_lbl = self.spatial_preview_renderer.clone();
-                                    antd_select(ui, "sp_renderer_cb", &rend_lbl, 96.0, dark, |ui| {
+                                    antd_select(ui, "sp_renderer_cb", &rend_lbl, 112.0, dark, |ui| {
                                         for r in ["单一符号", "分类渲染", "分级渲染", "热力图"] {
                                             if ui.selectable_label(self.spatial_preview_renderer == r, r).clicked() {
                                                 self.spatial_preview_renderer = r.into();
@@ -11708,7 +12889,7 @@ impl DbStudioNextApp {
                                         } else {
                                             self.spatial_preview_theme_col.clone()
                                         };
-                                        antd_select(ui, "sp_theme_col_cb", &tc_lbl, 120.0, dark, |ui| {
+                                        antd_select(ui, "sp_theme_col_cb", &tc_lbl, 136.0, dark, |ui| {
                                             for ac in &attr_cols {
                                                 if ui.selectable_label(self.spatial_preview_theme_col == *ac, ac).clicked() {
                                                     self.spatial_preview_theme_col = ac.clone();
@@ -11718,7 +12899,7 @@ impl DbStudioNextApp {
                                         });
                                     }
                                     let bm_lbl = self.spatial_preview_basemap.clone();
-                                    antd_select(ui, "sp_basemap_cb", &bm_lbl, 112.0, dark, |ui| {
+                                    antd_select(ui, "sp_basemap_cb", &bm_lbl, 140.0, dark, |ui| {
                                         ui.selectable_value(&mut self.spatial_preview_basemap, "无底图".into(), "无底图");
                                         for (name, _, _) in &bm_opts {
                                             ui.selectable_value(&mut self.spatial_preview_basemap, name.clone(), name);
@@ -11769,6 +12950,14 @@ impl DbStudioNextApp {
                                     if antd_button(ui, "发送到 GIS AI 助手", Some(Icon::Sparkles), BtnKind::Default, dark).clicked() {
                                         open_gis_agent_from_spatial = true;
                                     }
+                                    if active_engine == DatabaseEngine::Postgres {
+                                        let save_layer = ui.add_enabled_ui(feat_count > 0, |ui| {
+                                            antd_button(ui, "保存为命名图层…", None, BtnKind::Default, dark)
+                                        });
+                                        if save_layer.inner.clicked() {
+                                            open_named_spatial_layer = true;
+                                        }
+                                    }
                                 });
                                 ui.add_space(4.0);
                                 ui.allocate_ui_with_layout(
@@ -11783,27 +12972,25 @@ impl DbStudioNextApp {
                                         {
                                             self.map_state.tool_mode = MapToolMode::Select;
                                             self.map_state.measure_pts.clear();
+                                            self.map_state.measurement_finished = false;
                                         }
                                         let is_dist = self.map_state.tool_mode == MapToolMode::Distance;
-                                        if tool_btn(ui, Icon::Sliders, Some("测距"), if is_dist { BRAND_SKY } else { pal.text }, is_dist)
+                                        if tool_btn(ui, Icon::Ruler, Some("测距"), if is_dist { BRAND_SKY } else { pal.text }, is_dist)
                                             .on_hover_text("折线距离测量")
                                             .clicked()
                                         {
                                             self.map_state.tool_mode = if is_dist { MapToolMode::Select } else { MapToolMode::Distance };
                                             self.map_state.measure_pts.clear();
+                                            self.map_state.measurement_finished = false;
                                         }
                                         let is_area = self.map_state.tool_mode == MapToolMode::Area;
-                                        if tool_btn(ui, Icon::Sliders, Some("测面"), if is_area { BRAND_SKY } else { pal.text }, is_area)
+                                        if tool_btn(ui, Icon::Polygon, Some("测面"), if is_area { BRAND_SKY } else { pal.text }, is_area)
                                             .on_hover_text("多边形面积测量")
                                             .clicked()
                                         {
                                             self.map_state.tool_mode = if is_area { MapToolMode::Select } else { MapToolMode::Area };
                                             self.map_state.measure_pts.clear();
-                                        }
-                                        if !self.map_state.measure_pts.is_empty()
-                                            && antd_button(ui, "清除", None, BtnKind::Default, dark).on_hover_text("清除测量点").clicked()
-                                        {
-                                            self.map_state.measure_pts.clear();
+                                            self.map_state.measurement_finished = false;
                                         }
                                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                             ui.spacing_mut().item_spacing.x = 4.0;
@@ -11819,8 +13006,19 @@ impl DbStudioNextApp {
                                             {
                                                 self.spatial_preview_maximized = !self.spatial_preview_maximized;
                                             }
+                                            if let Some(geom) = selected_geometry.as_ref() {
+                                                if tool_btn(ui, Icon::MapPin, None, pal.text, false)
+                                                    .on_hover_text("缩放至选中要素")
+                                                    .clicked()
+                                                {
+                                                    self.map_state.fit_geometry(
+                                                        geom,
+                                                        Vec2::new((cw - 290.0).max(300.0), 480.0),
+                                                    );
+                                                }
+                                            }
                                             if tool_btn(ui, Icon::Maximize, None, pal.text, false).on_hover_text("缩放至全图").clicked() {
-                                                self.map_state.fit_layers(active_layers, Vec2::new((cw - 20.0).max(300.0), 480.0));
+                                                self.map_state.fit_layers(active_layers, Vec2::new((cw - 290.0).max(300.0), 480.0));
                                             }
                                             if antd_button(ui, "−", None, BtnKind::Default, dark).on_hover_text("缩小一级").clicked() {
                                                 self.map_state.scale = (self.map_state.scale * 0.5).clamp(1e-6, 1e8);
@@ -11828,22 +13026,70 @@ impl DbStudioNextApp {
                                             if antd_button(ui, "+", None, BtnKind::Default, dark).on_hover_text("放大一级").clicked() {
                                                 self.map_state.scale = (self.map_state.scale * 2.0).clamp(1e-6, 1e8);
                                             }
+                                            if self.map_state.tool_mode != MapToolMode::Select {
+                                                let ready_to_finish = match self.map_state.tool_mode {
+                                                    MapToolMode::Distance => self.map_state.measure_pts.len() >= 2,
+                                                    MapToolMode::Area => self.map_state.measure_pts.len() >= 3,
+                                                    MapToolMode::Select => false,
+                                                };
+                                                if antd_button(ui, "清除", None, BtnKind::Default, dark).on_hover_text("清除测量点").clicked() {
+                                                    self.map_state.measure_pts.clear();
+                                                    self.map_state.measurement_finished = false;
+                                                }
+                                                let finish = ui.add_enabled_ui(ready_to_finish, |ui| {
+                                                    antd_button(ui, "完成测量", None, BtnKind::Default, dark)
+                                                });
+                                                if finish.inner.clicked() {
+                                                    self.map_state.measurement_finished = true;
+                                                }
+                                                let status_text = if ready_to_finish {
+                                                    measurement_value_text(&self.map_state).unwrap_or_default()
+                                                } else if self.map_state.tool_mode == MapToolMode::Area {
+                                                    "点击地图添加测量点（至少 3 点）".to_owned()
+                                                } else {
+                                                    "点击地图添加测量点（至少 2 点）".to_owned()
+                                                };
+                                                let (status_bg, status_border, status_text_color) = if dark {
+                                                    (
+                                                        Color32::from_rgb(0x3D, 0x2D, 0x10),
+                                                        Color32::from_rgb(0x6B, 0x4E, 0x16),
+                                                        Color32::from_rgb(0xFF, 0xC5, 0x3D),
+                                                    )
+                                                } else {
+                                                    (
+                                                        Color32::from_rgb(0xFF, 0xFB, 0xE6),
+                                                        Color32::from_rgb(0xFF, 0xE5, 0x8F),
+                                                        Color32::from_rgb(0xAD, 0x68, 0x00),
+                                                    )
+                                                };
+                                                egui::Frame::new()
+                                                    .fill(status_bg)
+                                                    .stroke(Stroke::new(1.0_f32, status_border))
+                                                    .corner_radius(CornerRadius::same(4))
+                                                    .inner_margin(Margin::symmetric(7, 2))
+                                                    .show(ui, |ui| {
+                                                        ui.label(RichText::new(status_text).size(12.0).color(status_text_color));
+                                                    });
+                                            }
                                         });
                                     },
                                 );
                             });
+                        if !self.mvt_is_active {
+                            ui.painter().line_segment(
+                                [toolbar.response.rect.left_bottom(), toolbar.response.rect.right_bottom()],
+                                Stroke::new(1.0_f32, pal.border),
+                            );
+                        }
                         if self.mvt_is_active {
-                            ui.add_space(4.0);
-                            egui::Frame::new()
-                                .fill(pal.subtle)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .corner_radius(CornerRadius::same(6))
-                                .inner_margin(Margin::symmetric(10, 5))
+                            let mvt_toolbar = egui::Frame::new()
+                                .fill(toolbar_bg)
+                                .inner_margin(Margin::symmetric(12, 5))
                                 .show(ui, |ui| {
-                                    ui.set_width((cw - 22.0).max(200.0));
+                                    ui.set_width((cw - 24.0).max(200.0));
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 6.0;
-                                        ui.label(RichText::new("MVT 图层").size(11.5).color(pal.text_muted));
+                                        ui.label(RichText::new("MVT 图层").size(12.0).color(pal.text_muted));
                                         let lf_lbl = if self.mvt_layer_filter.is_empty() {
                                             format!("全部图层 ({})", self.mvt_layers_available.len())
                                         } else {
@@ -11862,13 +13108,13 @@ impl DbStudioNextApp {
                                             }
                                         });
                                         ui.separator();
-                                        ui.label(RichText::new("瓦片 Z/X/Y").size(11.5).color(pal.text_muted));
-                                        ui.label(RichText::new("Z").size(11.0).color(pal.text_muted));
-                                        antd_input(ui, &mut self.mvt_z_input, "z", 54.0, false, dark);
-                                        ui.label(RichText::new("X").size(11.0).color(pal.text_muted));
-                                        antd_input(ui, &mut self.mvt_x_input, "x", 68.0, false, dark);
-                                        ui.label(RichText::new("Y").size(11.0).color(pal.text_muted));
-                                        antd_input(ui, &mut self.mvt_y_input, "y", 68.0, false, dark);
+                                        ui.label(RichText::new("瓦片 Z/X/Y").size(12.0).color(pal.text_muted));
+                                        ui.label(RichText::new("Z").size(12.0).color(pal.text_muted));
+                                        antd_input(ui, &mut self.mvt_z_input, "z", 42.0, false, dark);
+                                        ui.label(RichText::new("X").size(12.0).color(pal.text_muted));
+                                        antd_input(ui, &mut self.mvt_x_input, "x", 54.0, false, dark);
+                                        ui.label(RichText::new("Y").size(12.0).color(pal.text_muted));
+                                        antd_input(ui, &mut self.mvt_y_input, "y", 54.0, false, dark);
                                         if antd_button(ui, "应用", None, BtnKind::Primary, dark).clicked() {
                                             rebuild_spatial = true;
                                         }
@@ -11882,6 +13128,10 @@ impl DbStudioNextApp {
                                         }
                                     });
                                 });
+                            ui.painter().line_segment(
+                                [mvt_toolbar.response.rect.left_bottom(), mvt_toolbar.response.rect.right_bottom()],
+                                Stroke::new(1.0_f32, pal.border),
+                            );
                         }
                         if preview_omitted > 0 {
                             let loaded_mb = self
@@ -11905,113 +13155,225 @@ impl DbStudioNextApp {
                             ui.add_space(4.0);
                             antd_alert(ui, AlertKind::Warning, notice, dark);
                         }
-                        if !self.spatial_preview_legend.is_empty() {
-                            ui.add_space(4.0);
-                            egui::Frame::new()
-                                .fill(pal.subtle)
-                                .stroke(Stroke::new(1.0_f32, pal.border))
-                                .corner_radius(CornerRadius::same(4))
-                                .inner_margin(Margin::symmetric(8, 4))
+                        if !self.spatial_preview_legend.is_empty() && self.spatial_preview_renderer != "热力图" {
+                            let legend = egui::Frame::new()
+                                .fill(pal.surface)
+                                .inner_margin(Margin::symmetric(12, 3))
                                 .show(ui, |ui| {
-                                    ui.set_width((cw - 18.0).max(200.0));
+                                    ui.set_width((cw - 24.0).max(200.0));
+                                    ui.set_min_height(22.0);
                                     ui.horizontal_wrapped(|ui| {
                                         ui.spacing_mut().item_spacing.x = 10.0;
-                                        let title = if self.spatial_preview_renderer == "热力图" {
-                                            "热力图例".to_string()
-                                        } else {
-                                            format!("图例 ({})", self.spatial_preview_theme_col)
-                                        };
-                                        ui.label(RichText::new(title).size(11.0).strong().color(pal.text_muted));
                                         for (lbl, col) in &self.spatial_preview_legend {
                                             ui.horizontal(|ui| {
-                                                ui.spacing_mut().item_spacing.x = 4.0;
+                                                ui.spacing_mut().item_spacing.x = 5.0;
                                                 let (sw, _) = ui.allocate_exact_size(Vec2::new(10.0, 10.0), egui::Sense::hover());
-                                                ui.painter().rect_filled(sw, 2.0, *col);
-                                                ui.label(RichText::new(lbl).size(11.0).color(pal.text));
+                                                ui.painter().circle_filled(sw.center(), 5.0, *col);
+                                                ui.painter().circle_stroke(
+                                                    sw.center(),
+                                                    5.0,
+                                                    Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 31)),
+                                                );
+                                                ui.add_sized(
+                                                    Vec2::new(165.0, 14.0),
+                                                    egui::Label::new(RichText::new(lbl).size(12.0).color(pal.text)).truncate(),
+                                                )
+                                                .on_hover_text(lbl.clone());
                                             });
                                         }
                                     });
                                 });
+                            ui.painter().line_segment(
+                                [legend.response.rect.left_bottom(), legend.response.rect.right_bottom()],
+                                Stroke::new(1.0_f32, pal.border),
+                            );
                         }
                         ui.add_space(6.0);
-                        let has_selected = self.map_state.selected_feature.is_some();
-                        let inspector_reserve = if has_selected { 164.0 } else { 8.0 };
-                        let map_h = (ui.available_height() - inspector_reserve).max(320.0);
-                        if active_layers.is_empty() || feat_count == 0 {
-                            antd_empty_state(
-                                ui,
-                                "当前查询结果未检测到可渲染的 WKT / GeoJSON 几何列（可在 SQL 中使用 ST_AsGeoJSON(geom) 或 ST_AsText(geom) 查询）",
-                                map_h,
-                                dark,
+                        let map_h = (ui.available_height() - 24.0).max(300.0);
+                        let inspector_width = 268.0;
+                        let bm = self.resolve_basemap(&self.spatial_preview_basemap);
+                        let bm_spec = bm.as_ref().map(|b| BasemapSpec {
+                            url_template: &b.url,
+                            subdomains: &b.subdomains,
+                            min_zoom: b.min_zoom,
+                            max_zoom: b.max_zoom,
+                            opacity: b.opacity,
+                        });
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 0.0;
+                            let map_w = (ui.available_width() - inspector_width).max(300.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(map_w, map_h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    if active_layers.is_empty() || feat_count == 0 {
+                                        antd_empty_state(
+                                            ui,
+                                            "当前查询结果未检测到可渲染的 WKB / EWKB / WKT / GeoJSON / MVT 几何列",
+                                            map_h,
+                                            dark,
+                                        );
+                                    } else {
+                                        render_map_canvas_with_basemap(
+                                            ui,
+                                            &mut self.map_state,
+                                            active_layers,
+                                            map_h,
+                                            bm_spec,
+                                            &mut self.tile_cache,
+                                            &self.rt,
+                                        );
+                                    }
+                                },
                             );
-                        } else {
-                            let bm = self.resolve_basemap(&self.spatial_preview_basemap);
-                            let bm_spec = bm.as_ref().map(|b| BasemapSpec {
-                                url_template: &b.url,
-                                subdomains: &b.subdomains,
-                                min_zoom: b.min_zoom,
-                                max_zoom: b.max_zoom,
-                                opacity: b.opacity,
-                            });
-                            render_map_canvas_with_basemap(
-                                ui,
-                                &mut self.map_state,
-                                active_layers,
-                                map_h,
-                                bm_spec,
-                                &mut self.tile_cache,
-                                &self.rt,
-                            );
-                        }
-                        if let Some((li, fi)) = self.map_state.selected_feature {
-                            if let Some(layer) = active_layers.get(li) {
-                                if let Some(geom) = layer.geometries.get(fi) {
-                                    let gtype = geom.get("type").and_then(|v| v.as_str()).unwrap_or("Geometry");
-                                    ui.add_space(6.0);
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(inspector_width, map_h),
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
                                     egui::Frame::new()
-                                        .fill(pal.subtle)
-                                        .stroke(Stroke::new(1.0_f32, pal.border))
-                                        .corner_radius(CornerRadius::same(6))
-                                        .inner_margin(Margin::symmetric(10, 6))
+                                        .fill(pal.surface)
+                                        .inner_margin(Margin::ZERO)
                                         .show(ui, |ui| {
-                                            ui.set_width((cw - 22.0).max(200.0));
-                                            ui.horizontal(|ui| {
-                                                ui.label(RichText::new(format!("选中要素 #{} · {gtype}", fi + 1)).size(12.0).strong().color(pal.text));
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    if antd_button(ui, "取消选中", None, BtnKind::Default, dark).clicked() {
-                                                        self.map_state.selected_feature = None;
-                                                    }
-                                                    if antd_button(ui, "缩放到要素", Some(Icon::Maximize), BtnKind::Default, dark).clicked() {
-                                                        self.map_state.fit_geometry(geom, Vec2::new((cw - 20.0).max(300.0), map_h));
-                                                    }
+                                            ui.set_width(inspector_width);
+                                            ui.set_min_height(map_h);
+                                            let panel_rect = ui.max_rect();
+                                            let header = egui::Frame::new()
+                                                .fill(toolbar_bg)
+                                                .inner_margin(Margin::symmetric(10, 6))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(inspector_width - 20.0);
+                                                    ui.label(RichText::new("要素属性").size(12.0).strong().color(pal.text));
                                                 });
-                                            });
-                                            ui.add_space(4.0);
-                                            ScrollArea::vertical().id_salt("sp_feat_inspector_scroll").max_height(100.0).show(ui, |ui| {
-                                                if let Some(props) = layer.properties.get(fi) {
-                                                    if props.is_empty() {
-                                                        ui.label(RichText::new("该要素无非几何属性字段").size(11.0).color(pal.text_muted));
-                                                    } else {
-                                                        egui::Grid::new("sp_feat_props_grid")
-                                                            .num_columns(2)
-                                                            .spacing([12.0, 4.0])
-                                                            .striped(true)
+                                            ui.painter().line_segment(
+                                                [header.response.rect.left_bottom(), header.response.rect.right_bottom()],
+                                                Stroke::new(1.0_f32, pal.border),
+                                            );
+                                            ScrollArea::vertical()
+                                                .id_salt("sp_feat_inspector_scroll")
+                                                .max_height((map_h - header.response.rect.height()).max(150.0))
+                                                .show(ui, |ui| {
+                                                    ui.set_width(inspector_width);
+                                                    // Match the Web inspector's 5px row padding without egui's
+                                                    // default extra vertical item gap between property rows.
+                                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                                    let add_row = |ui: &mut egui::Ui, key: &str, value: String| {
+                                                        let row = egui::Frame::new()
+                                                            .inner_margin(Margin::symmetric(10, 5))
                                                             .show(ui, |ui| {
-                                                                for (k, v) in props {
-                                                                    ui.label(RichText::new(k).size(11.0).strong().color(pal.text_muted));
-                                                                    ui.label(RichText::new(sql_drafts::format_cell_text(Some(v))).size(11.0).color(pal.text));
-                                                                    ui.end_row();
+                                                                ui.set_width(inspector_width - 20.0);
+                                                                ui.horizontal(|ui| {
+                                                                    ui.spacing_mut().item_spacing.x = 8.0;
+                                                                    ui.allocate_ui_with_layout(
+                                                                        Vec2::new(92.0, 14.0),
+                                                                        egui::Layout::left_to_right(egui::Align::Center)
+                                                                            .with_main_align(egui::Align::Min),
+                                                                        |ui| {
+                                                                            ui.add(
+                                                                                egui::Label::new(
+                                                                                    RichText::new(key).size(12.0).color(pal.text_muted),
+                                                                                )
+                                                                                .truncate(),
+                                                                            );
+                                                                        },
+                                                                    );
+                                                                    let full_value = value.clone();
+                                                                    ui.add(
+                                                                        egui::Label::new(
+                                                                            RichText::new(value).size(12.0).color(pal.text),
+                                                                        )
+                                                                        .truncate(),
+                                                                    )
+                                                                    .on_hover_text(full_value);
+                                                                });
+                                                            });
+                                                        ui.painter().line_segment(
+                                                            [row.response.rect.left_bottom(), row.response.rect.right_bottom()],
+                                                            Stroke::new(1.0_f32, pal.border),
+                                                        );
+                                                    };
+                                                    if let Some((li, fi)) = self.map_state.selected_feature {
+                                                        if let (Some(layer), Some(geom)) = (
+                                                            active_layers.get(li),
+                                                            active_layers.get(li).and_then(|layer| layer.geometries.get(fi)),
+                                                        ) {
+                                                            let gtype = geom.get("type").and_then(|v| v.as_str()).unwrap_or("Geometry");
+                                                            let row_index = self.spatial_preview_row_indices.get(fi).copied().unwrap_or(fi + 1);
+                                                            add_row(ui, "行号", row_index.to_string());
+                                                            add_row(ui, "几何", gtype.to_string());
+                                                            if let Some(srid) = self.spatial_preview_srids.get(fi).copied().flatten() {
+                                                                add_row(ui, "SRID", srid.to_string());
+                                                            }
+                                                            if let Some(props) = layer.properties.get(fi) {
+                                                                for (key, value) in props {
+                                                                    add_row(ui, key, sql_drafts::format_cell_text(Some(value)));
                                                                 }
+                                                            }
+                                                        }
+                                                    } else {
+                                                        egui::Frame::new()
+                                                            .inner_margin(Margin::symmetric(10, 12))
+                                                            .show(ui, |ui| {
+                                                                ui.set_width(inspector_width - 20.0);
+                                                                ui.label(
+                                                                    RichText::new("点击地图上的几何要素查看属性。")
+                                                                        .size(12.0)
+                                                                        .color(pal.text_muted),
+                                                                );
                                                             });
                                                     }
-                                                } else {
-                                                    ui.label(RichText::new("该图层未附带属性表").size(11.0).color(pal.text_muted));
-                                                }
-                                            });
+                                                });
+                                            ui.painter().line_segment(
+                                                [panel_rect.left_top(), panel_rect.left_bottom()],
+                                                Stroke::new(1.0_f32, pal.border),
+                                            );
                                         });
-                                }
-                            }
-                        }
+                                },
+                            );
+                        });
+                        let footer_help = match self.map_state.tool_mode {
+                            MapToolMode::Select => "滚轮缩放 · 拖动平移 · 单击选择要素",
+                            MapToolMode::Distance => "单击地图添加折线节点，实时计算距离。",
+                            MapToolMode::Area => "单击地图添加多边形顶点（自动闭合），实时计算面积。",
+                        };
+                        let footer_detail = if self.mvt_is_active {
+                            format!("MVT · {feat_count} 个要素")
+                        } else if self.spatial_preview_layer.is_some() {
+                            let geometry_class_label = match self.spatial_preview_geometry_class {
+                                spatial_preview::SpatialGeometryClass::Point => "点",
+                                spatial_preview::SpatialGeometryClass::MultiPoint => "多点",
+                                spatial_preview::SpatialGeometryClass::Line => "线",
+                                spatial_preview::SpatialGeometryClass::Polygon => "面",
+                                spatial_preview::SpatialGeometryClass::Mixed => "混合几何",
+                            };
+                            let preview_limit = spatial_preview::spatial_preview_feature_limit(self.spatial_preview_geometry_class);
+                            format!(
+                                "{geometry_class_label}最多预览 {preview_limit} 行（原始几何不简化，当前 {feat_count} 个要素）"
+                            )
+                        } else {
+                            format!("{feat_count} 个要素")
+                        };
+                        let footer_column = if self.spatial_preview_col.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" · 字段 {}", self.spatial_preview_col)
+                        };
+                        let footer_text = format!("{footer_help} · {footer_detail}{footer_column}");
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 24.0),
+                            egui::Layout::left_to_right(egui::Align::Center),
+                            |ui| {
+                                let footer_rect = ui.max_rect();
+                                ui.painter().rect_filled(footer_rect, CornerRadius::ZERO, toolbar_bg);
+                                ui.painter().line_segment(
+                                    [footer_rect.left_top(), footer_rect.right_top()],
+                                    Stroke::new(1.0_f32, pal.border),
+                                );
+                                ui.add_space(12.0);
+                                ui.add(
+                                    egui::Label::new(RichText::new(footer_text).size(12.0).color(pal.text_muted)).truncate(),
+                                );
+                            },
+                        );
                         if let Some(msg) = exported_toast.take() {
                             self.push_toast(ToastKind::Success, msg);
                         }
@@ -12237,6 +13599,9 @@ impl DbStudioNextApp {
         }
         if open_gis_agent_from_spatial {
             self.drawer = RightDrawer::GisAgent;
+        }
+        if open_named_spatial_layer {
+            self.open_spatial_query_layer_draft();
         }
         if repick_layer_health {
             self.open_layer_health_picker();
@@ -14282,20 +15647,27 @@ impl DbStudioNextApp {
                 let mut do_apply = false;
                 let title = self.named_draft_title.clone();
                 let prompt = self.named_draft_prompt.clone();
+                let spatial_query_view = self.named_draft_kind == "spatial_query_view";
+                let modal_subtitle = if spatial_query_view {
+                    "根据当前 SQL 生成 PostGIS 视图草稿。草稿会在 SQL 编辑器中打开，检查后再执行。"
+                } else {
+                    "仅生成 SQL 草稿到新查询标签页，不会自动执行"
+                };
+                let action_label = if spatial_query_view { "生成视图草稿" } else { "生成 SQL 草稿" };
                 let closed = antd_modal_show(
                     ctx,
                     "named_sql_draft_modal",
                     480.0,
                     Some(Icon::Code),
                     &title,
-                    Some("仅生成 SQL 草稿到新查询标签页，不会自动执行"),
+                    Some(modal_subtitle),
                     dark,
                     |ui| {
                         antd_field_label(ui, &prompt, true, dark);
                         antd_input(ui, &mut self.named_draft_value, "请输入名称", 440.0, false, dark);
                     },
                     Some(|ui: &mut egui::Ui| {
-                        if antd_button(ui, "生成 SQL 草稿", Some(Icon::Code), BtnKind::Primary, dark).clicked() {
+                        if antd_button(ui, action_label, Some(Icon::Code), BtnKind::Primary, dark).clicked() {
                             do_apply = true;
                         }
                         ui.add_space(8.0);
@@ -14310,7 +15682,8 @@ impl DbStudioNextApp {
                         let eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
                         let sc = self.named_draft_schema.clone();
                         let tgt = self.named_draft_target.clone();
-                        let sql = match self.named_draft_kind.as_str() {
+                        let kind = self.named_draft_kind.clone();
+                        let sql = match kind.as_str() {
                             "postgis_table" => sql_drafts::build_postgis_spatial_table_sql(&tgt, &val, "geom", "Geometry", 4326),
                             "add_geom" => sql_drafts::build_postgis_add_geom_sql(&sc, &tgt, &val, "Geometry", 4326),
                             "spatial_idx" => sql_drafts::build_postgis_spatial_index_sql(&sc, &tgt, &val),
@@ -14324,9 +15697,23 @@ impl DbStudioNextApp {
                                 let (t, c) = tgt.split_once('.').unwrap_or((&tgt, ""));
                                 sql_drafts::build_rename_column_sql(eng, &sc, t, c, &val)
                             }
+                            "spatial_query_view" => format!(
+                                "CREATE VIEW {}.{} AS\n{};",
+                                sql_drafts::quote_ident(DatabaseEngine::Postgres, &sc),
+                                sql_drafts::quote_ident(DatabaseEngine::Postgres, &val),
+                                tgt.trim(),
+                            ),
                             _ => format!("-- 草稿：{val}"),
                         };
-                        self.open_sql_tab_with(title, sql, false);
+                        let tab_title = if kind == "spatial_query_view" {
+                            format!("空间查询图层 · {val}")
+                        } else {
+                            title
+                        };
+                        self.open_sql_tab_with(tab_title, sql, false);
+                        if kind == "spatial_query_view" {
+                            self.drawer = RightDrawer::None;
+                        }
                     }
                     close_now = true;
                 }
@@ -14974,6 +16361,7 @@ fn execute_gis_db_tool(
             src_crs: gis_db_tool_arg(args, &["srcCrs", "src_crs"]).unwrap_or("").to_string(),
             dst_crs: gis_db_tool_arg(args, &["dstCrs", "dst_crs"]).unwrap_or("").to_string(),
             field_map: gis_db_tool_arg(args, &["fieldMap", "field_map"]).unwrap_or("").to_string(),
+            field_mappings: Vec::new(),
             gdal_options: String::new(),
             extra_args: "--config OGR_SQLITE_SYNCHRONOUS OFF".into(),
             make_valid: args.get("makeValid").and_then(|v| v.as_bool()).unwrap_or(false),
@@ -15375,9 +16763,21 @@ impl eframe::App for DbStudioNextApp {
                 });
             });
 
-        let side_resp = egui::SidePanel::left("object_browser")
-            .default_width(self.sidebar_width.clamp(220.0, 480.0))
-            .min_width(220.0)
+        let gis_exchange_sidebar = self.workspace == WorkspaceMode::GisExchange;
+        let sidebar_id = if gis_exchange_sidebar {
+            "gis_exchange_object_browser"
+        } else {
+            "object_browser"
+        };
+        let active_sidebar_width = if gis_exchange_sidebar {
+            self.gis_sidebar_width
+        } else {
+            self.sidebar_width
+        };
+        let active_sidebar_min_width = if gis_exchange_sidebar { 360.0 } else { 220.0 };
+        let side_resp = egui::SidePanel::left(sidebar_id)
+            .default_width(active_sidebar_width.clamp(active_sidebar_min_width, 480.0))
+            .min_width(active_sidebar_min_width)
             .max_width(480.0)
             .resizable(true)
             .show_separator_line(true)
@@ -15390,7 +16790,14 @@ impl eframe::App for DbStudioNextApp {
                 self.render_sidebar(ui);
             });
         let side_w = side_resp.response.rect.width();
-        if (side_w - self.sidebar_width).abs() > 0.5
+        if gis_exchange_sidebar {
+            if (side_w - self.gis_sidebar_width).abs() > 0.5
+                && (active_sidebar_min_width..=480.0).contains(&side_w)
+                && ctx.input(|i| !i.pointer.any_down())
+            {
+                self.gis_sidebar_width = side_w;
+            }
+        } else if (side_w - self.sidebar_width).abs() > 0.5
             && (220.0..=480.0).contains(&side_w)
             && ctx.input(|i| !i.pointer.any_down())
         {
@@ -16156,6 +17563,172 @@ fn history_sql_box(
                     );
                 });
         });
+}
+
+fn format_gis_source_field_type(field: &gis_core::gdal_ffi::NativeFieldInfo) -> String {
+    let mut s = field.field_type.clone();
+    if let Some(width) = field.width {
+        if width > 0 {
+            if let Some(precision) = field.precision {
+                if precision > 0 {
+                    s.push_str(&format!("({width},{precision})"));
+                } else {
+                    s.push_str(&format!("({width})"));
+                }
+            } else {
+                s.push_str(&format!("({width})"));
+            }
+        }
+    }
+    if let Some(ref sub) = field.sub_type {
+        if !sub.is_empty() && sub != "None" {
+            s.push_str(&format!("[{sub}]"));
+        }
+    }
+    s
+}
+
+fn gis_target_type_label(value: &str) -> &'static str {
+    match value {
+        "string" => "String",
+        "integer" => "Integer",
+        "integer64" => "Integer64",
+        "real" => "Real",
+        "date" => "Date",
+        "time" => "Time",
+        "datetime" => "DateTime",
+        _ => "原类型",
+    }
+}
+
+fn normalize_encoding_name(raw: &str) -> String {
+    let v = raw.trim().trim_matches('"').trim();
+    let upper = v.to_ascii_uppercase().replace(['_', ' '], "-");
+    match upper.as_str() {
+        "UTF8" | "UTF-8" => "UTF-8".into(),
+        "GBK" | "CP936" | "GB2312" | "936" => "CP936".into(),
+        "GB18030" | "54936" => "GB18030".into(),
+        "BIG5" | "CP950" | "950" => "CP950".into(),
+        "CP932" | "SHIFTJIS" | "SHIFT-JIS" | "SJIS" | "932" => "CP932".into(),
+        "CP949" | "EUCKR" | "EUC-KR" | "949" => "CP949".into(),
+        "CP1252" | "WINDOWS1252" | "1252" => "CP1252".into(),
+        other if !other.is_empty() => other.to_string(),
+        _ => "UTF-8".into(),
+    }
+}
+
+fn detect_dbf_ldid_encoding(ldid: u8) -> Option<&'static str> {
+    let enc = match ldid {
+        0x03 | 0x58 => "CP1252",
+        0x57 => "ISO-8859-1",
+        0x4d | 0x7a | 0xfa => "CP936",
+        0x4e | 0x79 | 0xf9 => "CP949",
+        0x4f | 0x78 | 0xf8 => "CP950",
+        0x13 | 0x7b | 0xfb => "CP932",
+        0x50 | 0x7c | 0xfc => "CP874",
+        0xc8 => "CP1250",
+        0xc9 => "CP1251",
+        0xca => "CP1254",
+        0xcb => "CP1253",
+        0xcc => "CP1257",
+        0xcd => "CP1258",
+        0x26 | 0x65 | 0xf6 => "CP866",
+        0x02 | 0x10 | 0x12 | 0x14 | 0x16 | 0x1a | 0x1d | 0x25 | 0x37 | 0xf1 => "CP850",
+        0x01 | 0x09 | 0x0b | 0x0d | 0x0f | 0x11 | 0x15 | 0x18 | 0x19 | 0x1b | 0xf0 => "CP437",
+        _ => return None,
+    };
+    Some(enc)
+}
+
+fn detect_gis_encoding_summary(path: &str) -> String {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return "—".into();
+    }
+    let p = std::path::Path::new(trimmed);
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if let Ok(cpg) = std::fs::read_to_string(p.with_extension("cpg")) {
+        if !cpg.trim().is_empty() {
+            return format!("{} · metadata", normalize_encoding_name(&cpg));
+        }
+    }
+    match ext.as_str() {
+        "shp" => {
+            if let Ok(bytes) = std::fs::read(p.with_extension("dbf")) {
+                if bytes.len() > 29 {
+                    if let Some(enc) = detect_dbf_ldid_encoding(bytes[29]) {
+                        return format!("{enc} · metadata");
+                    }
+                }
+            }
+            "ISO-8859-1 · 默认（可手动指定）".into()
+        }
+        "geojson" | "json" | "gpkg" | "gml" | "kml" | "fgb" | "geojsonl" | "jsonfg" | "parquet" | "arrow" | "gpx" => {
+            "UTF-8 · 格式".into()
+        }
+        "tab" | "mif" | "dxf" => "由文件元数据管理（可手动指定）".into(),
+        "csv" | "tsv" => match std::fs::read(p) {
+            Ok(bytes) => {
+                if std::str::from_utf8(&bytes).is_ok() {
+                    "UTF-8 · 自动识别".into()
+                } else {
+                    "GB18030 / CP936 候选 · 可手动指定".into()
+                }
+            }
+            Err(_) => "自动识别（GDAL）".into(),
+        },
+        _ => "自动识别（GDAL）".into(),
+    }
+}
+
+fn suggest_gis_target_table(layer_name: &str, profile: &ConnectionProfile) -> String {
+    let base: String = layer_name
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+        .collect();
+    let base = base.trim_matches('_').to_string();
+    let base = if base.is_empty() { "imported_data".to_string() } else { base };
+    let base = if base.chars().next().map(|c| c.is_ascii_alphabetic() || c == '_').unwrap_or(false) {
+        base
+    } else {
+        format!("layer_{base}")
+    };
+    let max_len = if profile.engine == DatabaseEngine::Oracle { 30 } else { 56 };
+    let table: String = base.chars().take(max_len).collect();
+    match profile.engine {
+        DatabaseEngine::Postgres => format!("public.{table}"),
+        DatabaseEngine::Sqlserver => format!("dbo.{table}"),
+        DatabaseEngine::Oracle => {
+            let user = profile.user.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("SCHEMA");
+            format!("{user}.{table}")
+        }
+        _ => table,
+    }
+}
+
+fn format_gis_preview_value(value: Option<&Value>) -> String {
+    match value {
+        None | Some(Value::Null) => "NULL".into(),
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Bool(b)) => if *b { "true" } else { "false" }.into(),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(other) => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
+    }
+}
+
+fn truncate_gis_preview_cell(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_string();
+    }
+    let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    out.push('…');
+    out
 }
 
 fn framed_text_input(ui: &mut egui::Ui, value: &mut String, hint: &str, width: f32, dark: bool) {

@@ -214,6 +214,15 @@ async fn connect_mysql(profile: &ConnectionProfile) -> Result<(Pool, Conn)> {
     Ok((pool, conn))
 }
 
+fn format_fraction_us(us: u32) -> String {
+    if us == 0 {
+        return String::new();
+    }
+    let s = format!("{us:06}");
+    let trimmed = s.trim_end_matches('0');
+    format!(".{trimmed}")
+}
+
 fn mysql_val_to_json(v: MyVal) -> Value {
     match v {
         MyVal::NULL => Value::Null,
@@ -229,12 +238,14 @@ fn mysql_val_to_json(v: MyVal) -> Value {
             if h == 0 && min == 0 && s == 0 && us == 0 {
                 Value::String(format!("{y:04}-{m:02}-{d:02}"))
             } else {
-                Value::String(format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}"))
+                let frac = format_fraction_us(us);
+                Value::String(format!("{y:04}-{m:02}-{d:02} {h:02}:{min:02}:{s:02}{frac}"))
             }
         }
-        MyVal::Time(neg, days, h, min, s, _us) => {
+        MyVal::Time(neg, days, h, min, s, us) => {
             let sign = if neg { "-" } else { "" };
-            Value::String(format!("{sign}{}:{min:02}:{s:02}", days * 24 + h as u32))
+            let frac = format_fraction_us(us);
+            Value::String(format!("{sign}{}:{min:02}:{s:02}{frac}", days * 24 + h as u32))
         }
     }
 }
@@ -349,11 +360,13 @@ async fn execute_query_inner(
         .query_iter(trimmed)
         .await
         .map_err(|e| DbError::Query(e.to_string()))?;
-    let columns: Vec<String> = result
-        .columns()
-        .as_ref()
-        .map(|cols| cols.iter().map(|c| c.name_str().to_string()).collect())
-        .unwrap_or_default();
+    let columns: Vec<String> = crate::unique_columns(
+        result
+            .columns()
+            .as_ref()
+            .map(|cols| cols.iter().map(|c| c.name_str().to_string()).collect())
+            .unwrap_or_default(),
+    );
 
     let rows: Vec<mysql_async::Row> = result
         .collect()
@@ -400,4 +413,33 @@ async fn execute_query_inner(
             None
         },
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mysql_date_and_time_preserve_subsecond_precision() {
+        assert_eq!(
+            mysql_val_to_json(MyVal::Date(2026, 12, 21, 0, 0, 0, 0)),
+            Value::String("2026-12-21".into())
+        );
+        assert_eq!(
+            mysql_val_to_json(MyVal::Date(2026, 12, 21, 17, 13, 2, 0)),
+            Value::String("2026-12-21 17:13:02".into())
+        );
+        assert_eq!(
+            mysql_val_to_json(MyVal::Date(2026, 12, 21, 17, 13, 2, 456000)),
+            Value::String("2026-12-21 17:13:02.456".into())
+        );
+        assert_eq!(
+            mysql_val_to_json(MyVal::Date(2026, 12, 21, 17, 13, 2, 123456)),
+            Value::String("2026-12-21 17:13:02.123456".into())
+        );
+        assert_eq!(
+            mysql_val_to_json(MyVal::Time(true, 1, 2, 3, 4, 50000)),
+            Value::String("-26:03:04.05".into())
+        );
+    }
 }

@@ -32,11 +32,17 @@ pub struct GpuLayerData {
     /// Pre-packed point instance bytes: `[x, y, r, g, b, a, radius_px, stroke_w_px]`.
     pub point_instances: Vec<u8>,
     pub point_count: u32,
+    /// Pre-packed heatmap instance bytes: `[x, y, radius_px]`.
+    pub heat_instances: Vec<u8>,
+    pub heat_count: u32,
 }
 
 impl GpuLayerData {
     pub fn is_empty(&self) -> bool {
-        self.fill_index_count == 0 && self.line_count == 0 && self.point_count == 0
+        self.fill_index_count == 0
+            && self.line_count == 0
+            && self.point_count == 0
+            && self.heat_count == 0
     }
 }
 
@@ -228,6 +234,59 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 }
 "#;
 
+const SHADER_HEATMAP: &str = r#"
+struct View {
+    delta_origin: vec2<f32>,
+    scale: f32,
+    _pad0: f32,
+    viewport: vec2<f32>,
+    _pad1: vec2<f32>,
+};
+@group(0) @binding(0) var<uniform> view: View;
+
+struct InstIn {
+    @location(0) pos: vec2<f32>,
+    @location(1) radius_px: f32,
+};
+struct VsOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) vid: u32, inst: InstIn) -> VsOut {
+    var q: vec2<f32>;
+    switch (vid) {
+        case 0u: { q = vec2<f32>(-1.0, -1.0); }
+        case 1u: { q = vec2<f32>( 1.0, -1.0); }
+        case 2u: { q = vec2<f32>( 1.0,  1.0); }
+        case 3u: { q = vec2<f32>(-1.0, -1.0); }
+        case 4u: { q = vec2<f32>( 1.0,  1.0); }
+        default: { q = vec2<f32>(-1.0,  1.0); }
+    }
+    let center = (inst.pos + view.delta_origin) * view.scale;
+    let px = center + q * inst.radius_px;
+    let ndc = px / (view.viewport * 0.5);
+    var out: VsOut;
+    out.clip = vec4<f32>(ndc.x, ndc.y, 0.0, 1.0);
+    out.uv = q;
+    return out;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    let d2 = dot(in.uv, in.uv);
+    if (d2 >= 1.0) {
+        discard;
+    }
+    let falloff = exp(-3.5 * d2) * (1.0 - d2);
+    // Warm amber -> orange -> crimson gradient matching existing heatmap look
+    let col = mix(vec3<f32>(0.98, 0.80, 0.08), vec3<f32>(0.86, 0.15, 0.15), clamp(1.0 - d2 * 1.4, 0.0, 1.0));
+    let a = falloff * 0.30;
+    return vec4<f32>(col * a, a);
+}
+"#;
+
 struct GpuLayerBuffers {
     fingerprint: u64,
     fill_vb: Option<wgpu::Buffer>,
@@ -237,6 +296,8 @@ struct GpuLayerBuffers {
     line_count: u32,
     point_vb: Option<wgpu::Buffer>,
     point_count: u32,
+    heat_vb: Option<wgpu::Buffer>,
+    heat_count: u32,
     uniform_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
 }
@@ -246,6 +307,7 @@ pub struct GpuMapResources {
     fill_pipeline: wgpu::RenderPipeline,
     line_pipeline: wgpu::RenderPipeline,
     point_pipeline: wgpu::RenderPipeline,
+    heatmap_pipeline: wgpu::RenderPipeline,
     layers: BTreeMap<usize, GpuLayerBuffers>,
 }
 
@@ -374,11 +436,57 @@ impl GpuMapResources {
             cache: None,
         });
 
+        let heat_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gpu_map_heatmap_shader"),
+            source: wgpu::ShaderSource::Wgsl(SHADER_HEATMAP.into()),
+        });
+        let heat_blend = Some(wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+                operation: wgpu::BlendOperation::Add,
+            },
+        });
+        let heatmap_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gpu_map_heatmap_pipeline"),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &heat_shader,
+                entry_point: Some("vs_main"),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: 12,
+                    step_mode: wgpu::VertexStepMode::Instance,
+                    attributes: &[
+                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 0, shader_location: 0 },
+                        wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32, offset: 8, shader_location: 1 },
+                    ],
+                }],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &heat_shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState { format: target_format, blend: heat_blend, write_mask: wgpu::ColorWrites::ALL })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+
         Self {
             bind_group_layout,
             fill_pipeline,
             line_pipeline,
             point_pipeline,
+            heatmap_pipeline,
             layers: BTreeMap::new(),
         }
     }
@@ -458,6 +566,13 @@ impl CallbackTrait for GpuMapCallback {
                         usage: wgpu::BufferUsages::VERTEX,
                     })
                 });
+                let heat_vb = (!entry.data.heat_instances.is_empty()).then(|| {
+                    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("gpu_map_heat_vb"),
+                        contents: &entry.data.heat_instances,
+                        usage: wgpu::BufferUsages::VERTEX,
+                    })
+                });
                 let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("gpu_map_view_ubo"),
                     size: VIEW_UNIFORM_SIZE as u64,
@@ -483,6 +598,8 @@ impl CallbackTrait for GpuMapCallback {
                         line_count: entry.data.line_count,
                         point_vb,
                         point_count: entry.data.point_count,
+                        heat_vb,
+                        heat_count: entry.data.heat_count,
                         uniform_buf,
                         bind_group,
                     },
@@ -537,6 +654,14 @@ impl CallbackTrait for GpuMapCallback {
                     render_pass.set_bind_group(0, &bufs.bind_group, &[]);
                     render_pass.set_vertex_buffer(0, vb.slice(..));
                     render_pass.draw(0..6, 0..bufs.point_count);
+                }
+            }
+            if let Some(vb) = &bufs.heat_vb {
+                if bufs.heat_count > 0 {
+                    render_pass.set_pipeline(&resources.heatmap_pipeline);
+                    render_pass.set_bind_group(0, &bufs.bind_group, &[]);
+                    render_pass.set_vertex_buffer(0, vb.slice(..));
+                    render_pass.draw(0..6, 0..bufs.heat_count);
                 }
             }
         }

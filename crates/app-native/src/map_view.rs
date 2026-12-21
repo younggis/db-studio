@@ -13,12 +13,13 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use gis_core::strtree::{BBox, StrTree};
 use serde_json::{Map, Value};
 
 use crate::gpu_map::{
     self, color_to_rgba_f32, push_f32, push_u32, GpuLayerData, GpuMapCallback, GpuMapLayerEntry,
 };
-use crate::theme::{BRAND_EMERALD, BRAND_SKY};
+use crate::theme::BRAND_SKY;
 
 type TileKey = (String, u32, u32, u32);
 type TileResult = (TileKey, Result<(usize, usize, Vec<u8>), String>);
@@ -166,6 +167,7 @@ struct CachedFeature {
 struct CachedLayer {
     fingerprint: u64,
     features: Vec<CachedFeature>,
+    spatial_index: StrTree,
     gpu_data: Arc<GpuLayerData>,
 }
 
@@ -176,6 +178,7 @@ pub struct MapCanvasState {
     pub scale: f64, // screen pixels per world unit
     pub tool_mode: MapToolMode,
     pub measure_pts: Vec<[f64; 2]>,
+    pub measurement_finished: bool,
     pub hover_world: Option<[f64; 2]>,
     pub selected_feature: Option<(usize, usize)>, // (layer_idx, feature_idx)
     layer_cache: BTreeMap<usize, CachedLayer>,
@@ -189,6 +192,7 @@ impl Default for MapCanvasState {
             scale: 40.0,
             tool_mode: MapToolMode::Select,
             measure_pts: Vec::new(),
+            measurement_finished: false,
             hover_world: None,
             selected_feature: None,
             layer_cache: BTreeMap::new(),
@@ -673,6 +677,58 @@ fn draw_segments_spike_free(painter: &egui::Painter, pts: &[Pos2], closed: bool,
     }
 }
 
+fn draw_dashed_segments(painter: &egui::Painter, pts: &[Pos2], closed: bool, stroke: Stroke) {
+    if pts.len() < 2 {
+        return;
+    }
+    let draw_edge = |start: Pos2, end: Pos2| {
+        let delta = end - start;
+        let length = delta.length();
+        if length <= f32::EPSILON {
+            return;
+        }
+        let direction = delta / length;
+        let mut offset = 0.0;
+        while offset < length {
+            let dash_end = (offset + 6.0).min(length);
+            painter.line_segment([start + direction * offset, start + direction * dash_end], stroke);
+            offset += 10.0;
+        }
+    };
+    for pair in pts.windows(2) {
+        draw_edge(pair[0], pair[1]);
+    }
+    if closed && pts.len() >= 3 {
+        draw_edge(pts[pts.len() - 1], pts[0]);
+    }
+}
+
+pub fn measurement_value_text(state: &MapCanvasState) -> Option<String> {
+    match state.tool_mode {
+        MapToolMode::Distance if state.measure_pts.len() >= 2 => {
+            let total_km = state.measure_pts.windows(2).map(|w| haversine_km(w[0], w[1])).sum::<f64>();
+            Some(if total_km < 1.0 {
+                format!("{:.1} m", total_km * 1000.0)
+            } else {
+                format!("{total_km:.3} km")
+            })
+        }
+        MapToolMode::Area if state.measure_pts.len() >= 3 => {
+            let (area, is_geo) = polygon_area(&state.measure_pts);
+            Some(if is_geo {
+                if area >= 1_000_000.0 {
+                    format!("{:.3} km²", area / 1_000_000.0)
+                } else {
+                    format!("{area:.1} m²")
+                }
+            } else {
+                format!("{area:.2} u²")
+            })
+        }
+        _ => None,
+    }
+}
+
 #[allow(dead_code)]
 pub fn render_map_canvas(ui: &mut egui::Ui, state: &mut MapCanvasState, layers: &[MapLayer], height: f32) {
     render_map_canvas_inner(ui, state, layers, height, None);
@@ -977,6 +1033,19 @@ fn build_gpu_layer_data(layer: &MapLayer, features: &[CachedFeature], fingerprin
     };
 
     if layer.heatmap {
+        let mut heat_count = 0usize;
+        for feat in features {
+            heat_count += feat.heat_pts.len();
+        }
+        data.heat_instances.reserve(heat_count * 12);
+        for feat in features {
+            for &[x, y] in &feat.heat_pts {
+                push_f32(&mut data.heat_instances, (x - origin[0]) as f32);
+                push_f32(&mut data.heat_instances, (y - origin[1]) as f32);
+                push_f32(&mut data.heat_instances, 26.0);
+                data.heat_count += 1;
+            }
+        }
         return Arc::new(data);
     }
 
@@ -1097,7 +1166,8 @@ fn build_gpu_layer_data(layer: &MapLayer, features: &[CachedFeature], fingerprin
 
 fn build_cached_layer(layer: &MapLayer, fingerprint: u64) -> CachedLayer {
     let mut features = Vec::with_capacity(layer.geometries.len());
-    for geom in &layer.geometries {
+    let mut index_items = Vec::with_capacity(layer.geometries.len());
+    for (fi, geom) in layer.geometries.iter().enumerate() {
         let mut parts = Vec::new();
         let mut bbox = empty_bbox();
         push_cached_geom(geom, &mut parts, &mut bbox);
@@ -1115,10 +1185,14 @@ fn build_cached_layer(layer: &MapLayer, fingerprint: u64) -> CachedLayer {
         } else {
             Vec::new()
         };
+        if bbox[0].is_finite() && bbox[2].is_finite() {
+            index_items.push((BBox::new(bbox[0], bbox[1], bbox[2], bbox[3]), fi));
+        }
         features.push(CachedFeature { parts, heat_pts, bbox });
     }
+    let spatial_index = StrTree::build(index_items);
     let gpu_data = build_gpu_layer_data(layer, &features, fingerprint);
-    CachedLayer { fingerprint, features, gpu_data }
+    CachedLayer { fingerprint, features, spatial_index, gpu_data }
 }
 
 fn hit_test_cached(
@@ -1175,10 +1249,10 @@ fn draw_cached_feature(
         return;
     }
     let col = if highlight { Color32::from_rgb(0xF5, 0x9E, 0x0B) } else { color };
-    let line_w = if highlight { 3.0_f32 } else { 1.8_f32 };
-    let poly_w = if highlight { 2.8_f32 } else { 1.5_f32 };
-    let pt_r = if highlight { 6.5_f32 } else { 4.0_f32 };
-    let fill_alpha = if highlight { 110 } else { 65 };
+    let line_w = if highlight { 2.8_f32 } else { 1.6_f32 };
+    let poly_w = if highlight { 2.8_f32 } else { 1.6_f32 };
+    let pt_r = 3.2_f32;
+    let fill_alpha = if highlight { 61 } else { 46 };
     let fill_color = Color32::from_rgba_unmultiplied(col.r(), col.g(), col.b(), fill_alpha);
 
     for part in &feature.parts {
@@ -1187,13 +1261,7 @@ fn draw_cached_feature(
                 let p = state.to_screen(rect, *x, *y);
                 if rect.expand(10.0).contains(p) {
                     painter.circle_filled(p, pt_r, col);
-                    if highlight || feature.parts.len() == 1 {
-                        painter.circle_stroke(
-                            p,
-                            pt_r,
-                            Stroke::new(if highlight { 2.0_f32 } else { 1.2_f32 }, Color32::WHITE),
-                        );
-                    }
+                    painter.circle_stroke(p, pt_r, Stroke::new(1.0_f32, Color32::WHITE));
                 }
             }
             CachedPart::Line { pts, bbox } => {
@@ -1256,6 +1324,7 @@ fn draw_cached_feature(
     }
 }
 
+#[allow(dead_code)]
 fn draw_cached_heatmap(
     painter: &egui::Painter,
     state: &MapCanvasState,
@@ -1285,17 +1354,17 @@ fn render_map_canvas_inner(
 
     // Subtle map background & grid
     let bg = if ui.visuals().dark_mode {
-        Color32::from_rgb(13, 21, 38)
+        Color32::from_rgb(0x29, 0x2F, 0x2D)
     } else {
-        Color32::from_rgb(241, 247, 252)
+        Color32::from_rgb(0xFA, 0xFB, 0xF9)
     };
     let grid_color = if ui.visuals().dark_mode {
-        Color32::from_rgba_unmultiplied(148, 163, 184, 24)
+        Color32::from_rgb(0x35, 0x3D, 0x39)
     } else {
-        Color32::from_rgba_unmultiplied(2, 132, 199, 28)
+        Color32::from_rgb(0xE2, 0xE7, 0xE1)
     };
-    painter.rect_filled(rect, 8.0, bg);
-    let step = 48.0_f32;
+    painter.rect_filled(rect, 0.0, bg);
+    let step = 64.0_f32;
     let mut x = rect.left();
     while x < rect.right() {
         painter.line_segment([Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())], Stroke::new(1.0_f32, grid_color));
@@ -1395,13 +1464,24 @@ fn render_map_canvas_inner(
     if let Some(hover) = response.hover_pos() {
         let world = state.to_world(rect, hover);
         state.hover_world = Some(world);
-        let scroll = ui.input(|i| i.smooth_scroll_delta.y);
-        if scroll != 0.0 {
-            let factor = (1.0 + (scroll as f64 * 0.0025)).clamp(0.7, 1.4);
-            state.scale = (state.scale * factor).clamp(1e-6, 1e8);
-            let after = state.to_world(rect, hover);
-            state.center_x += world[0] - after[0];
-            state.center_y += world[1] - after[1];
+        if response.hovered() {
+            // Consume scroll deltas so parent ScrollAreas (e.g. GIS Exchange page)
+            // do not scroll while zooming the map canvas.
+            let scroll = ui.input_mut(|i| {
+                let dy = i.smooth_scroll_delta.y;
+                if dy != 0.0 || i.raw_scroll_delta.y != 0.0 {
+                    i.smooth_scroll_delta = Vec2::ZERO;
+                    i.raw_scroll_delta = Vec2::ZERO;
+                }
+                dy
+            });
+            if scroll != 0.0 {
+                let factor = (1.0 + (scroll as f64 * 0.0025)).clamp(0.7, 1.4);
+                state.scale = (state.scale * factor).clamp(1e-6, 1e8);
+                let after = state.to_world(rect, hover);
+                state.center_x += world[0] - after[0];
+                state.center_y += world[1] - after[1];
+            }
         }
     }
 
@@ -1420,16 +1500,29 @@ fn render_map_canvas_inner(
             let world = state.to_world(rect, hover);
             match state.tool_mode {
                 MapToolMode::Select => {
+                    let tol_w = (12.0_f64 / state.scale).max(1e-9);
+                    let pick_bbox = BBox::new(
+                        world[0] - tol_w,
+                        world[1] - tol_w,
+                        world[0] + tol_w,
+                        world[1] + tol_w,
+                    );
+                    let mut candidates: Vec<usize> = Vec::new();
                     let mut hit: Option<(usize, usize)> = None;
                     'outer: for (li, layer) in layers.iter().enumerate().rev() {
                         if !layer.visible {
                             continue;
                         }
                         if let Some(cached) = state.layer_cache.get(&li) {
-                            for (fi, feat) in cached.features.iter().enumerate().rev() {
-                                if hit_test_cached(state, rect, feat, view_bbox, hover) {
-                                    hit = Some((li, fi));
-                                    break 'outer;
+                            candidates.clear();
+                            cached.spatial_index.query(&pick_bbox, &mut candidates);
+                            candidates.sort_unstable_by(|a, b| b.cmp(a));
+                            for &fi in &candidates {
+                                if let Some(feat) = cached.features.get(fi) {
+                                    if hit_test_cached(state, rect, feat, view_bbox, hover) {
+                                        hit = Some((li, fi));
+                                        break 'outer;
+                                    }
                                 }
                             }
                         }
@@ -1437,13 +1530,17 @@ fn render_map_canvas_inner(
                     state.selected_feature = hit;
                 }
                 MapToolMode::Distance | MapToolMode::Area => {
+                    if state.measurement_finished {
+                        state.measure_pts.clear();
+                    }
                     state.measure_pts.push(world);
+                    state.measurement_finished = false;
                 }
             }
         }
     }
 
-    // Render visible vector layers directly from persistent GPU buffers (`wgpu`).
+    // Render visible vector & heatmap layers directly from persistent GPU buffers (`wgpu`).
     // Pan and wheel-zoom only update a 32-byte uniform buffer per layer — zero CPU
     // vertex projection or mesh rebuilding per frame.
     let mut gpu_entries: Vec<GpuMapLayerEntry> = Vec::new();
@@ -1454,11 +1551,7 @@ fn render_map_canvas_inner(
         let Some(cached) = state.layer_cache.get(&li) else {
             continue;
         };
-        if layer.heatmap {
-            for feat in &cached.features {
-                draw_cached_heatmap(&painter, state, rect, feat);
-            }
-        } else if !cached.gpu_data.is_empty() {
+        if !cached.gpu_data.is_empty() {
             gpu_entries.push(GpuMapLayerEntry {
                 slot: li,
                 data: Arc::clone(&cached.gpu_data),
@@ -1501,6 +1594,8 @@ fn render_map_canvas_inner(
     }
 
     // Measurement overlay (Distance polyline or Area polygon)
+    let measure_stroke = Color32::from_rgb(0xD9, 0x77, 0x06);
+    let measure_point = Color32::from_rgb(0xF5, 0x9E, 0x0B);
     if state.measure_pts.len() >= 2 {
         let screen_pts: Vec<Pos2> = state
             .measure_pts
@@ -1508,7 +1603,8 @@ fn render_map_canvas_inner(
             .map(|p| state.to_screen(rect, p[0], p[1]))
             .collect();
         if state.tool_mode == MapToolMode::Area && screen_pts.len() >= 3 {
-            let fill = Color32::from_rgba_unmultiplied(BRAND_EMERALD.r(), BRAND_EMERALD.g(), BRAND_EMERALD.b(), 48);
+            let fill_alpha = if state.measurement_finished { 61 } else { 41 };
+            let fill = Color32::from_rgba_unmultiplied(measure_point.r(), measure_point.g(), measure_point.b(), fill_alpha);
             // Use the same spike-free ear-clipping triangulator as vector polygons
             // so concave measurement polygons never render with rays.
             let tris = triangulate_ear_clip(&screen_pts);
@@ -1522,15 +1618,23 @@ fn render_map_canvas_inner(
                 }
                 painter.add(egui::Shape::mesh(mesh));
             }
-            draw_segments_spike_free(&painter, &screen_pts, true, Stroke::new(2.0_f32, BRAND_EMERALD));
+            if state.measurement_finished {
+                draw_segments_spike_free(&painter, &screen_pts, true, Stroke::new(2.0_f32, measure_stroke));
+            } else {
+                draw_dashed_segments(&painter, &screen_pts, true, Stroke::new(2.0_f32, measure_stroke));
+            }
         } else {
-            painter.add(egui::Shape::line(screen_pts, Stroke::new(2.0_f32, BRAND_EMERALD)));
+            if state.measurement_finished {
+                draw_segments_spike_free(&painter, &screen_pts, false, Stroke::new(2.0_f32, measure_stroke));
+            } else {
+                draw_dashed_segments(&painter, &screen_pts, false, Stroke::new(2.0_f32, measure_stroke));
+            }
         }
     }
     for pt in &state.measure_pts {
         let sp = state.to_screen(rect, pt[0], pt[1]);
-        painter.circle_filled(sp, 4.5, BRAND_EMERALD);
-        painter.circle_stroke(sp, 4.5, Stroke::new(1.2_f32, Color32::WHITE));
+        painter.circle_filled(sp, 4.0, measure_point);
+        painter.circle_stroke(sp, 4.0, Stroke::new(1.5_f32, Color32::WHITE));
     }
 
     // HUD overlay
@@ -1538,31 +1642,9 @@ fn render_map_canvas_inner(
     if let Some([lx, ly]) = state.hover_world {
         hud.push_str(&format!("{lx:.5}, {ly:.5}"));
     }
-    match state.tool_mode {
-        MapToolMode::Distance if state.measure_pts.len() >= 2 => {
-            let mut total_km = 0.0;
-            for w in state.measure_pts.windows(2) {
-                total_km += haversine_km(w[0], w[1]);
-            }
-            if total_km < 1.0 {
-                hud.push_str(&format!("  |  距离: {:.1} m", total_km * 1000.0));
-            } else {
-                hud.push_str(&format!("  |  距离: {total_km:.3} km"));
-            }
-        }
-        MapToolMode::Area if state.measure_pts.len() >= 3 => {
-            let (area, is_geo) = polygon_area(&state.measure_pts);
-            if is_geo {
-                if area >= 1_000_000.0 {
-                    hud.push_str(&format!("  |  面积: {:.3} km²", area / 1_000_000.0));
-                } else {
-                    hud.push_str(&format!("  |  面积: {:.1} m²", area));
-                }
-            } else {
-                hud.push_str(&format!("  |  面积: {:.2} u²", area));
-            }
-        }
-        _ => {}
+    if let Some(value) = measurement_value_text(state) {
+        let label = if state.tool_mode == MapToolMode::Distance { "距离" } else { "面积" };
+        hud.push_str(&format!("  |  {label}: {value}"));
     }
     if !hud.is_empty() {
         let hud_w = (hud.chars().count() as f32 * 7.2 + 24.0).clamp(180.0, (rect.width() - 16.0).max(180.0));

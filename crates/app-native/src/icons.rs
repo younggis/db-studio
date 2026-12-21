@@ -21,6 +21,8 @@ pub enum Icon {
     Sliders,
     Map,
     MapPin,
+    Ruler,
+    Polygon,
     ShieldCheck,
     Help,
     Code,
@@ -202,6 +204,16 @@ pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color3
             // Map base tray underneath pin tip
             let base_pts = vec![p(0.26, 0.66), p(0.16, 0.84), p(0.84, 0.84), p(0.74, 0.66)];
             painter.add(egui::Shape::line(base_pts, thin));
+        }
+        Icon::Ruler => {
+            painter.rect_stroke(Rect::from_min_max(p(0.14, 0.32), p(0.86, 0.68)), CornerRadius::same(2), thin, StrokeKind::Middle);
+            for (x, y) in [(0.30, 0.58), (0.46, 0.48), (0.62, 0.58), (0.78, 0.48)] {
+                painter.line_segment([p(x, 0.32), p(x, y)], thin);
+            }
+        }
+        Icon::Polygon => {
+            let pts = vec![p(0.48, 0.14), p(0.82, 0.36), p(0.72, 0.78), p(0.30, 0.84), p(0.16, 0.42), p(0.48, 0.14)];
+            painter.add(egui::Shape::line(pts, thin));
         }
         Icon::ShieldCheck => {
             let pts = vec![p(0.50, 0.14), p(0.82, 0.26), p(0.80, 0.58), p(0.50, 0.86), p(0.20, 0.58), p(0.18, 0.26), p(0.50, 0.14)];
