@@ -48,6 +48,7 @@ apps/desktop/dist/
 # Packaged Tauri output (installers and portable archives).
 release-tauri/
 release-gis-agent/
+release-native/
 apps/gis-agent-standalone/dist/
 
 apps/tauri-sidecar/dist/bundle-legacy/
