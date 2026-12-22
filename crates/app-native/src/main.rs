@@ -255,7 +255,7 @@ enum BgEvent {
     },
     AgentStepDone {
         session: Box<AgentSession>,
-        handles_count: usize,
+        handle_key: String,
     },
     ExportDone(Result<String, String>),
     IndexDiagDone(Result<QueryResult, String>),
@@ -1672,11 +1672,25 @@ impl DbStudioNextApp {
                         }
                     }
                 }
-                BgEvent::AgentPreviewLoaded { seq, layers, metadata } => {
+                BgEvent::AgentPreviewLoaded { seq, mut layers, metadata } => {
                     if seq == self.agent_preview_seq {
                         self.agent_preview_loading = false;
                         for (id, gtype, fc, crs) in metadata {
                             self.agent_session.update_handle_metadata(&id, gtype, fc, crs);
+                        }
+                        // Preserve user's visibility toggles for existing layers while defaulting new
+                        // output/temp layers (T1, T2, ...) to checked/visible like the web edition.
+                        let prev_vis: std::collections::BTreeMap<String, bool> = self
+                            .agent_map_layers
+                            .iter()
+                            .map(|l| (l.name.clone(), l.visible))
+                            .collect();
+                        for layer in &mut layers {
+                            if let Some(&v) = prev_vis.get(&layer.name) {
+                                layer.visible = v;
+                            } else {
+                                layer.visible = true;
+                            }
                         }
                         if !layers.is_empty() {
                             self.agent_map_state.fit_layers(&layers, Vec2::new(430.0, 150.0));
@@ -1684,12 +1698,19 @@ impl DbStudioNextApp {
                         self.agent_map_layers = layers;
                     }
                 }
-                BgEvent::AgentStepDone { session, handles_count } => {
+                BgEvent::AgentStepDone { session, handle_key } => {
                     self.agent_step_running = false;
-                    let prev_count = self.agent_session.handles.len();
+                    let mut prev_keys: Vec<String> = self
+                        .agent_session
+                        .handles
+                        .values()
+                        .map(|h| format!("{}:{}", h.id, h.path))
+                        .collect();
+                    prev_keys.sort();
+                    let prev_handle_key = prev_keys.join("|");
                     self.agent_session = *session;
                     save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
-                    if handles_count != prev_count {
+                    if handle_key != prev_handle_key {
                         self.refresh_agent_preview();
                     }
                 }
@@ -14143,10 +14164,16 @@ impl DbStudioNextApp {
                 execute_gis_db_tool(tool, args, session, &connections, auth.as_ref())
             };
             session.process_plan_step_with_db(auto, Some(&executor));
-            let handles_count = session.handles.len();
+            let mut keys: Vec<String> = session
+                .handles
+                .values()
+                .map(|h| format!("{}:{}", h.id, h.path))
+                .collect();
+            keys.sort();
+            let handle_key = keys.join("|");
             let _ = tx.send(BgEvent::AgentStepDone {
                 session: Box::new(session),
-                handles_count,
+                handle_key,
             });
         });
     }
@@ -14290,6 +14317,9 @@ impl DbStudioNextApp {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             ui.label(RichText::new(format!("{} 层", handles_snapshot.len())).size(11.0).color(muted));
+                            if agent_preview_loading {
+                                ui.spinner();
+                            }
                         });
                     });
                     if *agent_preview_open {
