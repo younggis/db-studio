@@ -7,6 +7,7 @@ description = "High-performance native GIS core (Rust hot paths + in-process GDA
 license = "MIT"
 
 [dependencies]
+encoding_rs = "0.8"
 libloading = "0.9"
 memchr = "2"
 serde = { version = "1.0", features = ["derive"] }
