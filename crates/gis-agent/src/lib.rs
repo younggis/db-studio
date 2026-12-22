@@ -911,7 +911,7 @@ impl AgentSession {
         let system = format!(
             "你是 DB Studio 的 GIS Agent 规划器。只输出严格 JSON，不要 Markdown、不要解释。\n\
              输出格式：{{\"steps\":[{{\"title\":\"步骤中文名\",\"toolName\":\"gis_xxx\",\"risk\":\"L1|L2|L3\",\"args\":{{}},\"inputHandles\":[\"L1\"],\"dependsOn\":[]}}]}}\n\
-             规则：\n1. 只能使用下列白名单工具；2. 最多 8 步；3. 句柄只能引用当前工作集 ID 或前序步骤输入；\n4. 每步 args 使用工具参数（GIS 常用：sourceHandle/targetHandle/maskHandle/distanceMeters/outputPath/where）；\n5. 优先选择能直接执行的组合：gis_attribute_filter → gis_buffer / gis_clip → gis_calc_geometry → gis_convert；6. gis_attribute_filter 的 where 只能引用当前工作集中列出的字段名，禁止编造不存在的字段（如 type）。\n\n常用工具参数样例（请严格使用这些键名）：\n- gis_attribute_filter: {{\"sourceHandle\":\"L1\",\"where\":\"\"field\" > 0\"}}\n- gis_buffer: {{\"sourceHandle\":\"L1\",\"distanceMeters\":500}}\n- gis_clip: {{\"targetHandle\":\"L1\",\"maskHandle\":\"L2\"}}\n- gis_spatial_filter: {{\"targetHandle\":\"L1\",\"predicateHandle\":\"L2\"}}\n- gis_calc_geometry: {{\"sourceHandle\":\"L1\"}}\n- gis_check_geometry: {{\"sourceHandle\":\"L1\"}}\n- gis_convert: {{\"sourceHandle\":\"L1\",\"outputPath\":\"F:\\\\temp\\\\gis_agent_output.geojson\",\"targetFormat\":\"geojson\"}}\n- gis_simplify / gis_centroid / gis_convex_hull / gis_fix_geometry: {{\"sourceHandle\":\"L1\"}}\n每个步骤的 outputHandle 可省略（系统自动分配）；引用前序步骤输出时可在 inputHandles 填 \"T1\"。\n\n当前工作集：\n{}\n\n允许工具：\n{}",
+             规则：\n1. 只能使用下列白名单工具；2. 最多 8 步；3. 句柄只能引用当前工作集 ID 或前序步骤输入；\n4. 每步 args 使用工具参数（GIS 常用：sourceHandle/targetHandle/maskHandle/distanceMeters/outputPath/where）；\n5. 优先选择能直接执行的组合：gis_attribute_filter → gis_buffer / gis_clip → gis_calc_geometry → gis_convert；6. gis_attribute_filter 的 where 只能引用当前工作集中列出的字段名，禁止编造不存在的字段；若需按面积/长度筛选且当前图层无该字段，必须先调用 gis_calc_geometry（输出含 area_m2/area_km2/length_m/length_km 的临时图层），再对临时图层执行 gis_attribute_filter。\n\n常用工具参数样例（请严格使用这些键名）：\n- gis_attribute_filter: {{\"sourceHandle\":\"L1\",\"where\":\"\"field\" > 0\"}}\n- gis_buffer: {{\"sourceHandle\":\"L1\",\"distanceMeters\":500}}\n- gis_clip: {{\"targetHandle\":\"L1\",\"maskHandle\":\"L2\"}}\n- gis_spatial_filter: {{\"targetHandle\":\"L1\",\"predicateHandle\":\"L2\"}}\n- gis_calc_geometry: {{\"sourceHandle\":\"L1\"}}\n- gis_check_geometry: {{\"sourceHandle\":\"L1\"}}\n- gis_convert: {{\"sourceHandle\":\"L1\",\"outputPath\":\"F:\\\\temp\\\\gis_agent_output.geojson\",\"targetFormat\":\"geojson\"}}\n- gis_simplify / gis_centroid / gis_convex_hull / gis_fix_geometry: {{\"sourceHandle\":\"L1\"}}\n每个步骤的 outputHandle 可省略（系统自动分配）；引用前序步骤输出时可在 inputHandles 填 \"T1\"。\n\n当前工作集：\n{}\n\n允许工具：\n{}",
             handles.join("\n"),
             tools.join("\n")
         );
@@ -1118,7 +1118,7 @@ impl AgentSession {
         if self.run_id.is_none() {
             self.run_id = Some(format!("run-{}", Uuid::new_v4().simple()));
         }
-        let out = if matches!(tool_name, "gis_buffer" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_fix_geometry" | "gis_attribute_filter" | "gis_clip" | "gis_spatial_filter" | "gis_reproject" | "gis_define_projection" | "gis_multipart_to_singlepart" | "gis_merge_layers" | "gis_dissolve" | "gis_xy_to_points" | "gis_raster_terrain" | "gis_raster_contour" | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic" | "gis_raster_to_polygon" | "gis_interpolate_raster" | "gis_create_grid" | "gis_delete_duplicates") {
+        let out = if matches!(tool_name, "gis_buffer" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_fix_geometry" | "gis_attribute_filter" | "gis_clip" | "gis_spatial_filter" | "gis_calc_geometry" | "gis_reproject" | "gis_define_projection" | "gis_multipart_to_singlepart" | "gis_merge_layers" | "gis_dissolve" | "gis_xy_to_points" | "gis_raster_terrain" | "gis_raster_contour" | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic" | "gis_raster_to_polygon" | "gis_interpolate_raster" | "gis_create_grid" | "gis_delete_duplicates") {
             Some(self.reserve_temp_id())
         } else { None };
         let args = Self::map_args(vec![("sourceHandle", json!(handle_id)), ("distanceMeters", json!(500.0))]);
@@ -1460,15 +1460,58 @@ impl AgentSession {
                 let h = input_handle.ok_or("缺少输入图层句柄")?;
                 let out_id = step.output_handle.clone().ok_or("缺少输出句柄")?;
                 let out_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}.gpkg"));
-                let where_clause = step.args.get("where").and_then(|v| v.as_str()).unwrap_or("1 = 1").to_string();
-                let where_clause = sanitize_vector_where(&h.path, &where_clause)?;
+                let raw_where = step.args.get("where").and_then(|v| v.as_str()).unwrap_or("1 = 1").to_string();
+                let mut filter_input_path = h.path.clone();
+                let mut auto_note = String::new();
+                let mut effective_where = match sanitize_vector_where(&h.path, &raw_where) {
+                    Ok(w) => w,
+                    Err(err) => {
+                        let lower_w = raw_where.to_ascii_lowercase();
+                        let needs_geom_metric = lower_w.contains("area_m2")
+                            || lower_w.contains("area_km2")
+                            || lower_w.contains("\"area\"")
+                            || lower_w.contains("length_m")
+                            || lower_w.contains("length_km");
+                        if needs_geom_metric && !h.path.starts_with("db://") {
+                            let info = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                                path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                            }).map_err(|e| e.to_string())?;
+                            let lyr_name = info.layers.first().map(|l| l.name.clone()).ok_or("未找到图层")?;
+                            let prev = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
+                                path: h.path.clone(), layer_name: lyr_name, limit: 50_000, max_bytes: Some(128 * 1024 * 1024),
+                                open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                            }).map_err(|e| e.to_string())?;
+                            let enriched_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}_metrics.geojson"));
+                            let mut features = Vec::with_capacity(prev.geometries.len());
+                            for (idx, g) in prev.geometries.into_iter().enumerate() {
+                                let (l_km, a_km2) = geometry_totals(std::slice::from_ref(&g));
+                                let mut props = prev.rows.get(idx).cloned().unwrap_or_default();
+                                props.insert("area_m2".into(), json!(a_km2 * 1_000_000.0));
+                                props.insert("area_km2".into(), json!(a_km2));
+                                props.insert("length_m".into(), json!(l_km * 1_000.0));
+                                props.insert("length_km".into(), json!(l_km));
+                                features.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
+                            }
+                            let fc = json!({ "type": "FeatureCollection", "features": features });
+                            std::fs::write(&enriched_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                            filter_input_path = enriched_path.display().to_string();
+                            auto_note = format!("（已自动补算几何指标：{} 个要素）", features.len());
+                            raw_where.replace("\"area\"", "\"area_m2\"")
+                        } else {
+                            return Err(err);
+                        }
+                    }
+                };
+                if !auto_note.is_empty() {
+                    effective_where = sanitize_vector_where(&filter_input_path, &effective_where)?;
+                }
                 gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
-                    input_path: h.path.clone(), output_path: out_path.display().to_string(),
-                    args: vec!["-f".into(), "GPKG".into(), "-where".into(), where_clause.clone()],
+                    input_path: filter_input_path, output_path: out_path.display().to_string(),
+                    args: vec!["-f".into(), "GPKG".into(), "-where".into(), effective_where.clone()],
                     open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
                 }).map_err(|e| e.to_string())?;
                 let handle = self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · 筛选结果", h.label));
-                Ok((format!("筛选条件 `{where_clause}` → {out_id}（{} 要素）", handle.feature_count.unwrap_or(0)), Vec::new()))
+                Ok((format!("筛选条件 `{effective_where}` → {out_id}（{} 要素）{auto_note}", handle.feature_count.unwrap_or(0)), Vec::new()))
             }
             "gis_clip" => {
                 let target = step.args.get("targetHandle").and_then(|v| v.as_str()).and_then(|id| self.handles.get(id).cloned()).ok_or("缺少目标图层")?;
@@ -1516,6 +1559,23 @@ impl AgentSession {
                     summary.push_str(&format!("总面积 {:.2} km²", area_km2));
                 }
                 if summary.is_empty() { summary = "未检测到可计算的线/面几何".into(); }
+                if let Some(out_id) = step.output_handle.clone() {
+                    let out_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}.geojson"));
+                    let mut features = Vec::with_capacity(prev.geometries.len());
+                    for (idx, g) in prev.geometries.into_iter().enumerate() {
+                        let (l_km, a_km2) = geometry_totals(std::slice::from_ref(&g));
+                        let mut props = prev.rows.get(idx).cloned().unwrap_or_default();
+                        props.insert("area_m2".into(), json!(a_km2 * 1_000_000.0));
+                        props.insert("area_km2".into(), json!(a_km2));
+                        props.insert("length_m".into(), json!(l_km * 1_000.0));
+                        props.insert("length_km".into(), json!(l_km));
+                        features.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
+                    }
+                    let fc = json!({ "type": "FeatureCollection", "features": features });
+                    std::fs::write(&out_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                    self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · 几何指标", h.label));
+                    summary.push_str(&format!(" → {out_id}（已写入 area_m2 / area_km2 / length_m / length_km）"));
+                }
                 Ok((summary, Vec::new()))
             }
             "gis_convert" => {
@@ -2279,8 +2339,8 @@ fn sanitize_vector_where(path: &str, where_clause: &str) -> Result<String, Strin
     if !missing.is_empty() && sanitized.eq_ignore_ascii_case(where_clause.trim()) {
         let preview_fields: Vec<&str> = fields.iter().take(16).map(|s| s.as_str()).collect();
         let more = if fields.len() > 16 { format!(" 等共 {} 个字段", fields.len()) } else { String::new() };
-        let area_hint = if missing.iter().any(|m| m.eq_ignore_ascii_case("area")) {
-            "（提示：若需按面积筛选，请先执行 gis_calc_geometry 计算面积字段，或指定现有字段。）"
+        let area_hint = if missing.iter().any(|m| m.to_ascii_lowercase().contains("area")) {
+            "（提示：若需按面积筛选，请先执行 gis_calc_geometry 生成含 area_m2/area_km2 字段的临时图层，再对临时图层执行筛选。）"
         } else {
             ""
         };
