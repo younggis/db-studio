@@ -37,6 +37,8 @@ pub enum GisCoreError {
     GeosError(String),
     #[error("Invalid argument: {0}")]
     InvalidArgument(String),
+    #[error("Encoding blocked: {}", .0.message)]
+    EncodingBlocked(encoding::EncodingIssue),
     #[error("Operation cancelled")]
     Cancelled,
 }
