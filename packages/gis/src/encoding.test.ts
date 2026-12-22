@@ -901,4 +901,63 @@ describe("GIS source encoding", () => {
     const explicit = await detectGisEncoding(gbkShape, "UTF-8");
     expect(explicit).toMatchObject({ source: "user", declaredEncoding: "CP936", detectedEncoding: "UTF-8", confidence: 1 });
   });
+
+  it("keeps declared GBK for a >64 KB MapInfo TAB whose DAT sample boundary splits a multibyte character", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "large.tab");
+    const datPath = path.join(directory, "large.dat");
+    await writeFile(tab, '!table\r\n!version 900\r\n!charset WindowsSimpChinese\r\nDefinition Table\r\n  Type NATIVE Charset "WindowsSimpChinese"\r\n  Fields 2\r\n    name Char (254) ;\r\n', "latin1");
+
+    const header = Buffer.alloc(32, 0xff);
+    header[0] = 0x02;
+    header[1] = 0x00;
+    const firstName = Buffer.concat([Buffer.from("B1B1BEA9CAD0C2B7", "hex"), Buffer.from([0])]);
+    // header (32) + name (8 + NUL) = 41, so 65535 is the first byte of a
+    // two-byte GBK character and 65536 its second byte.
+    const fillerLength = 65536 - (header.length + firstName.length) + 1;
+    expect(fillerLength % 2).toBe(0);
+    const filler = Buffer.from("B5C0C2B7C3FBB3C6B1B1BEA9CAD0C2B7".repeat(5000), "hex").subarray(0, fillerLength);
+    const dat = Buffer.concat([header, firstName, filler, Buffer.from([0])]);
+    expect(dat.length).toBeGreaterThan(64 * 1024);
+    await writeFile(datPath, dat);
+    const originalTab = await readFile(tab);
+    const originalDat = await readFile(datPath);
+
+    const detected = await detectGisEncoding(tab);
+    expect(detected).toMatchObject({ source: "metadata", declaredEncoding: "CP936", confidence: 1 });
+    expect(detected.detectedEncoding).toBeUndefined();
+    expect(detected.warnings).toEqual([]);
+    expect(await readFile(tab)).toEqual(originalTab);
+    expect(await readFile(datPath)).toEqual(originalDat);
+  });
+
+  it("keeps declared UTF-8 for a >64 KB MapInfo MIF whose sample boundary splits a multibyte character", async () => {
+    const directory = await makeDirectory();
+    const mif = path.join(directory, "large.mif");
+    const header = Buffer.from('Version 300\r\nCharset "UTF-8"\r\nDelimiter ","\r\nColumns 1\r\n  name Char(40)\r\nData\r\n', "ascii");
+    const line = Buffer.from('"北京市路"\r\n', "utf8");
+    const parts = [header];
+    let length = header.length;
+    while (length + line.length <= 65535) {
+      parts.push(line);
+      length += line.length;
+    }
+    if (length < 65535) {
+      const padding = Buffer.alloc(65535 - length, 0x20);
+      parts.push(padding);
+      length += padding.length;
+    }
+    expect(length).toBe(65535);
+    // The first byte of the 3-byte UTF-8 character lands at offset 65535.
+    parts.push(Buffer.from("北京市路".repeat(20_000), "utf8"));
+    const original = Buffer.concat(parts);
+    expect(original.length).toBeGreaterThan(64 * 1024);
+    await writeFile(mif, original);
+
+    const detected = await detectGisEncoding(mif);
+    expect(detected).toMatchObject({ source: "metadata", declaredEncoding: "UTF-8", confidence: 1 });
+    expect(detected.detectedEncoding).toBeUndefined();
+    expect(detected.warnings).toEqual([]);
+    expect(await readFile(mif)).toEqual(original);
+  });
 });

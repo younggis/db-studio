@@ -126,6 +126,7 @@ const MAPINFO_CHARSETS: Record<string, string> = {
   CP1256: "WindowsArabic", CP1257: "WindowsBalticRim", CP1258: "WindowsVietnamese", CP874: "WindowsThai",
 };
 const MAPINFO_NEUTRAL_SAMPLE_BYTES = 64 * 1024;
+const MAPINFO_DAT_HEADER_BYTES = 32;
 const MAPINFO_SUPPORTED_ENCODINGS = new Set(Object.keys(MAPINFO_CHARSETS));
 
 // Formats whose attributes are Unicode or whose driver manages encoding
@@ -524,7 +525,8 @@ const COMMON_CJK_CHARS = new Set(
 );
 
 function decodedTextScore(bytes: Buffer, encoding: string): number {
-  const text = new TextDecoder(textDecoderLabel(encoding)).decode(bytes);
+  const sample = decodeStrictTextSample(bytes, encoding)?.bytes ?? bytes;
+  const text = new TextDecoder(textDecoderLabel(encoding)).decode(sample);
   let score = 0;
   let consecutiveAccented = 0;
   for (const character of text) {
@@ -566,7 +568,7 @@ function decodedTextScore(bytes: Buffer, encoding: string): number {
       consecutiveAccented = 0;
     }
   }
-  if (encoding === "UTF-8" && decodesStrictly(bytes, "UTF-8")) {
+  if (encoding === "UTF-8" && decodesStrictly(sample, "UTF-8")) {
     score += 10;
   }
   return score;
@@ -614,6 +616,23 @@ function decodeStrictText(bytes: Buffer, encoding: string): string | undefined {
   }
 }
 
+interface BoundaryDecodedText {
+  bytes: Buffer;
+  text: string;
+}
+
+// Bounded samples can end in the middle of a multibyte character. Drop up to
+// three trailing bytes (the longest encoded character is 4 bytes) so a sample
+// cut at a read cap is not mistaken for conflicting encoding content.
+function decodeStrictTextSample(bytes: Buffer, encoding: string): BoundaryDecodedText | undefined {
+  for (let trim = 0; trim <= 3 && trim < bytes.length; trim += 1) {
+    const sample = bytes.subarray(0, bytes.length - trim);
+    const text = decodeStrictText(sample, encoding);
+    if (text !== undefined) return { bytes: sample, text };
+  }
+  return undefined;
+}
+
 function selectContentEncoding(bytes: Buffer, options: ContentEncodingSelectionOptions = {}): ContentEncodingSelection | undefined {
   if (bytes.length === 0 || !bytes.some((byte) => byte >= 0x80)) return undefined;
   const candidates: string[] = [];
@@ -626,13 +645,15 @@ function selectContentEncoding(bytes: Buffer, options: ContentEncodingSelectionO
   const seenText = new Set<string>();
   const scored: Array<{ encoding: string; score: number; order: number }> = [];
   candidates.forEach((encoding, order) => {
-    const decoded = decodeStrictText(bytes, encoding);
-    if (decoded === undefined || decoded.includes("\uFFFD")) return;
+    const decodedSample = decodeStrictTextSample(bytes, encoding);
+    if (decodedSample === undefined) return;
+    const decoded = decodedSample.text;
+    if (decoded.includes("\uFFFD")) return;
     // Equivalently decoding candidates (for example CP936 and GB18030 on GBK
     // bytes) are collapsed to the first preference in the candidate ordering.
     if (seenText.has(decoded)) return;
     seenText.add(decoded);
-    scored.push({ encoding, score: decodedTextScore(bytes, encoding), order });
+    scored.push({ encoding, score: decodedTextScore(decodedSample.bytes, encoding), order });
   });
   scored.sort((left, right) => right.score - left.score || left.order - right.order);
   const best = scored[0];
@@ -655,15 +676,15 @@ function inspectDeclaredEncodingContent(
   contentLabel: string,
   plural = true,
 ): DeclaredContentCheck {
-  const decoded = decodeStrictText(sample, declaredEncoding);
-  if (decoded === undefined) {
+  const decodedSample = decodeStrictTextSample(sample, declaredEncoding);
+  if (decodedSample === undefined) {
     return {
       strictDecodable: false,
       garbled: false,
       reason: `${contentLabel} ${plural ? "are" : "is"} not valid ${declaredEncoding}`,
     };
   }
-  const finding = analyzeTextMojibake(decoded);
+  const finding = analyzeTextMojibake(decodedSample.text);
   if (finding.status !== "clean" || finding.repairedText !== undefined) {
     return {
       strictDecodable: true,
@@ -695,6 +716,16 @@ function joinDbfSampleFields(fields: Buffer[]): Buffer {
   return Buffer.concat(parts.flatMap((field) => [field, Buffer.from(" ", "ascii")]));
 }
 
+// Real .DAT files begin with a fixed 32-byte binary header. Detect it from
+// its binary/NUL prefix so synthetic headerless fixtures still scan as text.
+function mapInfoDatSampleStart(bytes: Buffer): number {
+  if (bytes.length <= MAPINFO_DAT_HEADER_BYTES) return 0;
+  const header = bytes.subarray(0, MAPINFO_DAT_HEADER_BYTES);
+  const firstNul = header.indexOf(0);
+  const hasBinaryBytes = header.some((byte) => (byte < 0x20 && byte !== 0) || byte === 0x7f);
+  return hasBinaryBytes || firstNul === 0 || firstNul === 1 ? MAPINFO_DAT_HEADER_BYTES : 0;
+}
+
 // MapInfo `Neutral` means "do not translate", so the TAB header field names may
 // contain raw (and sometimes damaged) DBCS bytes. The .DAT header repeats the
 // field names in the source encoding and its values are plain text records, so
@@ -704,9 +735,23 @@ async function mapInfoTextSample(filePath: string, header: Buffer): Promise<Buff
     return readHeaderBytes(filePath, MAPINFO_NEUTRAL_SAMPLE_BYTES);
   }
   const companion = await findCompanion(filePath, ".dat");
-  const bytes = companion
-    ? await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES)
-    : header.subarray(0, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+  if (companion) {
+    const bytes = await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+    const runs: Buffer[] = [];
+    // Use only complete NUL-terminated text runs inside the bounded read,
+    // excluding the binary .DAT header. A run cut by the read cap (or by an
+    // unterminated EOF) may end mid-character or include binary record bytes.
+    let start = mapInfoDatSampleStart(bytes);
+    for (let index = start; index < bytes.length; index += 1) {
+      if (bytes[index] !== 0) continue;
+      const run = bytes.subarray(start, index);
+      start = index + 1;
+      if (run.length < 2 || run.some((byte) => byte < 0x20 || byte === 0x7f)) continue;
+      runs.push(Buffer.concat([run, Buffer.from(" ", "ascii")]));
+    }
+    return runs.length > 0 ? Buffer.concat(runs) : Buffer.alloc(0);
+  }
+  const bytes = header.subarray(0, MAPINFO_NEUTRAL_SAMPLE_BYTES);
   const runs: Buffer[] = [];
   let start = 0;
   for (let index = 0; index <= bytes.length; index += 1) {
