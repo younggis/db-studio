@@ -22,6 +22,7 @@ import {
   type EncodingIssue,
   type EncodingRepairSummary,
   type MojibakeRepairSample,
+  type PrepareGisInputOptions,
   type PreparedGisInput,
 } from "./encoding.js";
 import { gisPreviewSimplifyTolerance } from "./preview.js";
@@ -581,10 +582,38 @@ function mergeContainerIssues(issues: EncodingIssue[]): EncodingIssue | undefine
 export class GdalService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly onLog?: (entry: GdalStructuredLog) => void;
+  // China CRS staging copies non-rewritable containers into a temporary .geojsonl.
+  // Those staged files must be read verbatim, not auto-repaired as fresh rewritable text.
+  private readonly opaqueEncodingSourcePaths = new Set<string>();
 
   constructor(env: NodeJS.ProcessEnv = process.env, options: GdalServiceOptions = {}) {
     this.env = resolveGdalRuntimeEnvironment(env);
     this.onLog = options.onLog;
+  }
+
+  private isOpaqueEncodingSource(filePath: string): boolean {
+    if (isVirtualZipPath(filePath)) return false;
+    return this.opaqueEncodingSourcePaths.has(path.resolve(filePath));
+  }
+
+  private async prepareEncodingInput(
+    filePath: string,
+    encoding: string | undefined,
+    zipFilenameEncoding?: string,
+    replaceIncompleteUtf8Tails = false,
+    options: PrepareGisInputOptions = {},
+  ): Promise<PreparedGisInput> {
+    if (this.isOpaqueEncodingSource(filePath)) {
+      return { path: filePath, env: this.env, cleanup: async () => undefined };
+    }
+    return prepareGisInput(
+      filePath,
+      encoding,
+      this.env,
+      zipFilenameEncoding,
+      replaceIncompleteUtf8Tails,
+      options,
+    );
   }
 
   runtimeStatus(): GdalRuntimeStatus {
@@ -625,10 +654,9 @@ export class GdalService {
     const executable = this.requireExecutable("ogrinfo");
     let encoding = await detectGisEncoding(filePath, options.sourceEncoding);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(encoding);
-    const prepared = await prepareGisInput(
+    const prepared = await this.prepareEncodingInput(
       filePath,
       selectedEncoding,
-      this.env,
       options.zipFilenameEncoding,
       false,
       { reportOnly: true },
@@ -965,10 +993,9 @@ export class GdalService {
       };
     }
 
-    const prepared = await prepareGisInput(
+    const prepared = await this.prepareEncodingInput(
       filePath,
       selectedEncoding,
-      this.env,
       options.zipFilenameEncoding,
       false,
       { layers: [layer.name], reportOnly: true },
@@ -1024,10 +1051,9 @@ export class GdalService {
     });
     const layer = selectSourceLayer(dataset, options.sourceLayer);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(dataset.encoding);
-    const prepared = await prepareGisInput(
+    const prepared = await this.prepareEncodingInput(
       filePath,
       selectedEncoding,
-      this.env,
       options.zipFilenameEncoding,
       false,
       { layers: [layer.name], acceptGarbledText: options.acceptGarbledText },
@@ -1182,12 +1208,15 @@ export class GdalService {
     path: string;
     cleanup: () => Promise<void>;
     warning: string;
+    warnings: string[];
   }> {
     const dir = await mkdtemp(path.join(os.tmpdir(), "dbstudio-china-crs-"));
     const rawPath = path.join(dir, "raw.geojsonl");
     const shiftedPath = path.join(dir, "shifted.geojsonl");
+    const resolvedShiftedPath = path.resolve(shiftedPath);
+    const opaqueStagedSource = isNonRewritableEncodingSource(input);
     try {
-      await this.convert(input, rawPath, {
+      const stagedInput = await this.convert(input, rawPath, {
         sourceLayer: options.sourceLayer,
         sourceEncoding: options.sourceEncoding,
         zipFilenameEncoding: options.zipFilenameEncoding,
@@ -1201,13 +1230,19 @@ export class GdalService {
         onProgress: (percent) => operationOptions.onProgress?.(Math.round(percent * 0.45)),
       });
       await transformGeoJsonSeqFile(rawPath, shiftedPath, plan.fromKind, plan.toKind, operationOptions.signal);
+      if (opaqueStagedSource) this.opaqueEncodingSourcePaths.add(resolvedShiftedPath);
       operationOptions.onProgress?.(55);
       return {
         path: shiftedPath,
-        cleanup: () => rm(dir, { recursive: true, force: true }).catch(() => undefined),
+        cleanup: async () => {
+          this.opaqueEncodingSourcePaths.delete(resolvedShiftedPath);
+          await rm(dir, { recursive: true, force: true }).catch(() => undefined);
+        },
         warning: `Applied China CRS coordinate transformation (${plan.summary}) across all point/line/polygon geometries.`,
+        warnings: stagedInput.operationReport?.warnings ?? [],
       };
     } catch (error) {
+      this.opaqueEncodingSourcePaths.delete(resolvedShiftedPath);
       await rm(dir, { recursive: true, force: true }).catch(() => undefined);
       throw error;
     }
@@ -1266,9 +1301,18 @@ export class GdalService {
           signal: operationOptions.signal,
           onProgress: (percent) => operationOptions.onProgress?.(55 + Math.round(percent * 0.45)),
         });
+        const stagedWarnings = mergeUniqueStrings(staged.warnings, [staged.warning]);
         return {
           ...result,
-          warnings: [...(result.warnings ?? []), staged.warning],
+          warnings: mergeUniqueStrings(result.warnings, stagedWarnings),
+          ...(result.operationReport
+            ? {
+              operationReport: {
+                ...result.operationReport,
+                warnings: mergeUniqueStrings(result.operationReport.warnings, stagedWarnings),
+              },
+            }
+            : {}),
         };
       } finally {
         await staged.cleanup();
@@ -1317,10 +1361,9 @@ export class GdalService {
     }
     appendGeometryValidityOptions(args, options.makeValid);
     args.push("-progress");
-    const prepared = await prepareGisInput(
+    const prepared = await this.prepareEncodingInput(
       input,
       sourceEncoding,
-      this.env,
       options.zipFilenameEncoding,
       options.replaceIncompleteUtf8Tails,
       {
@@ -1477,7 +1520,7 @@ export class GdalService {
         });
         return {
           ...report,
-          warnings: [...(report.warnings ?? []), staged.warning],
+          warnings: mergeUniqueStrings(report.warnings, staged.warnings, [staged.warning]),
         };
       } finally {
         await staged.cleanup();
@@ -1572,10 +1615,9 @@ export class GdalService {
     appendCrsOptions(args, selectedSource, options);
     if (mode === "create") await this.assertPostgresTableAbsent(tableRef, connection);
     args.push("-ds_transaction", "-progress");
-    const prepared = await prepareGisInput(
+    const prepared = await this.prepareEncodingInput(
       input,
       sourceEncoding,
-      this.env,
       options.zipFilenameEncoding,
       options.replaceIncompleteUtf8Tails,
       {
@@ -2034,7 +2076,7 @@ export class GdalService {
         });
         return {
           ...report,
-          warnings: [...(report.warnings ?? []), staged.warning],
+          warnings: mergeUniqueStrings(report.warnings, staged.warnings, [staged.warning]),
         };
       } finally {
         await staged.cleanup();
@@ -2057,10 +2099,9 @@ export class GdalService {
         ? ["GDAL MakeValid may replace M (measure) values on repaired features with 0; inspect measured ordinates after import."]
         : []),
     ];
-    const prepared = await prepareGisInput(
+    const prepared = await this.prepareEncodingInput(
       input,
       sourceEncoding,
-      this.env,
       options.zipFilenameEncoding,
       options.replaceIncompleteUtf8Tails,
       {

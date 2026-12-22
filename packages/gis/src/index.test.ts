@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -1495,11 +1495,19 @@ function mockEncodingGdal(options: {
         try {
           await mkdir(path.dirname(output), { recursive: true });
           const extension = path.extname(output).toLowerCase();
+          const layerName = options.dataset.layers[0]?.name ?? "roads";
+          const rows = options.rowsByLayer?.[layerName] ?? [];
           const content = extension === ".geojson" || extension === ".json"
             ? '{"type":"FeatureCollection","features":[]}'
             : extension === ".csv"
               ? "name\r\n"
-              : "";
+              : extension === ".geojsonl" || extension === ".geojsonseq"
+                ? rows.map((row) => JSON.stringify({
+                  type: "Feature",
+                  geometry: { type: "Point", coordinates: [120, 30] },
+                  properties: row,
+                })).join("\n") + (rows.length > 0 ? "\n" : "")
+                : "";
           await writeFile(output, content);
         } catch { /* The mocked operation only needs a readable artifact for commit/readback. */ }
       }
@@ -1949,6 +1957,145 @@ describe("GdalService encoding repair integration", () => {
     const postgresAccepted = await service.importToPostgres(gpkg, "public.roads", postgresConnection, { acceptGarbledText: true });
     expect(postgresAccepted.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
     expect(postgresMock.spawnCalls).toHaveLength(1);
+    expect(await readFile(gpkg)).toEqual(original);
+  });
+
+  it("preserves reversible container warnings through China CRS staging and does not auto-repair staged text", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const gpkg = path.join(directory, "china-reversible.gpkg");
+    const original = Buffer.alloc(64);
+    await writeFile(gpkg, original);
+    const containerDataset: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [{ ...csvLayer, name: "roads" }],
+    };
+    const mojibake = "鍚堝苟杈撳嚭";
+    const rowsByLayer = { roads: [{ name: mojibake }] };
+
+    const conversionMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const converted = await service.convert(gpkg, path.join(directory, "china-reversible-out.geojson"), { targetCrs: "GCJ02" });
+    const warnings = converted.operationReport?.warnings?.join(" ") ?? "";
+    expect(warnings).toMatch(/non-rewritable container/i);
+    expect(warnings).toMatch(/mojibake/i);
+    expect(warnings).toMatch(/not applied/i);
+    expect(warnings).not.toMatch(/Mojibake text was repaired/i);
+    expect(conversionMock.spawnCalls).toHaveLength(2);
+    const spawnedArguments = conversionMock.spawnCalls.flat();
+    const stagedPath = spawnedArguments.find((arg) => /dbstudio-china-crs-.*shifted\.geojsonl$/.test(arg));
+    expect(stagedPath).toBeTruthy();
+    expect(spawnedArguments.some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
+    expect(existsSync(stagedPath!)).toBe(false);
+    expect(await readFile(gpkg)).toEqual(original);
+
+    const postgresMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer });
+    const imported = await service.importToPostgres(gpkg, "public.roads", postgresConnection, { targetCrs: "GCJ02" });
+    const importWarnings = imported.warnings?.join(" ") ?? "";
+    expect(importWarnings).toMatch(/non-rewritable container/i);
+    expect(importWarnings).toMatch(/mojibake/i);
+    expect(importWarnings).toMatch(/not applied/i);
+    expect(importWarnings).not.toMatch(/Mojibake text was repaired/i);
+    expect(postgresMock.spawnCalls).toHaveLength(2);
+    const postgresArguments = postgresMock.spawnCalls.flat();
+    const postgresStagedPath = postgresArguments.find((arg) => /dbstudio-china-crs-.*shifted\.geojsonl$/.test(arg));
+    expect(postgresStagedPath).toBeTruthy();
+    expect(postgresArguments.some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
+    expect(existsSync(postgresStagedPath!)).toBe(false);
+    expect(await readFile(gpkg)).toEqual(original);
+
+    const database = path.join(directory, "china-reversible.sqlite");
+    const sqliteMock = mockEncodingGdal({
+      dataset: containerDataset,
+      rowsByLayer,
+      outputPath: database,
+      outputDataset: { driverShortName: "GPKG", layers: [{ ...csvLayer, name: "roads" }] },
+    });
+    const sqliteImported = await service.importToSqlite(gpkg, database, "roads", "geopackage", { targetCrs: "GCJ02" });
+    const sqliteWarnings = sqliteImported.warnings?.join(" ") ?? "";
+    expect(sqliteWarnings).toMatch(/non-rewritable container/i);
+    expect(sqliteWarnings).toMatch(/mojibake/i);
+    expect(sqliteWarnings).toMatch(/not applied/i);
+    expect(sqliteWarnings).not.toMatch(/Mojibake text was repaired/i);
+    expect(sqliteMock.spawnCalls).toHaveLength(2);
+    expect(sqliteMock.spawnCalls.flat().some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
+    expect(await readFile(gpkg)).toEqual(original);
+  });
+
+  it("blocks irreversible container text through China CRS staging unless accepted and retains warnings", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const gpkg = path.join(directory, "china-damaged.gpkg");
+    const original = Buffer.alloc(64);
+    await writeFile(gpkg, original);
+    const containerDataset: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [{ ...csvLayer, name: "roads" }],
+    };
+    const rowsByLayer = { roads: [{ name: "锟斤拷" }] };
+
+    let conversionMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const blocked = await rejectionOf(service.convert(gpkg, path.join(directory, "china-blocked.geojson"), { targetCrs: "GCJ02" }));
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blocked as GisEncodingBlockedError).issue.layer).toBe("roads");
+    expect(conversionMock.spawnCalls).toHaveLength(0);
+    expect(await readFile(gpkg)).toEqual(original);
+
+    conversionMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const accepted = await service.convert(gpkg, path.join(directory, "china-accepted.geojson"), {
+      targetCrs: "GCJ02",
+      acceptGarbledText: true,
+    });
+    const warnings = accepted.operationReport?.warnings?.join(" ") ?? "";
+    expect(warnings).toMatch(/Layer "roads":.*irreversible/i);
+    expect(warnings).not.toMatch(/Mojibake text was repaired/i);
+    expect(conversionMock.spawnCalls).toHaveLength(2);
+    const spawnedArguments = conversionMock.spawnCalls.flat();
+    const stagedPath = spawnedArguments.find((arg) => /dbstudio-china-crs-.*shifted\.geojsonl$/.test(arg));
+    expect(stagedPath).toBeTruthy();
+    expect(spawnedArguments.some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
+    expect(existsSync(stagedPath!)).toBe(false);
+    expect(await readFile(gpkg)).toEqual(original);
+
+    let postgresMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer });
+    const postgresBlocked = await rejectionOf(service.importToPostgres(gpkg, "public.roads", postgresConnection, { targetCrs: "GCJ02" }));
+    expect(postgresBlocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect(postgresMock.spawnCalls).toHaveLength(0);
+
+    postgresMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer });
+    const postgresAccepted = await service.importToPostgres(gpkg, "public.roads", postgresConnection, {
+      targetCrs: "GCJ02",
+      acceptGarbledText: true,
+    });
+    const postgresWarnings = postgresAccepted.warnings?.join(" ") ?? "";
+    expect(postgresWarnings).toMatch(/Layer "roads":.*irreversible/i);
+    expect(postgresWarnings).not.toMatch(/Mojibake text was repaired/i);
+    expect(postgresMock.spawnCalls).toHaveLength(2);
+    const postgresArguments = postgresMock.spawnCalls.flat();
+    const postgresStagedPath = postgresArguments.find((arg) => /dbstudio-china-crs-.*shifted\.geojsonl$/.test(arg));
+    expect(postgresStagedPath).toBeTruthy();
+    expect(postgresArguments.some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
+    expect(existsSync(postgresStagedPath!)).toBe(false);
+    expect(await readFile(gpkg)).toEqual(original);
+
+    const database = path.join(directory, "china-damaged.sqlite");
+    const outputDataset: EncodingMockDataset = { driverShortName: "GPKG", layers: [{ ...csvLayer, name: "roads" }] };
+    let sqliteMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputPath: database, outputDataset });
+    const sqliteBlocked = await rejectionOf(service.importToSqlite(gpkg, database, "roads", "geopackage", { targetCrs: "GCJ02" }));
+    expect(sqliteBlocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect(sqliteMock.spawnCalls).toHaveLength(0);
+
+    sqliteMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputPath: database, outputDataset });
+    const sqliteAccepted = await service.importToSqlite(gpkg, database, "roads", "geopackage", {
+      targetCrs: "GCJ02",
+      acceptGarbledText: true,
+    });
+    const sqliteWarnings = sqliteAccepted.warnings?.join(" ") ?? "";
+    expect(sqliteWarnings).toMatch(/Layer "roads":.*irreversible/i);
+    expect(sqliteWarnings).not.toMatch(/Mojibake text was repaired/i);
+    expect(sqliteMock.spawnCalls).toHaveLength(2);
+    const sqliteArguments = sqliteMock.spawnCalls.flat();
+    const sqliteStagedPath = sqliteArguments.find((arg) => /dbstudio-china-crs-.*shifted\.geojsonl$/.test(arg));
+    expect(sqliteStagedPath).toBeTruthy();
+    expect(sqliteArguments.some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
+    expect(existsSync(sqliteStagedPath!)).toBe(false);
     expect(await readFile(gpkg)).toEqual(original);
   });
 

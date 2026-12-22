@@ -289,6 +289,13 @@ try {
   const containerFeature = JSON.parse(await readFile(containerConvertedPath, "utf8")).features[0];
   assert.equal(containerFeature.properties.name, "鍚堝苟杈撳嚭", "Non-rewritable container values must not be rewritten in flight.");
   assert.deepEqual(await readFile(reversibleContainer), reversibleContainerBytes);
+  const chinaReversiblePath = path.join(directory, "container-reversible-china.geojson");
+  const chinaReversible = await gdal.convert(reversibleContainer, chinaReversiblePath, { targetCrs: "GCJ02" });
+  assert.ok(chinaReversible.operationReport?.warnings?.some((warning) => /non-rewritable/i.test(warning)));
+  assert.ok(!chinaReversible.operationReport?.warnings?.some((warning) => /Mojibake text was repaired/i.test(warning)));
+  const chinaReversibleFeature = JSON.parse(await readFile(chinaReversiblePath, "utf8")).features[0];
+  assert.equal(chinaReversibleFeature.properties.name, "鍚堝苟杈撳嚭", "China CRS staging must not auto-repair container values.");
+  assert.deepEqual(await readFile(reversibleContainer), reversibleContainerBytes);
   results.push({ encodingRepair: { containerReversibleWarningOnly: true } });
 
   const rawContainerDamagedSource = path.join(directory, "raw-container-damaged.geojson");
@@ -316,6 +323,24 @@ try {
   const damagedContainerAcceptedPath = path.join(directory, "container-damaged-accepted.geojson");
   const damagedContainerAccepted = await gdal.convert(damagedContainer, damagedContainerAcceptedPath, { acceptGarbledText: true });
   assert.ok(damagedContainerAccepted.operationReport?.warnings?.some((warning) => /garbled|irreversible/i.test(warning)));
+  await assert.rejects(
+    gdal.convert(damagedContainer, path.join(directory, "container-damaged-china-blocked.geojson"), { targetCrs: "GCJ02" }),
+    GisEncodingBlockedError,
+  );
+  const chinaDamagedAcceptedPath = path.join(directory, "container-damaged-china-accepted.geojson");
+  const chinaDamagedAccepted = await gdal.convert(damagedContainer, chinaDamagedAcceptedPath, {
+    targetCrs: "GCJ02",
+    acceptGarbledText: true,
+  });
+  assert.ok(chinaDamagedAccepted.operationReport?.warnings?.some((warning) => /Layer "damaged":.*irreversible/i.test(warning)));
+  const chinaDamagedFeature = JSON.parse(await readFile(chinaDamagedAcceptedPath, "utf8")).features[0];
+  assert.equal(chinaDamagedFeature.properties.name, "锟斤拷", "China CRS staging must keep accepted container values unchanged.");
+  const chinaDamagedImportDb = path.join(directory, "container-damaged-china-import.gpkg");
+  const chinaDamagedImport = await gdal.importToSqlite(damagedContainer, chinaDamagedImportDb, "damaged", "geopackage", {
+    targetCrs: "GCJ02",
+    acceptGarbledText: true,
+  });
+  assert.ok(chinaDamagedImport.warnings?.some((warning) => /Layer "damaged":.*irreversible/i.test(warning)));
   assert.deepEqual(await readFile(damagedContainer), damagedContainerBytes);
   results.push({ encodingRepair: { containerIrreversibleBlocked: true, acceptedWithWarning: true } });
 
