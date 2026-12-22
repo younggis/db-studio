@@ -433,9 +433,10 @@ export function analyzeTextMojibake(text: string): MojibakeFinding {
   }
   if (text.includes("\uFFFD")) {
     return {
-      status: "clean",
-      confidence: 0.5,
-      reason: "Isolated U+FFFD replacement character left unchanged.",
+      status: "irrecoverable",
+      kind: "replacement-character",
+      confidence: 1,
+      reason: "The text contains a U+FFFD replacement character, which cannot be repaired.",
     };
   }
   if (!hasMojibakeSignal(text)) {

@@ -51,10 +51,21 @@ describe("mojibake text analysis", () => {
     }
   });
 
-  it("keeps an isolated replacement character unchanged instead of repairing or blocking it", () => {
+  it("blocks an isolated replacement character as irrecoverable", () => {
     const finding = analyzeTextMojibake("道路\uFFFD");
-    expect(finding.status).toBe("clean");
+    expect(finding.status).toBe("irrecoverable");
+    expect(finding.kind).toBeTruthy();
     expect(finding.repairedText).toBeUndefined();
+
+    const plan = planEncodingRepair([{ field: "name", value: "道路\uFFFD" }], "roads");
+    expect(plan.repair).toBeUndefined();
+    expect(plan.issue).toMatchObject({
+      code: "garbled-text-blocked",
+      layer: "roads",
+      status: "irrecoverable",
+      fields: ["name"],
+      samples: [{ field: "name", before: "道路\uFFFD" }],
+    });
   });
 
   it("returns uncertain for ambiguous candidates instead of guessing", () => {
