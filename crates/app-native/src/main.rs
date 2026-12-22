@@ -252,6 +252,8 @@ enum BgEvent {
         seq: u64,
         layers: Vec<MapLayer>,
         metadata: Vec<(String, Option<String>, Option<i64>, Option<String>)>,
+        errors: Vec<String>,
+        loaded_key: String,
     },
     AgentStepDone {
         session: Box<AgentSession>,
@@ -1674,11 +1676,17 @@ impl DbStudioNextApp {
                         }
                     }
                 }
-                BgEvent::AgentPreviewLoaded { seq, mut layers, metadata } => {
+                BgEvent::AgentPreviewLoaded { seq, mut layers, metadata, errors, loaded_key } => {
                     if seq == self.agent_preview_seq {
                         self.agent_preview_loading = false;
                         for (id, gtype, fc, crs) in metadata {
                             self.agent_session.update_handle_metadata(&id, gtype, fc, crs);
+                        }
+                        if !errors.is_empty() {
+                            for e in &errors {
+                                self.agent_session.logs.push(format!("[PREVIEW] {e}"));
+                            }
+                            self.push_toast(ToastKind::Warning, errors.join("；"));
                         }
                         // Preserve user's visibility toggles for existing layers while defaulting new
                         // output/temp layers (T1, T2, ...) to checked/visible like the web edition.
@@ -1698,14 +1706,7 @@ impl DbStudioNextApp {
                             self.agent_map_state.fit_layers(&layers, Vec2::new(430.0, 150.0));
                         }
                         self.agent_map_layers = layers;
-                        let mut keys: Vec<String> = self
-                            .agent_session
-                            .handles
-                            .values()
-                            .map(|h| format!("{}:{}", h.id, h.path))
-                            .collect();
-                        keys.sort();
-                        self.agent_preview_handle_key = keys.join("|");
+                        self.agent_preview_handle_key = loaded_key;
                     }
                 }
                 BgEvent::AgentStepDone { session, handle_key } => {
@@ -2556,7 +2557,7 @@ impl DbStudioNextApp {
         }
         self.agent_preview_seq = self.agent_preview_seq.wrapping_add(1);
         let seq = self.agent_preview_seq;
-        self.agent_preview_handle_key = target_key;
+        let loaded_key = target_key;
         self.agent_preview_loading = true;
         // Re-use already loaded preview layers (e.g. a 400 MB L1 GeoJSON) so new temp
         // layers (T1, T2, ...) appear in the overlay map almost instantly.
@@ -2578,6 +2579,7 @@ impl DbStudioNextApp {
             ];
             let mut layers: Vec<MapLayer> = Vec::new();
             let mut metadata: Vec<(String, Option<String>, Option<i64>, Option<String>)> = Vec::new();
+            let mut errors: Vec<String> = Vec::new();
             for (idx, h) in handles.iter().enumerate() {
                 if h.path.starts_with("db://") {
                     continue;
@@ -2587,10 +2589,19 @@ impl DbStudioNextApp {
                     layers.push(existing.clone());
                     continue;
                 }
-                let Ok(info) = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                let info = match gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
                     path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                }) else { continue };
-                let Some(first_layer) = info.layers.first() else { continue };
+                }) {
+                    Ok(i) => i,
+                    Err(e) => {
+                        errors.push(format!("预览 {} 检视失败：{e}", h.id));
+                        continue;
+                    }
+                };
+                let Some(first_layer) = info.layers.first() else {
+                    errors.push(format!("预览 {} 未发现图层", h.id));
+                    continue;
+                };
                 metadata.push((
                     h.id.clone(),
                     first_layer.geometry_type.clone(),
@@ -2599,15 +2610,21 @@ impl DbStudioNextApp {
                 ));
                 // Keep the AI overlay thumbnail lightweight so huge GeoJSON files
                 // (hundreds of MB) stay responsive and never stall the UI thread.
-                let Ok(prev) = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
+                let prev = match gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
                     path: h.path.clone(),
                     layer_name: first_layer.name.clone(),
                     limit: 2_000,
-                    max_bytes: Some(12 * 1024 * 1024),
+                    max_bytes: Some(64 * 1024 * 1024),
                     open_options: Vec::new(),
                     gdal_bin: None,
                     env: BTreeMap::new(),
-                }) else { continue };
+                }) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        errors.push(format!("预览 {} 读取要素失败：{e}", h.id));
+                        continue;
+                    }
+                };
                 layers.push(MapLayer {
                     name: layer_title,
                     geometries: prev.geometries,
@@ -2618,7 +2635,7 @@ impl DbStudioNextApp {
                     visible: true,
                 });
             }
-            let _ = tx.send(BgEvent::AgentPreviewLoaded { seq, layers, metadata });
+            let _ = tx.send(BgEvent::AgentPreviewLoaded { seq, layers, metadata, errors, loaded_key });
         });
     }
 
