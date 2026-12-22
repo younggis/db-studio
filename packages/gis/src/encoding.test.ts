@@ -1362,6 +1362,32 @@ describe("GIS source encoding", () => {
     }
   });
 
+  it("repairs MIF values with LargeInt columns without field misalignment", async () => {
+    const directory = await makeDirectory();
+    const mif = path.join(directory, "roads.mif");
+    const mid = path.join(directory, "roads.mid");
+    const mifOriginal = Buffer.from(
+      'Version 300\r\nCharset "UTF-8"\r\nDelimiter ","\r\nColumns 3\r\n    name Char(40)\r\n    osm_id LargeInt\r\n    layer Char(40)\r\nData\r\n"鍚堝苟杈撳嚭",42,"鍚堝苟杈撳嚭"\r\n',
+      "utf8",
+    );
+    const midOriginal = Buffer.from('"鍚堝苟杈撳嚭",42,"鍚堝苟杈撳嚭"\r\n', "utf8");
+    await writeFile(mif, mifOriginal);
+    await writeFile(mid, midOriginal);
+
+    const prepared = await prepareGisInput(mif, "UTF-8", process.env);
+    try {
+      expect(prepared.path).not.toBe(mif);
+      expect(prepared.repair).toMatchObject({ applied: true, count: 4, fields: ["name", "layer"] });
+      expect(await readFile(prepared.path, "utf8")).toContain('"合并输出",42,"合并输出"');
+      const stagedMid = path.join(path.dirname(prepared.path), "roads.mid");
+      expect(await readFile(stagedMid, "utf8")).toBe('"合并输出",42,"合并输出"\r\n');
+      expect(await readFile(mif)).toEqual(mifOriginal);
+      expect(await readFile(mid)).toEqual(midOriginal);
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
   it("blocks irreversible artifacts in GeoJSON geometry foreign members and crs names", async () => {
     const directory = await makeDirectory();
     const geojson = path.join(directory, "opaque.geojson");

@@ -4866,9 +4866,9 @@ fn parse_mif_column_line(content: &str) -> Option<(String, String, bool, String)
         return None;
     }
     let trimmed = after_name.trim_start_matches([' ', '\t']);
-    const TYPES: [&str; 10] = [
-        "Char", "Integer", "SmallInt", "Decimal", "Float", "DateTime", "Date", "Time",
-        "Logical", "Blob",
+    const TYPES: [&str; 11] = [
+        "Char", "Integer", "SmallInt", "LargeInt", "Decimal", "Float", "DateTime", "Date",
+        "Time", "Logical", "Blob",
     ];
     let type_word = TYPES.iter().find(|keyword| {
         trimmed.len() >= keyword.len()
@@ -8586,6 +8586,43 @@ mod tests {
             .unwrap()
             .join("roads.mid");
         assert_eq!(std::fs::read_to_string(staged_mid).unwrap(), "\"合并输出\"\r\n");
+        assert_eq!(std::fs::read_to_string(&mif).unwrap(), mif_raw);
+        assert_eq!(std::fs::read_to_string(&mid).unwrap(), mid_raw);
+        let staged_dir = prepared.path.parent().unwrap().to_path_buf();
+        prepared.cleanup();
+        assert!(!staged_dir.exists());
+    }
+
+    #[test]
+    fn parses_largeint_mif_columns_and_keeps_data_fields_aligned() {
+        let dir = TestDir::new("mif-largeint-columns");
+        let mif = dir.file("roads.mif");
+        let mid = dir.file("roads.mid");
+        let mif_raw = "Version 300\r\nCharset \"UTF-8\"\r\nDelimiter \",\"\r\nColumns 3\r\n    name Char(40)\r\n    osm_id LargeInt\r\n    layer Char(40)\r\nData\r\n\"鍚堝苟杈撳嚭\",42,\"鍚堝苟杈撳嚭\"\r\n";
+        let mid_raw = "\"鍚堝苟杈撳嚭\",42,\"鍚堝苟杈撳嚭\"\r\n";
+        std::fs::write(&mif, mif_raw).unwrap();
+        std::fs::write(&mid, mid_raw).unwrap();
+
+        let prepared =
+            prepare_gis_encoding_copy(&mif, Some("UTF-8"), &default_options()).unwrap();
+        assert_ne!(prepared.path, mif);
+        let repair = prepared.repair.as_ref().unwrap();
+        assert!(repair.applied);
+        assert_eq!(repair.fields, vec!["name".to_string(), "layer".to_string()]);
+        // The same row is repaired once in the MIF Data section and once in the companion MID.
+        assert_eq!(repair.count, 4);
+        let staged_mif = std::fs::read_to_string(&prepared.path).unwrap();
+        assert!(staged_mif.contains("\"合并输出\",42,\"合并输出\""));
+        assert!(staged_mif.contains("    osm_id LargeInt\r\n"));
+        let staged_mid = prepared
+            .path
+            .parent()
+            .unwrap()
+            .join("roads.mid");
+        assert_eq!(
+            std::fs::read_to_string(staged_mid).unwrap(),
+            "\"合并输出\",42,\"合并输出\"\r\n"
+        );
         assert_eq!(std::fs::read_to_string(&mif).unwrap(), mif_raw);
         assert_eq!(std::fs::read_to_string(&mid).unwrap(), mid_raw);
         let staged_dir = prepared.path.parent().unwrap().to_path_buf();
