@@ -854,7 +854,7 @@ function repairMifDocument(
     if (/^\s*Charset\s+"/i.test(content)) {
       content = content.replace(/^(\s*Charset\s+")[^"]*(")/i, "$1UTF-8$2");
     } else {
-      const columnMatch = /^(\s*)("(?:[^"]|"")*"|\S+)(\s+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b.*)$/i
+      const columnMatch = /^(\s*)("(?:[^"]|"")*"|\S+)(\s+(?:Char|Integer|SmallInt|LargeInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b.*)$/i
         .exec(content);
       if (columnMatch) {
         const rawName = columnMatch[2]!;

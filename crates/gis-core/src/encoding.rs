@@ -2535,6 +2535,74 @@ fn mapinfo_dat_sample_start(bytes: &[u8]) -> usize {
     }
 }
 
+fn sample_mapinfo_tab_dat_text(dat_bytes: &[u8], header: &[u8]) -> Option<Vec<u8>> {
+    let header_text = latin1_string(header);
+    let field_count = parse_tab_fields_count(&header_text);
+    if field_count == 0 || field_count > 256 {
+        return None;
+    }
+    let tab_fields = parse_tab_field_lines(&split_text_lines(&header_text));
+    if tab_fields.len() != field_count {
+        return None;
+    }
+    let header_length = 32 + field_count * 32 + 1;
+    if dat_bytes.len() < header_length || dat_bytes[header_length - 1] != 0x0d {
+        return None;
+    }
+    let mut widths = Vec::with_capacity(field_count);
+    for index in 0..field_count {
+        let width = dat_bytes[32 + index * 32 + 16] as usize;
+        if width < 1 {
+            return None;
+        }
+        widths.push(width);
+    }
+    let record_width = 1 + widths.iter().sum::<usize>();
+    if record_width < 2 || record_width > 65535 {
+        return None;
+    }
+    let mut runs: Vec<u8> = Vec::new();
+    let mut append_run = |run: &[u8]| {
+        if run.len() < 2 || run.iter().any(|&byte| byte < 0x20 || byte == 0x7f) {
+            return;
+        }
+        runs.extend_from_slice(run);
+        runs.push(b' ');
+    };
+    for index in 0..field_count {
+        let descriptor = &dat_bytes[32 + index * 32..32 + (index + 1) * 32];
+        let end = descriptor
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(descriptor.len());
+        append_run(&descriptor[..end]);
+    }
+    let char_indexes: Vec<usize> = tab_fields
+        .iter()
+        .enumerate()
+        .filter(|(_, field)| field.type_word.eq_ignore_ascii_case("char"))
+        .map(|(index, _)| index)
+        .collect();
+    let mut record_start = header_length;
+    while record_start + record_width <= dat_bytes.len() {
+        if dat_bytes[record_start] != 0x2a {
+            let mut field_offset = record_start + 1;
+            for (index, &width) in widths.iter().enumerate() {
+                if char_indexes.contains(&index) {
+                    let mut end = field_offset + width;
+                    while end > field_offset && dat_bytes[end - 1] == 0 {
+                        end -= 1;
+                    }
+                    append_run(&dat_bytes[field_offset..end]);
+                }
+                field_offset += width;
+            }
+        }
+        record_start += record_width;
+    }
+    Some(runs)
+}
+
 fn mapinfo_text_sample(file_path: &Path, header: &[u8]) -> Vec<u8> {
     const SAMPLE_BYTES: usize = 64 * 1024;
     let extension = file_path
@@ -2548,6 +2616,11 @@ fn mapinfo_text_sample(file_path: &Path, header: &[u8]) -> Vec<u8> {
         let Ok(bytes) = read_header_bytes(&companion, SAMPLE_BYTES) else {
             return Vec::new();
         };
+        if extension == "tab" {
+            if let Some(sample) = sample_mapinfo_tab_dat_text(&bytes, header) {
+                return sample;
+            }
+        }
         let mut runs = Vec::new();
         let mut start = mapinfo_dat_sample_start(&bytes);
         while start < bytes.len() {
@@ -2693,6 +2766,19 @@ fn detect_map_info_neutral_encoding(
         ));
     }
     let fallback = ["UTF-8", "CP936", "CP950", "CP932", "CP949"];
+    // Match the TS detector (chardet first): a strict UTF-8 attribute sample
+    // is UTF-8 even when replacement artifacts make CJK cross-decoding look
+    // superficially plausible.
+    if let Some(decoded_utf8) = decode_strict_text(&sample, "UTF-8") {
+        if decoded_utf8.chars().any(|character| (character as u32) >= 0x80) {
+            return Ok(encoding_result(
+                "heuristic",
+                Some("UTF-8"),
+                Some(1.0),
+                vec!["UTF-8 was inferred from MapInfo attribute samples because the TAB declares Charset \"Neutral\"; verify the attribute preview before importing.".to_string()],
+            ));
+        }
+    }
     let mut scored: Vec<(String, f64)> = Vec::new();
     for encoding in fallback {
         let Some(canonical) = normalize_text_encoding(encoding).ok() else {
@@ -5883,9 +5969,9 @@ struct ParsedTabField {
     char_width: Option<usize>,
 }
 
-fn tab_type_keywords() -> [&'static str; 10] {
+fn tab_type_keywords() -> [&'static str; 11] {
     [
-        "Char", "Integer", "SmallInt", "Decimal", "Float", "DateTime", "Date", "Time",
+        "Char", "Integer", "SmallInt", "LargeInt", "Decimal", "Float", "DateTime", "Date", "Time",
         "Logical", "Blob",
     ]
 }
@@ -6400,14 +6486,9 @@ fn parse_tab_dat(bytes: &[u8], field_count: usize) -> Option<ParsedTabDat> {
     }
     let mut field_widths = Vec::with_capacity(field_count);
     for index in 0..field_count {
-        let offset = 32 + index * 32 + 16;
-        let width = u32::from_le_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
-        if width < 1 || width > 65535 {
+        // Byte 16 stores the field's stored width; byte 17 carries Decimal scale.
+        let width = bytes[32 + index * 32 + 16] as usize;
+        if width < 1 {
             return None;
         }
         field_widths.push(width);
@@ -6455,14 +6536,9 @@ fn recover_tab_dat_for_fallback(
     }
     let mut field_widths = Vec::with_capacity(field_count);
     for index in 0..field_count {
-        let offset = 32 + index * 32 + 16;
-        let width = u32::from_le_bytes([
-            bytes[offset],
-            bytes[offset + 1],
-            bytes[offset + 2],
-            bytes[offset + 3],
-        ]) as usize;
-        if width < 1 || width > 65535 {
+        // Byte 16 stores the field's stored width; byte 17 carries Decimal scale.
+        let width = bytes[32 + index * 32 + 16] as usize;
+        if width < 1 {
             return None;
         }
         field_widths.push(width);
@@ -7891,6 +7967,176 @@ mod tests {
             .warnings
             .join("\n")
             .contains("WindowsSimpChinese"));
+    }
+
+    #[test]
+    fn samples_real_width_tab_dat_without_crossing_field_boundaries() {
+        let dir = TestDir::new("tab-sample-boundary");
+        let tab = dir.file("roads.tab");
+        let tab_text = "!table\r\n!version 900\r\n!charset WindowsSimpChinese\r\n\r\nDefinition Table\r\n  Type NATIVE Charset \"WindowsSimpChinese\"\r\n  Fields 3\r\n    id LargeInt ;\r\n    path Char (8) ;\r\n    name Char (8) ;\r\n";
+        let original_tab = tab_text.as_bytes().to_vec();
+        let original_dat = make_tab_dat(
+            &[(b"id", 8), (b"path", 8), (b"name", 8)],
+            &[
+                vec![
+                    vec![1, 0, 0, 0, 0, 0, 0, 0],
+                    b"abcdefgh".to_vec(),
+                    gbk_bytes("道路名称"),
+                ],
+                vec![
+                    vec![0x81, 0x21, 0, 0, 0, 0, 0, 0],
+                    b"ijklmnop".to_vec(),
+                    gbk_bytes("道路名称"),
+                ],
+            ],
+        );
+        std::fs::write(&tab, &original_tab).unwrap();
+        std::fs::write(dir.file("roads.dat"), &original_dat).unwrap();
+
+        let detected = detect_gis_encoding(&tab, None).unwrap();
+        assert_eq!(detected.source, "metadata");
+        assert_eq!(detected.declared_encoding.as_deref(), Some("CP936"));
+        assert_eq!(detected.confidence, Some(1.0));
+        assert!(detected.detected_encoding.is_none());
+        assert!(detected.warnings.is_empty());
+        assert_eq!(std::fs::read(&tab).unwrap(), original_tab);
+        assert_eq!(std::fs::read(dir.file("roads.dat")).unwrap(), original_dat);
+    }
+
+    #[test]
+    fn scans_real_width_tab_decimal_float_and_largeint_fields() {
+        let dir = TestDir::new("tab-real-widths");
+        let tab = dir.file("roads.tab");
+        let tab_text = "!table\r\n!version 900\r\n!charset Neutral\r\n\r\nDefinition Table\r\n  Type NATIVE Charset \"Neutral\"\r\n  Fields 5\r\n    id LargeInt ;\r\n    name Char (40) ;\r\n    length_km Decimal (20,15) ;\r\n    area Float ;\r\n    layer Char (40) ;\r\n";
+        let original_tab = tab_text.as_bytes().to_vec();
+        let mut decimal_bytes = vec![b' '; 20];
+        decimal_bytes[..16].copy_from_slice(b"3.68216100000000");
+        let area_bytes = vec![0u8; 8];
+        let utf8_mojibake = "合并输出".as_bytes().to_vec();
+        let original_dat = make_tab_dat(
+            &[
+                (b"id", 8),
+                (b"name", 40),
+                (b"length_km", 20),
+                (b"area", 8),
+                (b"layer", 40),
+            ],
+            &[vec![
+                vec![1, 2, 3, 4, 5, 6, 7, 8],
+                utf8_mojibake,
+                decimal_bytes.clone(),
+                area_bytes.clone(),
+                gbk_bytes("道路名称"),
+            ]],
+        );
+        let mut original_dat = original_dat;
+        // Decimal descriptor byte 17 carries scale 15 alongside width byte 16.
+        original_dat[32 + 2 * 32 + 17] = 15;
+        std::fs::write(&tab, &original_tab).unwrap();
+        std::fs::write(dir.file("roads.dat"), &original_dat).unwrap();
+
+        let prepared =
+            prepare_gis_encoding_copy(&tab, Some("GBK"), &default_options()).unwrap();
+        assert_ne!(prepared.path, tab);
+        assert!(!prepared
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("could not be parsed") || warning.contains("not scanned")));
+        let repair = prepared.repair.as_ref().expect("TAB repair summary");
+        assert!(repair.applied);
+        let staged_dir = prepared.path.parent().unwrap().to_path_buf();
+        let staged_dat = std::fs::read(staged_dir.join("roads.dat")).unwrap();
+        let records_start = 32 + 5 * 32 + 1;
+        assert_eq!(staged_dat[records_start], 0x20);
+        let name_start = records_start + 1 + 8;
+        let name_end = name_start + 40;
+        let mut trimmed_name_end = name_end;
+        while trimmed_name_end > name_start && staged_dat[trimmed_name_end - 1] == 0 {
+            trimmed_name_end -= 1;
+        }
+        assert_eq!(
+            &staged_dat[name_start..trimmed_name_end],
+            gbk_bytes("合并输出").as_slice()
+        );
+        let decimal_start = name_end;
+        assert_eq!(
+            &staged_dat[decimal_start..decimal_start + 20],
+            decimal_bytes.as_slice()
+        );
+        let area_start = decimal_start + 20;
+        assert_eq!(&staged_dat[area_start..area_start + 8], area_bytes.as_slice());
+        let layer_start = area_start + 8;
+        let layer_end = layer_start + 40;
+        let mut trimmed_layer_end = layer_end;
+        while trimmed_layer_end > layer_start && staged_dat[trimmed_layer_end - 1] == 0 {
+            trimmed_layer_end -= 1;
+        }
+        assert_eq!(
+            &staged_dat[layer_start..trimmed_layer_end],
+            gbk_bytes("道路名称").as_slice()
+        );
+        assert_eq!(std::fs::read(&tab).unwrap(), original_tab);
+        assert_eq!(std::fs::read(dir.file("roads.dat")).unwrap(), original_dat);
+        prepared.cleanup();
+        assert!(!staged_dir.exists());
+    }
+
+    #[test]
+    fn detects_neutral_tab_utf8_replacements_as_utf8_and_blocks_irrecoverable() {
+        let dir = TestDir::new("tab-neutral-utf8-lossy");
+        let tab = dir.file("roads.tab");
+        let fields = vec![
+            (b"name".to_vec(), "Char", 40usize),
+            (b"layer".to_vec(), "Char", 40usize),
+        ];
+        let original_tab = make_tab(&fields, "Neutral", 900);
+        let replacement = "\u{FFFD}\u{FFFD}".as_bytes().to_vec();
+        let original_dat = make_tab_dat(
+            &[(b"name", 40), (b"layer", 40)],
+            &[vec![replacement, "合并输出".as_bytes().to_vec()]],
+        );
+        std::fs::write(&tab, &original_tab).unwrap();
+        std::fs::write(dir.file("roads.dat"), &original_dat).unwrap();
+
+        let detected = detect_gis_encoding(&tab, None).unwrap();
+        assert_eq!(detected.source, "heuristic");
+        assert_eq!(detected.detected_encoding.as_deref(), Some("UTF-8"));
+        assert!(detected.warnings[0].contains("Neutral"));
+        assert_eq!(std::fs::read(&tab).unwrap(), original_tab);
+        assert_eq!(std::fs::read(dir.file("roads.dat")).unwrap(), original_dat);
+
+        match prepare_gis_encoding_copy(&tab, Some("UTF-8"), &default_options()) {
+            Err(crate::GisCoreError::EncodingBlocked(issue)) => {
+                assert_eq!(issue.code, "garbled-text-blocked");
+                assert_eq!(issue.status, "irrecoverable");
+                assert!(issue.fields.contains(&"name".to_string()));
+            }
+            other => panic!("expected EncodingBlocked, got {other:?}"),
+        }
+        let report = EncodingPrepareOptions {
+            report_only: true,
+            ..default_options()
+        };
+        let reported = prepare_gis_encoding_copy(&tab, Some("UTF-8"), &report).unwrap();
+        assert_eq!(reported.issue.as_ref().unwrap().status, "irrecoverable");
+        assert!(!reported
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("repaired in")));
+        reported.cleanup();
+        let accept = EncodingPrepareOptions {
+            accept_garbled_text: true,
+            ..default_options()
+        };
+        let accepted = prepare_gis_encoding_copy(&tab, Some("UTF-8"), &accept).unwrap();
+        assert_eq!(accepted.issue.as_ref().unwrap().status, "irrecoverable");
+        assert!(accepted
+            .warnings
+            .iter()
+            .any(|warning| warning.to_lowercase().contains("irreversible")));
+        accepted.cleanup();
+        assert_eq!(std::fs::read(&tab).unwrap(), original_tab);
+        assert_eq!(std::fs::read(dir.file("roads.dat")).unwrap(), original_dat);
     }
 
     #[test]

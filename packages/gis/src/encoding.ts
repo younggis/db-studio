@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { isTextStagingExtension, stageTextFormatInput } from "./encoding-staging.js";
 import { stageRepairedShapefile } from "./encoding-dbf.js";
-import { stageRepairedMapInfoTab } from "./encoding-tab.js";
+import { sampleMapInfoTabDatText, stageRepairedMapInfoTab } from "./encoding-tab.js";
 import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
 import {
   analyzeTextMojibake,
@@ -673,6 +673,10 @@ async function mapInfoTextSample(filePath: string, header: Buffer): Promise<Buff
   const companion = await findCompanion(filePath, ".dat");
   if (companion) {
     const bytes = await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+    if (path.extname(filePath).toLowerCase() === ".tab") {
+      const structured = sampleMapInfoTabDatText(bytes, header);
+      if (structured !== undefined) return structured;
+    }
     const runs: Buffer[] = [];
     // Use only complete NUL-terminated text runs inside the bounded read,
     // excluding the binary .DAT header. A run cut by the read cap (or by an

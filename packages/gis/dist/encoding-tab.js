@@ -15,7 +15,7 @@ function normalizeMapInfoFieldNames(header, encoding) {
     const text = header.toString("latin1");
     const usedNames = new Set();
     let changed = false;
-    const normalized = text.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (_line, indent, originalName, typeAndTerminator) => {
+    const normalized = text.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|LargeInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (_line, indent, originalName, typeAndTerminator) => {
         // Bytes below 0x40 cannot be trailing bytes in GBK, Big5, or Shift-JIS;
         // preserve 0x40-0x7e because those ranges can occur inside multibyte names.
         let name = originalName;
@@ -63,7 +63,7 @@ function mapInfoFieldNamesFromDat(bytes, count) {
 }
 function replaceMapInfoFieldNames(header, names) {
     let index = 0;
-    return header.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (line, indent, originalName, typeAndTerminator) => {
+    return header.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|LargeInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (line, indent, originalName, typeAndTerminator) => {
         const replacement = names[index++];
         // .DAT truncates ASCII names to 10 characters; only replace names that
         // actually contain undecodable DBCS bytes in the TAB header.
@@ -98,7 +98,7 @@ function splitTextLines(text) {
 function joinTextLines(lines) {
     return lines.map((line) => line.content + line.ending).join("");
 }
-const TAB_FIELD_LINE = /^([\t ]*)([^\r\n]*?)([\t ]+(Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/i;
+const TAB_FIELD_LINE = /^([\t ]*)([^\r\n]*?)([\t ]+(Char|Integer|SmallInt|LargeInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/i;
 function parseTabFieldLines(lines) {
     const fieldLines = [];
     lines.forEach((line, lineIndex) => {
@@ -198,8 +198,9 @@ function parseTabDat(bytes, fieldCount) {
         return undefined;
     const fieldWidths = [];
     for (let index = 0; index < fieldCount; index += 1) {
-        const width = bytes.readUInt32LE(32 + index * 32 + 16);
-        if (width < 1 || width > 65535)
+        // Byte 16 stores the field's stored width; byte 17 carries Decimal scale.
+        const width = bytes[32 + index * 32 + 16];
+        if (width < 1)
             return undefined;
         fieldWidths.push(width);
     }
@@ -241,8 +242,9 @@ function recoverTabDatForFallback(bytes, fieldCount, tabFields) {
         return undefined;
     const fieldWidths = [];
     for (let index = 0; index < fieldCount; index += 1) {
-        const width = bytes.readUInt32LE(32 + index * 32 + 16);
-        if (width < 1 || width > 65535)
+        // Byte 16 stores the field's stored width; byte 17 carries Decimal scale.
+        const width = bytes[32 + index * 32 + 16];
+        if (width < 1)
             return undefined;
         fieldWidths.push(width);
     }
@@ -268,6 +270,63 @@ function trimmedTabValueEnd(bytes, offset, width) {
     while (end > offset && bytes[end - 1] === 0)
         end -= 1;
     return end;
+}
+/**
+ * Extracts text runs from a bounded real MapInfo .dat sample without crossing
+ * fixed-width field or record boundaries. Returns undefined when the header or
+ * .dat layout cannot be interpreted so callers can keep the legacy fallback.
+ */
+export function sampleMapInfoTabDatText(datBytes, header) {
+    const headerText = header.toString("latin1");
+    const fieldCount = Number(/^\s*Fields\s+(\d+)/im.exec(headerText)?.[1] ?? 0);
+    if (!Number.isInteger(fieldCount) || fieldCount <= 0 || fieldCount > 256)
+        return undefined;
+    const fieldLines = parseTabFieldLines(splitTextLines(headerText));
+    if (fieldLines.length !== fieldCount)
+        return undefined;
+    const headerLength = 32 + fieldCount * 32 + 1;
+    if (datBytes.length < headerLength || datBytes[headerLength - 1] !== 0x0d)
+        return undefined;
+    const widths = [];
+    for (let index = 0; index < fieldCount; index += 1) {
+        const width = datBytes[32 + index * 32 + 16];
+        if (width < 1)
+            return undefined;
+        widths.push(width);
+    }
+    const recordWidth = 1 + widths.reduce((total, width) => total + width, 0);
+    if (recordWidth < 2 || recordWidth > 65535)
+        return undefined;
+    const runs = [];
+    const appendRun = (run) => {
+        if (run.length < 2 || run.some((byte) => byte < 0x20 || byte === 0x7f))
+            return;
+        runs.push(run, Buffer.from(" ", "ascii"));
+    };
+    for (let index = 0; index < fieldCount; index += 1) {
+        const descriptor = datBytes.subarray(32 + index * 32, 32 + (index + 1) * 32);
+        const terminator = descriptor.indexOf(0);
+        appendRun(descriptor.subarray(0, terminator < 0 ? descriptor.length : terminator));
+    }
+    const charFieldIndexes = [];
+    fieldLines.forEach((field, index) => {
+        if (field.typeWord.toLowerCase() === "char")
+            charFieldIndexes.push(index);
+    });
+    for (let recordStart = headerLength; recordStart + recordWidth <= datBytes.length; recordStart += recordWidth) {
+        if (datBytes[recordStart] === 0x2a)
+            continue;
+        let fieldOffset = recordStart + 1;
+        for (let index = 0; index < fieldCount; index += 1) {
+            const width = widths[index];
+            if (charFieldIndexes.includes(index)) {
+                const end = trimmedTabValueEnd(datBytes, fieldOffset, width);
+                appendRun(datBytes.subarray(fieldOffset, end));
+            }
+            fieldOffset += width;
+        }
+    }
+    return Buffer.concat(runs);
 }
 function mergeWithFallbackIssue(planIssue, repair, message) {
     return mergeEncodingIssues(planIssue, {

@@ -66,7 +66,7 @@ function decodeMapInfoDatRows(dat: Buffer, widths: number[], encoding: string): 
 }
 
 function makeMapInfoDat(
-  fields: Array<{ name: string | Buffer; type?: "Char" | "Integer"; width: number }>,
+  fields: Array<{ name: string | Buffer; type?: "Char" | "Integer" | "LargeInt" | "Decimal" | "Float"; width: number; precision?: number }>,
   rows: Array<{ values: Buffer[]; deleted?: boolean }>,
 ): Buffer {
   const header = Buffer.alloc(32, 0);
@@ -80,7 +80,8 @@ function makeMapInfoDat(
     const name = typeof field.name === "string" ? Buffer.from(field.name, "latin1") : field.name;
     name.copy(descriptor, 0, 0, Math.min(name.length, 10));
     descriptor[11] = 0x43;
-    descriptor.writeUInt32LE(field.width, 16);
+    descriptor[16] = field.width & 0xff;
+    descriptor[17] = field.precision ?? 0;
     return descriptor;
   });
   const records = rows.map((row) => {
@@ -98,14 +99,22 @@ function makeMapInfoDat(
 }
 
 function makeMapInfoTab(
-  fields: Array<{ name: string | Buffer; type?: "Char" | "Integer"; width?: number }>,
+  fields: Array<{ name: string | Buffer; type?: "Char" | "Integer" | "LargeInt" | "Decimal" | "Float"; width?: number; precision?: number }>,
   options: { charset?: string; version?: number } = {},
 ): Buffer {
   const charset = options.charset ?? "Neutral";
   const version = options.version ?? 900;
   const fieldLines = fields.map((field) => {
     const name = typeof field.name === "string" ? Buffer.from(field.name, "latin1") : field.name;
-    const type = field.type === "Integer" ? "Integer" : `Char (${field.width ?? 40})`;
+    const type = field.type === "Integer"
+      ? "Integer"
+      : field.type === "LargeInt"
+        ? "LargeInt"
+        : field.type === "Decimal"
+          ? `Decimal (${field.width ?? 20},${field.precision ?? 15})`
+          : field.type === "Float"
+            ? "Float"
+            : `Char (${field.width ?? 40})`;
     return Buffer.concat([Buffer.from("    ", "ascii"), name, Buffer.from(` ${type} ;\r\n`, "ascii")]);
   });
   return Buffer.concat([
@@ -800,6 +809,85 @@ describe("GIS source encoding", () => {
     await writeFile(path.join(directory, "roads.dat"), Buffer.concat([dat, ...attributes]));
 
     expect(await detectGisEncoding(tab)).toMatchObject({ source: "heuristic", detectedEncoding: "CP936" });
+  });
+
+  it("samples real-width MapInfo TAB records without crossing DAT field boundaries", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const fields = [
+      { name: "id", type: "LargeInt" as const, width: 8 },
+      { name: "path", type: "Char" as const, width: 8 },
+      { name: "name", type: "Char" as const, width: 8 },
+    ];
+    const originalTab = makeMapInfoTab(fields, { charset: "WindowsSimpChinese", version: 900 });
+    const originalDat = makeMapInfoDat(fields, [
+      {
+        values: [
+          Buffer.from([1, 0, 0, 0, 0, 0, 0, 0]),
+          Buffer.from("abcdefgh", "ascii"),
+          Buffer.from("b5c0c2b7c3fbb3c6", "hex"),
+        ],
+      },
+      {
+        values: [
+          Buffer.from([0x81, 0x21, 0, 0, 0, 0, 0, 0]),
+          Buffer.from("ijklmnop", "ascii"),
+          Buffer.from("b8cad7d7c3fbb3c6", "hex"),
+        ],
+      },
+    ]);
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+
+    const detected = await detectGisEncoding(tab);
+    expect(detected).toMatchObject({ source: "metadata", declaredEncoding: "CP936", confidence: 1 });
+    expect(detected.detectedEncoding).toBeUndefined();
+    expect(detected.warnings).toEqual([]);
+    expect(await readFile(tab)).toEqual(originalTab);
+    expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+  });
+
+  it("scans real-width MapInfo DAT Decimal, Float and LargeInt fields when repairing TAB values", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const decimalBytes = Buffer.alloc(20, 0x20);
+    Buffer.from("3.68216100000000", "ascii").copy(decimalBytes);
+    const fields = [
+      { name: "name", type: "Char" as const, width: 40 },
+      { name: "length_km", type: "Decimal" as const, width: 20, precision: 15 },
+      { name: "area", type: "Float" as const, width: 8 },
+      { name: "layer", type: "Char" as const, width: 40 },
+    ];
+    const originalTab = makeMapInfoTab(fields, { charset: "Neutral", version: 900 });
+    const originalDat = makeMapInfoDat(fields, [{
+      values: [
+        Buffer.from("e59088e5b9b6e8be93e587ba", "hex"),
+        decimalBytes,
+        Buffer.alloc(8, 0),
+        Buffer.from("b5c0c2b7c3fbb3c6", "hex"),
+      ],
+    }]);
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+
+    const prepared = await prepareGisInput(tab, "GBK", process.env);
+    try {
+      expect(prepared.path).not.toBe(tab);
+      expect(prepared.warnings?.some((warning) => /could not be parsed|not scanned/i.test(warning))).toBe(false);
+      expect(prepared.repair).toMatchObject({ applied: true });
+      expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      const stagedDat = await readFile(path.join(path.dirname(prepared.path), "roads.dat"));
+      const recordsStart = 32 + fields.length * 32 + 1;
+      expect(stagedDat[recordsStart]).toBe(0x20);
+      expect(new TextDecoder("gbk", { fatal: true }).decode(stagedDat.subarray(recordsStart + 1, recordsStart + 1 + 40)).replace(/\0+$/g, "")).toBe("合并输出");
+      expect(stagedDat.subarray(recordsStart + 1 + 40, recordsStart + 1 + 40 + 20)).toEqual(decimalBytes);
+      expect(stagedDat.subarray(recordsStart + 1 + 40 + 20, recordsStart + 1 + 40 + 20 + 8)).toEqual(Buffer.alloc(8, 0));
+      expect(new TextDecoder("gbk", { fatal: true }).decode(stagedDat.subarray(recordsStart + 1 + 40 + 20 + 8, recordsStart + 1 + 40 + 20 + 8 + 40)).replace(/\0+$/g, "")).toBe("道路名称");
+      expect(await readFile(tab)).toEqual(originalTab);
+      expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+    } finally {
+      await prepared.cleanup();
+    }
   });
 
   it("repairs damaged TAB field names from DAT and stages all MapInfo companions", async () => {
