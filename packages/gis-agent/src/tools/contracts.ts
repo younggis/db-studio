@@ -19,6 +19,7 @@ export interface GisDatabaseTransferBridge {
     mode?: "create" | "append" | "overwrite";
     sourceLayer?: string;
     sourceEncoding?: string;
+    acceptGarbledText?: boolean;
     targetCrs?: string;
     replaceIncompleteUtf8Tails?: boolean;
     fieldMappings?: Array<{ source: string; target: string; targetType?: string; targetWidth?: number }>;

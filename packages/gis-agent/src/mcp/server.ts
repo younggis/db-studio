@@ -9,7 +9,7 @@ import {
 } from "@db-studio/gis";
 import { ApprovalGate } from "../approval.js";
 import { ScopeGuard } from "../scope.js";
-import { sanitizeValueForModel } from "../context.js";
+import { sanitizeValueForModel, serializeToolError } from "../context.js";
 import {
   evaluateGuardrails,
   previewFormatGuardrailWarnings,
@@ -407,7 +407,7 @@ export class LocalGisMcpServer {
       return { content: [{ type: "text", text: JSON.stringify(payload) }] };
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: message }) }] };
+      return { isError: true, content: [{ type: "text", text: serializeToolError(error, message) }] };
     }
   }
 

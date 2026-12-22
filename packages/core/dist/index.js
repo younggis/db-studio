@@ -972,6 +972,7 @@ export class CoreService {
                 spatialFilter: options.spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
             }, operationOptions);
@@ -2256,6 +2257,7 @@ export class CoreService {
                 spatialFilter: options.spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
             }, {
@@ -2683,6 +2685,7 @@ export class CoreService {
                 spatialFilter: options.spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
             }, {

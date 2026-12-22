@@ -203,6 +203,7 @@ export declare class CoreService {
         coordinateOperation?: string;
         fieldMappings?: GisFieldMapping[];
         sourceEncoding?: string;
+        acceptGarbledText?: boolean;
         zipFilenameEncoding?: string;
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;
@@ -218,6 +219,7 @@ export declare class CoreService {
         coordinateOperation?: string;
         fieldMappings?: GisFieldMapping[];
         sourceEncoding?: string;
+        acceptGarbledText?: boolean;
         zipFilenameEncoding?: string;
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;

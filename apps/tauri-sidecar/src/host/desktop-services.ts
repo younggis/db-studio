@@ -1002,6 +1002,7 @@ const gisAgentSessions = new GisAgentSessionManager({
                 mode: input.mode,
                 sourceLayer: input.sourceLayer,
                 sourceEncoding: input.sourceEncoding,
+                acceptGarbledText: input.acceptGarbledText,
                 targetCrs: input.targetCrs,
                 replaceIncompleteUtf8Tails: input.replaceIncompleteUtf8Tails,
                 fieldMappings: input.fieldMappings,
@@ -2801,6 +2802,9 @@ function registerHandlers() {
             if (options.initializeSpatialite !== undefined && typeof options.initializeSpatialite !== "boolean") {
                 throw new Error("SpatiaLite initialization option must be a boolean.");
             }
+            if (options.acceptGarbledText !== undefined && typeof options.acceptGarbledText !== "boolean") {
+                throw new Error("Garbled-text confirmation option must be a boolean.");
+            }
             if (options.initializeSpatialite && connection.engine !== "sqlite") {
                 throw new Error("SpatiaLite initialization is only supported for SQLite GIS imports.");
             }
@@ -2824,6 +2828,7 @@ function registerHandlers() {
                     spatialFilter: options.spatialFilter,
                     makeValid: options.makeValid,
                     sourceEncoding: options.sourceEncoding,
+                    acceptGarbledText: options.acceptGarbledText,
                     zipFilenameEncoding: options.zipFilenameEncoding,
                     replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                     createSpatialIndex: options.createSpatialIndex,
@@ -2841,6 +2846,7 @@ function registerHandlers() {
                     spatialFilter: options.spatialFilter,
                     makeValid: options.makeValid,
                     sourceEncoding: options.sourceEncoding,
+                    acceptGarbledText: options.acceptGarbledText,
                     zipFilenameEncoding: options.zipFilenameEncoding,
                     replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                     geometryColumn: options.geometryColumn,
@@ -2864,6 +2870,7 @@ function registerHandlers() {
                     spatialFilter: options.spatialFilter,
                     makeValid: options.makeValid,
                     sourceEncoding: options.sourceEncoding,
+                    acceptGarbledText: options.acceptGarbledText,
                     zipFilenameEncoding: options.zipFilenameEncoding,
                     replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                     geometryColumn: options.geometryColumn,
@@ -2886,6 +2893,7 @@ function registerHandlers() {
                     spatialFilter: options.spatialFilter,
                     makeValid: options.makeValid,
                     sourceEncoding: options.sourceEncoding,
+                    acceptGarbledText: options.acceptGarbledText,
                     zipFilenameEncoding: options.zipFilenameEncoding,
                     replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                     geometryColumn: options.geometryColumn,

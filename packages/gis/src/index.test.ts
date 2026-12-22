@@ -1430,6 +1430,7 @@ function mockEncodingGdal(options: {
   rowsFromInputPath?: (filePath: string, layerName: string) => Array<Record<string, unknown>>;
   outputDataset?: EncodingMockDataset;
   outputPath?: string;
+  outputContent?: (outputPath: string, extension: string, commandArgs: string[]) => string | undefined;
 }): { spawnCalls: string[][] } {
   const spawnCalls: string[][] = [];
   vi.mocked(childProcess.execFile).mockImplementation(((...args: unknown[]) => {
@@ -1497,17 +1498,18 @@ function mockEncodingGdal(options: {
           const extension = path.extname(output).toLowerCase();
           const layerName = options.dataset.layers[0]?.name ?? "roads";
           const rows = options.rowsByLayer?.[layerName] ?? [];
-          const content = extension === ".geojson" || extension === ".json"
-            ? '{"type":"FeatureCollection","features":[]}'
-            : extension === ".csv"
-              ? "name\r\n"
-              : extension === ".geojsonl" || extension === ".geojsonseq"
-                ? rows.map((row) => JSON.stringify({
-                  type: "Feature",
-                  geometry: { type: "Point", coordinates: [120, 30] },
-                  properties: row,
-                })).join("\n") + (rows.length > 0 ? "\n" : "")
-                : "";
+          const content = options.outputContent?.(output, extension, commandArgs) ?? (
+            extension === ".geojson" || extension === ".json"
+              ? '{"type":"FeatureCollection","features":[]}'
+              : extension === ".csv"
+                ? "name\r\n"
+                : extension === ".geojsonl" || extension === ".geojsonseq"
+                  ? rows.map((row) => JSON.stringify({
+                    type: "Feature",
+                    geometry: { type: "Point", coordinates: [120, 30] },
+                    properties: row,
+                  })).join("\n") + (rows.length > 0 ? "\n" : "")
+                  : "");
           await writeFile(output, content);
         } catch { /* The mocked operation only needs a readable artifact for commit/readback. */ }
       }
@@ -2097,6 +2099,43 @@ describe("GdalService encoding repair integration", () => {
     expect(sqliteArguments.some((arg) => arg.includes("dbstudio-gis-text-"))).toBe(false);
     expect(existsSync(sqliteStagedPath!)).toBe(false);
     expect(await readFile(gpkg)).toEqual(original);
+  });
+
+  it("rewrites exported MapInfo TAB charset declarations to match the target encoding", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const input = path.join(directory, "roads-source.geojson");
+    await writeFile(input, JSON.stringify({ type: "FeatureCollection", features: [] }));
+    const sourceDataset: EncodingMockDataset = {
+      driverShortName: "GeoJSON",
+      layers: [{ ...csvLayer, name: "roads" }],
+    };
+    const tabOutputDataset: EncodingMockDataset = {
+      driverShortName: "MapInfo File",
+      layers: [{ ...csvLayer, name: "roads" }],
+    };
+    const mismatchedTabHeader = '!table\n!version 900\n!charset Neutral\n\nDefinition Table\n  Type NATIVE Charset "Neutral"\n  Fields 1\n    name Char (20) ;\n';
+    const cases = [
+      { targetEncoding: "GBK", expectedLco: "ENCODING=CP936", charset: "WindowsSimpChinese", expectedVersion: null },
+      { targetEncoding: "UTF-8", expectedLco: "ENCODING=UTF-8", charset: "UTF-8", expectedVersion: "1520" },
+    ] as const;
+    for (const entry of cases) {
+      const output = path.join(directory, `roads-${entry.targetEncoding}.tab`);
+      const mock = mockEncodingGdal({
+        dataset: sourceDataset,
+        outputDataset: tabOutputDataset,
+        outputContent: (_outputPath, extension) => extension === ".tab" ? mismatchedTabHeader : undefined,
+      });
+
+      await service.convert(input, output, { targetEncoding: entry.targetEncoding });
+
+      const tab = await readFile(output, "latin1");
+      expect(tab).toContain(`!charset ${entry.charset}`);
+      expect(tab).toContain(`Charset "${entry.charset}"`);
+      expect(tab).not.toContain("Neutral");
+      if (entry.expectedVersion) expect(tab).toContain(`!version ${entry.expectedVersion}`);
+      expect(mock.spawnCalls).toHaveLength(1);
+      expect(mock.spawnCalls[0]!.join(" ")).toContain(entry.expectedLco);
+    }
   });
 
   it("reports garbled text in inspect without blocking the dataset", async () => {

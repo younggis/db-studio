@@ -107,7 +107,34 @@ export function sanitizePreviewForModel(preview: Record<string, unknown>, maxRow
       : [],
     warnings: sanitizeValueForModel(warnings),
     encodingUncertain: preview.requiresUserChoice === true,
+    ...(preview.encodingIssue !== undefined
+      ? { encodingIssue: sanitizeValueForModel(preview.encodingIssue) }
+      : {}),
   };
+}
+
+function encodingIssueFromError(error: unknown): unknown {
+  let cursor: unknown = error;
+  for (let depth = 0; cursor && typeof cursor === "object" && depth < 5; depth += 1) {
+    const record = cursor as { code?: unknown; issue?: unknown; encodingIssue?: unknown; cause?: unknown };
+    const issue = record.encodingIssue ?? record.issue;
+    if (
+      issue
+      && typeof issue === "object"
+      && (record.code === "garbled-text-blocked"
+        || (issue as { code?: unknown }).code === "garbled-text-blocked")
+    ) {
+      return issue;
+    }
+    cursor = record.cause;
+  }
+  return undefined;
+}
+
+/** Preserves the structured garbled-text issue for model-driven confirmation retries. */
+export function serializeToolError(error: unknown, message: string): string {
+  const encodingIssue = encodingIssueFromError(error);
+  return JSON.stringify(encodingIssue ? { error: message, encodingIssue } : { error: message });
 }
 
 function extractCompactFields(text: string): string {

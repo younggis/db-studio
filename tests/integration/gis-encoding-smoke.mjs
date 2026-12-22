@@ -98,8 +98,19 @@ try {
       assert.equal(overridePreview.rows[0]?.name, "道路名称", "MapInfo source encoding override must decode attributes.");
       assert.deepEqual(await readFile(output), tabBefore, "MapInfo preview must leave the original TAB file untouched.");
       assert.deepEqual(await readFile(mid), midBefore, "MapInfo preview must leave the original DAT file untouched.");
+      const tabText = (await readFile(output)).toString("latin1");
+      assert.match(tabText, /!charset\s+WindowsSimpChinese/i, "GBK MapInfo TAB must declare WindowsSimpChinese.");
+      assert.match(tabText, /Charset\s+"WindowsSimpChinese"/i, "GBK MapInfo TAB Table header must declare WindowsSimpChinese.");
     }
   }
+
+  const utf8Tab = path.join(directory, "roads-utf8.tab");
+  await gdal.convert(source, utf8Tab, { targetEncoding: "UTF-8" });
+  const utf8TabText = (await readFile(utf8Tab)).toString("latin1");
+  assert.match(utf8TabText, /!charset\s+UTF-8/i, "UTF-8 MapInfo TAB must declare UTF-8.");
+  assert.match(utf8TabText, /Charset\s+"UTF-8"/i, "UTF-8 MapInfo TAB Table header must declare UTF-8.");
+  const utf8TabPreview = await gdal.previewAttributes(utf8Tab);
+  assert.equal(utf8TabPreview.rows[0]?.name, "道路名称", "UTF-8 MapInfo TAB must preserve Chinese text.");
 
   const shapefile = path.join(directory, "roads.shp");
   const projected = path.join(directory, "roads-3857.shp");

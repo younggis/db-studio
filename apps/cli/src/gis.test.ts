@@ -24,6 +24,14 @@ describe("GIS CLI options", () => {
     expect(importCommand?.options.some((option) => option.long === "--replace-incomplete-utf8-tails")).toBe(true);
     expect(exportCommand?.options.some((option) => option.long === "--bbox")).toBe(true);
   });
+
+  it("exposes the explicit garbled-text confirmation flag on GIS source-encoding commands", () => {
+    const gisCommand = createProgram().commands.find((command) => command.name() === "gis");
+    for (const name of ["inspect", "preview", "convert", "validate", "import"]) {
+      const command = gisCommand?.commands.find((candidate) => candidate.name() === name);
+      expect(command?.options.some((option) => option.long === "--accept-garbled-text")).toBe(true);
+    }
+  });
 });
 
 describe.skipIf(!gdalAvailable)("GDAL GIS integration", () => {

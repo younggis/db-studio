@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { GdalService, SpatialAnalysisService, type GdalPostgresConnection } from "@db-studio/gis";
 import { createGisToolRegistry, type GisToolRuntime } from "./tools.js";
+import { serializeToolError } from "./context.js";
 import { ScopeGuard, createSessionScope, datasetHandleFromRasterInfo } from "./scope.js";
 import type { DatasetHandle } from "./types.js";
 
@@ -192,6 +193,177 @@ describe("PostGIS tool credential isolation and authorization", () => {
     expect(exportSpy).toHaveBeenCalledTimes(1);
     expect(exported.data.engine).toBe("oracle");
     expect(exported.outputPath).toContain("oracle_roads.geojson");
+  });
+});
+
+describe("encoding confirmation tool parameters", () => {
+  it("exposes acceptGarbledText and forwards it through preview, convert and imports", async () => {
+    const scope = createSessionScope({
+      sessionId: "tools-encoding",
+      allowedOutputDir: path.join(root, "encoding-exports"),
+      sessionTempDir: path.join(root, "encoding-temp"),
+      authorizedConnections: {
+        "pg-rw": { mode: "read_write", allowedSchemas: ["public"] },
+        "mysql-rw": { mode: "read_write", allowedSchemas: ["gis_db"] },
+      },
+    });
+    scope.activeInputs.set("L1", handle);
+    const encodingIssue = {
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      layer: "roads",
+      fields: ["name"],
+      samples: [{ field: "name", before: "锟斤拷" }],
+      message: "Detected garbled text with irreversible replacement artifacts. Provide a clean source file or explicitly confirm continuing.",
+    };
+    const report = {
+      operation: "import",
+      status: "completed",
+      input: "in",
+      output: "public.roads",
+      featureCount: 1,
+      successfulFeatures: 1,
+      failedFeatures: 0,
+      failedSamples: [],
+      warnings: [],
+    };
+    const convert = vi.fn(async () => ({
+      operationReport: {
+        operation: "convert",
+        status: "completed",
+        input: "in",
+        output: "out",
+        featureCount: 1,
+        successfulFeatures: 1,
+        failedFeatures: 0,
+        failedSamples: [],
+        warnings: [],
+      },
+      layers: [{ crs: "EPSG:4326" }],
+    }));
+    const previewAttributes = vi.fn(async () => ({
+      layer: "roads",
+      fields: [],
+      rows: [],
+      features: [],
+      featureCount: 1,
+      encoding: { source: "format", confidence: 1, warnings: [] },
+      requiresUserChoice: true,
+      encodingIssue,
+      warnings: [],
+    }));
+    const importToPostgres = vi.fn(async () => report);
+    const importToSqlite = vi.fn(async () => report);
+    const importToDatabase = vi.fn(async (input: { schema?: string; tableName: string }) => ({
+      engine: "mysql",
+      table: `${input.schema}.${input.tableName}`,
+      status: "completed",
+      featureCount: 1,
+      successfulFeatures: 1,
+      failedFeatures: 0,
+      warnings: [],
+    }));
+    const ctx: GisToolRuntime = {
+      scope,
+      guard: new ScopeGuard(scope),
+      gdal: { convert, previewAttributes, importToPostgres, importToSqlite } as unknown as GdalService,
+      analysis: {} as never,
+      resolveConnection: async () => ({
+        host: "db.internal", port: 5432, database: "gis", user: "u", password: "p",
+      }),
+      databaseTransfer: { importToDatabase, exportFromDatabase: vi.fn() } as never,
+    };
+    const registry = createGisToolRegistry();
+    for (const name of ["gis_preview", "gis_convert", "gis_import_postgis", "gis_import_database", "gis_import_sqlite"]) {
+      const properties = (registry.get(name)!.inputSchema as { properties: Record<string, unknown> }).properties;
+      expect(properties.acceptGarbledText).toEqual({ type: "boolean" });
+    }
+
+    const preview = await registry.execute("gis_preview", { handle: "L1", acceptGarbledText: true }, ctx);
+    expect(previewAttributes).toHaveBeenCalledWith(
+      handle.resolvedPath,
+      expect.objectContaining({ acceptGarbledText: true, limit: 5 }),
+    );
+    expect(preview.data.encodingIssue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      fields: ["name"],
+    });
+
+    await registry.execute("gis_convert", {
+      sourceHandle: "L1",
+      outputFilename: "out.geojson",
+      targetFormat: "geojson",
+      acceptGarbledText: true,
+    }, ctx);
+    expect(convert).toHaveBeenCalledWith(
+      handle.resolvedPath,
+      expect.stringContaining("out.geojson"),
+      expect.objectContaining({ acceptGarbledText: true }),
+      expect.any(Object),
+    );
+
+    await registry.execute("gis_import_postgis", {
+      sourceHandle: "L1",
+      connectionId: "pg-rw",
+      schema: "public",
+      tableName: "roads",
+      acceptGarbledText: true,
+    }, ctx);
+    expect(importToPostgres).toHaveBeenCalledWith(
+      handle.resolvedPath,
+      "public.roads",
+      expect.any(Object),
+      expect.objectContaining({ acceptGarbledText: true }),
+      expect.any(Object),
+    );
+
+    await registry.execute("gis_import_database", {
+      sourceHandle: "L1",
+      connectionId: "mysql-rw",
+      schema: "gis_db",
+      tableName: "roads",
+      acceptGarbledText: true,
+    }, ctx);
+    expect(importToDatabase).toHaveBeenCalledWith(expect.objectContaining({ acceptGarbledText: true }));
+
+    await registry.execute("gis_import_sqlite", {
+      sourceHandle: "L1",
+      filename: "out.gpkg",
+      tableName: "roads",
+      storage: "geopackage",
+      acceptGarbledText: true,
+    }, ctx);
+    expect(importToSqlite).toHaveBeenCalledWith(
+      handle.resolvedPath,
+      expect.stringContaining("out.gpkg"),
+      "roads",
+      "geopackage",
+      expect.objectContaining({ acceptGarbledText: true }),
+      expect.any(Object),
+    );
+  });
+
+  it("preserves structured encodingIssue in serialized tool errors", () => {
+    const issue = {
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      layer: "roads",
+      fields: ["name"],
+      samples: [{ field: "name", before: "锟斤拷" }],
+      message: "Detected garbled text.",
+    };
+    const blocked = Object.assign(new Error(issue.message), { code: issue.code, issue });
+    expect(JSON.parse(serializeToolError(blocked, issue.message))).toEqual({
+      error: issue.message,
+      encodingIssue: issue,
+    });
+    const wrapped = new Error("outer failure", { cause: blocked });
+    expect(JSON.parse(serializeToolError(wrapped, "outer failure"))).toEqual({
+      error: "outer failure",
+      encodingIssue: issue,
+    });
+    expect(JSON.parse(serializeToolError(new Error("plain"), "plain"))).toEqual({ error: "plain" });
   });
 });
 

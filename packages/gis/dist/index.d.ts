@@ -1,10 +1,10 @@
-import { type EncodingDetectionResult } from "./encoding.js";
+import { type EncodingDetectionResult, type EncodingIssue } from "./encoding.js";
 import { type GdalSpatialCapabilities } from "./runtime.js";
 import { type GdalStructuredLog } from "./logging.js";
 export type { ChinaCrsKind, ChinaCustomCrsKind, ChinaCrsTransformPlan } from "./china-crs.js";
 export { bd09ToGcj02, bd09ToWgs84, gcj02ToBd09, gcj02ToWgs84, parseChinaCustomCrs, planChinaCrsTransform, transformChinaCoordinate, transformGeoJsonFeature, transformGeoJsonGeometry, transformGeoJsonSeqFile, wgs84ToBd09, wgs84ToGcj02, } from "./china-crs.js";
-export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
-export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } from "./encoding.js";
+export type { EncodingDetectionResult, EncodingIssue, EncodingRepairSummary, EncodingSource, MojibakeFinding, MojibakeRepairSample, MojibakeStatus, } from "./encoding.js";
+export { detectGisEncoding, findInvalidDbfUtf8Field, GisEncodingBlockedError, type InvalidDbfUtf8Field, } from "./encoding.js";
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
 export { formatGdalCommand, sanitizeGdalArgs, sanitizeGdalLogText, type GdalLogLevel, type GdalStructuredLog, } from "./logging.js";
 export { clearGdalCapabilityCache, probeGdalSpatialCapabilities, resolveGdalRuntimeEnvironment, type GdalSpatialCapabilities, } from "./runtime.js";
@@ -80,6 +80,8 @@ export interface GisAttributePreview {
     featureCount: number | null;
     encoding: EncodingDetectionResult;
     requiresUserChoice: boolean;
+    /** Structured garbled-text issue for the selected layer; set together with requiresUserChoice. */
+    encodingIssue?: EncodingIssue;
     warnings: string[];
     /** True when line/polygon geometry was simplified for the preview map only. */
     geometrySimplified?: boolean;
@@ -146,6 +148,8 @@ export interface GisInputOptions {
     sourceEncoding?: string;
     /** Character encoding used by entry names stored inside a ZIP archive. */
     zipFilenameEncoding?: string;
+    /** Continue with irrecoverable/uncertain garbled text after explicit confirmation; warnings are still reported. */
+    acceptGarbledText?: boolean;
 }
 export interface GdalOperationOptions {
     signal?: AbortSignal;
@@ -218,7 +222,10 @@ export type OgrProgress = (percent: number) => void;
 export declare class GdalService {
     private readonly env;
     private readonly onLog?;
+    private readonly opaqueEncodingSourcePaths;
     constructor(env?: NodeJS.ProcessEnv, options?: GdalServiceOptions);
+    private isOpaqueEncodingSource;
+    private prepareEncodingInput;
     runtimeStatus(): GdalRuntimeStatus;
     /** Returns the probed SQLite/SpatiaLite/GEOS capabilities for this runtime. */
     spatialCapabilities(): GdalSpatialCapabilities;
@@ -239,6 +246,9 @@ export declare class GdalService {
         targetCrs?: string;
         signal?: AbortSignal;
     }): Promise<GisRasterInfo>;
+    private readAttributeSample;
+    private analyzeContainerEncodingLayers;
+    private applyNonRewritableContainerEncoding;
     previewAttributes(filePath: string, options?: GisInputOptions & {
         sourceLayer?: string;
         limit?: number;
@@ -260,6 +270,7 @@ export declare class GdalService {
         fieldMappings?: GisFieldMapping[];
         sourceEncoding?: string;
         zipFilenameEncoding?: string;
+        acceptGarbledText?: boolean;
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;
@@ -277,6 +288,7 @@ export declare class GdalService {
         fieldMappings?: GisFieldMapping[];
         sourceEncoding?: string;
         zipFilenameEncoding?: string;
+        acceptGarbledText?: boolean;
         replaceIncompleteUtf8Tails?: boolean;
         spatialFilter?: GisSpatialExtent;
         makeValid?: boolean;

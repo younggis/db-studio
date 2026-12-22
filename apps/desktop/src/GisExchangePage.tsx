@@ -274,6 +274,7 @@ export default function GisExchangePage() {
   const [zipFilenameEncoding, setZipFilenameEncoding] = useState("");
   const [appliedSourceEncoding, setAppliedSourceEncoding] = useState("");
   const [appliedZipFilenameEncoding, setAppliedZipFilenameEncoding] = useState("");
+  const [acceptGarbledText, setAcceptGarbledText] = useState(false);
   const [importConn, setImportConn] = useState<string>();
   const [targetTable, setTargetTable] = useState("");
   const [importMode, setImportMode] = useState<"create" | "append" | "overwrite">("create");
@@ -460,6 +461,7 @@ export default function GisExchangePage() {
     setInfo(undefined);
     setLayerName("");
     setPreview(undefined);
+    setAcceptGarbledText(false);
     setSelectedPreviewFeature(null);
     setPreviewLayerVisible(true);
     setSpatialFilter(null);
@@ -596,6 +598,7 @@ export default function GisExchangePage() {
   async function inspectConvertFile(path: string, encodingOverride?: string) {
     setConvertInputPath(path);
     setConvertInfo(undefined);
+    setAcceptGarbledText(false);
     setConvertSourceLayer("");
     setConvertReport(undefined);
     if (!convertOutputPath.trim()) {
@@ -622,6 +625,10 @@ export default function GisExchangePage() {
       message.warning("请选择源矢量文件并填写输出路径。");
       return;
     }
+    if (convertEncodingIssue && !convertEncodingConfirmed) {
+      message.warning("检测到乱码文本，请勾选“按原样继续转换（不可自动恢复）”后再转换。");
+      return;
+    }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-convert-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
     setBusy(true); setActiveTask("convert"); setProgress(0); setConvertReport(undefined); setConvertSuccess(undefined); setConvertErrorText(undefined);
@@ -631,6 +638,7 @@ export default function GisExchangePage() {
       const result = await window.dbStudio.gis.convert(convertInputPath.trim(), normalizedOutputPath, {
         sourceLayer: convertSourceLayer || undefined,
         sourceEncoding: convertSourceEncoding.trim() || undefined,
+        acceptGarbledText: convertEncodingConfirmed ? true : undefined,
         sourceCrs: convertSourceCrs.trim() || undefined,
         targetLayerName: convertTargetLayerName.trim() || undefined,
         targetCrs: convertTargetCrs.trim() || undefined,
@@ -693,6 +701,12 @@ export default function GisExchangePage() {
 
   async function doImport() {
     if (busy || previewLoading || geometryCheckBusy || !info || !layerName || !importConn || !targetTable.trim()) return;
+    if (preview?.requiresUserChoice && !importEncodingConfirmed) {
+      message.warning(previewEncodingIssue && !acceptGarbledText
+        ? "检测到乱码文本，请勾选“按原样继续导入（不可自动恢复）”后再导入。"
+        : "请先确认源编码并预览属性后再导入。");
+      return;
+    }
     if (sourceOptionsPending) {
       message.warning("源文件编码已修改，请先应用编码并重新读取图层。");
       return;
@@ -709,6 +723,7 @@ export default function GisExchangePage() {
         coordinateOperation: coordinateOperation.trim() || undefined,
         fieldMappings,
         sourceEncoding: appliedSourceEncoding || undefined,
+        acceptGarbledText: importEncodingConfirmed ? true : undefined,
         zipFilenameEncoding: appliedZipFilenameEncoding || undefined,
         spatialFilter: spatialFilter ?? undefined,
         makeValid,
@@ -747,6 +762,7 @@ export default function GisExchangePage() {
       const result = await window.dbStudio.gis.validate(filePath, {
         sourceLayer: layerName,
         sourceEncoding: appliedSourceEncoding || undefined,
+        acceptGarbledText: importEncodingConfirmed ? true : undefined,
         zipFilenameEncoding: appliedZipFilenameEncoding || undefined,
       });
       if (request === geometryRequest.current) setGeometryReport(result);
@@ -797,6 +813,12 @@ export default function GisExchangePage() {
 
   const crsOptions = useMemo(() => CRS_OPTIONS.map((o) => ({ value: o.value, label: <span className="gx-crs-option">{o.label}<small>{o.desc}</small></span> })), []);
   const layer = info?.layers.find((l) => l.name === layerName);
+  const previewEncodingIssue = preview?.encodingIssue;
+  const convertEncodingIssue = convertInfo?.encoding?.issue;
+  const importEncodingConfirmed = Boolean(previewEncodingIssue && acceptGarbledText);
+  const importBlocked = Boolean(preview && preview.requiresUserChoice && !importEncodingConfirmed);
+  const convertEncodingConfirmed = Boolean(convertEncodingIssue && acceptGarbledText);
+  const convertBlocked = Boolean(convertEncodingIssue && !convertEncodingConfirmed);
   const previewColumns = useMemo(() => (preview?.fields ?? []).map((f) => ({
     title: f.name, dataIndex: f.name, key: f.name, ellipsis: true, width: 140,
     render: (v: unknown) => String(v ?? ""),
@@ -899,6 +921,7 @@ export default function GisExchangePage() {
                 <Select aria-label="源图层" value={layerName} disabled={busy} onChange={(name) => {
                   invalidateGeometryReport();
                   setPreview(undefined);
+                  setAcceptGarbledText(false);
                   setSelectedPreviewFeature(null);
                   setPreviewLayerVisible(true);
                   setSpatialFilter(null);
@@ -949,7 +972,7 @@ export default function GisExchangePage() {
                 <AutoComplete
                   aria-label="文件编码"
                   value={sourceEncoding}
-                  onChange={(value) => { setSourceEncoding(value ?? ""); invalidateGeometryReport(); }}
+                  onChange={(value) => { setSourceEncoding(value ?? ""); setAcceptGarbledText(false); invalidateGeometryReport(); }}
                   options={ENCODING_OPTIONS}
                   disabled={!filePath || !supportsEncodingOverride(filePath)}
                   placeholder="自动识别；例如 UTF-8、CP936"
@@ -963,6 +986,36 @@ export default function GisExchangePage() {
                 </div>
               </div>
             </div>
+            {previewEncodingIssue && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 10 }}
+                message="检测到乱码文本，导入前需确认"
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div>{previewEncodingIssue.message}</div>
+                    <div>图层：{previewEncodingIssue.layer ?? layerName ?? "—"}；字段：{previewEncodingIssue.fields.join("、") || "—"}</div>
+                    {previewEncodingIssue.samples.length > 0 && (
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {previewEncodingIssue.samples.map((sample, index) => (
+                          <li key={`${sample.field ?? "sample"}-${index}`}>
+                            {sample.field ? `${sample.field}: ` : ""}<code>{sample.before}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <Checkbox
+                      checked={acceptGarbledText}
+                      disabled={busy}
+                      onChange={(event) => setAcceptGarbledText(event.target.checked)}
+                    >
+                      按原样继续导入（不可自动恢复）
+                    </Checkbox>
+                  </div>
+                }
+              />
+            )}
             <div className="gx-row">
               <div className="gx-field"><label>源 CRS</label><AutoComplete value={sourceCrs} onChange={setSourceCrs} options={crsOptions} placeholder="EPSG:4326 / GCJ02 / BD09 或留空" /></div>
               <div className="gx-field"><label>目标 CRS</label><AutoComplete value={targetCrs} onChange={setTargetCrs} options={crsOptions} placeholder="EPSG:4326 / GCJ02 / BD09 或留空" /></div>
@@ -1102,7 +1155,7 @@ export default function GisExchangePage() {
               </div>,
             }]} />
             <div style={{ marginTop: 16, textAlign: "right" }}>
-              <Button type="primary" className="gx-primary" icon={<Play size={15} />} loading={busy} disabled={previewLoading || geometryCheckBusy || sourceOptionsPending || !info || !layerName || !targetTable.trim() || !importConn} onClick={() => void doImport()}>导入数据</Button>
+              <Button type="primary" className="gx-primary" icon={<Play size={15} />} loading={busy} disabled={previewLoading || geometryCheckBusy || sourceOptionsPending || importBlocked || !info || !layerName || !targetTable.trim() || !importConn} onClick={() => void doImport()}>导入数据</Button>
             </div>
             {activeTask === "import" && (
               <div role="status" aria-live="polite" style={{ marginTop: 12, padding: "10px 12px", borderRadius: 6, border: "1px solid var(--wb-border, #d8dee6)", background: "var(--wb-bg-subtle, #f8fafc)" }}>
@@ -1429,7 +1482,7 @@ export default function GisExchangePage() {
               <div className="gx-field"><label>源图层</label>
                 <Select
                   value={convertSourceLayer || undefined}
-                  onChange={setConvertSourceLayer}
+                  onChange={(value) => { setConvertSourceLayer(value); setAcceptGarbledText(false); }}
                   disabled={!convertInfo?.layers?.length}
                   placeholder="读取文件后自动填充"
                   options={(convertInfo?.layers ?? []).map((l) => ({ value: l.name, label: `${l.name} · ${l.featureCount ?? "?"} 要素` }))}
@@ -1450,6 +1503,36 @@ export default function GisExchangePage() {
                 />
               </div>
             </div>
+            {convertEncodingIssue && (
+              <Alert
+                type="warning"
+                showIcon
+                style={{ marginBottom: 10 }}
+                message="检测到乱码文本，转换前需确认"
+                description={
+                  <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+                    <div>{convertEncodingIssue.message}</div>
+                    <div>图层：{convertEncodingIssue.layer ?? convertSourceLayer ?? "—"}；字段：{convertEncodingIssue.fields.join("、") || "—"}</div>
+                    {convertEncodingIssue.samples.length > 0 && (
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {convertEncodingIssue.samples.map((sample, index) => (
+                          <li key={`${sample.field ?? "sample"}-${index}`}>
+                            {sample.field ? `${sample.field}: ` : ""}<code>{sample.before}</code>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                    <Checkbox
+                      checked={acceptGarbledText}
+                      disabled={busy}
+                      onChange={(event) => setAcceptGarbledText(event.target.checked)}
+                    >
+                      按原样继续转换（不可自动恢复）
+                    </Checkbox>
+                  </div>
+                }
+              />
+            )}
           </section>
 
           <section className="gx-card">
@@ -1503,7 +1586,7 @@ export default function GisExchangePage() {
               </div>
             </div>
             <div style={{ marginTop: 16, textAlign: "right" }}>
-              <Button type="primary" className="gx-primary" icon={<Repeat size={15} />} loading={busy} disabled={!convertInputPath.trim() || !convertOutputPath.trim()} onClick={() => void doConvert()}>开始转换</Button>
+              <Button type="primary" className="gx-primary" icon={<Repeat size={15} />} loading={busy} disabled={!convertInputPath.trim() || !convertOutputPath.trim() || convertBlocked} onClick={() => void doConvert()}>开始转换</Button>
             </div>
             {activeTask === "convert" && (
               <div role="status" aria-live="polite" style={{ marginTop: 12, padding: "10px 12px", borderRadius: 6, border: "1px solid var(--wb-border, #d8dee6)", background: "var(--wb-bg-subtle, #f8fafc)" }}>

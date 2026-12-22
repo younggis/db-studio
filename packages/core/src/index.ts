@@ -1150,6 +1150,7 @@ export class CoreService {
         spatialFilter: options.spatialFilter,
         makeValid: options.makeValid,
         sourceEncoding: options.sourceEncoding,
+        acceptGarbledText: options.acceptGarbledText,
         zipFilenameEncoding: options.zipFilenameEncoding,
         replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
       }, operationOptions);
@@ -2540,6 +2541,7 @@ export class CoreService {
         spatialFilter: options.spatialFilter,
         makeValid: options.makeValid,
         sourceEncoding: options.sourceEncoding,
+        acceptGarbledText: options.acceptGarbledText,
         zipFilenameEncoding: options.zipFilenameEncoding,
         replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
       }, {
@@ -3021,6 +3023,7 @@ export class CoreService {
         spatialFilter: options.spatialFilter,
         makeValid: options.makeValid,
         sourceEncoding: options.sourceEncoding,
+        acceptGarbledText: options.acceptGarbledText,
         zipFilenameEncoding: options.zipFilenameEncoding,
         replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
       }, {
@@ -3361,6 +3364,7 @@ export class CoreService {
       coordinateOperation?: string;
       fieldMappings?: GisFieldMapping[];
       sourceEncoding?: string;
+      acceptGarbledText?: boolean;
       zipFilenameEncoding?: string;
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;
@@ -3391,6 +3395,7 @@ export class CoreService {
       coordinateOperation?: string;
       fieldMappings?: GisFieldMapping[];
       sourceEncoding?: string;
+      acceptGarbledText?: boolean;
       zipFilenameEncoding?: string;
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;

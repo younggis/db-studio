@@ -1,12 +1,13 @@
 import chardet from "chardet";
-import { isUtf8 } from "node:buffer";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import { copyFile, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { isTextStagingExtension, stageTextFormatInput } from "./encoding-staging.js";
+import { stageRepairedShapefile } from "./encoding-dbf.js";
+import { stageRepairedMapInfoTab } from "./encoding-tab.js";
 import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
+import { analyzeTextMojibake, GisEncodingBlockedError, } from "./mojibake.js";
 export function isVirtualZipPath(filePath) {
     return /^\/vsizip\//i.test(filePath);
 }
@@ -98,6 +99,7 @@ const MAPINFO_CHARSETS = {
     CP1256: "WindowsArabic", CP1257: "WindowsBalticRim", CP1258: "WindowsVietnamese", CP874: "WindowsThai",
 };
 const MAPINFO_NEUTRAL_SAMPLE_BYTES = 64 * 1024;
+const MAPINFO_DAT_HEADER_BYTES = 32;
 const MAPINFO_SUPPORTED_ENCODINGS = new Set(Object.keys(MAPINFO_CHARSETS));
 // Formats whose attributes are Unicode or whose driver manages encoding
 // internally. Without a metadata result these layers would be treated as
@@ -141,29 +143,6 @@ async function isFileValidEncoding(filePath, encoding) {
             return false;
         throw error;
     }
-}
-async function transcodeFileToUtf8(sourcePath, outputPath, encoding) {
-    const decoder = new TextDecoder(textDecoderLabel(encoding), { fatal: true });
-    const invalidSequence = () => new Error("The source file contains byte sequences that are invalid for " + encoding + ".");
-    const converter = new Transform({
-        transform(chunk, _encoding, callback) {
-            try {
-                callback(null, Buffer.from(decoder.decode(chunk, { stream: true }), "utf8"));
-            }
-            catch {
-                callback(invalidSequence());
-            }
-        },
-        flush(callback) {
-            try {
-                callback(null, Buffer.from(decoder.decode(), "utf8"));
-            }
-            catch {
-                callback(invalidSequence());
-            }
-        },
-    });
-    await pipeline(createReadStream(sourcePath), converter, createWriteStream(outputPath, { flags: "wx" }));
 }
 export function toGdalEncodingName(value) {
     const normalized = normalizeTextEncoding(value);
@@ -226,69 +205,7 @@ export function encodingForGisDriver(driverShortName, result) {
         return result;
     return encodingResult("format", "UTF-8", 1);
 }
-function normalizeMapInfoFieldNames(header, encoding) {
-    const text = header.toString("latin1");
-    const usedNames = new Set();
-    let changed = false;
-    const normalized = text.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (_line, indent, originalName, typeAndTerminator) => {
-        // Bytes below 0x40 cannot be trailing bytes in GBK, Big5, or Shift-JIS;
-        // preserve 0x40-0x7e because those ranges can occur inside multibyte names.
-        let name = originalName;
-        if (encoding === "UTF-8" && /[\x80-\xff]/.test(originalName)) {
-            const rawBytes = Buffer.from(originalName, "latin1");
-            if (!isUtf8(rawBytes)) {
-                // OGR writes MapInfo field-name bytes verbatim to PostgreSQL, where invalid
-                // UTF-8 is rejected. Keep ASCII letters/digits and use safe placeholders for
-                // undecodable bytes; valid UTF-8 field names stay byte-preserved.
-                name = Array.from(rawBytes, (byte) => byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "_").join("");
-            }
-        }
-        name = name.replace(/[\x20-\x3f]/g, (character) => /[A-Za-z0-9_]/.test(character) ? character : "_");
-        if (/^[0-9]/.test(name))
-            name = `_${name}`;
-        if (name === "")
-            name = "_field";
-        const baseName = name;
-        let suffix = 2;
-        while (usedNames.has(name.toLowerCase())) {
-            name = `${baseName}_${suffix++}`;
-        }
-        usedNames.add(name.toLowerCase());
-        if (name !== originalName)
-            changed = true;
-        return `${indent}${name}${typeAndTerminator}`;
-    });
-    return { header: changed ? Buffer.from(normalized, "latin1") : header, changed };
-}
-function mapInfoFieldNamesFromDat(bytes, count) {
-    const names = [];
-    for (let index = 0; index < count; index += 1) {
-        const offset = 32 + index * 32;
-        if (offset + 32 > bytes.length)
-            break;
-        const descriptor = bytes.subarray(offset, offset + 32);
-        const terminator = descriptor.indexOf(0);
-        if (terminator < 1)
-            break;
-        const name = descriptor.subarray(0, terminator).toString("latin1");
-        if (/[\x00-\x1f";]/.test(name))
-            break;
-        names.push(name);
-    }
-    return names;
-}
-function replaceMapInfoFieldNames(header, names) {
-    let index = 0;
-    return header.replace(/^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim, (line, indent, originalName, typeAndTerminator) => {
-        const replacement = names[index++];
-        // .DAT truncates ASCII names to 10 characters; only replace names that
-        // actually contain undecodable DBCS bytes in the TAB header.
-        if (!replacement || /^[\x20-\x7e]*$/.test(originalName))
-            return line;
-        return `${indent}${replacement}${typeAndTerminator}`;
-    });
-}
-export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFilenameEncoding, replaceIncompleteUtf8Tails = false) {
+export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFilenameEncoding, replaceIncompleteUtf8Tails = false, options = {}) {
     const extension = path.extname(filePath).toLowerCase();
     const normalized = encoding ? normalizeTextEncoding(encoding) : undefined;
     const normalizedZipEncoding = normalizeZipFilenameEncoding(zipFilenameEncoding);
@@ -325,16 +242,53 @@ export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFi
     if (extension === ".shp") {
         const shapefileEnvironment = { ...env };
         delete shapefileEnvironment.SHAPE_ENCODING;
-        const repairedCopy = replaceIncompleteUtf8Tails
-            ? await stageShapefileWithIncompleteUtf8Tails(filePath)
-            : undefined;
+        let repairedCopy;
+        let repairStaged;
+        let repairWarnings = [];
+        let repairSummary;
+        let repairIssue;
         let fieldNameCopy;
         try {
+            repairedCopy = replaceIncompleteUtf8Tails
+                ? await stageShapefileWithIncompleteUtf8Tails(filePath)
+                : undefined;
+            const repairSourcePath = repairedCopy?.path ?? filePath;
+            if (normalized) {
+                const outputDirectory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-dbf-"));
+                let stagedResult;
+                try {
+                    stagedResult = await stageRepairedShapefile(repairSourcePath, outputDirectory, normalized);
+                }
+                catch (error) {
+                    await rm(outputDirectory, { recursive: true, force: true });
+                    throw error;
+                }
+                const stagedChanged = stagedResult.path !== repairSourcePath;
+                if (!stagedChanged)
+                    await rm(outputDirectory, { recursive: true, force: true });
+                repairWarnings = stagedResult.warnings;
+                repairSummary = stagedResult.repair;
+                repairIssue = stagedResult.issue;
+                if (stagedResult.issue && !options.acceptGarbledText && !options.reportOnly) {
+                    if (stagedChanged)
+                        await rm(outputDirectory, { recursive: true, force: true });
+                    throw new GisEncodingBlockedError(stagedResult.issue);
+                }
+                if (stagedChanged) {
+                    repairStaged = {
+                        path: stagedResult.path,
+                        cleanup: async () => rm(outputDirectory, { recursive: true, force: true }),
+                    };
+                }
+            }
+            const fieldNameSourcePath = repairStaged?.path ?? repairedCopy?.path ?? filePath;
             fieldNameCopy = normalized === "UTF-8"
-                ? await stageShapefileWithSafeFieldNames(repairedCopy?.path ?? filePath)
+                ? await stageShapefileWithSafeFieldNames(fieldNameSourcePath)
                 : undefined;
         }
         catch (error) {
+            await fieldNameCopy?.cleanup();
+            await repairStaged?.cleanup();
             await repairedCopy?.cleanup();
             throw error;
         }
@@ -342,109 +296,86 @@ export async function prepareGisInput(filePath, encoding, baseEnvironment, zipFi
         const omittedAliases = Math.max(0, (fieldNameCopy?.aliases.length ?? 0) - 8);
         const warnings = [
             ...(repairedCopy ? [repairedCopy.warning] : []),
+            ...repairWarnings,
             ...(fieldNameCopy ? [`Invalid UTF-8 DBF field-name descriptors were replaced in a temporary copy (${aliasSummary}${omittedAliases > 0 ? `, and ${omittedAliases} more` : ""}); source files are unchanged.`] : []),
         ];
+        let openEncoding = normalized;
+        if (repairStaged) {
+            const cpgPath = await findCompanion(repairStaged.path, ".cpg");
+            if (cpgPath) {
+                try {
+                    const cpg = (await readFile(cpgPath, "utf8")).replace(/^\uFEFF/, "").trim().split(/[\r\n;]/, 1)[0]?.trim();
+                    if (cpg)
+                        openEncoding = normalizeTextEncoding(cpg);
+                }
+                catch { /* Keep the selected encoding when the staged .cpg cannot be read. */ }
+            }
+        }
         return {
-            path: fieldNameCopy?.path ?? repairedCopy?.path ?? filePath,
+            path: fieldNameCopy?.path ?? repairStaged?.path ?? repairedCopy?.path ?? filePath,
             env: shapefileEnvironment,
-            ...(normalized ? { openOptions: [`ENCODING=${toGdalEncodingName(normalized)}`] } : {}),
+            ...(openEncoding ? { openOptions: [`ENCODING=${toGdalEncodingName(openEncoding)}`] } : {}),
             ...(warnings.length ? { warnings } : {}),
+            ...(repairSummary ? { repair: repairSummary } : {}),
+            ...(repairIssue ? { encodingIssue: repairIssue } : {}),
             cleanup: async () => {
                 await fieldNameCopy?.cleanup();
+                await repairStaged?.cleanup();
                 await repairedCopy?.cleanup();
             },
         };
     }
     if (!encoding && extension !== ".tab")
         return { path: filePath, env, cleanup: async () => undefined };
-    if (extension === ".dxf") {
-        // DXF declares its code page in $DWGCODEPAGE; GDAL reads that declaration
-        // itself, and does not accept an encoding override for this driver.
-        return { path: filePath, env, cleanup: async () => undefined };
+    if (normalized && isTextStagingExtension(extension)) {
+        const layer = options.layers?.length === 1 ? options.layers[0] : undefined;
+        const staged = await stageTextFormatInput(filePath, extension, {
+            decoderLabel: textDecoderLabel(normalized),
+            encodingName: normalized,
+            ...(layer ? { layer } : {}),
+        });
+        if (staged.issue && !options.acceptGarbledText && !options.reportOnly) {
+            await staged.cleanup();
+            throw new GisEncodingBlockedError(staged.issue);
+        }
+        return {
+            path: staged.path,
+            env,
+            ...(staged.warnings.length ? { warnings: staged.warnings } : {}),
+            ...(staged.repair ? { repair: staged.repair } : {}),
+            ...(staged.issue ? { encodingIssue: staged.issue } : {}),
+            cleanup: staged.cleanup,
+        };
     }
     if (extension === ".tab") {
         const charset = normalized ? MAPINFO_CHARSETS[normalized] : undefined;
         if (normalized && !charset)
             throw new Error(`MapInfo TAB cannot apply the ${normalized} encoding override. Choose UTF-8, GBK/CP936, Big5/CP950, or a supported Windows/ISO-8859 charset.`);
-        const originalHeader = await readFile(filePath);
-        // Some TAB writers (including GBK exports) store damaged DBCS bytes in the
-        // header field names while the .DAT header keeps the correct names. When an
-        // explicit MapInfo charset is applied, splice those names back in as raw
-        // bytes so OGR decodes them with the same charset as the attribute values.
-        let headerForRewrite = originalHeader;
-        if (normalized && MAPINFO_CHARSETS[normalized]) {
-            const datPath = await findCompanion(filePath, ".dat");
-            if (datPath) {
-                const fieldCount = Number(/^\s*Fields\s+(\d+)/im.exec(originalHeader.toString("latin1"))?.[1] ?? 0);
-                if (fieldCount > 0 && fieldCount <= 256) {
-                    const datBytes = await readHeaderBytes(datPath, 4096);
-                    const names = mapInfoFieldNamesFromDat(datBytes, fieldCount);
-                    if (names.length === fieldCount && decodesStrictly(Buffer.from(names.join(" "), "latin1"), normalized)) {
-                        headerForRewrite = Buffer.from(replaceMapInfoFieldNames(originalHeader.toString("latin1"), names), "latin1");
-                    }
-                }
-            }
-        }
-        const normalizedHeader = normalizeMapInfoFieldNames(headerForRewrite, normalized);
-        if (!normalized && !normalizedHeader.changed)
-            return { path: filePath, env, cleanup: async () => undefined };
-        const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-"));
+        const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-tab-"));
+        let staged;
         try {
-            const originalBase = path.basename(filePath, path.extname(filePath));
-            const sourceDirectory = path.dirname(path.resolve(filePath));
-            const entries = await readdir(sourceDirectory);
-            const companionSuffixes = new Set([".tab", ".dat", ".map", ".id", ".ind"]);
-            const companions = entries.filter((entry) => {
-                const lower = entry.toLowerCase();
-                return lower.startsWith(`${originalBase.toLowerCase()}.`) && companionSuffixes.has(lower.slice(originalBase.length));
-            });
-            if (!companions.some((entry) => entry.toLowerCase().endsWith(".tab")))
-                throw new Error("MapInfo TAB header was not found.");
-            for (const entry of companions)
-                await copyFile(path.join(sourceDirectory, entry), path.join(directory, entry));
-            const tabName = companions.find((entry) => entry.toLowerCase().endsWith(".tab"));
-            const tabPath = path.join(directory, tabName);
-            const originalText = normalizedHeader.header.toString("latin1");
-            let rewritten = originalText;
-            if (charset) {
-                rewritten = rewritten.replace(/^\s*!charset\s+([^\r\n]+)$/im, `!charset ${charset}`);
-                rewritten = rewritten.replace(/(\bCharset\s+")[^"]*(")/i, `$1${charset}$2`);
-                if (rewritten === originalText) {
-                    const versionLine = /(^!version[^\r\n]*\r?\n)/im;
-                    rewritten = versionLine.test(originalText)
-                        ? originalText.replace(versionLine, `$1!charset ${charset}\r\n`)
-                        : `!charset ${charset}\r\n${originalText}`;
-                }
-                rewritten = normalizeMapInfoFieldNames(Buffer.from(rewritten, "latin1"), normalized).header.toString("latin1");
-            }
-            await writeFile(tabPath, Buffer.from(rewritten, "latin1"));
-            return {
-                path: tabPath,
-                env,
-                ...(normalizedHeader.changed ? { warnings: ["MapInfo TAB field names contained unsupported ASCII characters; an isolated copy replaces punctuation with underscores and prefixes leading digits. The source files are unchanged."] } : {}),
-                cleanup: async () => rm(directory, { recursive: true, force: true }),
-            };
+            staged = await stageRepairedMapInfoTab(filePath, directory, normalized);
         }
         catch (error) {
             await rm(directory, { recursive: true, force: true });
             throw error;
         }
-    }
-    if ([".geojson", ".json", ".csv"].includes(extension) && normalized !== "UTF-8") {
-        const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-"));
-        const utf8Path = path.join(directory, path.basename(filePath));
-        try {
-            await transcodeFileToUtf8(filePath, utf8Path, normalized);
-            return {
-                path: utf8Path,
-                env,
-                cleanup: async () => rm(directory, { recursive: true, force: true }),
-            };
-        }
-        catch (error) {
+        const isStaged = staged.path !== filePath;
+        if (!isStaged)
             await rm(directory, { recursive: true, force: true });
-            throw error;
+        if (staged.issue && !options.acceptGarbledText && !options.reportOnly) {
+            if (isStaged)
+                await rm(directory, { recursive: true, force: true });
+            throw new GisEncodingBlockedError(staged.issue);
         }
+        return {
+            path: staged.path,
+            env,
+            ...(staged.warnings.length ? { warnings: staged.warnings } : {}),
+            ...(staged.repair ? { repair: staged.repair } : {}),
+            ...(staged.issue ? { encodingIssue: staged.issue } : {}),
+            cleanup: isStaged ? async () => rm(directory, { recursive: true, force: true }) : async () => undefined,
+        };
     }
     if ([".geojson", ".json", ".kml", ".mif", ".gpkg", ...SELF_DESCRIBING_VECTOR_EXTENSIONS].includes(extension)) {
         return { path: filePath, env, cleanup: async () => undefined };
@@ -486,7 +417,8 @@ function decodesStrictly(bytes, encoding) {
 const COMMON_CJK_CHARS = new Set("的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严龙飞川村镇乡街桥湖公园风景名胜坝州藏羌彝"
     + "臺臺灣縣區鎮鄉號國東門長開關萬廣華龍飛車馬風雲電點線圖體學機發經實無義動點產種進著過這為時來們與關條結問建軍變總級統處給導壓濟術聯權證單場車務萬達積議聲報類離確張節話傳許廣記研織裝眾書復須際驗斷礦備辦響歷構稱準維劃標寫親院查養置層專廠識適圓調滿縣照參紅細聽鐵價嚴橋園景勝");
 function decodedTextScore(bytes, encoding) {
-    const text = new TextDecoder(textDecoderLabel(encoding)).decode(bytes);
+    const sample = decodeStrictTextSample(bytes, encoding)?.bytes ?? bytes;
+    const text = new TextDecoder(textDecoderLabel(encoding)).decode(sample);
     let score = 0;
     let consecutiveAccented = 0;
     for (const character of text) {
@@ -533,20 +465,159 @@ function decodedTextScore(bytes, encoding) {
             consecutiveAccented = 0;
         }
     }
-    if (encoding === "UTF-8" && decodesStrictly(bytes, "UTF-8")) {
+    if (encoding === "UTF-8" && decodesStrictly(sample, "UTF-8")) {
         score += 10;
     }
     return score;
+}
+const CONTENT_ENCODING_CANDIDATES = [
+    "UTF-8", "CP936", "GB18030", "CP950", "CP932", "CP949",
+    "CP1252", "ISO-8859-1", "CP1250", "CP1251", "CP1253", "CP1254",
+    "CP1255", "CP1256", "CP1257", "CP1258", "CP874",
+    "CP437", "CP850", "CP852", "CP866", "MACINTOSH",
+];
+const CSV_CONTENT_ENCODING_CANDIDATES = [
+    "UTF-8", "GB18030", "CP936", "CP950", "CP932", "CP949",
+    "CP1252", "ISO-8859-1", "CP1250", "CP1251", "CP1253", "CP1254",
+    "CP1255", "CP1256", "CP1257", "CP1258", "CP874",
+];
+const MAPINFO_CONTENT_ENCODING_CANDIDATES = [
+    "UTF-8", "CP936", "CP950", "CP1252", "ISO-8859-1", "CP1250", "ISO-8859-2",
+    "CP1251", "CP1253", "CP1254", "CP1255", "CP1256", "CP1257", "CP1258", "CP874",
+];
+function decodeStrictText(bytes, encoding) {
+    if (encoding === "ASCII") {
+        return bytes.every((byte) => byte < 0x80) ? bytes.toString("ascii") : undefined;
+    }
+    try {
+        return new TextDecoder(textDecoderLabel(encoding), { fatal: true }).decode(bytes);
+    }
+    catch {
+        return undefined;
+    }
+}
+// Bounded samples can end in the middle of a multibyte character. Drop up to
+// three trailing bytes (the longest encoded character is 4 bytes) so a sample
+// cut at a read cap is not mistaken for conflicting encoding content.
+function decodeStrictTextSample(bytes, encoding) {
+    for (let trim = 0; trim <= 3 && trim < bytes.length; trim += 1) {
+        const sample = bytes.subarray(0, bytes.length - trim);
+        const text = decodeStrictText(sample, encoding);
+        if (text !== undefined)
+            return { bytes: sample, text };
+    }
+    return undefined;
+}
+function selectContentEncoding(bytes, options = {}) {
+    if (bytes.length === 0 || !bytes.some((byte) => byte >= 0x80))
+        return undefined;
+    const candidates = [];
+    for (const raw of options.candidates ?? CONTENT_ENCODING_CANDIDATES) {
+        try {
+            const encoding = normalizeTextEncoding(raw);
+            if (!candidates.includes(encoding))
+                candidates.push(encoding);
+        }
+        catch { /* Ignore unsupported candidate labels. */ }
+    }
+    const seenText = new Set();
+    const scored = [];
+    candidates.forEach((encoding, order) => {
+        const decodedSample = decodeStrictTextSample(bytes, encoding);
+        if (decodedSample === undefined)
+            return;
+        const decoded = decodedSample.text;
+        if (decoded.includes("\uFFFD"))
+            return;
+        // Equivalently decoding candidates (for example CP936 and GB18030 on GBK
+        // bytes) are collapsed to the first preference in the candidate ordering.
+        if (seenText.has(decoded))
+            return;
+        seenText.add(decoded);
+        scored.push({ encoding, score: decodedTextScore(decodedSample.bytes, encoding), order });
+    });
+    scored.sort((left, right) => right.score - left.score || left.order - right.order);
+    const best = scored[0];
+    if (!best)
+        return undefined;
+    const margin = best.score - (scored[1]?.score ?? 0);
+    if (best.score < (options.minScore ?? 20) || margin < (options.minMargin ?? 10))
+        return undefined;
+    const confidence = Math.round(Math.min(0.99, Math.max(0.8, 0.85 + Math.min(0.13, margin / 100))) * 100) / 100;
+    return { encoding: best.encoding, confidence, score: best.score, margin };
+}
+function inspectDeclaredEncodingContent(sample, declaredEncoding, contentLabel, plural = true) {
+    const decodedSample = decodeStrictTextSample(sample, declaredEncoding);
+    if (decodedSample === undefined) {
+        return {
+            strictDecodable: false,
+            garbled: false,
+            reason: `${contentLabel} ${plural ? "are" : "is"} not valid ${declaredEncoding}`,
+        };
+    }
+    const finding = analyzeTextMojibake(decodedSample.text);
+    if (finding.status !== "clean" || finding.repairedText !== undefined) {
+        return {
+            strictDecodable: true,
+            garbled: true,
+            reason: `${contentLabel} ${plural ? "appear" : "appears"} garbled after decoding as ${declaredEncoding} (${finding.kind ?? finding.status})`,
+        };
+    }
+    return { strictDecodable: true, garbled: false };
+}
+function conflictReselectionWarning(declaration, check, selection) {
+    return `${declaration}, but ${check.reason}; the declaration conflicts with the content. Auto-selected ${selection.encoding} from the content sample (confidence ${Math.round(selection.confidence * 100)}%); verify the attribute preview before importing.`;
+}
+function trimDbfFieldSample(field) {
+    let end = field.length;
+    while (end > 0 && (field[end - 1] === 0x20 || field[end - 1] === 0x00))
+        end -= 1;
+    return field.subarray(0, end);
+}
+function joinDbfSampleFields(fields) {
+    const parts = fields
+        .map(trimDbfFieldSample)
+        .filter((field) => field.length > 0);
+    return Buffer.concat(parts.flatMap((field) => [field, Buffer.from(" ", "ascii")]));
+}
+// Real .DAT files begin with a fixed 32-byte binary header. Detect it from
+// its binary/NUL prefix so synthetic headerless fixtures still scan as text.
+function mapInfoDatSampleStart(bytes) {
+    if (bytes.length <= MAPINFO_DAT_HEADER_BYTES)
+        return 0;
+    const header = bytes.subarray(0, MAPINFO_DAT_HEADER_BYTES);
+    const firstNul = header.indexOf(0);
+    const hasBinaryBytes = header.some((byte) => (byte < 0x20 && byte !== 0) || byte === 0x7f);
+    return hasBinaryBytes || firstNul === 0 || firstNul === 1 ? MAPINFO_DAT_HEADER_BYTES : 0;
 }
 // MapInfo `Neutral` means "do not translate", so the TAB header field names may
 // contain raw (and sometimes damaged) DBCS bytes. The .DAT header repeats the
 // field names in the source encoding and its values are plain text records, so
 // those NUL-terminated runs are a much better encoding sample than the header.
 async function mapInfoTextSample(filePath, header) {
+    if (path.extname(filePath).toLowerCase() === ".mif") {
+        return readHeaderBytes(filePath, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+    }
     const companion = await findCompanion(filePath, ".dat");
-    const bytes = companion
-        ? await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES)
-        : header.subarray(0, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+    if (companion) {
+        const bytes = await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+        const runs = [];
+        // Use only complete NUL-terminated text runs inside the bounded read,
+        // excluding the binary .DAT header. A run cut by the read cap (or by an
+        // unterminated EOF) may end mid-character or include binary record bytes.
+        let start = mapInfoDatSampleStart(bytes);
+        for (let index = start; index < bytes.length; index += 1) {
+            if (bytes[index] !== 0)
+                continue;
+            const run = bytes.subarray(start, index);
+            start = index + 1;
+            if (run.length < 2 || run.some((byte) => byte < 0x20 || byte === 0x7f))
+                continue;
+            runs.push(Buffer.concat([run, Buffer.from(" ", "ascii")]));
+        }
+        return runs.length > 0 ? Buffer.concat(runs) : Buffer.alloc(0);
+    }
+    const bytes = header.subarray(0, MAPINFO_NEUTRAL_SAMPLE_BYTES);
     const runs = [];
     let start = 0;
     for (let index = 0; index <= bytes.length; index += 1) {
@@ -617,6 +688,7 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
                     try {
                         const declaredEncoding = normalizeTextEncoding(cpg);
                         const warnings = [];
+                        const declaration = `The Shapefile .cpg declares ${declaredEncoding}`;
                         const dbfPath = await findCompanion(filePath, ".dbf");
                         if (dbfPath) {
                             const ldid = await readDbfLdid(dbfPath);
@@ -636,13 +708,37 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
                                     };
                                 }
                             }
-                            if (sample.fields.length > 0 && !isDbfSampleDecodable(sample.fields, declaredEncoding)) {
-                                return {
-                                    declaredEncoding,
-                                    source: "unknown",
-                                    confidence: null,
-                                    warnings: [`The Shapefile .cpg declares ${declaredEncoding}, but sampled DBF character fields are not valid ${declaredEncoding}. Specify the source encoding manually and verify the preview.`],
-                                };
+                            if (sample.fields.length > 0 && sample.hasNonAscii) {
+                                const sampleBytes = joinDbfSampleFields(sample.fields);
+                                const check = inspectDeclaredEncodingContent(sampleBytes, declaredEncoding, "sampled DBF character fields");
+                                if (!check.strictDecodable || check.garbled) {
+                                    const selection = selectContentEncoding(sampleBytes, {
+                                        candidates: [declaredEncoding, ...CONTENT_ENCODING_CANDIDATES],
+                                    });
+                                    if (selection && selection.encoding !== declaredEncoding) {
+                                        warnings.push(conflictReselectionWarning(declaration, check, selection));
+                                        return {
+                                            declaredEncoding,
+                                            detectedEncoding: selection.encoding,
+                                            source: "heuristic",
+                                            confidence: selection.confidence,
+                                            warnings,
+                                        };
+                                    }
+                                    if (check.strictDecodable) {
+                                        warnings.push(`${declaration}, but ${check.reason}; no other encoding scored significantly better, so verify the attribute preview.`);
+                                        return encodingResult("metadata", declaredEncoding, 1, warnings);
+                                    }
+                                    return {
+                                        declaredEncoding,
+                                        source: "unknown",
+                                        confidence: null,
+                                        warnings: [
+                                            ...warnings,
+                                            `${declaration}, but ${check.reason}; the declaration conflicts with the content, and no reliable replacement encoding was identified. Specify the source encoding manually and verify the preview.`,
+                                        ],
+                                    };
+                                }
                             }
                         }
                         return encodingResult("metadata", declaredEncoding, 1, warnings);
@@ -659,18 +755,53 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
         if (ldid !== undefined && ldid !== 0) {
             const mapped = DBF_LDID_ENCODINGS[ldid];
             if (mapped) {
+                const declaredEncoding = normalizeTextEncoding(mapped);
+                const ldidLabel = `DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()}`;
+                const declaration = `${ldidLabel} maps to ${declaredEncoding}`;
+                const warnings = [`Encoding came from ${ldidLabel}; LDID declarations can be inaccurate, so confirm the preview.`];
                 const sample = await readDbfCharacterSample(dbfPath);
-                if (sample.fields.length > 0 && !isDbfSampleDecodable(sample.fields, mapped)) {
+                if (sample.fields.length > 0 && sample.hasNonAscii) {
+                    const sampleBytes = joinDbfSampleFields(sample.fields);
+                    const check = inspectDeclaredEncodingContent(sampleBytes, declaredEncoding, "sampled character fields");
+                    if (!check.strictDecodable || check.garbled) {
+                        const selection = selectContentEncoding(sampleBytes, {
+                            candidates: [declaredEncoding, ...CONTENT_ENCODING_CANDIDATES],
+                        });
+                        if (selection && selection.encoding !== declaredEncoding) {
+                            return {
+                                declaredEncoding,
+                                detectedEncoding: selection.encoding,
+                                source: "heuristic",
+                                confidence: selection.confidence,
+                                warnings: [...warnings, conflictReselectionWarning(declaration, check, selection)],
+                            };
+                        }
+                        if (check.strictDecodable) {
+                            return encodingResult("metadata", declaredEncoding, 0.95, [
+                                ...warnings,
+                                `${declaration}, but ${check.reason}; no other encoding scored significantly better, so verify the preview.`,
+                            ]);
+                        }
+                        return {
+                            declaredEncoding,
+                            source: "unknown",
+                            confidence: null,
+                            warnings: [
+                                ...warnings,
+                                `${declaration}, but ${check.reason}; the declaration conflicts with the content, and no reliable replacement encoding was identified. Specify the source encoding manually and verify the preview.`,
+                            ],
+                        };
+                    }
+                }
+                else if (sample.fields.length > 0 && !isDbfSampleDecodable(sample.fields, declaredEncoding)) {
                     return {
-                        declaredEncoding: normalizeTextEncoding(mapped),
+                        declaredEncoding,
                         source: "unknown",
                         confidence: null,
-                        warnings: [`DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()} maps to ${mapped}, but sampled character fields are not valid ${mapped}. Specify the source encoding manually and verify the preview.`],
+                        warnings: [`${ldidLabel} maps to ${declaredEncoding}, but sampled character fields are not valid ${declaredEncoding}. Specify the source encoding manually and verify the preview.`],
                     };
                 }
-                return encodingResult("metadata", normalizeTextEncoding(mapped), 0.95, [
-                    `Encoding came from DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()}; LDID declarations can be inaccurate, so confirm the preview.`,
-                ]);
+                return encodingResult("metadata", declaredEncoding, 0.95, warnings);
             }
             return encodingResult("unknown", undefined, null, [`DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()} is not mapped. Specify the source encoding manually.`]);
         }
@@ -686,8 +817,41 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
                 ?? header.match(/\bCharset\s+["']([^"']+)["']/i)?.[1];
             if (charset) {
                 const normalized = mapInfoCharsetToEncoding(charset.trim());
-                if (normalized)
+                if (normalized) {
+                    const sample = await mapInfoTextSample(filePath, headerBytes);
+                    if (sample.length > 0 && sample.some((byte) => byte >= 0x80)) {
+                        const declaration = `${extension === ".tab" ? "MapInfo TAB" : "MapInfo MIF"} declares Charset "${charset.trim()}" (${normalized})`;
+                        const check = inspectDeclaredEncodingContent(sample, normalized, "sampled MapInfo attribute text", false);
+                        if (!check.strictDecodable || check.garbled) {
+                            const selection = selectContentEncoding(sample, {
+                                candidates: [normalized, ...MAPINFO_CONTENT_ENCODING_CANDIDATES],
+                            });
+                            if (selection && selection.encoding !== normalized) {
+                                return {
+                                    declaredEncoding: normalized,
+                                    detectedEncoding: selection.encoding,
+                                    source: "heuristic",
+                                    confidence: selection.confidence,
+                                    warnings: [conflictReselectionWarning(declaration, check, selection)],
+                                };
+                            }
+                            if (check.strictDecodable) {
+                                return encodingResult("metadata", normalized, 1, [
+                                    `${declaration}, but ${check.reason}; no other MapInfo-compatible encoding scored significantly better, so verify the attribute preview.`,
+                                ]);
+                            }
+                            return {
+                                declaredEncoding: normalized,
+                                source: "unknown",
+                                confidence: null,
+                                warnings: [
+                                    `${declaration}, but ${check.reason}; the declaration conflicts with the attribute content, and no reliable replacement encoding was identified. Specify the source encoding manually and verify the preview.`,
+                                ],
+                            };
+                        }
+                    }
                     return encodingResult("metadata", normalized, 1);
+                }
                 const inferred = await detectMapInfoNeutralEncoding(filePath, headerBytes);
                 return inferred.source === "heuristic"
                     ? inferred
@@ -739,6 +903,15 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
                 warnings: [`CSV text contains invalid ${bomEncoding} byte sequences. Choose the source encoding manually before importing.`],
             };
         }
+        const bomText = await readDecodedTextSample(filePath, bomEncoding);
+        if (bomText) {
+            const finding = analyzeTextMojibake(bomText);
+            if (finding.status !== "clean" || finding.repairedText !== undefined) {
+                return encodingResult("metadata", bomEncoding, 1, [
+                    `CSV text contains a ${bomEncoding} byte-order mark, but the decoded sample appears garbled (${finding.kind ?? finding.status}). Verify the attribute preview before importing.`,
+                ]);
+            }
+        }
         return encodingResult("metadata", bomEncoding, 1);
     }
     if (extension === ".geojson" || extension === ".json") {
@@ -755,14 +928,35 @@ async function detectDeclaredOrHeuristicEncoding(filePath) {
                 ],
             };
         }
+        if (bomEncoding) {
+            const bomText = await readDecodedTextSample(filePath, bomEncoding);
+            if (bomText) {
+                const finding = analyzeTextMojibake(bomText);
+                if (finding.status !== "clean" || finding.repairedText !== undefined) {
+                    return encodingResult("metadata", bomEncoding, 1, [
+                        `JSON text contains a ${bomEncoding} byte-order mark, but the decoded sample appears garbled (${finding.kind ?? finding.status}). Verify the attribute preview before importing.`,
+                    ]);
+                }
+            }
+        }
         return encodingResult("metadata", detectedEncoding, 1);
     }
     if (extension === ".kml") {
         const headerBytes = await readHeaderBytes(filePath, 4096);
         const header = headerBytes.toString("latin1");
         const bom = detectBom(headerBytes);
-        if (bom)
+        if (bom) {
+            const bomText = await readDecodedTextSample(filePath, bom);
+            if (bomText) {
+                const finding = analyzeTextMojibake(bomText);
+                if (finding.status !== "clean" || finding.repairedText !== undefined) {
+                    return encodingResult("metadata", bom, 1, [
+                        `KML text contains a ${bom} byte-order mark, but the decoded sample appears garbled (${finding.kind ?? finding.status}). Verify the attribute preview before importing.`,
+                    ]);
+                }
+            }
             return encodingResult("metadata", bom, 1);
+        }
         if (extension === ".kml") {
             const declared = header.match(/^\s*<\?xml[^>]*\bencoding\s*=\s*["']([^"']+)["']/i)?.[1];
             if (declared) {
@@ -1116,7 +1310,19 @@ async function detectHeuristicTextEncoding(filePath) {
     const message = highConfidence
         ? `${candidate.encoding} was inferred from a bounded text sample and strict decoding validated the complete file; verify the attribute preview before importing.`
         : `${candidate.encoding} is the best full-file-decodable encoding candidate (${Math.round(candidate.confidence * 100)}%) from a bounded text sample, but the confidence margin or validation is insufficient. Specify the source encoding manually and verify the attribute preview.`;
-    return encodingResult(highConfidence ? "heuristic" : "unknown", candidate.encoding, candidate.confidence, [message]);
+    if (highConfidence)
+        return encodingResult("heuristic", candidate.encoding, candidate.confidence, [message]);
+    const selection = selectContentEncoding(sample, {
+        candidates: CSV_CONTENT_ENCODING_CANDIDATES,
+        minScore: 20,
+        minMargin: 10,
+    });
+    if (selection && await isFileValidEncoding(filePath, selection.encoding)) {
+        return encodingResult("heuristic", selection.encoding, selection.confidence, [
+            `${selection.encoding} was inferred from a bounded text sample and strict decoding validated the complete file; verify the attribute preview before importing.`,
+        ]);
+    }
+    return encodingResult("unknown", candidate.encoding, candidate.confidence, [message]);
 }
 async function isEntireFileAsciiCompatible(filePath) {
     try {
@@ -1248,6 +1454,7 @@ async function detectDbfTextEncoding(filePath) {
     const top = candidates[0];
     const next = candidates.find((item) => item.encoding !== top?.encoding);
     if (top && top.confidence >= 0.8 && top.confidence - (next?.confidence ?? 0) >= 0.1 &&
+        isDbfSampleDecodable(fields, top.encoding) &&
         ((validUtf8 && top.encoding === "UTF-8") || (!validUtf8 && top.encoding !== "UTF-8"))) {
         return encodingResult("heuristic", top.encoding, top.confidence, [`${top.encoding} was inferred from DBF character-field samples; detection is heuristic, so verify the preview.`]);
     }
@@ -1489,6 +1696,15 @@ function detectBom(header) {
 async function readHeader(filePath) {
     return (await readHeaderBytes(filePath, 4096)).toString("latin1");
 }
+async function readDecodedTextSample(filePath, encoding, maxBytes = MAPINFO_NEUTRAL_SAMPLE_BYTES) {
+    const bytes = await readHeaderBytes(filePath, maxBytes + 4);
+    for (let trim = 0; trim <= 4 && bytes.length - trim > 0; trim += 1) {
+        const text = decodeStrictText(bytes.subarray(0, bytes.length - trim), encoding);
+        if (text !== undefined)
+            return text;
+    }
+    return undefined;
+}
 async function readHeaderBytes(filePath, length) {
     const handle = await open(filePath, "r");
     try {
@@ -1503,4 +1719,5 @@ async function readHeaderBytes(filePath, length) {
 function mapInfoCharsetForEncoding(encoding) {
     return MAPINFO_CHARSETS[encoding];
 }
+export * from "./mojibake.js";
 //# sourceMappingURL=encoding.js.map

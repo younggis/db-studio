@@ -25,6 +25,7 @@ import {
   type PrepareGisInputOptions,
   type PreparedGisInput,
 } from "./encoding.js";
+import { enforceMapInfoTabCharset } from "./encoding-tab.js";
 import { gisPreviewSimplifyTolerance } from "./preview.js";
 import {
   probeGdalSpatialCapabilities,
@@ -1436,6 +1437,7 @@ export class GdalService {
       if (!translatedInProcess) {
         await this.runOgr2Ogr(args, operationOptions, prepared.env);
       }
+      await normalizeMapInfoTabCharset(temporary.output, options.targetEncoding);
       await normalizeCsvGeometryHeader(temporary.output);
       const info = await this.inspect(temporary.output);
       await commitTemporaryOutput(temporary.directory, resolvedOutput);
@@ -1986,6 +1988,7 @@ export class GdalService {
     args[2] = temporary.output;
     try {
       await this.runOgr2Ogr(args, operationOptions, connectionEnvironment);
+      await normalizeMapInfoTabCharset(temporary.output, options.targetEncoding);
       await normalizeCsvGeometryHeader(temporary.output);
       const info = await this.inspect(temporary.output);
       await commitTemporaryOutput(temporary.directory, resolvedOutput);
@@ -2314,6 +2317,7 @@ export class GdalService {
     args[2] = temporary.output;
     try {
       await this.runOgr2Ogr(args, operationOptions);
+      await normalizeMapInfoTabCharset(temporary.output, options.targetEncoding);
       await normalizeCsvGeometryHeader(temporary.output);
       const info = await this.inspect(temporary.output);
       await commitTemporaryOutput(temporary.directory, resolvedOutput);
@@ -3136,6 +3140,11 @@ async function createTemporaryOutput(output: string): Promise<{ directory: strin
 
 // GDAL versions that preserve the source geometry name can write "geom"
 // ahead of a user attribute named WKT. Only rename a CSVT-confirmed geometry.
+async function normalizeMapInfoTabCharset(file: string, targetEncoding?: string): Promise<void> {
+  if (path.extname(file).toLowerCase() !== ".tab") return;
+  await enforceMapInfoTabCharset(file, normalizeTextEncoding(targetEncoding ?? "UTF-8"));
+}
+
 async function normalizeCsvGeometryHeader(file: string) {
   if (path.extname(file).toLowerCase() !== ".csv") return;
   const types = await readFile(file.slice(0, -4) + ".csvt", "utf8").catch(() => "");

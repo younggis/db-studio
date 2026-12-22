@@ -633,7 +633,7 @@ export class GisAgentSessionManager {
     };
   }
 
-  async previewLayer(sessionId: string, handleId: string, options: { limit?: number; sourceEncoding?: string } = {}): Promise<Record<string, unknown>> {
+  async previewLayer(sessionId: string, handleId: string, options: { limit?: number; sourceEncoding?: string; acceptGarbledText?: boolean } = {}): Promise<Record<string, unknown>> {
     const record = this.requireSession(sessionId);
     if (!/^[LT]\d+$/.test(handleId)) throw new Error(`无效的图层句柄：${handleId}`);
     const id = handleId as DatasetHandleId;
@@ -724,6 +724,7 @@ export class GisAgentSessionManager {
     const preview = await this.inspector.previewAttributes(resolvedPath, {
       sourceLayer: handle.layerName,
       sourceEncoding: options.sourceEncoding ?? handle.metadata.encoding,
+      acceptGarbledText: options.acceptGarbledText,
       limit,
     });
     return {
@@ -736,6 +737,7 @@ export class GisAgentSessionManager {
         featureCount: preview.featureCount,
         encoding: preview.encoding,
         requiresUserChoice: preview.requiresUserChoice,
+        ...(preview.encodingIssue ? { encodingIssue: preview.encodingIssue } : {}),
         warnings: preview.warnings,
         geometrySimplified: preview.geometrySimplified ?? false,
       },

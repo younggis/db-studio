@@ -16,6 +16,7 @@ import { ApprovalGate } from "./approval.js";
 import {
   buildScopeContext,
   sanitizeValueForModel,
+  serializeToolError,
   trimToolHistory,
 } from "./context.js";
 import {
@@ -836,7 +837,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
         run.messages.push({
           role: "tool",
           tool_call_id: call.id,
-          content: JSON.stringify({ error: message }),
+          content: serializeToolError(error, message),
         });
         return step;
       }
@@ -904,7 +905,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
       run.messages.push({
         role: "tool",
         tool_call_id: call.id,
-        content: JSON.stringify({ error: message }),
+        content: serializeToolError(error, message),
       });
       return step;
     } finally {

@@ -87,6 +87,7 @@ export type GisAgentLayerPreview = {
       featureCount: number | null;
       encoding: GisAttributePreview["encoding"];
       requiresUserChoice: boolean;
+      encodingIssue?: GisAttributePreview["encodingIssue"];
       warnings: string[];
       geometrySimplified: boolean;
     };
@@ -308,7 +309,7 @@ export interface DbStudioApi {
     addPostgisTable(sessionId: string, input: { connectionId: string; schema?: string; tableName: string }): Promise<{ added: DatasetHandle; scope: SessionScopeSummary }>;
     authorizeConnection(sessionId: string, input: { connectionId: string; mode: "read_only" | "read_write"; allowedSchemas?: string[] }): Promise<{ scope: SessionScopeSummary }>;
     revokeConnection(sessionId: string, connectionId: string): Promise<{ scope: SessionScopeSummary }>;
-    previewLayer(sessionId: string, handleId: string, options?: { limit?: number; sourceEncoding?: string }): Promise<GisAgentLayerPreview>;
+    previewLayer(sessionId: string, handleId: string, options?: { limit?: number; sourceEncoding?: string; acceptGarbledText?: boolean }): Promise<GisAgentLayerPreview>;
     exportLayer(sessionId: string, handleId: string): Promise<{ path: string; handleId: string } | null>;
     getSession(sessionId: string): Promise<GisAgentSessionState>;
     closeSession(sessionId: string): Promise<{ closed: true; sessionId: string }>;

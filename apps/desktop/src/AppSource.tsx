@@ -180,6 +180,7 @@ export default function App() {
   const [gisValidation, setGisValidation] = useState<GisGeometryValidationReport>();
   const [gisSpatialFilter, setGisSpatialFilter] = useState<GisSpatialExtent | null>(null);
   const [sourceEncoding, setSourceEncoding] = useState("");
+  const [acceptGarbledText, setAcceptGarbledText] = useState(false);
   const [zipFilenameEncoding, setZipFilenameEncoding] = useState("");
   const [targetEncoding, setTargetEncoding] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -336,6 +337,9 @@ export default function App() {
   useEffect(() => { setInitializeGisSpatialite(false); }, [activeId]);
   const selectedGisLayerInfo = gisInfo?.layers.find((layer) => layer.name === selectedGisLayer) ?? gisInfo?.layers[0];
   const displayGisEncoding = gisPreview?.encoding ?? gisInfo?.encoding;
+  const gisEncodingIssue = gisPreview?.encodingIssue;
+  const gisEncodingConfirmed = Boolean(gisEncodingIssue && acceptGarbledText);
+  const gisImportBlocked = Boolean(gisPreview && gisPreview.requiresUserChoice && !gisEncodingConfirmed);
   const normalizedGisPath = gisFile.trim().replace(/\\/g, "/");
   const canReplaceIncompleteUtf8Tails = !normalizedGisPath.toLowerCase().startsWith("/vsizip/")
     && normalizedGisPath.toLowerCase().endsWith(".shp")
@@ -720,6 +724,7 @@ export default function App() {
     const sameInput = input === gisFile;
     setGisFile(input); if (!sameInput) setReplaceIncompleteUtf8Tails(false); setGisBusy(true); setGisInfo(undefined); setGisPreview(undefined); setGisValidation(undefined); setGisSpatialFilter(null); setSelectedGisLayer("");
     if (!sameInput) setSourceEncoding("");
+    setAcceptGarbledText(false);
     try {
       const inputOptions = {
         sourceEncoding: sameInput ? sourceEncoding.trim() || undefined : undefined,
@@ -752,6 +757,7 @@ export default function App() {
   async function refreshGisPreview(file = gisFile, layer = selectedGisLayer, encoding = sourceEncoding) {
     if (!file) return;
     setPreviewBusy(true);
+    setAcceptGarbledText(false);
     try {
       const preview = await window.dbStudio.gis.preview(file, {
         sourceLayer: layer || undefined,
@@ -801,8 +807,10 @@ export default function App() {
       message.warning("请选择 SQLite/SpatiaLite、PostGIS、MySQL、MariaDB、SQL Server 或 Oracle 连接"); return;
     }
     if (!gisFile || !targetTable) { message.warning("请选择文件并填写目标表"); return; }
-    if (!gisPreview || gisPreview.requiresUserChoice || gisPreview.layer !== selectedGisLayerInfo?.name) {
-      message.warning("请先确认源编码并预览属性后再导入。"); return;
+    if (!gisPreview || (gisPreview.requiresUserChoice && !gisEncodingConfirmed) || gisPreview.layer !== selectedGisLayerInfo?.name) {
+      message.warning(gisEncodingIssue && !acceptGarbledText
+        ? "检测到乱码文本，请勾选“按原样继续导入（不可自动恢复）”后再导入。"
+        : "请先确认源编码并预览属性后再导入。"); return;
     }
     const operationId = crypto.randomUUID();
     gisOperationRef.current = operationId;
@@ -813,6 +821,7 @@ export default function App() {
         mode: importMode, sourceLayer: selectedGisLayer || undefined, sourceCrs: sourceCrs || undefined, targetCrs: importTargetCrs || undefined,
         coordinateOperation: importCoordinateOperation.trim() || undefined,
         sourceEncoding: sourceEncoding.trim() || undefined,
+        acceptGarbledText: gisEncodingConfirmed ? true : undefined,
         zipFilenameEncoding: zipFilenameEncoding.trim() || undefined,
         fieldMappings: gisFieldMappings,
         spatialFilter: gisSpatialFilter ?? undefined,
@@ -841,6 +850,7 @@ export default function App() {
       const report = await window.dbStudio.gis.validate(gisFile, {
         sourceLayer: selectedGisLayerInfo.name,
         sourceEncoding: sourceEncoding.trim() || undefined,
+        acceptGarbledText: gisEncodingConfirmed ? true : undefined,
         zipFilenameEncoding: zipFilenameEncoding.trim() || undefined,
       });
       setGisValidation(report);
@@ -1336,6 +1346,7 @@ export default function App() {
                     const layer = gisInfo.layers.find((candidate) => candidate.name === name);
                     setSelectedGisLayer(name);
                     setGisPreview(undefined);
+                    setAcceptGarbledText(false);
                     setGisSpatialFilter(null);
                     setGisFieldMappings((layer?.fields ?? []).map((field) => ({ source: field.name, target: field.name })));
                     setTargetTable(suggestedGisTargetTable(name, activeConnection?.engine, activeConnection?.user));
@@ -1375,7 +1386,7 @@ export default function App() {
                 />}
                 {gisInfo && <>
                   <div className="form-row crs-row"><label>源编码</label><Space.Compact className="gis-export-table-control">
-                    <Input disabled={gisValidationBusy} value={sourceEncoding} onChange={(event: any) => { setSourceEncoding(event.target.value); setGisPreview(undefined); setGisValidation(undefined); setGisSpatialFilter(null); }} placeholder={gisInfo.encoding.declaredEncoding ?? gisInfo.encoding.detectedEncoding ?? "自动识别；不确定时填写 GBK 等编码"} />
+                    <Input disabled={gisValidationBusy} value={sourceEncoding} onChange={(event: any) => { setSourceEncoding(event.target.value); setAcceptGarbledText(false); setGisPreview(undefined); setGisValidation(undefined); setGisSpatialFilter(null); }} placeholder={gisInfo.encoding.declaredEncoding ?? gisInfo.encoding.detectedEncoding ?? "自动识别；不确定时填写 GBK 等编码"} />
                     <Button loading={previewBusy} disabled={!gisFile} onClick={() => void refreshGisPreview()}>预览属性</Button>
                   </Space.Compact></div>
                   {canReplaceIncompleteUtf8Tails && <div className="form-row"><label>UTF-8 截断</label><div>
@@ -1383,8 +1394,18 @@ export default function App() {
                     <Text type="secondary" className="gis-field-mapping-note">仅用于已明确选择 UTF-8 的独立 Shapefile 导入；临时副本中字段末尾的不完整字符会替换为 ?，源文件不变。字段内部的无效 UTF-8、ZIP 内 Shapefile 和其他格式仍会报错。</Text>
                   </div></div>}
                   {displayGisEncoding && <div className="transfer-subline"><span>识别结果</span><b>{displayGisEncoding.declaredEncoding ?? displayGisEncoding.detectedEncoding ?? "编码不确定"} · {displayGisEncodingSource}{displayGisEncoding.confidence == null ? "" : ` · ${Math.round(displayGisEncoding.confidence * 100)}%`}</b></div>}
-                  {gisPreview?.requiresUserChoice && <Alert className="inline-alert" showIcon type="warning" message="无法可靠判断源编码" description="请填写实际编码并重新预览；确认中文属性正确后才能导入。" />}
-                  {gisPreview && !gisPreview.requiresUserChoice && <>
+                  {gisPreview?.requiresUserChoice && !gisPreview.encodingIssue && <Alert className="inline-alert" showIcon type="warning" message="无法可靠判断源编码" description="请填写实际编码并重新预览；确认中文属性正确后才能导入。" />}
+                  {gisEncodingIssue && <Alert
+                    className="inline-alert" showIcon type="warning"
+                    message="检测到乱码文本，导入前需确认"
+                    description={<div>
+                      <div>{gisEncodingIssue.message}</div>
+                      <div>图层：{gisEncodingIssue.layer ?? selectedGisLayerInfo?.name ?? "—"}；字段：{gisEncodingIssue.fields.join("、") || "—"}</div>
+                      {gisEncodingIssue.samples.length > 0 && <ul>{gisEncodingIssue.samples.map((sample, index) => <li key={`${sample.field ?? "sample"}-${index}`}>{sample.field ? `${sample.field}: ` : ""}<Text code>{sample.before}</Text></li>)}</ul>}
+                      <Suspense fallback={null}><LazyGisCheckbox checked={acceptGarbledText} disabled={gisBusy} onChange={(event: any) => setAcceptGarbledText(event.target.checked)}>按原样继续导入（不可自动恢复）</LazyGisCheckbox></Suspense>
+                    </div>}
+                  />}
+                  {gisPreview && (!gisPreview.requiresUserChoice || Boolean(gisPreview.encodingIssue)) && <>
                     {gisPreview.warnings.length > 0 && <Alert className="inline-alert" showIcon type="warning" message="编码预览提示" description={<ul>{gisPreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>} />}
                     {gisPreview.features.length > 0 && <Suspense fallback={<div className="gis-loading"><Spin size="small" /> 正在加载地图预览</div>}>
                       <GisPreviewMap
@@ -1420,7 +1441,7 @@ export default function App() {
                 <div className="form-row"><label>坐标操作（可选）</label><Input.TextArea value={importCoordinateOperation} onChange={(event: any) => setImportCoordinateOperation(event.target.value)} placeholder="PROJ pipeline；需同时指定目标 CRS" autoSize={{ minRows: 2, maxRows: 4 }} maxLength={4096} showCount /><Text type="secondary">完整填写 PROJ pipeline（包括需要的轴序/单位步骤），并确认适用区域及所需 Datum Grid。</Text></div>
                 {importCoordinateOperation.trim() && !importTargetCrs.trim() && <Alert className="crs-warning" showIcon type="warning" message="指定坐标操作时必须同时填写目标 CRS。" />}
                 {selectedGisLayerInfo && selectedGisLayerInfo.crs == null && <Alert className="crs-warning" showIcon type="warning" message="源图层没有 CRS。请明确填写源 CRS 后再转换。" />}
-                <Button type="primary" icon={<Download size={15} />} loading={gisBusy} disabled={!gisFile || !selectedGisLayerInfo || !gisPreview || gisPreview.requiresUserChoice || gisPreview.layer !== selectedGisLayerInfo.name || !["sqlite", "postgres", "mysql", "mariadb", "sqlserver", "oracle"].includes(activeConnection?.engine ?? "")} onClick={() => void importGis()}>{gisSpatialFilter ? "按范围导入" : "导入数据"}</Button>
+                <Button type="primary" icon={<Download size={15} />} loading={gisBusy} disabled={!gisFile || !selectedGisLayerInfo || !gisPreview || gisImportBlocked || gisPreview.layer !== selectedGisLayerInfo.name || !["sqlite", "postgres", "mysql", "mariadb", "sqlserver", "oracle"].includes(activeConnection?.engine ?? "")} onClick={() => void importGis()}>{gisSpatialFilter ? "按范围导入" : "导入数据"}</Button>
               </Card>
 
               <Card className="gis-card action-card" title={<div className="card-heading"><span className="card-icon blue"><FileOutput size={17} /></span><div><b>从空间数据库导出</b><small>SQLite/SpatiaLite、GeoPackage、PostGIS、MySQL、MariaDB、SQL Server、Oracle → 矢量文件</small></div></div>}>

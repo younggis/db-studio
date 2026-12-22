@@ -191,6 +191,16 @@ function rewriteTabCharset(text: string, charset: string, isUtf8: boolean): stri
   return rewritten;
 }
 
+export async function enforceMapInfoTabCharset(filePath: string, encoding: string): Promise<void> {
+  if (path.extname(filePath).toLowerCase() !== ".tab") return;
+  const charset = MAPINFO_CHARSETS[encoding];
+  if (!charset) return;
+  const header = await readFile(filePath, "latin1").catch(() => undefined);
+  if (!header || !header.trim()) return;
+  const rewritten = rewriteTabCharset(header, charset, encoding === "UTF-8");
+  if (rewritten !== header) await writeFile(filePath, Buffer.from(rewritten, "latin1"));
+}
+
 const TAB_SUFFIX_SET = new Set([".tab", ".dat", ".map", ".id", ".ind"]);
 
 async function companionEntries(filePath: string): Promise<{ sourceDirectory: string; entries: string[] }> {

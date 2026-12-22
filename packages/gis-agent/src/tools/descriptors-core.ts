@@ -87,6 +87,7 @@ export function appendCoreTools(tools: GisToolDescriptor[]): void {
     inputSchema: schema({
       handle: handleSchema,
       limit: { type: "integer", minimum: 1, maximum: 10 },
+      acceptGarbledText: { type: "boolean" },
     }, ["handle"]),
     async execute(args, ctx) {
       const handleId = requireString(args, "handle");
@@ -119,6 +120,7 @@ export function appendCoreTools(tools: GisToolDescriptor[]): void {
         limit,
         sourceLayer: handle.layerName,
         sourceEncoding: args.sourceEncoding as string | undefined ?? handle.metadata.encoding,
+        acceptGarbledText: optionalBoolean(args, "acceptGarbledText"),
       });
       const data = sanitizePreviewForModel(preview as unknown as Record<string, unknown>, limit);
       return {
