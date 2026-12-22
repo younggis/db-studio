@@ -32,6 +32,16 @@ function dialectLabel(engine: SqlAssistantContext["engine"]): string {
     oracle: "Oracle",
     sqlite: "SQLite",
     mongodb: "MongoDB",
+    doris: "Apache Doris (MySQL-compatible SQL)",
+    starrocks: "StarRocks (MySQL-compatible SQL)",
+    tidb: "TiDB (MySQL-compatible SQL)",
+    clickhouse: "ClickHouse SQL",
+    trino: "Trino / Presto SQL",
+    hive: "Hive / Spark SQL",
+    elasticsearch: "Elasticsearch Query DSL / ES SQL",
+    kingbase: "KingbaseES (PostgreSQL-compatible SQL)",
+    opengauss: "GaussDB / openGauss (PostgreSQL-compatible SQL)",
+    dm8: "Dameng DM8 SQL",
   };
   return names[engine];
 }

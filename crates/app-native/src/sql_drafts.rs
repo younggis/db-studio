@@ -6,7 +6,12 @@ use storage_core::DatabaseEngine;
 
 pub fn quote_ident(engine: DatabaseEngine, name: &str) -> String {
     match engine {
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+        DatabaseEngine::Mysql
+        | DatabaseEngine::Mariadb
+        | DatabaseEngine::Doris
+        | DatabaseEngine::Starrocks
+        | DatabaseEngine::Tidb
+        | DatabaseEngine::Clickhouse => {
             format!("`{}`", name.replace('`', "``"))
         }
         DatabaseEngine::Sqlserver => {
@@ -17,7 +22,10 @@ pub fn quote_ident(engine: DatabaseEngine, name: &str) -> String {
 }
 
 pub fn quote_qualified(engine: DatabaseEngine, schema: &str, name: &str) -> String {
-    if schema.trim().is_empty() || engine == DatabaseEngine::Sqlite {
+    if schema.trim().is_empty()
+        || engine == DatabaseEngine::Sqlite
+        || engine == DatabaseEngine::Elasticsearch
+    {
         quote_ident(engine, name)
     } else {
         format!("{}.{}", quote_ident(engine, schema), quote_ident(engine, name))
@@ -104,16 +112,24 @@ pub fn build_maintenance_drafts(
 ) -> Vec<(&'static str, String)> {
     let q = quote_qualified(engine, schema, table);
     match engine {
-        DatabaseEngine::Postgres => vec![
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => vec![
             ("ANALYZE", format!("ANALYZE {q};")),
             ("VACUUM", format!("VACUUM {q};")),
             ("VACUUM ANALYZE", format!("VACUUM ANALYZE {q};")),
             ("REINDEX TABLE", format!("REINDEX TABLE {q};")),
         ],
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => vec![
+        DatabaseEngine::Mysql
+        | DatabaseEngine::Mariadb
+        | DatabaseEngine::Doris
+        | DatabaseEngine::Starrocks
+        | DatabaseEngine::Tidb => vec![
             ("ANALYZE TABLE", format!("ANALYZE TABLE {q};")),
             ("OPTIMIZE TABLE", format!("OPTIMIZE TABLE {q};")),
             ("CHECK TABLE", format!("CHECK TABLE {q};")),
+        ],
+        DatabaseEngine::Clickhouse => vec![
+            ("OPTIMIZE TABLE", format!("OPTIMIZE TABLE {q};")),
+            ("SHOW PARTITIONS", format!("SELECT partition, rows, bytes_on_disk FROM system.parts WHERE table = '{table}' AND active = 1;")),
         ],
         DatabaseEngine::Sqlserver => vec![
             ("UPDATE STATISTICS", format!("UPDATE STATISTICS {q};")),
@@ -123,10 +139,13 @@ pub fn build_maintenance_drafts(
             ("ANALYZE", format!("ANALYZE {q};")),
             ("VACUUM", "VACUUM;".into()),
         ],
-        DatabaseEngine::Oracle => vec![
+        DatabaseEngine::Oracle | DatabaseEngine::Dm8 => vec![
             ("GATHER STATS", format!("EXEC DBMS_STATS.GATHER_TABLE_STATS('{schema}', '{table}');")),
         ],
-        DatabaseEngine::Mongodb => Vec::new(),
+        DatabaseEngine::Mongodb
+        | DatabaseEngine::Elasticsearch
+        | DatabaseEngine::Trino
+        | DatabaseEngine::Hive => Vec::new(),
     }
 }
 
@@ -197,12 +216,17 @@ pub fn build_postgis_constraint_sql(
 
 pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &str) -> String {
     match engine {
-        DatabaseEngine::Postgres => format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => format!(
             "SELECT pg_get_viewdef('{}.{}'::regclass, true) AS definition;",
             schema.replace('\'', "''"),
             view.replace('\'', "''")
         ),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+        DatabaseEngine::Mysql
+        | DatabaseEngine::Mariadb
+        | DatabaseEngine::Doris
+        | DatabaseEngine::Starrocks
+        | DatabaseEngine::Tidb
+        | DatabaseEngine::Clickhouse => {
             format!("SHOW CREATE VIEW {};", quote_qualified(engine, schema, view))
         }
         DatabaseEngine::Sqlite => format!(
@@ -214,12 +238,15 @@ pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &st
             schema.replace('\'', "''"),
             view.replace('\'', "''")
         ),
-        DatabaseEngine::Oracle => format!(
+        DatabaseEngine::Oracle | DatabaseEngine::Dm8 => format!(
             "SELECT TEXT AS definition FROM ALL_VIEWS WHERE OWNER = UPPER('{}') AND VIEW_NAME = UPPER('{}');",
             schema.replace('\'', "''"),
             view.replace('\'', "''")
         ),
-        DatabaseEngine::Mongodb => String::new(),
+        DatabaseEngine::Trino | DatabaseEngine::Hive => {
+            format!("SHOW CREATE VIEW {};", quote_qualified(engine, schema, view))
+        }
+        DatabaseEngine::Mongodb | DatabaseEngine::Elasticsearch => String::new(),
     }
 }
 
@@ -231,10 +258,12 @@ pub fn build_spatial_index_diagnostic_sql(
     let s = schema.replace('\'', "''");
     let t = table.replace('\'', "''");
     match engine {
-        DatabaseEngine::Postgres => format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => format!(
             "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = '{s}' AND tablename = '{t}' ORDER BY indexname;"
         ),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+        DatabaseEngine::Mysql
+        | DatabaseEngine::Mariadb
+        | DatabaseEngine::Tidb => {
             format!("SHOW INDEX FROM {};", quote_qualified(engine, schema, table))
         }
         DatabaseEngine::Sqlite => format!(
@@ -243,10 +272,16 @@ pub fn build_spatial_index_diagnostic_sql(
         DatabaseEngine::Sqlserver => format!(
             "SELECT i.name AS indexname, i.type_desc AS indexdef FROM sys.indexes i JOIN sys.tables t ON i.object_id = t.object_id JOIN sys.schemas s ON t.schema_id = s.schema_id WHERE s.name = '{s}' AND t.name = '{t}';"
         ),
-        DatabaseEngine::Oracle => format!(
+        DatabaseEngine::Oracle | DatabaseEngine::Dm8 => format!(
             "SELECT INDEX_NAME AS indexname, INDEX_TYPE AS indexdef FROM ALL_INDEXES WHERE OWNER = UPPER('{s}') AND TABLE_NAME = UPPER('{t}');"
         ),
-        DatabaseEngine::Mongodb => String::new(),
+        DatabaseEngine::Doris
+        | DatabaseEngine::Starrocks
+        | DatabaseEngine::Clickhouse
+        | DatabaseEngine::Trino
+        | DatabaseEngine::Hive
+        | DatabaseEngine::Mongodb
+        | DatabaseEngine::Elasticsearch => String::new(),
     }
 }
 

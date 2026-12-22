@@ -6,6 +6,8 @@
 //! - Security / operation audit log
 //! - AI model settings & basemap preferences
 
+pub mod snippets;
+
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -27,6 +29,116 @@ pub enum StorageError {
 pub type Result<T> = std::result::Result<T, StorageError>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RowCountMode {
+    /// 可继续遍历统计精确总数（仅适用于中小型 OLTP 预览）
+    ExactDrain,
+    /// 大表禁止扫完结果流，超过预览上限时仅标记 has_more = true
+    HasMoreOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EngineCapabilities {
+    /// 是否以 SQL 编辑器作为主入口
+    pub supports_sql: bool,
+    /// 是否使用 JSON / Query DSL 工作台（如 MongoDB、Elasticsearch）
+    pub supports_dsl: bool,
+    /// 是否支持表数据行级增删改（TableDataEditor）
+    pub supports_row_edit: bool,
+    /// 是否支持可视化建表/改表设计器（含完整约束/外键等）
+    pub supports_ddl_designer: bool,
+    /// 是否支持在 GIS 交换页作为「矢量导入目标库」
+    pub supports_gis_import: bool,
+    /// 是否支持在 GIS 交换页作为「空间导出源库」
+    pub supports_gis_export: bool,
+    /// 是否支持传统空间索引诊断（如 GiST / R-Tree）
+    pub supports_spatial_index: bool,
+    /// 是否支持逻辑 SQL 备份与恢复
+    pub supports_backup_sql: bool,
+    /// 是否支持结构同步（SchemaDiff）
+    pub supports_schema_sync: bool,
+    /// 是否支持跨库数据同步（DataSync）
+    pub supports_data_sync: bool,
+    /// 是否支持服务端真实取消查询（CancelOperation / KILL QUERY）
+    pub supports_server_cancel: bool,
+    /// 预览行数统计策略
+    pub row_count_mode: RowCountMode,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExplainMode {
+    None,
+    /// 结构化 JSON/XML 树，支持节点耗时/扫描行可视化卡片
+    StructuredTree,
+    /// 仅支持文本执行计划（格式化高亮展示）
+    TextOnly,
+    /// 非 SQL 引擎性能剖析（MongoDB executionStats / ES profile）
+    DocumentProfile,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RbacSupportLevel {
+    None,
+    /// 支持完整用户/角色与库表级 GRANT/REVOKE 矩阵
+    FullSqlRbac,
+    /// 仅只读查看或受限角色查看
+    ReadOnlyOrLimited,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct SupportedObjectFlags {
+    pub materialized_views: bool,
+    pub sequences: bool,
+    pub triggers: bool,
+    pub procedures: bool,
+    pub functions: bool,
+    pub packages: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommercialCapabilities {
+    pub explain_mode: ExplainMode,
+    pub supports_manual_tx: bool,
+    pub supports_session_monitor: bool,
+    pub supports_kill_query: bool,
+    pub supports_sql_insert_export: bool,
+    pub supports_foreign_keys: bool,
+    pub rbac_level: RbacSupportLevel,
+    pub supported_objects: SupportedObjectFlags,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EnvironmentTag {
+    Prod,
+    Staging,
+    Test,
+    Dev,
+    Local,
+}
+
+impl EnvironmentTag {
+    pub fn default_color_hex(self) -> &'static str {
+        match self {
+            Self::Prod => "#DC2626",
+            Self::Staging => "#EA580C",
+            Self::Test => "#2563EB",
+            Self::Dev => "#16A34A",
+            Self::Local => "#64748B",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Prod => "生产",
+            Self::Staging => "预发",
+            Self::Test => "测试",
+            Self::Dev => "开发",
+            Self::Local => "本地",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum DatabaseEngine {
     Postgres,
@@ -36,9 +148,39 @@ pub enum DatabaseEngine {
     Oracle,
     Sqlite,
     Mongodb,
+    Doris,
+    Starrocks,
+    Tidb,
+    Clickhouse,
+    Trino,
+    Hive,
+    Elasticsearch,
+    Kingbase,
+    Opengauss,
+    Dm8,
 }
 
 impl DatabaseEngine {
+    pub const ALL: &'static [Self] = &[
+        Self::Postgres,
+        Self::Mysql,
+        Self::Mariadb,
+        Self::Sqlserver,
+        Self::Oracle,
+        Self::Sqlite,
+        Self::Mongodb,
+        Self::Clickhouse,
+        Self::Doris,
+        Self::Starrocks,
+        Self::Tidb,
+        Self::Trino,
+        Self::Hive,
+        Self::Elasticsearch,
+        Self::Kingbase,
+        Self::Opengauss,
+        Self::Dm8,
+    ];
+
     pub fn display_name(self) -> &'static str {
         match self {
             Self::Postgres => "PostgreSQL / PostGIS",
@@ -48,6 +190,16 @@ impl DatabaseEngine {
             Self::Oracle => "Oracle",
             Self::Sqlite => "SQLite / SpatiaLite",
             Self::Mongodb => "MongoDB",
+            Self::Doris => "Apache Doris",
+            Self::Starrocks => "StarRocks",
+            Self::Tidb => "TiDB",
+            Self::Clickhouse => "ClickHouse",
+            Self::Trino => "Trino / Presto",
+            Self::Hive => "Hive / Spark SQL",
+            Self::Elasticsearch => "Elasticsearch",
+            Self::Kingbase => "人大金仓 (KingbaseES)",
+            Self::Opengauss => "GaussDB / openGauss",
+            Self::Dm8 => "达梦 (DM8)",
         }
     }
 
@@ -59,11 +211,336 @@ impl DatabaseEngine {
             Self::Oracle => Some(1521),
             Self::Mongodb => Some(27017),
             Self::Sqlite => None,
+            Self::Doris | Self::Starrocks => Some(9030),
+            Self::Tidb => Some(4000),
+            Self::Clickhouse => Some(8123),
+            Self::Trino => Some(8080),
+            Self::Hive => Some(10000),
+            Self::Elasticsearch => Some(9200),
+            Self::Kingbase => Some(54321),
+            Self::Opengauss => Some(5432),
+            Self::Dm8 => Some(5236),
+        }
+    }
+
+    pub fn capabilities(self) -> EngineCapabilities {
+        match self {
+            Self::Postgres | Self::Kingbase | Self::Opengauss => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: true,
+                supports_ddl_designer: true,
+                supports_gis_import: true,
+                supports_gis_export: true,
+                supports_spatial_index: true,
+                supports_backup_sql: true,
+                supports_schema_sync: true,
+                supports_data_sync: true,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::ExactDrain,
+            },
+            Self::Mysql | Self::Mariadb | Self::Tidb => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: true,
+                supports_ddl_designer: true,
+                supports_gis_import: true,
+                supports_gis_export: true,
+                supports_spatial_index: true,
+                supports_backup_sql: true,
+                supports_schema_sync: true,
+                supports_data_sync: true,
+                supports_server_cancel: false,
+                row_count_mode: if matches!(self, Self::Tidb) {
+                    RowCountMode::HasMoreOnly
+                } else {
+                    RowCountMode::ExactDrain
+                },
+            },
+            Self::Sqlite => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: true,
+                supports_ddl_designer: true,
+                supports_gis_import: true,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: true,
+                supports_schema_sync: true,
+                supports_data_sync: true,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::ExactDrain,
+            },
+            Self::Sqlserver | Self::Oracle => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: true,
+                supports_ddl_designer: true,
+                supports_gis_import: true,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: true,
+                supports_data_sync: true,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::ExactDrain,
+            },
+            Self::Dm8 => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: true,
+                supports_ddl_designer: true,
+                supports_gis_import: false,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::ExactDrain,
+            },
+            Self::Doris | Self::Starrocks => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Clickhouse => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: true,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: true,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Trino => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: true,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Hive => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: true,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Mongodb => EngineCapabilities {
+                supports_sql: false,
+                supports_dsl: true,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Elasticsearch => EngineCapabilities {
+                supports_sql: false,
+                supports_dsl: true,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: true,
+                supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
         }
     }
 
     pub fn is_sql(self) -> bool {
-        !matches!(self, Self::Mongodb)
+        self.capabilities().supports_sql
+    }
+
+    pub fn commercial_capabilities(self) -> CommercialCapabilities {
+        match self {
+            Self::Postgres | Self::Kingbase | Self::Opengauss => CommercialCapabilities {
+                explain_mode: ExplainMode::StructuredTree,
+                supports_manual_tx: true,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: true,
+                rbac_level: RbacSupportLevel::FullSqlRbac,
+                supported_objects: SupportedObjectFlags {
+                    materialized_views: true,
+                    sequences: true,
+                    triggers: true,
+                    procedures: true,
+                    functions: true,
+                    packages: matches!(self, Self::Kingbase),
+                },
+            },
+            Self::Mysql | Self::Mariadb | Self::Tidb => CommercialCapabilities {
+                explain_mode: ExplainMode::StructuredTree,
+                supports_manual_tx: true,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: true,
+                rbac_level: RbacSupportLevel::FullSqlRbac,
+                supported_objects: SupportedObjectFlags {
+                    materialized_views: false,
+                    sequences: matches!(self, Self::Mariadb),
+                    triggers: true,
+                    procedures: true,
+                    functions: true,
+                    packages: false,
+                },
+            },
+            Self::Sqlserver => CommercialCapabilities {
+                explain_mode: ExplainMode::StructuredTree,
+                supports_manual_tx: true,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: true,
+                rbac_level: RbacSupportLevel::FullSqlRbac,
+                supported_objects: SupportedObjectFlags {
+                    materialized_views: false,
+                    sequences: true,
+                    triggers: true,
+                    procedures: true,
+                    functions: true,
+                    packages: false,
+                },
+            },
+            Self::Oracle | Self::Dm8 => CommercialCapabilities {
+                explain_mode: ExplainMode::StructuredTree,
+                supports_manual_tx: true,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: true,
+                rbac_level: RbacSupportLevel::FullSqlRbac,
+                supported_objects: SupportedObjectFlags {
+                    materialized_views: true,
+                    sequences: true,
+                    triggers: true,
+                    procedures: true,
+                    functions: true,
+                    packages: true,
+                },
+            },
+            Self::Sqlite => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: true,
+                supports_session_monitor: false,
+                supports_kill_query: false,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: true,
+                rbac_level: RbacSupportLevel::None,
+                supported_objects: SupportedObjectFlags {
+                    triggers: true,
+                    ..SupportedObjectFlags::default()
+                },
+            },
+            Self::Clickhouse => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: false,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags {
+                    materialized_views: true,
+                    functions: true,
+                    ..SupportedObjectFlags::default()
+                },
+            },
+            Self::Doris | Self::Starrocks => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: false,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags {
+                    materialized_views: true,
+                    ..SupportedObjectFlags::default()
+                },
+            },
+            Self::Trino => CommercialCapabilities {
+                explain_mode: ExplainMode::StructuredTree,
+                supports_manual_tx: false,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::None,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Hive => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: false,
+                supports_session_monitor: false,
+                supports_kill_query: true,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::None,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Mongodb => CommercialCapabilities {
+                explain_mode: ExplainMode::DocumentProfile,
+                supports_manual_tx: false,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Elasticsearch => CommercialCapabilities {
+                explain_mode: ExplainMode::DocumentProfile,
+                supports_manual_tx: false,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+        }
     }
 }
 
@@ -864,5 +1341,43 @@ mod tests {
         assert_eq!(clamped.sidebar_width, 480.0);
         assert_eq!(clamped.sidebar_conn_height, 110.0);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn engine_capabilities_and_ports_are_consistent() {
+        assert_eq!(DatabaseEngine::ALL.len(), 17);
+        assert_eq!(DatabaseEngine::Doris.default_port(), Some(9030));
+        assert_eq!(DatabaseEngine::Starrocks.default_port(), Some(9030));
+        assert_eq!(DatabaseEngine::Tidb.default_port(), Some(4000));
+        assert_eq!(DatabaseEngine::Clickhouse.default_port(), Some(8123));
+        assert_eq!(DatabaseEngine::Trino.default_port(), Some(8080));
+        assert_eq!(DatabaseEngine::Elasticsearch.default_port(), Some(9200));
+        assert_eq!(DatabaseEngine::Kingbase.default_port(), Some(54321));
+        assert_eq!(DatabaseEngine::Opengauss.default_port(), Some(5432));
+        assert_eq!(DatabaseEngine::Dm8.default_port(), Some(5236));
+
+        for eng in [
+            DatabaseEngine::Doris,
+            DatabaseEngine::Starrocks,
+            DatabaseEngine::Clickhouse,
+            DatabaseEngine::Trino,
+            DatabaseEngine::Hive,
+        ] {
+            let caps = eng.capabilities();
+            assert!(caps.supports_sql);
+            assert!(!caps.supports_row_edit);
+            assert_eq!(caps.row_count_mode, RowCountMode::HasMoreOnly);
+        }
+
+        let es_caps = DatabaseEngine::Elasticsearch.capabilities();
+        assert!(!es_caps.supports_sql);
+        assert!(es_caps.supports_dsl);
+        assert!(es_caps.supports_gis_import);
+        assert!(es_caps.supports_gis_export);
+        assert_eq!(es_caps.row_count_mode, RowCountMode::HasMoreOnly);
+
+        assert!(DatabaseEngine::Clickhouse.capabilities().supports_server_cancel);
+        assert!(DatabaseEngine::Trino.capabilities().supports_server_cancel);
+        assert!(DatabaseEngine::Hive.capabilities().supports_server_cancel);
     }
 }

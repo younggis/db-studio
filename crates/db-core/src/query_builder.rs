@@ -4,7 +4,12 @@ use storage_core::DatabaseEngine;
 
 pub fn quote_ident(engine: DatabaseEngine, name: &str) -> String {
     match engine {
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+        DatabaseEngine::Mysql
+        | DatabaseEngine::Mariadb
+        | DatabaseEngine::Doris
+        | DatabaseEngine::Starrocks
+        | DatabaseEngine::Tidb
+        | DatabaseEngine::Clickhouse => {
             format!("`{}`", name.replace('`', "``"))
         }
         DatabaseEngine::Sqlserver => format!("[{}]", name.replace(']', "]]")),

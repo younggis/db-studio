@@ -1,6 +1,13 @@
 import { databaseEngines } from "./database-engines.js";
 export { schemaTableKey } from "./schema-table-key.js";
 export { databaseEngines };
+export { getEngineCapabilities, getEngineDefaultPort, getEngineDisplayName, type EngineCapabilities, type RowCountMode, } from "./engine-capabilities.js";
+export { getCommercialCapabilities, type CommercialCapabilities, type EnvironmentTag, type ExplainMode, type RbacSupportLevel, type SupportedObjectFlags, } from "./commercial-capabilities.js";
+export { BUILTIN_SNIPPETS, getSnippetsForEngine, type SqlSnippet } from "./snippets.js";
+export { cronMatchesLocal, describeSchedule, isCronTaskDue } from "./cron.js";
+export { exportMarkdown, exportNdjson, exportSqlInserts } from "./result-export.js";
+export { buildGrantRevokeSql, type PrivilegeDiff } from "./rbac.js";
+export { parseMysqlExplainJson, parsePostgresExplainJson, type ExplainNode, type ExplainPlan, } from "./explain-parser.js";
 export { oracleSdo2dWkbToDimensionalWkb } from "./oracle-gis-wkb.js";
 export { decodeGeoPackageGeometry, encodeGeoPackageGeometry, importColumnTypeFromSqliteDeclaration } from "./geopackage.js";
 export { decodeSpatiaLiteGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob } from "./spatialite.js";

@@ -6,5 +6,15 @@ export const databaseEngines = [
     "oracle",
     "mariadb",
     "mongodb",
+    "doris",
+    "starrocks",
+    "tidb",
+    "clickhouse",
+    "trino",
+    "hive",
+    "elasticsearch",
+    "kingbase",
+    "opengauss",
+    "dm8",
 ];
 //# sourceMappingURL=database-engines.js.map

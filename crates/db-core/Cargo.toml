@@ -3,15 +3,17 @@ name = "db-core"
 version = "0.1.0"
 edition = "2021"
 rust-version = "1.82"
-description = "Pure Rust multi-database engine layer (SQLite, PostgreSQL/PostGIS, MySQL/MariaDB, SQL Server, Oracle, MongoDB) for DB Studio Next"
+description = "Pure Rust multi-database engine layer (SQLite, PostgreSQL/PostGIS, MySQL/MariaDB/Doris/StarRocks/TiDB, SQL Server, Oracle, MongoDB, ClickHouse, Trino, Elasticsearch, KingbaseES, GaussDB/openGauss) for DB Studio Next"
 license = "MIT"
 
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
 futures-util = "0.3"
+libloading = "0.8"
 mongodb = "3"
 mysql_async = { version = "0.34", default-features = false, features = ["minimal-rust", "rustls-tls"] }
 oracle-rs = "0.1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
 rusqlite = { version = "0.32", features = ["bundled", "chrono", "serde_json"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

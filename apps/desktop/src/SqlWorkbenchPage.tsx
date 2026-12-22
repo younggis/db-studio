@@ -1,12 +1,12 @@
 // Source-ized SQL workspace built entirely from the shared Workbench primitives.
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
-import { lazy, memo, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState, useCallback } from "react";
+import { lazy, memo, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
 import {
-  Braces, Database, Download, FolderOpen, History, Loader2, Lock, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2, Unlock, Wand2,
+  Activity, Braces, Database, Download, FolderOpen, History, ListTree, Loader2, Lock, MapPinned, Play, Plus, RotateCw, Save, Sparkles, Square, Table2, Unlock, Wand2,
 } from "lucide-react";
 import {
   ENVIRONMENT_META,
@@ -17,8 +17,14 @@ import {
   subscribeConnectionSafety,
   type ConnectionEnvironment,
 } from "./production-safety";
-import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableInfo } from "@db-studio/shared";
+import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, ExplainNode, ExplainPlan, QueryResult, TableInfo } from "@db-studio/shared";
 import {
+  getCommercialCapabilities,
+  getEngineCapabilities,
+  getSnippetsForEngine,
+  exportMarkdown,
+  exportNdjson,
+  exportSqlInserts,
   formatSelectionAsPlainText,
   formatSelectionAsCsv,
   formatSelectionAsJson,
@@ -65,6 +71,7 @@ import { buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buil
 import type { DataNode } from "antd/es/tree";
 import { getWorkbenchPageState, subscribeWorkbenchPage } from "./dom-watch";
 import { selectShowSql, useWorkbenchPage } from "./dom-watch-react";
+import { buildExplainSql, buildKillSessionSql, buildListSessionsSql, extractSessionId, parseExplainResult } from "./workbench-parity";
 import { enforceInactiveTabResultBudget } from "./tab-result-budget";
 
 const RESULT_PAGINATION = { pageSize: 100, showSizeChanger: false, size: "small" as const };
@@ -305,6 +312,14 @@ export default function SqlWorkbenchPage() {
     return () => window.removeEventListener("db-studio:ai-settings-changed", onSaved);
   }, []);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [explainOpen, setExplainOpen] = useState(false);
+  const [explainLoading, setExplainLoading] = useState(false);
+  const [explainError, setExplainError] = useState<string | null>(null);
+  const [explainPlan, setExplainPlan] = useState<ExplainPlan | null>(null);
+  const [sessionOpen, setSessionOpen] = useState(false);
+  const [sessionLoading, setSessionLoading] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
+  const [sessionResult, setSessionResult] = useState<QueryResult | null>(null);
   const [spatialOpen, setSpatialOpen] = useState(false);
   const [queryBuilderOpen, setQueryBuilderOpen] = useState(false);
   const [spatialProcessingSource, setSpatialProcessingSource] = useState<{ connectionId: string; schema: string; table: string }>();
@@ -1950,7 +1965,12 @@ export default function SqlWorkbenchPage() {
           {
             key: "view-definition", label: "查看视图定义…",
             onClick: () => {
-              const { sql, parameters } = buildViewDefinitionQuery(engine, tableSchema, table.name);
+              const viewQuery = buildViewDefinitionQuery(engine, tableSchema, table.name);
+              if (!viewQuery) {
+                message.warning("当前数据库引擎暂不支持查看视图定义。");
+                return;
+              }
+              const { sql, parameters } = viewQuery;
               void window.dbStudio.database.query(connectionId, sql, parameters, undefined, { preview: true }).then((output) => {
                 const definition = output.rows[0]?.definition;
                 if (typeof definition !== "string" || !definition.trim()) {
@@ -1969,11 +1989,11 @@ export default function SqlWorkbenchPage() {
           },
           sqlDraft("drop-view", "生成 DROP VIEW 草稿", `DROP VIEW ${qualified};`, true),
         ] : []),
-        ...(table.type === "table" && engine !== "mongodb" ? [
+        ...(table.type === "table" && engine !== "mongodb" && getEngineCapabilities(engine).supportsDdlDesigner ? [
           namedDraft("rename-table", "重命名表…", (name) =>
             buildRenameTableSql(engine, tableSchema, table.name, name)),
         ] : []),
-        ...(table.type === "table" && engine !== "mongodb" ? [{
+        ...(table.type === "table" && engine !== "mongodb" && getEngineCapabilities(engine).supportsDdlDesigner ? [{
           key: "duplicate-table", label: "复制表",
           children: [
             namedDraft("duplicate-with-data", "结构与数据…", (name) =>
@@ -1981,14 +2001,14 @@ export default function SqlWorkbenchPage() {
             "生成可编辑 SQL 草稿。数据库方言决定索引、约束、触发器等结构是否一并复制。"),
             namedDraft("duplicate-structure-only", "仅结构…", (name) => {
               const target = quoteQualifiedTable(engine, tableSchema, name);
-              if (engine === "postgres") return `CREATE TABLE ${target} (LIKE ${qualified} INCLUDING ALL);`;
-              if (engine === "mysql" || engine === "mariadb") return `CREATE TABLE ${target} LIKE ${qualified};`;
+              if (engine === "postgres" || engine === "kingbase" || engine === "opengauss") return `CREATE TABLE ${target} (LIKE ${qualified} INCLUDING ALL);`;
+              if (engine === "mysql" || engine === "mariadb" || engine === "tidb") return `CREATE TABLE ${target} LIKE ${qualified};`;
               if (engine === "sqlserver") return `SELECT * INTO ${target} FROM ${qualified} WHERE 1 = 0;`;
               return `CREATE TABLE ${target} AS SELECT * FROM ${qualified} WHERE 1 = 0;`;
             }, "生成空表结构草稿。SQL Server、SQLite 和 Oracle 的复制语法不包含索引、约束和触发器。"),
           ],
         }] : []),
-        ...(table.type === "table" && engine !== "mongodb" ? [
+        ...(table.type === "table" && engine !== "mongodb" && getEngineCapabilities(engine).supportsSql && buildTableMaintenanceDrafts(engine, tableSchema, table.name).length > 0 ? [
           {
             key: "maintain", label: "维护",
             children: [
@@ -2000,7 +2020,7 @@ export default function SqlWorkbenchPage() {
             ],
           },
         ] : []),
-        ...(table.type === "table" && connection.engine !== "mongodb" ? [{
+        ...(table.type === "table" && (getEngineCapabilities(engine).supportsDdlDesigner || getEngineCapabilities(engine).supportsRowEdit) ? [{
           key: "table-ddl", label: "删除与清空草稿",
           children: [
             sqlDraft("drop-table", "生成 DROP TABLE 草稿", `DROP TABLE ${qualified};`, true),
@@ -2705,6 +2725,94 @@ export default function SqlWorkbenchPage() {
             <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（原始几何完整渲染）" disabled={!result} onClick={() => setSpatialOpen(true)} />
             <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => { setAiMounted(true); setAiOpen(true); }} />
             <WbToolButton icon={<History size={14} />} label="历史" tooltip="最近查询与已收藏 SQL 预设" onClick={() => setHistoryOpen(true)} />
+            {activeConnection && buildExplainSql(activeConnection.engine, "SELECT 1") && (
+              <WbToolButton
+                icon={<ListTree size={14} />}
+                label="执行计划"
+                tooltip="查看当前 SQL 的执行计划与扫描警告"
+                disabled={!sql.trim() || busy}
+                onClick={async () => {
+                  if (!activeConnection) return;
+                  const explainSql = buildExplainSql(activeConnection.engine, sql);
+                  if (!explainSql) return;
+                  setExplainOpen(true);
+                  setExplainLoading(true);
+                  setExplainError(null);
+                  setExplainPlan(null);
+                  try {
+                    const data = await window.dbStudio.database.query(activeConnection.id, explainSql, [], crypto.randomUUID(), { deferLargeCells: true });
+                    setExplainPlan(parseExplainResult(activeConnection.engine, data));
+                  } catch (cause) {
+                    setExplainError(cause instanceof Error ? cause.message : String(cause));
+                  } finally {
+                    setExplainLoading(false);
+                  }
+                }}
+              />
+            )}
+            {activeConnection && buildListSessionsSql(activeConnection.engine) && (
+              <WbToolButton
+                icon={<Activity size={14} />}
+                label="会话"
+                tooltip="查看当前数据库活动会话与终止查询"
+                onClick={async () => {
+                  if (!activeConnection) return;
+                  const listSql = buildListSessionsSql(activeConnection.engine);
+                  if (!listSql) return;
+                  setSessionOpen(true);
+                  setSessionLoading(true);
+                  setSessionError(null);
+                  try {
+                    const data = await window.dbStudio.database.query(activeConnection.id, listSql, [], crypto.randomUUID(), { deferLargeCells: true });
+                    setSessionResult(data);
+                  } catch (cause) {
+                    setSessionError(cause instanceof Error ? cause.message : String(cause));
+                  } finally {
+                    setSessionLoading(false);
+                  }
+                }}
+              />
+            )}
+            <WbToolButton
+              icon={<Braces size={14} />}
+              label="片段"
+              tooltip="按当前引擎筛选内置 SQL / DSL 代码片段"
+              disabled={!activeConnection}
+              onClick={() => {
+                if (!activeConnection) return;
+                const items = getSnippetsForEngine(activeConnection.engine);
+                Modal.info({
+                  title: "SQL / DSL 代码片段库",
+                  width: 640,
+                  className: "wb-surface",
+                  okText: "关闭",
+                  content: (
+                    <div style={{ maxHeight: 380, overflowY: "auto", display: "grid", gap: 8 }}>
+                      {items.length === 0 ? (
+                        <div>当前引擎暂无内置片段。</div>
+                      ) : items.map((s) => (
+                        <div key={s.id} style={{ border: "1px solid var(--wb-border, #d9d9d9)", borderRadius: 6, padding: 8 }}>
+                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                            <strong>{s.title} <code style={{ fontSize: 11 }}>[{s.trigger}]</code></strong>
+                            <button
+                              type="button"
+                              className="ant-btn ant-btn-sm"
+                              onClick={() => {
+                                openQuery({ title: s.title, sql: s.body });
+                                message.success(`已插入：${s.title}`);
+                              }}
+                            >
+                              插入
+                            </button>
+                          </div>
+                          <pre style={{ margin: 0, fontSize: 11, whiteSpace: "pre-wrap" }}>{s.body}</pre>
+                        </div>
+                      ))}
+                    </div>
+                  ),
+                });
+              }}
+            />
             <WbToolButton icon={<RotateCw size={14} />} tooltip="刷新元数据" onClick={refreshMetadata} />
           </WbToolbarGroup></span>
         </WbToolbar>
@@ -2854,6 +2962,43 @@ export default function SqlWorkbenchPage() {
             )}
             {result && result.rows.length > 0 && (
               <div className="wb-result-filter-wrap">
+                <button
+                  type="button"
+                  className="ant-btn ant-btn-sm"
+                  title="复制当前结果集为 NDJSON"
+                  onClick={() => {
+                    void copyTextWithFallback(exportNdjson(result)).then(() => message.success("已复制 NDJSON"));
+                  }}
+                >
+                  NDJSON
+                </button>
+                <button
+                  type="button"
+                  className="ant-btn ant-btn-sm"
+                  title="复制当前结果集为 Markdown 表格"
+                  onClick={() => {
+                    void copyTextWithFallback(exportMarkdown(result)).then(() => message.success("已复制 Markdown"));
+                  }}
+                >
+                  MD
+                </button>
+                {activeConnection && getCommercialCapabilities(activeConnection.engine).supportsSqlInsertExport && (
+                  <button
+                    type="button"
+                    className="ant-btn ant-btn-sm"
+                    title="复制当前结果集为 SQL INSERT 语句"
+                    onClick={() => {
+                      try {
+                        const text = exportSqlInserts(activeConnection.engine, schema || "", "query_result", result);
+                        void copyTextWithFallback(text).then(() => message.success("已复制 SQL INSERT"));
+                      } catch (cause) {
+                        message.error(cause instanceof Error ? cause.message : String(cause));
+                      }
+                    }}
+                  >
+                    INSERT
+                  </button>
+                )}
                 <input
                   type="search"
                   className="wb-result-filter-input"
@@ -3296,6 +3441,153 @@ export default function SqlWorkbenchPage() {
             </>
           )}
         </div>
+      </Modal>
+      <Modal
+        open={explainOpen}
+        title={activeConnection ? `执行计划 — ${activeConnection.engine.toUpperCase()}` : "执行计划"}
+        width={760}
+        className="wb-surface"
+        footer={null}
+        onCancel={() => setExplainOpen(false)}
+      >
+        {explainLoading ? (
+          <div style={{ padding: 16 }}>正在获取执行计划…</div>
+        ) : explainError ? (
+          <div className="wb-error">{explainError}</div>
+        ) : explainPlan ? (
+          <div style={{ display: "grid", gap: 10 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{explainPlan.summary}</div>
+            {explainPlan.warnings.length > 0 && (
+              <div style={{ background: "#fffbe6", border: "1px solid #ffe58f", borderRadius: 6, padding: "6px 10px", fontSize: 12 }}>
+                {explainPlan.warnings.map((w, i) => <div key={i}>⚠ {w}</div>)}
+              </div>
+            )}
+            <div style={{ maxHeight: 280, overflowY: "auto", border: "1px solid var(--wb-border, #d9d9d9)", borderRadius: 6, padding: 8, fontFamily: "monospace", fontSize: 12 }}>
+              {(() => {
+                const renderNode = (node: ExplainNode, depth: number, key: string): ReactNode => (
+                  <div key={key} style={{ paddingLeft: depth * 16, marginBottom: 4 }}>
+                    <div>
+                      <strong>{node.operation}</strong>
+                      {node.relation ? ` on ${node.relation}` : ""}
+                      {node.estimatedRows !== undefined ? ` · rows≈${node.estimatedRows}` : ""}
+                      {node.totalCost !== undefined ? ` · cost=${node.totalCost.toFixed(2)}` : ""}
+                      {node.warning ? <span style={{ color: "#cf1322", marginLeft: 6 }}>[{node.warning}]</span> : null}
+                    </div>
+                    {node.children.map((child, idx) => renderNode(child, depth + 1, `${key}-${idx}`))}
+                  </div>
+                );
+                return explainPlan.rootNodes.map((n, i) => renderNode(n, 0, `root-${i}`));
+              })()}
+            </div>
+            <details>
+              <summary style={{ cursor: "pointer", fontSize: 12 }}>查看原始输出</summary>
+              <pre style={{ maxHeight: 180, overflow: "auto", fontSize: 11, marginTop: 6 }}>{explainPlan.rawText}</pre>
+            </details>
+          </div>
+        ) : null}
+      </Modal>
+      <Modal
+        open={sessionOpen}
+        title={activeConnection ? `活动会话监控 — ${activeConnection.name}` : "活动会话监控"}
+        width={920}
+        className="wb-surface"
+        footer={null}
+        onCancel={() => setSessionOpen(false)}
+      >
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+          <span style={{ fontSize: 12, opacity: 0.8 }}>
+            {sessionResult ? `共 ${sessionResult.rows.length} 条会话` : "尚未加载"}
+          </span>
+          <button
+            type="button"
+            className="ant-btn ant-btn-sm"
+            disabled={sessionLoading || !activeConnection}
+            onClick={async () => {
+              if (!activeConnection) return;
+              const listSql = buildListSessionsSql(activeConnection.engine);
+              if (!listSql) return;
+              setSessionLoading(true);
+              setSessionError(null);
+              try {
+                const data = await window.dbStudio.database.query(activeConnection.id, listSql, [], crypto.randomUUID(), { deferLargeCells: true });
+                setSessionResult(data);
+              } catch (cause) {
+                setSessionError(cause instanceof Error ? cause.message : String(cause));
+              } finally {
+                setSessionLoading(false);
+              }
+            }}
+          >
+            {sessionLoading ? "刷新中…" : "刷新"}
+          </button>
+        </div>
+        {sessionError ? (
+          <div className="wb-error">{sessionError}</div>
+        ) : sessionResult ? (
+          <div style={{ maxHeight: 420, overflow: "auto" }}>
+            <WbDataTable
+              rowKey="key"
+              size="small"
+              pagination={false}
+              columns={[
+                ...sessionResult.columns.map((col) => ({
+                  title: col,
+                  dataIndex: col,
+                  key: col,
+                  ellipsis: true,
+                })),
+                ...(activeConnection && getCommercialCapabilities(activeConnection.engine).supportsKillQuery && buildKillSessionSql(activeConnection.engine, "1") ? [{
+                  title: "操作",
+                  key: "__kill",
+                  width: 72,
+                  render: (_: unknown, row: Record<string, unknown>) => {
+                    const pid = extractSessionId(row);
+                    if (!pid) return null;
+                    return (
+                      <button
+                        type="button"
+                        className="ant-btn ant-btn-sm ant-btn-dangerous"
+                        onClick={() => {
+                          if (!activeConnection) return;
+                          const killSql = buildKillSessionSql(activeConnection.engine, pid);
+                          if (!killSql) {
+                            message.warning("当前引擎不支持通过 SQL 直接终止此会话");
+                            return;
+                          }
+                          Modal.confirm({
+                            title: `终止会话 ${pid}？`,
+                            content: `将执行：${killSql}`,
+                            okText: "终止",
+                            okButtonProps: { danger: true },
+                            cancelText: "取消",
+                            onOk: async () => {
+                              try {
+                                await window.dbStudio.database.query(activeConnection.id, killSql, [], crypto.randomUUID(), { deferLargeCells: true });
+                                message.success(`已发送终止指令：${pid}`);
+                                const listSql = buildListSessionsSql(activeConnection.engine);
+                                if (listSql) {
+                                  const refreshed = await window.dbStudio.database.query(activeConnection.id, listSql, [], crypto.randomUUID(), { deferLargeCells: true });
+                                  setSessionResult(refreshed);
+                                }
+                              } catch (cause) {
+                                message.error(cause instanceof Error ? cause.message : String(cause));
+                              }
+                            },
+                          });
+                        }}
+                      >
+                        终止
+                      </button>
+                    );
+                  },
+                }] : []),
+              ]}
+              dataSource={sessionResult.rows.map((row, idx) => ({ ...row, key: String(idx) }))}
+            />
+          </div>
+        ) : (
+          <div style={{ padding: 16 }}>正在加载会话列表…</div>
+        )}
       </Modal>
     </WbWorkbench>
   );

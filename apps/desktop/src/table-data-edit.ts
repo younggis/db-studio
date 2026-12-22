@@ -88,14 +88,24 @@ export function buildDuplicateTableSql(
   const target = quoteQualifiedTable(engine, schema, targetName);
   switch (engine) {
     case "postgres":
+    case "kingbase":
+    case "opengauss":
       return `CREATE TABLE ${target} (LIKE ${source} INCLUDING ALL);\nINSERT INTO ${target} SELECT * FROM ${source};`;
     case "mysql":
     case "mariadb":
+    case "tidb":
       return `CREATE TABLE ${target} LIKE ${source};\nINSERT INTO ${target} SELECT * FROM ${source};`;
     case "sqlserver":
       return `SELECT * INTO ${target} FROM ${source};`;
     case "sqlite":
     case "oracle":
+    case "dm8":
+    case "doris":
+    case "starrocks":
+    case "clickhouse":
+    case "trino":
+    case "hive":
+    case "elasticsearch":
       return `CREATE TABLE ${target} AS SELECT * FROM ${source};`;
   }
 }
@@ -136,6 +146,8 @@ export function buildTableMaintenanceDrafts(
   const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
   switch (engine) {
     case "postgres":
+    case "kingbase":
+    case "opengauss":
       return [
         { key: "analyze", label: "ANALYZE", sql: `ANALYZE ${target};` },
         { key: "vacuum", label: "VACUUM", sql: `VACUUM ${target};` },
@@ -143,11 +155,18 @@ export function buildTableMaintenanceDrafts(
       ];
     case "mysql":
     case "mariadb":
+    case "doris":
+    case "starrocks":
+    case "tidb":
       return ["ANALYZE", "OPTIMIZE", "CHECK", "REPAIR"].map((operation) => ({
         key: operation.toLowerCase(),
         label: `${operation} TABLE`,
         sql: `${operation} TABLE ${target};`,
       }));
+    case "clickhouse":
+      return [
+        { key: "optimize", label: "OPTIMIZE TABLE", sql: `OPTIMIZE TABLE ${target};` },
+      ];
     case "sqlserver":
       return [
         { key: "update-statistics", label: "UPDATE STATISTICS", sql: `UPDATE STATISTICS ${target};` },
@@ -158,6 +177,7 @@ export function buildTableMaintenanceDrafts(
         },
       ];
     case "oracle":
+    case "dm8":
       return [{
         key: "gather-statistics",
         label: "收集表统计信息",
@@ -168,6 +188,10 @@ export function buildTableMaintenanceDrafts(
         { key: "analyze", label: "ANALYZE", sql: `ANALYZE ${target};` },
         { key: "reindex", label: "REINDEX", sql: `REINDEX ${target};` },
       ];
+    case "trino":
+    case "hive":
+    case "elasticsearch":
+      return [];
   }
 }
 

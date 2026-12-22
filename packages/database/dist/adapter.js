@@ -143,7 +143,12 @@ export function assertSingleRowAffected(rowCount) {
 }
 const READ_ONLY_DATA_TYPE = /(?:array|binary|blob|bytea|clob|geography|geometry|image|json|large\s+object|object|raster|raw|variant|xml)/i;
 export function quoteIdentifier(engine, identifier) {
-    if (engine === "mysql" || engine === "mariadb")
+    if (engine === "mysql"
+        || engine === "mariadb"
+        || engine === "doris"
+        || engine === "starrocks"
+        || engine === "tidb"
+        || engine === "clickhouse")
         return `\`${identifier.replaceAll("`", "``")}\``;
     if (engine === "sqlserver")
         return "[" + identifier.replaceAll("]", "]]") + "]";

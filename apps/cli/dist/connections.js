@@ -184,6 +184,32 @@ export async function environmentForConnection(name, base = process.env) {
                 DBSTUDIO_MONGODB_URL: secret(profile.uriEnv),
                 DBSTUDIO_MONGODB_DATABASE: profile.database,
             });
+        case "doris":
+        case "starrocks":
+        case "tidb":
+            return withValues(common, {
+                MYSQL_HOST: profile.host,
+                MYSQL_PORT: profile.port?.toString(),
+                MYSQL_DATABASE: profile.database,
+                MYSQL_USER: profile.user,
+                MYSQL_PASSWORD: secret(profile.passwordEnv),
+            });
+        case "kingbase":
+        case "opengauss":
+            return withValues(common, {
+                PGHOST: profile.host,
+                PGPORT: profile.port?.toString(),
+                PGDATABASE: profile.database,
+                PGUSER: profile.user,
+                PGPASSWORD: secret(profile.passwordEnv),
+                PGSSLMODE: profile.ssl ? "require" : undefined,
+            });
+        case "clickhouse":
+        case "trino":
+        case "hive":
+        case "elasticsearch":
+        case "dm8":
+            throw new Error(`Engine '${profile.engine}' is not yet supported by the CLI web edition; use DB Studio Next (rust edition) or register support in @db-studio/database.`);
     }
 }
 export async function applyConnectionEnvironment(name, target = process.env) {

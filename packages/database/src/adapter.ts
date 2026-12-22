@@ -245,7 +245,14 @@ export function assertSingleRowAffected(rowCount: number): void {
 const READ_ONLY_DATA_TYPE = /(?:array|binary|blob|bytea|clob|geography|geometry|image|json|large\s+object|object|raster|raw|variant|xml)/i;
 
 export function quoteIdentifier(engine: DatabaseEngine, identifier: string): string {
-  if (engine === "mysql" || engine === "mariadb") return `\`${identifier.replaceAll("`", "``")}\``;
+  if (
+    engine === "mysql"
+    || engine === "mariadb"
+    || engine === "doris"
+    || engine === "starrocks"
+    || engine === "tidb"
+    || engine === "clickhouse"
+  ) return `\`${identifier.replaceAll("`", "``")}\``;
   if (engine === "sqlserver") return "[" + identifier.replaceAll("]", "]]") + "]";
   return `"${identifier.replaceAll('"', '""')}"`;
 }

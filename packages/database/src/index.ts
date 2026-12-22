@@ -25,6 +25,12 @@ export { SqlServerAdapter, sqlServerConfigFromEnvironment } from "./sqlserver.js
 export type { SqlServerConnectionConfig } from "./sqlserver.js";
 export { OracleAdapter, normalizeWkbForOracleSdo, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler } from "./oracle.js";
 export type { OracleConnectionConfig, OracleQueryStreamOptions, OracleSdoWkbValue } from "./oracle.js";
+export { ClickHouseAdapter } from "./clickhouse.js";
+export type { ClickHouseConnectionConfig } from "./clickhouse.js";
+export { TrinoAdapter } from "./trino.js";
+export type { TrinoConnectionConfig } from "./trino.js";
+export { ElasticsearchAdapter } from "./elasticsearch.js";
+export type { ElasticsearchConnectionConfig } from "./elasticsearch.js";
 export { buildTableTransferPageQuery, buildTableUpdateStatements, quoteIdentifier } from "./adapter.js";
 export {
   buildBackupSql,

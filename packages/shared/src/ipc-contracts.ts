@@ -2,6 +2,7 @@
 // renderer import these schemas so a type change breaks compilation and an
 // invalid runtime call is rejected with a structured error.
 import { z } from "zod";
+import { databaseEngines } from "./database-engines.js";
 
 const identifier = z.string().min(1).max(256);
 const optionalIdentifier = z.string().max(256).optional();
@@ -12,7 +13,7 @@ const operationId = z.string().min(1).max(128).optional();
 export const connectionProfileSchema = z.object({
   id: z.string().optional(),
   name: identifier,
-  engine: z.enum(["postgres", "mysql", "mariadb", "sqlite", "sqlserver", "oracle", "mongodb"]),
+  engine: z.enum(databaseEngines),
   host: z.string().max(512).optional(),
   port: z.number().int().min(1).max(65535).optional(),
   database: z.string().max(256).optional(),

@@ -3,13 +3,23 @@ export declare const connectionProfileSchema: z.ZodObject<{
     id: z.ZodOptional<z.ZodString>;
     name: z.ZodString;
     engine: z.ZodEnum<{
+        clickhouse: "clickhouse";
+        dm8: "dm8";
+        doris: "doris";
+        elasticsearch: "elasticsearch";
+        hive: "hive";
+        kingbase: "kingbase";
         mariadb: "mariadb";
         mongodb: "mongodb";
         mysql: "mysql";
+        opengauss: "opengauss";
         oracle: "oracle";
         postgres: "postgres";
         sqlite: "sqlite";
         sqlserver: "sqlserver";
+        starrocks: "starrocks";
+        tidb: "tidb";
+        trino: "trino";
     }>;
     host: z.ZodOptional<z.ZodString>;
     port: z.ZodOptional<z.ZodNumber>;
@@ -64,13 +74,23 @@ export declare const ipcArgSchemas: {
         id: z.ZodOptional<z.ZodString>;
         name: z.ZodString;
         engine: z.ZodEnum<{
+            clickhouse: "clickhouse";
+            dm8: "dm8";
+            doris: "doris";
+            elasticsearch: "elasticsearch";
+            hive: "hive";
+            kingbase: "kingbase";
             mariadb: "mariadb";
             mongodb: "mongodb";
             mysql: "mysql";
+            opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
             sqlite: "sqlite";
             sqlserver: "sqlserver";
+            starrocks: "starrocks";
+            tidb: "tidb";
+            trino: "trino";
         }>;
         host: z.ZodOptional<z.ZodString>;
         port: z.ZodOptional<z.ZodNumber>;
@@ -117,13 +137,23 @@ export declare const ipcArgSchemas: {
     readonly "connections:test-draft": z.ZodTuple<[z.ZodObject<{
         id: z.ZodOptional<z.ZodOptional<z.ZodString>>;
         engine: z.ZodOptional<z.ZodEnum<{
+            clickhouse: "clickhouse";
+            dm8: "dm8";
+            doris: "doris";
+            elasticsearch: "elasticsearch";
+            hive: "hive";
+            kingbase: "kingbase";
             mariadb: "mariadb";
             mongodb: "mongodb";
             mysql: "mysql";
+            opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
             sqlite: "sqlite";
             sqlserver: "sqlserver";
+            starrocks: "starrocks";
+            tidb: "tidb";
+            trino: "trino";
         }>>;
         host: z.ZodOptional<z.ZodOptional<z.ZodString>>;
         port: z.ZodOptional<z.ZodOptional<z.ZodNumber>>;

@@ -244,3 +244,20 @@
 | K17 | 模型接入 | GIS AI 可使用已配置模型进行更自由的规划（原版 Tool Calling），模型缺失时明确提示 |
 | K18 | GIS 关联库 / 入库 | 授权连接用于 PostGIS/任意空间库导入导出，L3 审批 |
 
+## L. 多引擎扩展与商业化能力双端对齐状态（2026-12-22）
+
+| 编号 | 功能点 | `web` 版 | `rust` 版 | 备注 / 差异化说明 |
+| :--- | :--- | :---: | :---: | :--- |
+| L01 | 17 引擎定义与 `EngineCapabilities` / `CommercialCapabilities` | ✅ | ✅ | `[web+rust]` `packages/shared` 与 `crates/storage-core` 对齐 |
+| L02 | ClickHouse / Trino / Elasticsearch HTTP 驱动 | ✅ | ✅ | `[web+rust]` `packages/database`（Node 18+ `fetch`，默认 `1,000 行` 预览上限）与 `crates/db-core` |
+| L03 | 达梦 DM8 原生直连（`dmdpi.dll`） | 隐藏 | ✅ | `[rust-only]` 依赖原生 DLL；`web` 版连接表单已隐藏 `dm8` |
+| L04 | Hive / Spark 原生直连 | 隐藏 | 跳过 | 已确认由 Trino 455 联邦查询覆盖 |
+| L05 | 对象浏览器右键菜单按引擎能力门控 | ✅ | ✅ | `[web+rust]` 统一走 `getEngineCapabilities` / `capabilities()` |
+| L06 | SQL / DSL 内置代码片段库 | ✅ | ✅ | `[web+rust]` `SqlWorkbenchPage` 工具栏「片段」与 `app-native` 已接入 |
+| L07 | 自动化任务 5 字段本地时间 Cron 调度 | ✅ | ✅ | `[web+rust]` 预设按钮、表达式输入与中文描述预览对齐 |
+| L08 | 可视化执行计划（结构化树 / 文本回退 + 扫描警告） | ✅ | ✅ | `[web+rust]` `web` 端经 `workbench-parity.ts` 覆盖支持通用 SQL IPC 的引擎，其余自动隐藏 |
+| L09 | 活动会话监控与终止查询 | ✅ | ✅ | `[web+rust]` `web` 端支持 PG/金仓/高斯、MySQL 系/Doris/StarRocks、ClickHouse、SQL Server、Oracle（终止按 `supportsKillQuery` 门控） |
+| L10 | 结果集快捷复制（NDJSON / Markdown / SQL INSERT） | ✅ | ✅ | `[web+rust]` `INSERT` 按 `supportsSqlInsertExport` 门控 |
+| L11 | 手动事务控制 / ER 图 / 扩展对象 / RBAC 权限矩阵独立弹窗 | 共享层已就绪 | ✅ | `[rust-only]` UI 弹窗暂仅 `rust` 版接入；`web` 端共享解析/校验层已就绪，未暴露空按钮 |
+
+

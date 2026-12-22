@@ -272,6 +272,11 @@ enum BgEvent {
     SchemaDiffDone(Result<(String, String), String>),
     AutomationDone { task_id: String, result: Result<String, String> },
     BiChartsRefreshed(Result<Vec<(String, QueryResult)>, String>),
+    ExplainDone(Result<db_core::explain::ExplainPlan, String>),
+    SessionsLoaded(Result<Vec<db_core::monitor::ActiveSession>, String>),
+    ErGraphLoaded(Result<db_core::er_model::ErGraph, String>),
+    ObjectsLoaded(Result<Vec<db_core::objects::DbObjectSummary>, String>),
+    ManualTxDone { action: String, result: Result<String, String> },
 }
 
 #[derive(Clone)]
@@ -612,6 +617,36 @@ struct DbStudioNextApp {
     bi_y_col: String,
     bi_saved_charts: Vec<SavedBiChart>,
     bi_dashboard_results: BTreeMap<String, QueryResult>,
+    explain_plan: Option<db_core::explain::ExplainPlan>,
+    explain_loading: bool,
+    explain_error: Option<String>,
+    show_explain_modal: bool,
+    sessions: Vec<db_core::monitor::ActiveSession>,
+    sessions_loading: bool,
+    sessions_error: Option<String>,
+    show_sessions_modal: bool,
+    show_snippets_modal: bool,
+    er_graph: Option<db_core::er_model::ErGraph>,
+    er_loading: bool,
+    er_error: Option<String>,
+    show_er_modal: bool,
+    show_tx_modal: bool,
+    tx_status_msg: String,
+    tx_active_tab: Option<String>,
+    tx_manager: std::sync::Arc<db_core::session::AsyncPinnedSessionManager>,
+    show_objects_modal: bool,
+    objects_kind: db_core::objects::DbObjectKind,
+    objects_list: Vec<db_core::objects::DbObjectSummary>,
+    objects_loading: bool,
+    objects_error: Option<String>,
+    show_rbac_modal: bool,
+    rbac_principal: String,
+    rbac_table: String,
+    rbac_grant_select: bool,
+    rbac_grant_insert: bool,
+    rbac_grant_update: bool,
+    rbac_grant_delete: bool,
+    rbac_preview_sql: String,
     index_diag_result: Option<QueryResult>,
     index_diag_error: Option<String>,
     layer_health_path: String,
@@ -620,6 +655,7 @@ struct DbStudioNextApp {
     layer_health_error: Option<String>,
     auto_new_name: String,
     auto_new_interval: u32,
+    auto_new_cron: String,
     auto_new_sql: String,
     auto_new_conn: String,
     auto_running: BTreeSet<String>,
@@ -785,6 +821,14 @@ impl DbStudioNextApp {
                 preset("MongoDB 7", DatabaseEngine::Mongodb, "127.0.0.1", env_or("MONGODB_PORT", "27018").parse().unwrap_or(27018), &env_or("MONGODB_DATABASE", "dbstudio_test"), &env_or("MONGODB_ROOT_USER", "dbstudio"), env_or("MONGODB_ROOT_PASSWORD", "")),
                 ConnectionProfile::new_sqlite("SQLite (本地文件)", ":memory:"),
                 preset("本地 PostgreSQL", DatabaseEngine::Postgres, "localhost", 5432, "postgres", "postgres", env_or("DBSTUDIO_LOCAL_PG_PASSWORD", "")),
+                preset("ClickHouse 24.8", DatabaseEngine::Clickhouse, "127.0.0.1", env_or("CLICKHOUSE_PORT", "28123").parse().unwrap_or(28123), "default", "default", env_or("CLICKHOUSE_PASSWORD", "clickhouse")),
+                preset("Elasticsearch 8.15", DatabaseEngine::Elasticsearch, "127.0.0.1", env_or("ELASTICSEARCH_PORT", "29200").parse().unwrap_or(29200), "", "", String::new()),
+                {
+                    let mut tr = preset("Trino 455", DatabaseEngine::Trino, "127.0.0.1", env_or("TRINO_PORT", "28080").parse().unwrap_or(28080), "tiny", "db-studio", String::new());
+                    tr.service_name = Some("tpch".into());
+                    tr
+                },
+                preset("openGauss 5.0", DatabaseEngine::Opengauss, "127.0.0.1", env_or("OPENGAUSS_PORT", "25434").parse().unwrap_or(25434), "postgres", "dbstudio", env_or("OPENGAUSS_PASSWORD", "OpenGauss@2026")),
             ];
         }
         let active_conn_id = connections.first().map(|c| c.id.clone());
@@ -1090,6 +1134,36 @@ impl DbStudioNextApp {
             bi_y_col: String::new(),
             bi_saved_charts,
             bi_dashboard_results: BTreeMap::new(),
+            explain_plan: None,
+            explain_loading: false,
+            explain_error: None,
+            show_explain_modal: false,
+            sessions: Vec::new(),
+            sessions_loading: false,
+            sessions_error: None,
+            show_sessions_modal: false,
+            show_snippets_modal: false,
+            er_graph: None,
+            er_loading: false,
+            er_error: None,
+            show_er_modal: false,
+            show_tx_modal: false,
+            tx_status_msg: "当前未开启手动事务".into(),
+            tx_active_tab: None,
+            tx_manager: std::sync::Arc::new(db_core::session::AsyncPinnedSessionManager::new()),
+            show_objects_modal: false,
+            objects_kind: db_core::objects::DbObjectKind::Trigger,
+            objects_list: Vec::new(),
+            objects_loading: false,
+            objects_error: None,
+            show_rbac_modal: false,
+            rbac_principal: String::new(),
+            rbac_table: String::new(),
+            rbac_grant_select: true,
+            rbac_grant_insert: false,
+            rbac_grant_update: false,
+            rbac_grant_delete: false,
+            rbac_preview_sql: String::new(),
             index_diag_result: None,
             index_diag_error: None,
             layer_health_path: String::new(),
@@ -1098,6 +1172,7 @@ impl DbStudioNextApp {
             layer_health_error: None,
             auto_new_name: String::new(),
             auto_new_interval: 60,
+            auto_new_cron: "0 1 * * *".into(),
             auto_new_sql: "SELECT 1;".into(),
             auto_new_conn: String::new(),
             auto_running: BTreeSet::new(),
@@ -1195,12 +1270,36 @@ impl DbStudioNextApp {
     fn default_schema(profile: &ConnectionProfile) -> String {
         match profile.engine {
             DatabaseEngine::Sqlite => "main".into(),
-            DatabaseEngine::Postgres => "public".into(),
+            DatabaseEngine::Postgres | DatabaseEngine::Kingbase => "public".into(),
+            DatabaseEngine::Opengauss => {
+                profile.user.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "public".into())
+            }
             DatabaseEngine::Sqlserver => "dbo".into(),
-            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Mongodb => {
+            DatabaseEngine::Mysql
+            | DatabaseEngine::Mariadb
+            | DatabaseEngine::Doris
+            | DatabaseEngine::Starrocks
+            | DatabaseEngine::Tidb
+            | DatabaseEngine::Mongodb => {
                 profile.database.clone().unwrap_or_else(|| "information_schema".into())
             }
-            DatabaseEngine::Oracle => profile.user.clone().unwrap_or_else(|| "SYSTEM".into()).to_ascii_uppercase(),
+            DatabaseEngine::Clickhouse => {
+                profile.database.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "default".into())
+            }
+            DatabaseEngine::Trino => {
+                if profile.service_name.as_deref() == Some("tpch") || profile.database.as_deref() == Some("tpch") {
+                    "tiny".into()
+                } else {
+                    profile.database.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "default".into())
+                }
+            }
+            DatabaseEngine::Hive => {
+                profile.database.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "default".into())
+            }
+            DatabaseEngine::Elasticsearch => "indices".into(),
+            DatabaseEngine::Oracle | DatabaseEngine::Dm8 => {
+                profile.user.clone().unwrap_or_else(|| "SYSTEM".into()).to_ascii_uppercase()
+            }
         }
     }
 
@@ -1250,6 +1349,8 @@ impl DbStudioNextApp {
                                     Ok(qr) => {
                                         self.status_text = if qr.preview.as_ref().is_some_and(|p| p.omitted_rows > 0) {
                                             format!("查询完成：共 {} 行（网格预览前 {} 行），耗时 {} ms", format_thousands(qr.row_count), qr.rows.len(), qr.duration_ms)
+                                        } else if qr.preview.as_ref().is_some_and(|p| p.has_more) {
+                                            format!("查询完成：预览前 {} 行（还有更多记录），耗时 {} ms", format_thousands(qr.rows.len()), qr.duration_ms)
                                         } else {
                                             format!("查询完成：{} 行，耗时 {} ms", format_thousands(qr.row_count), qr.duration_ms)
                                         };
@@ -1941,6 +2042,85 @@ impl DbStudioNextApp {
                     Err(e) => {
                         self.status_text = format!("仪表盘刷新失败：{e}");
                         self.push_toast(ToastKind::Error, format!("仪表盘刷新失败：{e}"));
+                    }
+                },
+                BgEvent::ExplainDone(res) => {
+                    self.explain_loading = false;
+                    match res {
+                        Ok(plan) => {
+                            self.status_text = format!("执行计划完成：{}", plan.summary);
+                            self.explain_plan = Some(plan);
+                            self.explain_error = None;
+                        }
+                        Err(e) => {
+                            self.explain_plan = None;
+                            self.explain_error = Some(e.clone());
+                            self.status_text = format!("执行计划失败：{e}");
+                        }
+                    }
+                }
+                BgEvent::SessionsLoaded(res) => {
+                    self.sessions_loading = false;
+                    match res {
+                        Ok(list) => {
+                            self.status_text = format!("会话监控已刷新（{} 条记录）", list.len());
+                            self.sessions = list;
+                            self.sessions_error = None;
+                        }
+                        Err(e) => {
+                            self.sessions.clear();
+                            self.sessions_error = Some(e.clone());
+                            self.status_text = format!("会话监控失败：{e}");
+                        }
+                    }
+                }
+                BgEvent::ErGraphLoaded(res) => {
+                    self.er_loading = false;
+                    match res {
+                        Ok(graph) => {
+                            self.status_text = format!(
+                                "ER 图已加载（{} 张表，{} 条外键）",
+                                graph.tables.len(),
+                                graph.relations.len()
+                            );
+                            self.er_graph = Some(graph);
+                            self.er_error = None;
+                        }
+                        Err(e) => {
+                            self.er_graph = None;
+                            self.er_error = Some(e.clone());
+                            self.status_text = format!("ER 图加载失败：{e}");
+                        }
+                    }
+                }
+                BgEvent::ObjectsLoaded(res) => {
+                    self.objects_loading = false;
+                    match res {
+                        Ok(list) => {
+                            self.status_text = format!("对象列表已加载（{} 项）", list.len());
+                            self.objects_list = list;
+                            self.objects_error = None;
+                        }
+                        Err(e) => {
+                            self.objects_list.clear();
+                            self.objects_error = Some(e.clone());
+                            self.status_text = format!("对象列表加载失败：{e}");
+                        }
+                    }
+                }
+                BgEvent::ManualTxDone { action, result } => match result {
+                    Ok(msg) => {
+                        if action == "commit" || action == "rollback" {
+                            self.tx_active_tab = None;
+                        } else if action == "begin" {
+                            self.tx_active_tab = self.tabs.get(self.active_tab_idx).map(|t| t.id.clone());
+                        }
+                        self.tx_status_msg = msg.clone();
+                        self.status_text = msg;
+                    }
+                    Err(e) => {
+                        self.tx_status_msg = format!("操作失败：{e}");
+                        self.status_text = format!("事务操作失败：{e}");
                     }
                 },
             }
@@ -3271,20 +3451,144 @@ impl DbStudioNextApp {
                     self.toggle_drawer(RightDrawer::Automation);
                 }
                 ui.add_space(4.0);
-                if tool_btn(ui, Icon::TableDesign, Some("表设计"), fg, self.drawer == RightDrawer::TableDesigner)
-                    .on_hover_text("可视化建表与改表 DDL")
-                    .clicked()
-                {
+                let active_caps = self.active_profile().map(|p| p.engine.capabilities());
+                let can_ddl = active_caps.map(|c| c.supports_ddl_designer).unwrap_or(true);
+                let can_data_sync = active_caps.map(|c| c.supports_data_sync).unwrap_or(true);
+                let can_schema_sync = active_caps.map(|c| c.supports_schema_sync).unwrap_or(true);
+                let can_backup = active_caps.map(|c| c.supports_backup_sql).unwrap_or(true);
+                if ui.add_enabled_ui(can_ddl, |ui| {
+                    tool_btn(ui, Icon::TableDesign, Some("表设计"), fg, self.drawer == RightDrawer::TableDesigner)
+                        .on_hover_text(if can_ddl { "可视化建表与改表 DDL" } else { "当前数据库引擎不支持可视化表设计器" })
+                        .clicked()
+                }).inner {
                     self.toggle_drawer(RightDrawer::TableDesigner);
                 }
-                if tool_btn(ui, Icon::DataSync, None, fg, self.drawer == RightDrawer::DataSync).on_hover_text("跨库同步表数据（替换或追加）").clicked() {
+                if ui.add_enabled_ui(can_data_sync, |ui| {
+                    tool_btn(ui, Icon::DataSync, None, fg, self.drawer == RightDrawer::DataSync)
+                        .on_hover_text(if can_data_sync { "跨库同步表数据（替换或追加）" } else { "当前数据库引擎不支持跨库数据同步" })
+                        .clicked()
+                }).inner {
                     self.toggle_drawer(RightDrawer::DataSync);
                 }
-                if tool_btn(ui, Icon::SchemaSync, None, fg, self.drawer == RightDrawer::SchemaSync).on_hover_text("对比两个 Schema 的结构差异并同步").clicked() {
+                if ui.add_enabled_ui(can_schema_sync, |ui| {
+                    tool_btn(ui, Icon::SchemaSync, None, fg, self.drawer == RightDrawer::SchemaSync)
+                        .on_hover_text(if can_schema_sync { "对比两个 Schema 的结构差异并同步" } else { "当前数据库引擎不支持结构同步" })
+                        .clicked()
+                }).inner {
                     self.toggle_drawer(RightDrawer::SchemaSync);
                 }
-                if tool_btn(ui, Icon::Archive, Some("备份"), fg, self.drawer == RightDrawer::Backup).on_hover_text("逻辑备份与 SQL 恢复").clicked() {
+                if ui.add_enabled_ui(can_backup, |ui| {
+                    tool_btn(ui, Icon::Archive, Some("备份"), fg, self.drawer == RightDrawer::Backup)
+                        .on_hover_text(if can_backup { "逻辑备份与 SQL 恢复" } else { "当前数据库引擎不支持逻辑 SQL 备份" })
+                        .clicked()
+                }).inner {
                     self.toggle_drawer(RightDrawer::Backup);
+                }
+                let comm_caps = self.active_profile().map(|p| p.engine.commercial_capabilities());
+                let can_explain = comm_caps.map(|c| c.explain_mode != storage_core::ExplainMode::None).unwrap_or(false);
+                let can_monitor = comm_caps.map(|c| c.supports_session_monitor).unwrap_or(false);
+                if can_explain {
+                    if tool_btn(ui, Icon::Activity, Some("执行计划"), fg, self.show_explain_modal)
+                        .on_hover_text("分析当前 SQL 的执行计划")
+                        .clicked()
+                    {
+                        self.show_explain_modal = true;
+                        if let (Some(profile), Some(sql)) = (
+                            self.active_profile().cloned(),
+                            self.tabs.get(self.active_tab_idx).map(|t| t.sql.clone()),
+                        ) {
+                            let tx = self.tx.clone();
+                            self.explain_loading = true;
+                            self.explain_error = None;
+                            self.rt.spawn(async move {
+                                let res = db_core::explain::explain_query(&profile, &sql, false)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = tx.send(BgEvent::ExplainDone(res));
+                            });
+                        }
+                    }
+                }
+                if can_monitor {
+                    if tool_btn(ui, Icon::Database, Some("会话"), fg, self.show_sessions_modal)
+                        .on_hover_text("实时会话监控与终止查询")
+                        .clicked()
+                    {
+                        self.show_sessions_modal = true;
+                        if let Some(profile) = self.active_profile().cloned() {
+                            let tx = self.tx.clone();
+                            self.sessions_loading = true;
+                            self.sessions_error = None;
+                            self.rt.spawn(async move {
+                                let res = db_core::monitor::list_active_sessions(&profile)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = tx.send(BgEvent::SessionsLoaded(res));
+                            });
+                        }
+                    }
+                }
+                if tool_btn(ui, Icon::Code, Some("片段"), fg, self.show_snippets_modal)
+                    .on_hover_text("SQL / DSL 常用代码片段库")
+                    .clicked()
+                {
+                    self.show_snippets_modal = !self.show_snippets_modal;
+                }
+                let can_er = comm_caps.map(|c| c.supports_foreign_keys).unwrap_or(false);
+                if can_er {
+                    if tool_btn(ui, Icon::TableDesign, Some("ER图"), fg, self.show_er_modal)
+                        .on_hover_text("基于外键逆向生成 ER 关系图")
+                        .clicked()
+                    {
+                        self.show_er_modal = true;
+                        if let Some(profile) = self.active_profile().cloned() {
+                            let schema = if self.active_schema.trim().is_empty() {
+                                Self::default_schema(&profile)
+                            } else {
+                                self.active_schema.clone()
+                            };
+                            let tx = self.tx.clone();
+                            self.er_loading = true;
+                            self.er_error = None;
+                            self.rt.spawn(async move {
+                                let res = db_core::er_model::extract_er_graph(&profile, &schema)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                                let _ = tx.send(BgEvent::ErGraphLoaded(res));
+                            });
+                        }
+                    }
+                }
+                let can_tx = comm_caps.map(|c| c.supports_manual_tx).unwrap_or(false);
+                if can_tx {
+                    let tx_lbl = if self.tx_active_tab.is_some() { "事务●" } else { "事务" };
+                    if tool_btn(ui, Icon::Lock, Some(tx_lbl), fg, self.show_tx_modal)
+                        .on_hover_text("手动事务控制（BEGIN / COMMIT / ROLLBACK）")
+                        .clicked()
+                    {
+                        self.show_tx_modal = !self.show_tx_modal;
+                    }
+                }
+                let has_ext_objects = comm_caps.map(|c| {
+                    let f = c.supported_objects;
+                    f.materialized_views || f.sequences || f.triggers || f.procedures || f.functions
+                }).unwrap_or(false);
+                if has_ext_objects {
+                    if tool_btn(ui, Icon::Layers, Some("对象"), fg, self.show_objects_modal)
+                        .on_hover_text("扩展数据库对象（物化视图/序列/触发器/过程/函数）")
+                        .clicked()
+                    {
+                        self.show_objects_modal = !self.show_objects_modal;
+                    }
+                }
+                let can_rbac = comm_caps.map(|c| c.rbac_level != storage_core::RbacSupportLevel::None).unwrap_or(false);
+                if can_rbac {
+                    if tool_btn(ui, Icon::ShieldCheck, Some("权限"), fg, self.show_rbac_modal)
+                        .on_hover_text("用户/角色权限矩阵与 GRANT/REVOKE 预览")
+                        .clicked()
+                    {
+                        self.show_rbac_modal = !self.show_rbac_modal;
+                    }
                 }
                 ui.add_space(6.0);
                 if tool_btn(ui, Icon::Activity, None, fg, self.drawer == RightDrawer::LayerHealth)
@@ -3935,13 +4239,22 @@ impl DbStudioNextApp {
                                     let sc_for_tbl = schema_label.clone();
                                     resp.context_menu(|ui| {
                                         antd_context_menu_style(ui, dark);
+                                        let tbl_caps = active_engine.capabilities();
+                                        let tbl_comm = active_engine.commercial_capabilities();
+                                        let can_mutate_ddl = tbl_caps.supports_ddl_designer || tbl_caps.supports_row_edit;
                                         if antd_menu_item(ui, None, "查询前 100 条", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
                                         if antd_menu_item(ui, None, "查看字段", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
-                                        antd_submenu(ui, "转储 SQL 文件", dark, |ui| {
-                                            if antd_menu_item(ui, None, "表结构 SQL…", None, false, dark).clicked() { actions.push(TreeAction::DumpStructureSql(tname.clone())); ui.close_menu(); }
-                                        });
-                                        if antd_menu_item(ui, None, "打开表（编辑数据）…", None, false, dark).clicked() { actions.push(TreeAction::OpenTableDataEditor(tname.clone())); ui.close_menu(); }
-                                        if antd_menu_item(ui, None, "设计表…", None, false, dark).clicked() { actions.push(TreeAction::DesignTable(tname.clone())); ui.close_menu(); }
+                                        if tbl_caps.supports_sql {
+                                            antd_submenu(ui, "转储 SQL 文件", dark, |ui| {
+                                                if antd_menu_item(ui, None, "表结构 SQL…", None, false, dark).clicked() { actions.push(TreeAction::DumpStructureSql(tname.clone())); ui.close_menu(); }
+                                            });
+                                        }
+                                        if tbl_caps.supports_row_edit {
+                                            if antd_menu_item(ui, None, "打开表（编辑数据）…", None, false, dark).clicked() { actions.push(TreeAction::OpenTableDataEditor(tname.clone())); ui.close_menu(); }
+                                        }
+                                        if tbl_caps.supports_ddl_designer {
+                                            if antd_menu_item(ui, None, "设计表…", None, false, dark).clicked() { actions.push(TreeAction::DesignTable(tname.clone())); ui.close_menu(); }
+                                        }
                                         if is_pg {
                                             antd_submenu(ui, "空间结构", dark, |ui| {
                                                 if antd_menu_item(ui, None, "空间处理器…", None, false, dark).clicked() { actions.push(TreeAction::OpenPostgisProcessing(tname.clone())); ui.close_menu(); }
@@ -3990,19 +4303,25 @@ impl DbStudioNextApp {
                                                 });
                                             });
                                         }
-                                        if antd_menu_item(ui, None, "在新窗口生成 SELECT", None, false, dark).clicked() { actions.push(TreeAction::OpenInNewTabSelect(tname.clone())); ui.close_menu(); }
+                                        if tbl_caps.supports_sql {
+                                            if antd_menu_item(ui, None, "在新窗口生成 SELECT", None, false, dark).clicked() { actions.push(TreeAction::OpenInNewTabSelect(tname.clone())); ui.close_menu(); }
+                                        }
                                         antd_menu_divider(ui, dark);
-                                        if antd_menu_item(ui, None, "导入数据…", None, false, dark).clicked() { actions.push(TreeAction::ImportTable(tname.clone())); ui.close_menu(); }
-                                        if antd_menu_item(ui, None, "传输数据到其他表…", None, false, dark).clicked() { actions.push(TreeAction::TransferTable(tname.clone())); ui.close_menu(); }
-                                        if antd_menu_item(ui, None, "设置表权限…", None, false, dark).clicked() {
-                                            actions.push(TreeAction::OpenNamedDraft {
-                                                kind: "grant_table",
-                                                title: format!("设置表权限 — {tname}"),
-                                                prompt: "输入目标角色/用户名（生成 GRANT 草稿）：".into(),
-                                                default_val: "app_user".into(),
-                                                target: tname.clone(),
-                                            });
-                                            ui.close_menu();
+                                        if tbl_caps.supports_data_sync {
+                                            if antd_menu_item(ui, None, "导入数据…", None, false, dark).clicked() { actions.push(TreeAction::ImportTable(tname.clone())); ui.close_menu(); }
+                                            if antd_menu_item(ui, None, "传输数据到其他表…", None, false, dark).clicked() { actions.push(TreeAction::TransferTable(tname.clone())); ui.close_menu(); }
+                                        }
+                                        if tbl_comm.rbac_level == storage_core::RbacSupportLevel::FullSqlRbac {
+                                            if antd_menu_item(ui, None, "设置表权限…", None, false, dark).clicked() {
+                                                actions.push(TreeAction::OpenNamedDraft {
+                                                    kind: "grant_table",
+                                                    title: format!("设置表权限 — {tname}"),
+                                                    prompt: "输入目标角色/用户名（生成 GRANT 草稿）：".into(),
+                                                    default_val: "app_user".into(),
+                                                    target: tname.clone(),
+                                                });
+                                                ui.close_menu();
+                                            }
                                         }
                                         if antd_menu_item(ui, None, "导出表…", None, false, dark).clicked() { actions.push(TreeAction::ExportTable(tname.clone())); ui.close_menu(); }
                                         antd_menu_divider(ui, dark);
@@ -4011,38 +4330,40 @@ impl DbStudioNextApp {
                                             if antd_menu_item(ui, None, "复制限定表名", None, false, dark).clicked() { actions.push(TreeAction::CopyText(qualified, "限定表名".into())); ui.close_menu(); }
                                             if antd_menu_item(ui, None, "复制表名", None, false, dark).clicked() { actions.push(TreeAction::CopyText(tname.clone(), "表名".into())); ui.close_menu(); }
                                         });
-                                        if antd_menu_item(ui, None, "重命名表…", None, false, dark).clicked() {
-                                            actions.push(TreeAction::OpenNamedDraft {
-                                                kind: "rename_table",
-                                                title: format!("重命名表 — {tname}"),
-                                                prompt: "输入新表名（生成 RENAME 草稿，不会自动执行）：".into(),
-                                                default_val: format!("{tname}_new"),
-                                                target: tname.clone(),
+                                        if can_mutate_ddl {
+                                            if antd_menu_item(ui, None, "重命名表…", None, false, dark).clicked() {
+                                                actions.push(TreeAction::OpenNamedDraft {
+                                                    kind: "rename_table",
+                                                    title: format!("重命名表 — {tname}"),
+                                                    prompt: "输入新表名（生成 RENAME 草稿，不会自动执行）：".into(),
+                                                    default_val: format!("{tname}_new"),
+                                                    target: tname.clone(),
+                                                });
+                                                ui.close_menu();
+                                            }
+                                            antd_submenu(ui, "复制表", dark, |ui| {
+                                                if antd_menu_item(ui, None, "结构与数据…", None, false, dark).clicked() {
+                                                    actions.push(TreeAction::OpenNamedDraft {
+                                                        kind: "dup_table_data",
+                                                        title: format!("复制表（结构与数据）— {tname}"),
+                                                        prompt: "输入新表名：".into(),
+                                                        default_val: format!("{tname}_copy"),
+                                                        target: tname.clone(),
+                                                    });
+                                                    ui.close_menu();
+                                                }
+                                                if antd_menu_item(ui, None, "仅结构…", None, false, dark).clicked() {
+                                                    actions.push(TreeAction::OpenNamedDraft {
+                                                        kind: "dup_table_schema",
+                                                        title: format!("复制表（仅结构）— {tname}"),
+                                                        prompt: "输入新表名：".into(),
+                                                        default_val: format!("{tname}_schema_copy"),
+                                                        target: tname.clone(),
+                                                    });
+                                                    ui.close_menu();
+                                                }
                                             });
-                                            ui.close_menu();
                                         }
-                                        antd_submenu(ui, "复制表", dark, |ui| {
-                                            if antd_menu_item(ui, None, "结构与数据…", None, false, dark).clicked() {
-                                                actions.push(TreeAction::OpenNamedDraft {
-                                                    kind: "dup_table_data",
-                                                    title: format!("复制表（结构与数据）— {tname}"),
-                                                    prompt: "输入新表名：".into(),
-                                                    default_val: format!("{tname}_copy"),
-                                                    target: tname.clone(),
-                                                });
-                                                ui.close_menu();
-                                            }
-                                            if antd_menu_item(ui, None, "仅结构…", None, false, dark).clicked() {
-                                                actions.push(TreeAction::OpenNamedDraft {
-                                                    kind: "dup_table_schema",
-                                                    title: format!("复制表（仅结构）— {tname}"),
-                                                    prompt: "输入新表名：".into(),
-                                                    default_val: format!("{tname}_schema_copy"),
-                                                    target: tname.clone(),
-                                                });
-                                                ui.close_menu();
-                                            }
-                                        });
                                         let maint = sql_drafts::build_maintenance_drafts(active_engine, &sc_for_tbl, &tname);
                                         if !maint.is_empty() {
                                             antd_submenu(ui, "维护", dark, |ui| {
@@ -4054,22 +4375,24 @@ impl DbStudioNextApp {
                                                 }
                                             });
                                         }
-                                        antd_submenu(ui, "删除与清空草稿", dark, |ui| {
-                                            let q = sql_drafts::quote_qualified(active_engine, &sc_for_tbl, &tname);
-                                            if antd_menu_item(ui, None, "生成 TRUNCATE / 清空草稿", None, true, dark).clicked() {
-                                                let sql = if active_engine == DatabaseEngine::Sqlite {
-                                                    format!("DELETE FROM {q};")
-                                                } else {
-                                                    format!("TRUNCATE TABLE {q};")
-                                                };
-                                                actions.push(TreeAction::OpenSqlDraft(format!("清空 {tname}"), sql));
-                                                ui.close_menu();
-                                            }
-                                            if antd_menu_item(ui, None, "生成 DROP TABLE 草稿", None, true, dark).clicked() {
-                                                actions.push(TreeAction::OpenSqlDraft(format!("删除 {tname}"), format!("DROP TABLE {q};")));
-                                                ui.close_menu();
-                                            }
-                                        });
+                                        if can_mutate_ddl {
+                                            antd_submenu(ui, "删除与清空草稿", dark, |ui| {
+                                                let q = sql_drafts::quote_qualified(active_engine, &sc_for_tbl, &tname);
+                                                if antd_menu_item(ui, None, "生成 TRUNCATE / 清空草稿", None, true, dark).clicked() {
+                                                    let sql = if active_engine == DatabaseEngine::Sqlite {
+                                                        format!("DELETE FROM {q};")
+                                                    } else {
+                                                        format!("TRUNCATE TABLE {q};")
+                                                    };
+                                                    actions.push(TreeAction::OpenSqlDraft(format!("清空 {tname}"), sql));
+                                                    ui.close_menu();
+                                                }
+                                                if antd_menu_item(ui, None, "生成 DROP TABLE 草稿", None, true, dark).clicked() {
+                                                    actions.push(TreeAction::OpenSqlDraft(format!("删除 {tname}"), format!("DROP TABLE {q};")));
+                                                    ui.close_menu();
+                                                }
+                                            });
+                                        }
                                         antd_menu_divider(ui, dark);
                                         if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                                     });
@@ -5525,7 +5848,7 @@ impl DbStudioNextApp {
                                     ui.label(
                                         RichText::new(format!("匹配 {} / {} 行", filtered_indices.len(), total_rows))
                                             .small()
-                                            .color(muted),
+                                            .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
                                     );
                                 }
                             }
@@ -5541,6 +5864,35 @@ impl DbStudioNextApp {
                                         .clicked()
                                     {
                                         export_clicked = true;
+                                    }
+                                    if !qr.rows.is_empty() {
+                                        if ui.small_button("NDJSON").on_hover_text("复制当前结果为 NDJSON (JSON Lines)").clicked() {
+                                            match db_core::export::export_ndjson(qr) {
+                                                Ok(txt) => {
+                                                    ui.ctx().copy_text(txt);
+                                                    self.status_text = format!("已复制 {} 行为 NDJSON", qr.rows.len());
+                                                }
+                                                Err(e) => self.status_text = format!("导出 NDJSON 失败：{e}"),
+                                            }
+                                        }
+                                        if ui.small_button("Markdown").on_hover_text("复制当前结果为 Markdown 表格").clicked() {
+                                            let txt = db_core::export::export_markdown(qr);
+                                            ui.ctx().copy_text(txt);
+                                            self.status_text = format!("已复制 {} 行为 Markdown 表格", qr.rows.len());
+                                        }
+                                        if let Some(profile) = self.active_profile() {
+                                            if profile.engine.commercial_capabilities().supports_sql_insert_export {
+                                                if ui.small_button("INSERT").on_hover_text("复制当前结果为方言感知 SQL INSERT 语句").clicked() {
+                                                    match db_core::export::export_sql_inserts(profile.engine, "", "target_table", qr, 50) {
+                                                        Ok(txt) => {
+                                                            ui.ctx().copy_text(txt);
+                                                            self.status_text = format!("已复制 {} 行为 SQL INSERT", qr.rows.len());
+                                                        }
+                                                        Err(e) => self.status_text = format!("生成 SQL INSERT 失败：{e}"),
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                     let meta_txt = if qr.preview.as_ref().is_some_and(|p| p.omitted_rows > 0) {
                                         format!("共 {} 行（预览前 {} 行） · {} 列 · {} ms", format_thousands(qr.row_count), qr.rows.len(), qr.columns.len(), qr.duration_ms)
@@ -5592,9 +5944,22 @@ impl DbStudioNextApp {
 
                 if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) {
                     if let Some(ref prev) = qr.preview {
-                        if prev.omitted_rows > 0 {
+                        if prev.omitted_rows > 0 || prev.has_more {
                             let notice_bg = if dark { Color32::from_rgb(0x2F, 0x28, 0x1A) } else { Color32::from_rgb(0xFF, 0xFA, 0xEB) };
                             let notice_fg = if dark { Color32::from_rgb(0xFB, 0xBF, 0x24) } else { Color32::from_rgb(0x92, 0x40, 0x0E) };
+                            let notice_msg = if prev.omitted_rows > 0 {
+                                format!(
+                                    "共 {} 行，当前表格仅预览前 {} 行（已省略 {} 行）。复制和网格导出仅包含预览，完整数据请使用「执行并导出」。",
+                                    format_thousands(qr.row_count),
+                                    qr.rows.len(),
+                                    format_thousands(prev.omitted_rows),
+                                )
+                            } else {
+                                format!(
+                                    "预览前 {} 行（还有更多记录）。为保护集群与客户端性能已停止继续拉取；完整数据请使用「执行并导出」或单独执行 COUNT(*)。",
+                                    format_thousands(qr.rows.len()),
+                                )
+                            };
                             egui::Frame::new()
                                 .fill(notice_bg)
                                 .inner_margin(Margin::symmetric(10, 4))
@@ -5605,14 +5970,9 @@ impl DbStudioNextApp {
                                         let (ir, _) = ui.allocate_exact_size(Vec2::splat(13.0), egui::Sense::hover());
                                         paint_icon(ui.painter(), ir, Icon::Info, notice_fg);
                                         ui.label(
-                                            RichText::new(format!(
-                                                "共 {} 行，当前表格仅预览前 {} 行（已省略 {} 行）。复制和网格导出仅包含预览，完整数据请使用「执行并导出」。",
-                                                format_thousands(qr.row_count),
-                                                qr.rows.len(),
-                                                format_thousands(prev.omitted_rows),
-                                            ))
-                                            .size(11.0)
-                                            .color(notice_fg),
+                                            RichText::new(notice_msg)
+                                                .size(11.0)
+                                                .color(notice_fg),
                                         );
                                     });
                                 });
@@ -6544,11 +6904,41 @@ impl DbStudioNextApp {
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
                             step_head(ui, "2", "目标数据库");
+                            if let Some(p) = self.active_profile() {
+                                if !p.engine.capabilities().supports_gis_import {
+                                    antd_alert(
+                                        ui,
+                                        AlertKind::Warning,
+                                        &format!(
+                                            "当前连接（{}）暂不支持直接矢量导入。请切换目标连接，或先使用「矢量文件转换」导出为 GeoParquet / CSV 后再接入。",
+                                            p.engine.display_name()
+                                        ),
+                                        dark,
+                                    );
+                                    ui.add_space(6.0);
+                                } else if p.engine == DatabaseEngine::Clickhouse {
+                                    antd_alert(
+                                        ui,
+                                        AlertKind::Info,
+                                        "ClickHouse 导入将走 HTTP FORMAT JSONEachRow 批量通道（支持 WKT / GeoJSON / 经纬度双列），不使用关系库 GiST 空间索引。",
+                                        dark,
+                                    );
+                                    ui.add_space(6.0);
+                                } else if p.engine == DatabaseEngine::Elasticsearch {
+                                    antd_alert(
+                                        ui,
+                                        AlertKind::Info,
+                                        "Elasticsearch 导入将走 _bulk NDJSON 批量通道（支持 geo_point / geo_shape 映射与环闭合校验），跳过关系库 Schema 与 GiST 选项。",
+                                        dark,
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                            }
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "连接", false, dark);
                                     antd_select(ui, "gx_imp_conn", &active_conn_display, half_w, dark, |ui| {
-                                        for p in &self.connections {
+                                        for p in self.connections.iter().filter(|p| p.engine.capabilities().supports_gis_import) {
                                             if ui.selectable_label(self.active_conn_id.as_deref() == Some(p.id.as_str()), format!("{} · {}", p.name, p.engine.display_name())).clicked() {
                                                 self.active_conn_id = Some(p.id.clone());
                                             }
@@ -7125,7 +7515,7 @@ impl DbStudioNextApp {
                                                     "拖动框选导入范围 · 仅对导入操作生效"
                                                 })
                                                 .size(10.5)
-                                                .color(muted),
+                                                .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
                                             );
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                                 let crs_label = self.gis_src_crs.clone();
@@ -7209,7 +7599,7 @@ impl DbStudioNextApp {
                                                     ui.label(
                                                         RichText::new("切换到「识别要素」后点击地图，或选择下方属性表中的一行。")
                                                             .size(10.5)
-                                                            .color(muted),
+                                                            .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
                                                     );
                                                 }
                                                 ui.add_space(4.0);
@@ -7231,7 +7621,7 @@ impl DbStudioNextApp {
                                                 .unwrap_or_else(|| "未知".into())
                                         ))
                                         .size(10.5)
-                                        .color(muted),
+                                        .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
                                     );
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         if antd_button(ui, "下一页", None, BtnKind::Default, dark).clicked() && self.gis_preview_page + 1 < total_pages {
@@ -7356,7 +7746,7 @@ impl DbStudioNextApp {
                                 ui.label(
                                     RichText::new("可勾选「导入前修复无效几何」以在导入时自动修复无效几何。")
                                         .size(10.5)
-                                        .color(muted),
+                                        .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
                                 );
                             });
                     }
@@ -7377,12 +7767,26 @@ impl DbStudioNextApp {
                         .show(ui, |ui| {
                             ui.set_width(inner_w);
                             step_head(ui, "1", "源数据库与表");
+                            if let Some(p) = self.active_profile() {
+                                if !p.engine.capabilities().supports_gis_export {
+                                    antd_alert(
+                                        ui,
+                                        AlertKind::Warning,
+                                        &format!(
+                                            "当前连接（{}）暂不支持作为空间导出源库，请切换到支持空间导出的连接。",
+                                            p.engine.display_name()
+                                        ),
+                                        dark,
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                            }
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "连接", false, dark);
                                     let mut switched_conn: Option<String> = None;
                                     antd_select(ui, "gx_exp_conn", &active_conn_display, half_w, dark, |ui| {
-                                        for p in &self.connections {
+                                        for p in self.connections.iter().filter(|p| p.engine.capabilities().supports_gis_export) {
                                             if ui.selectable_label(self.active_conn_id.as_deref() == Some(p.id.as_str()), format!("{} · {}", p.name, p.engine.display_name())).clicked() {
                                                 switched_conn = Some(p.id.clone());
                                             }
@@ -12511,7 +12915,7 @@ impl DbStudioNextApp {
                                     ui.horizontal(|ui| {
                                         ui.add_sized([cw * 0.18, 26.0], egui::Label::new(RichText::new(&task.name).strong()));
                                         ui.add_sized([cw * 0.08, 26.0], egui::Label::new(&task.task_kind));
-                                        ui.add_sized([cw * 0.16, 26.0], egui::Label::new(task.schedule_cron.trim_start_matches("*/").split_whitespace().next().map(|n| format!("每 {n} 分钟")).unwrap_or_else(|| task.schedule_cron.clone())));
+                                        ui.add_sized([cw * 0.16, 26.0], egui::Label::new(automation_runtime::describe_schedule(&task.schedule_cron)));
                                         let mut enabled = task.enabled;
                                         if antd_switch(ui, &mut enabled, "", dark).clicked() && enabled != task.enabled {
                                             if let Some(t) = self.automations.iter_mut().find(|t| t.id == id) {
@@ -12563,19 +12967,44 @@ impl DbStudioNextApp {
                                     }
                                 }
                             });
-                            antd_field_label(ui, "执行间隔（分钟）", true, dark);
-                            ui.add_sized([140.0, 30.0], egui::DragValue::new(&mut self.auto_new_interval).range(1..=1440).suffix(" 分钟"));
+                            antd_field_label(ui, "执行计划（Cron 表达式 · 本地时间）", true, dark);
+                            ui.horizontal_wrapped(|ui| {
+                                for (lbl, expr) in [
+                                    ("每 15 分钟", "*/15 * * * *"),
+                                    ("每小时", "0 * * * *"),
+                                    ("每天 01:00", "0 1 * * *"),
+                                    ("每周六 02:00", "0 2 * * 6"),
+                                    ("工作日 09:00", "0 9 * * 1-5"),
+                                ] {
+                                    if ui.small_button(lbl).clicked() {
+                                        self.auto_new_cron = expr.into();
+                                    }
+                                }
+                            });
+                            ui.horizontal(|ui| {
+                                antd_input(ui, &mut self.auto_new_cron, "0 1 * * *  (分 时 日 月 周)", 240.0, false, dark);
+                                ui.label(
+                                    RichText::new(automation_runtime::describe_schedule(&self.auto_new_cron))
+                                        .size(11.5)
+                                        .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
+                                );
+                            });
                             antd_field_label(ui, "SQL 脚本（支持多条语句，按分号拆分顺序执行）", true, dark);
                             ui.add(egui::TextEdit::multiline(&mut self.auto_new_sql).code_editor().desired_rows(5).desired_width(cw - 30.0).hint_text("SELECT 1;"));
                             if antd_button(ui, "保存任务", Some(Icon::Save), BtnKind::Primary, dark).clicked() {
                                 if self.auto_new_name.trim().is_empty() || self.auto_new_sql.trim().is_empty() || self.auto_new_conn.trim().is_empty() {
                                     self.push_toast(ToastKind::Warning, "请填写任务名称、连接和 SQL");
                                 } else {
+                                    let cron_expr = if self.auto_new_cron.trim().is_empty() {
+                                        format!("*/{} * * * *", self.auto_new_interval)
+                                    } else {
+                                        self.auto_new_cron.trim().to_string()
+                                    };
                                     self.automations.push(AutomationTask {
                                         id: Uuid::new_v4().to_string(),
                                         name: self.auto_new_name.trim().to_string(),
                                         task_kind: "sql".into(),
-                                        schedule_cron: format!("*/{} * * * *", self.auto_new_interval),
+                                        schedule_cron: cron_expr,
                                         payload_json: serde_json::json!({
                                             "connectionId": self.auto_new_conn.trim(),
                                             "sql": self.auto_new_sql.trim()
@@ -14503,10 +14932,7 @@ impl DbStudioNextApp {
                         let engine_label = connection_engine_label(self.new_conn_engine);
                         let prev_engine = self.new_conn_engine;
                         antd_select(ui, "modal_eng_cb", engine_label, full_w, dark, |ui| {
-                            for e in [
-                                DatabaseEngine::Postgres, DatabaseEngine::Mysql, DatabaseEngine::Mariadb,
-                                DatabaseEngine::Sqlserver, DatabaseEngine::Oracle, DatabaseEngine::Mongodb, DatabaseEngine::Sqlite,
-                            ] {
+                            for &e in DatabaseEngine::ALL {
                                 ui.selectable_value(&mut self.new_conn_engine, e, connection_engine_label(e));
                             }
                         });
@@ -14586,7 +15012,17 @@ impl DbStudioNextApp {
                             });
                             let supports_tls = matches!(
                                 self.new_conn_engine,
-                                DatabaseEngine::Postgres | DatabaseEngine::Mysql | DatabaseEngine::Mariadb
+                                DatabaseEngine::Postgres
+                                    | DatabaseEngine::Kingbase
+                                    | DatabaseEngine::Opengauss
+                                    | DatabaseEngine::Mysql
+                                    | DatabaseEngine::Mariadb
+                                    | DatabaseEngine::Doris
+                                    | DatabaseEngine::Starrocks
+                                    | DatabaseEngine::Tidb
+                                    | DatabaseEngine::Clickhouse
+                                    | DatabaseEngine::Trino
+                                    | DatabaseEngine::Elasticsearch
                             );
                             if supports_tls {
                                 antd_field_label(ui, "TLS 模式", false, dark);
@@ -14638,9 +15074,17 @@ impl DbStudioNextApp {
                                         });
                                 }
                             }
-                            if self.new_conn_engine == DatabaseEngine::Sqlserver {
-                                antd_checkbox(ui, &mut self.new_conn_encrypt, "加密连接", dark);
-                                antd_checkbox(ui, &mut self.new_conn_trust_cert, "信任服务器证书（适用于本地测试证书）", dark);
+                            if matches!(
+                                self.new_conn_engine,
+                                DatabaseEngine::Sqlserver
+                                    | DatabaseEngine::Clickhouse
+                                    | DatabaseEngine::Trino
+                                    | DatabaseEngine::Elasticsearch
+                            ) {
+                                if self.new_conn_engine == DatabaseEngine::Sqlserver {
+                                    antd_checkbox(ui, &mut self.new_conn_encrypt, "加密连接", dark);
+                                }
+                                antd_checkbox(ui, &mut self.new_conn_trust_cert, "信任服务器证书（适用于本地测试/自签证书）", dark);
                             }
                             if self.new_conn_engine != DatabaseEngine::Mongodb {
                                 antd_checkbox(ui, &mut self.new_conn_ssh_enabled, "通过 SSH 隧道连接", dark);
@@ -14868,7 +15312,17 @@ impl DbStudioNextApp {
                             path: None,
                             uri: effective_uri.clone(),
                             encrypt: if self.new_conn_engine == DatabaseEngine::Sqlserver { Some(self.new_conn_encrypt) } else { None },
-                            trust_server_certificate: if self.new_conn_engine == DatabaseEngine::Sqlserver { Some(self.new_conn_trust_cert) } else { None },
+                            trust_server_certificate: if matches!(
+                                self.new_conn_engine,
+                                DatabaseEngine::Sqlserver
+                                    | DatabaseEngine::Clickhouse
+                                    | DatabaseEngine::Trino
+                                    | DatabaseEngine::Elasticsearch
+                            ) {
+                                Some(self.new_conn_trust_cert)
+                            } else {
+                                None
+                            },
                             ssl: parsed_ssl,
                             tls_mode: parsed_tls,
                             tls_ca_pem: tls_ca_pem.clone(),
@@ -14918,7 +15372,17 @@ impl DbStudioNextApp {
                             path: None,
                             uri: effective_uri,
                             encrypt: if self.new_conn_engine == DatabaseEngine::Sqlserver { Some(self.new_conn_encrypt) } else { None },
-                            trust_server_certificate: if self.new_conn_engine == DatabaseEngine::Sqlserver { Some(self.new_conn_trust_cert) } else { None },
+                            trust_server_certificate: if matches!(
+                                self.new_conn_engine,
+                                DatabaseEngine::Sqlserver
+                                    | DatabaseEngine::Clickhouse
+                                    | DatabaseEngine::Trino
+                                    | DatabaseEngine::Elasticsearch
+                            ) {
+                                Some(self.new_conn_trust_cert)
+                            } else {
+                                None
+                            },
                             ssl: parsed_ssl,
                             tls_mode: parsed_tls,
                             tls_ca_pem,
@@ -16677,6 +17141,16 @@ fn engine_slug(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Sqlserver => "sqlserver",
         DatabaseEngine::Oracle => "oracle",
         DatabaseEngine::Mongodb => "mongodb",
+        DatabaseEngine::Doris => "doris",
+        DatabaseEngine::Starrocks => "starrocks",
+        DatabaseEngine::Tidb => "tidb",
+        DatabaseEngine::Clickhouse => "clickhouse",
+        DatabaseEngine::Trino => "trino",
+        DatabaseEngine::Hive => "hive",
+        DatabaseEngine::Elasticsearch => "elasticsearch",
+        DatabaseEngine::Kingbase => "kingbase",
+        DatabaseEngine::Opengauss => "opengauss",
+        DatabaseEngine::Dm8 => "dm8",
     }
 }
 
@@ -16689,6 +17163,16 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Sqlserver => "SQL Server",
         DatabaseEngine::Oracle => "Oracle",
         DatabaseEngine::Mongodb => "MongoDB",
+        DatabaseEngine::Doris => "Apache Doris",
+        DatabaseEngine::Starrocks => "StarRocks",
+        DatabaseEngine::Tidb => "TiDB",
+        DatabaseEngine::Clickhouse => "ClickHouse",
+        DatabaseEngine::Trino => "Trino / Presto",
+        DatabaseEngine::Hive => "Hive / Spark SQL",
+        DatabaseEngine::Elasticsearch => "Elasticsearch",
+        DatabaseEngine::Kingbase => "人大金仓 (KingbaseES)",
+        DatabaseEngine::Opengauss => "GaussDB / openGauss",
+        DatabaseEngine::Dm8 => "达梦 (DM8)",
     }
 }
 
@@ -16829,6 +17313,380 @@ impl eframe::App for DbStudioNextApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         self.render_modals(ctx);
+        if self.show_explain_modal {
+            let mut open = self.show_explain_modal;
+            egui::Window::new("执行计划 (EXPLAIN)")
+                .open(&mut open)
+                .default_size(egui::vec2(680.0, 420.0))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    if self.explain_loading {
+                        ui.label("正在获取执行计划...");
+                    } else if let Some(err) = &self.explain_error {
+                        ui.colored_label(Color32::from_rgb(0xDC, 0x26, 0x26), err);
+                    } else if let Some(plan) = &self.explain_plan {
+                        ui.strong(&plan.summary);
+                        if !plan.warnings.is_empty() {
+                            ui.add_space(4.0);
+                            for w in &plan.warnings {
+                                ui.colored_label(Color32::from_rgb(0xD9, 0x77, 0x06), format!("⚠ {w}"));
+                            }
+                        }
+                        ui.add_space(6.0);
+                        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                            if !plan.root_nodes.is_empty() {
+                                fn draw_node(ui: &mut egui::Ui, node: &db_core::explain::ExplainNode, depth: usize) {
+                                    let indent = "  ".repeat(depth);
+                                    let rel = node.relation.as_deref().unwrap_or("");
+                                    let cost = node.total_cost.map(|c| format!(" cost={c:.2}")).unwrap_or_default();
+                                    let rows = node.estimated_rows.map(|r| format!(" rows={r:.0}")).unwrap_or_default();
+                                    let line = format!("{indent}• {} {rel}{cost}{rows}", node.operation);
+                                    if node.warning.is_some() {
+                                        ui.colored_label(Color32::from_rgb(0xDC, 0x26, 0x26), line);
+                                    } else {
+                                        ui.label(line);
+                                    }
+                                    for ch in &node.children {
+                                        draw_node(ui, ch, depth + 1);
+                                    }
+                                }
+                                for n in &plan.root_nodes {
+                                    draw_node(ui, n, 0);
+                                }
+                                ui.separator();
+                            }
+                            ui.monospace(&plan.raw_text);
+                        });
+                    } else {
+                        ui.label("暂无执行计划结果。");
+                    }
+                });
+            self.show_explain_modal = open;
+        }
+        if self.show_sessions_modal {
+            let mut open = self.show_sessions_modal;
+            let mut do_refresh = false;
+            let mut kill_id: Option<String> = None;
+            egui::Window::new("实时会话监控")
+                .open(&mut open)
+                .default_size(egui::vec2(760.0, 420.0))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui.button("刷新").clicked() {
+                            do_refresh = true;
+                        }
+                        if self.sessions_loading {
+                            ui.label("正在加载...");
+                        }
+                    });
+                    if let Some(err) = &self.sessions_error {
+                        ui.colored_label(Color32::from_rgb(0xDC, 0x26, 0x26), err);
+                    } else {
+                        egui::ScrollArea::both().max_height(340.0).show(ui, |ui| {
+                            for s in &self.sessions {
+                                ui.horizontal(|ui| {
+                                    ui.monospace(&s.id);
+                                    ui.label(&s.user);
+                                    ui.label(&s.state);
+                                    if let Some(ms) = s.duration_ms {
+                                        ui.label(format!("{ms} ms"));
+                                    }
+                                    if s.can_cancel && ui.small_button("取消").clicked() {
+                                        kill_id = Some(s.id.clone());
+                                    }
+                                    ui.label(s.query_text.chars().take(80).collect::<String>());
+                                });
+                            }
+                        });
+                    }
+                });
+            self.show_sessions_modal = open;
+            if do_refresh {
+                if let Some(profile) = self.active_profile().cloned() {
+                    let tx = self.tx.clone();
+                    self.sessions_loading = true;
+                    self.rt.spawn(async move {
+                        let res = db_core::monitor::list_active_sessions(&profile)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(BgEvent::SessionsLoaded(res));
+                    });
+                }
+            }
+            if let Some(sid) = kill_id {
+                if let Some(profile) = self.active_profile().cloned() {
+                    let tx = self.tx.clone();
+                    self.rt.spawn(async move {
+                        let _ = db_core::monitor::kill_session(&profile, &sid, false).await;
+                        let res = db_core::monitor::list_active_sessions(&profile)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(BgEvent::SessionsLoaded(res));
+                    });
+                }
+            }
+        }
+        if self.show_snippets_modal {
+            let mut open = self.show_snippets_modal;
+            let active_eng = self.active_profile().map(|p| p.engine);
+            let mut insert_body: Option<String> = None;
+            egui::Window::new("SQL / DSL 代码片段库")
+                .open(&mut open)
+                .default_size(egui::vec2(560.0, 380.0))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    egui::ScrollArea::vertical().max_height(330.0).show(ui, |ui| {
+                        for snip in storage_core::snippets::builtin_snippets() {
+                            if let Some(eng) = active_eng {
+                                if !snip.matches_engine(eng) {
+                                    continue;
+                                }
+                            }
+                            ui.group(|ui| {
+                                ui.horizontal(|ui| {
+                                    ui.strong(&snip.title);
+                                    ui.monospace(format!("[{}]", snip.trigger));
+                                    if ui.small_button("插入").clicked() {
+                                        insert_body = Some(snip.body.clone());
+                                    }
+                                });
+                                ui.monospace(&snip.body);
+                            });
+                        }
+                    });
+                });
+            self.show_snippets_modal = open;
+            if let Some(body) = insert_body {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    if !tab.sql.trim().is_empty() {
+                        tab.sql.push_str("\n\n");
+                    }
+                    tab.sql.push_str(&body);
+                }
+                self.push_toast(ToastKind::Success, "已插入代码片段");
+            }
+        }
+        if self.show_er_modal {
+            let mut open = self.show_er_modal;
+            egui::Window::new("ER 关系图（外键逆向）")
+                .open(&mut open)
+                .default_size(egui::vec2(720.0, 460.0))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    if self.er_loading {
+                        ui.label("正在解析表结构与外键关系...");
+                    } else if let Some(err) = &self.er_error {
+                        ui.colored_label(Color32::from_rgb(0xDC, 0x26, 0x26), err);
+                    } else if let Some(graph) = &self.er_graph {
+                        ui.strong(format!(
+                            "Schema: {} · {} 张表 · {} 条外键关系",
+                            graph.schema,
+                            graph.tables.len(),
+                            graph.relations.len()
+                        ));
+                        ui.separator();
+                        egui::ScrollArea::vertical().max_height(380.0).show(ui, |ui| {
+                            if !graph.relations.is_empty() {
+                                ui.strong("外键关系");
+                                for rel in &graph.relations {
+                                    ui.monospace(format!(
+                                        "{}.{}  ──▶  {}.{}  ({})",
+                                        rel.from_table, rel.from_column, rel.to_table, rel.to_column, rel.constraint_name
+                                    ));
+                                }
+                                ui.separator();
+                            }
+                            ui.strong("表节点");
+                            for t in &graph.tables {
+                                ui.collapsing(format!("{} ({} 列)", t.name, t.columns.len()), |ui| {
+                                    for c in &t.columns {
+                                        let pk = if c.primary_key { " [PK]" } else { "" };
+                                        ui.monospace(format!("  {}: {}{pk}", c.name, c.data_type));
+                                    }
+                                });
+                            }
+                        });
+                    } else {
+                        ui.label("暂无 ER 图数据。");
+                    }
+                });
+            self.show_er_modal = open;
+        }
+        if self.show_tx_modal {
+            let mut open = self.show_tx_modal;
+            let mut action_req: Option<&'static str> = None;
+            egui::Window::new("手动事务控制")
+                .open(&mut open)
+                .default_size(egui::vec2(420.0, 200.0))
+                .resizable(false)
+                .show(ctx, |ui| {
+                    ui.label(&self.tx_status_msg);
+                    if let Some(tab_id) = &self.tx_active_tab {
+                        ui.colored_label(Color32::from_rgb(0xD9, 0x77, 0x06), format!("活跃事务标签页：{tab_id}"));
+                    }
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        if ui.button("开启事务 (BEGIN)").clicked() {
+                            action_req = Some("begin");
+                        }
+                        if ui.add_enabled(self.tx_active_tab.is_some(), egui::Button::new("提交 (COMMIT)")).clicked() {
+                            action_req = Some("commit");
+                        }
+                        if ui.add_enabled(self.tx_active_tab.is_some(), egui::Button::new("回滚 (ROLLBACK)")).clicked() {
+                            action_req = Some("rollback");
+                        }
+                    });
+                });
+            self.show_tx_modal = open;
+            if let Some(act) = action_req {
+                if let (Some(profile), Some(tab_id)) = (
+                    self.active_profile().cloned(),
+                    self.tabs.get(self.active_tab_idx).map(|t| t.id.clone()),
+                ) {
+                    let mgr = self.tx_manager.clone();
+                    let tx = self.tx.clone();
+                    self.rt.spawn(async move {
+                        let res = match act {
+                            "begin" => mgr.begin(&tab_id, &profile).await.map(|_| "已开启手动事务".to_string()).map_err(|e| e.to_string()),
+                            "commit" => mgr.commit(&tab_id).await.map(|_| "事务已提交".to_string()).map_err(|e| e.to_string()),
+                            _ => mgr.rollback(&tab_id).await.map(|_| "事务已回滚".to_string()).map_err(|e| e.to_string()),
+                        };
+                        let _ = tx.send(BgEvent::ManualTxDone { action: act.into(), result: res });
+                    });
+                }
+            }
+        }
+        if self.show_objects_modal {
+            let mut open = self.show_objects_modal;
+            let mut load_kind: Option<db_core::objects::DbObjectKind> = None;
+            let eng = self.active_profile().map(|p| p.engine);
+            egui::Window::new("扩展数据库对象")
+                .open(&mut open)
+                .default_size(egui::vec2(560.0, 380.0))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let kinds = [
+                            (db_core::objects::DbObjectKind::MaterializedView, "物化视图"),
+                            (db_core::objects::DbObjectKind::Sequence, "序列"),
+                            (db_core::objects::DbObjectKind::Trigger, "触发器"),
+                            (db_core::objects::DbObjectKind::Procedure, "存储过程"),
+                            (db_core::objects::DbObjectKind::Function, "函数"),
+                        ];
+                        for (k, lbl) in kinds {
+                            if eng.is_some_and(|e| db_core::objects::is_object_supported(e, k)) {
+                                if ui.selectable_label(self.objects_kind == k, lbl).clicked() {
+                                    self.objects_kind = k;
+                                    load_kind = Some(k);
+                                }
+                            }
+                        }
+                    });
+                    ui.separator();
+                    if self.objects_loading {
+                        ui.label("正在加载对象...");
+                    } else if let Some(err) = &self.objects_error {
+                        ui.colored_label(Color32::from_rgb(0xDC, 0x26, 0x26), err);
+                    } else if self.objects_list.is_empty() {
+                        ui.label("点击上方对象类型以查询（当前无记录）。");
+                    } else {
+                        egui::ScrollArea::vertical().max_height(290.0).show(ui, |ui| {
+                            for obj in &self.objects_list {
+                                ui.monospace(format!("{}.{}", obj.schema, obj.name));
+                            }
+                        });
+                    }
+                });
+            self.show_objects_modal = open;
+            if let Some(kind) = load_kind {
+                if let Some(profile) = self.active_profile().cloned() {
+                    let schema = if self.active_schema.trim().is_empty() {
+                        Self::default_schema(&profile)
+                    } else {
+                        self.active_schema.clone()
+                    };
+                    let tx = self.tx.clone();
+                    self.objects_loading = true;
+                    self.objects_error = None;
+                    self.rt.spawn(async move {
+                        let res = db_core::objects::list_objects(&profile, &schema, kind)
+                            .await
+                            .map_err(|e| e.to_string());
+                        let _ = tx.send(BgEvent::ObjectsLoaded(res));
+                    });
+                }
+            }
+        }
+        if self.show_rbac_modal {
+            let mut open = self.show_rbac_modal;
+            let profile_opt = self.active_profile().cloned();
+            egui::Window::new("权限矩阵与 GRANT/REVOKE 预览")
+                .open(&mut open)
+                .default_size(egui::vec2(540.0, 360.0))
+                .resizable(true)
+                .show(ctx, |ui| {
+                    if let Some(profile) = &profile_opt {
+                        let lvl = profile.engine.commercial_capabilities().rbac_level;
+                        if lvl == storage_core::RbacSupportLevel::ReadOnlyOrLimited {
+                            ui.colored_label(
+                                Color32::from_rgb(0xD9, 0x77, 0x06),
+                                format!("{} 当前仅支持只读权限审阅。", profile.engine.display_name()),
+                            );
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label("角色/用户：");
+                                ui.text_edit_singleline(&mut self.rbac_principal);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label("目标表名：");
+                                ui.text_edit_singleline(&mut self.rbac_table);
+                            });
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.rbac_grant_select, "SELECT");
+                                ui.checkbox(&mut self.rbac_grant_insert, "INSERT");
+                                ui.checkbox(&mut self.rbac_grant_update, "UPDATE");
+                                ui.checkbox(&mut self.rbac_grant_delete, "DELETE");
+                            });
+                            if ui.button("生成 GRANT/REVOKE 预览").clicked() {
+                                let mut grants = Vec::new();
+                                let mut revokes = Vec::new();
+                                if self.rbac_grant_select { grants.push("SELECT".into()); } else { revokes.push("SELECT".into()); }
+                                if self.rbac_grant_insert { grants.push("INSERT".into()); } else { revokes.push("INSERT".into()); }
+                                if self.rbac_grant_update { grants.push("UPDATE".into()); } else { revokes.push("UPDATE".into()); }
+                                if self.rbac_grant_delete { grants.push("DELETE".into()); } else { revokes.push("DELETE".into()); }
+                                let schema = if self.active_schema.trim().is_empty() {
+                                    Self::default_schema(profile)
+                                } else {
+                                    self.active_schema.clone()
+                                };
+                                let diff = db_core::rbac::PrivilegeDiff {
+                                    principal: self.rbac_principal.trim().to_string(),
+                                    schema,
+                                    table: self.rbac_table.trim().to_string(),
+                                    grants,
+                                    revokes,
+                                };
+                                self.rbac_preview_sql = match db_core::rbac::build_grant_revoke_sql(profile.engine, &diff) {
+                                    Ok(s) => s,
+                                    Err(e) => format!("-- {e}"),
+                                };
+                            }
+                            if !self.rbac_preview_sql.is_empty() {
+                                ui.separator();
+                                ui.monospace(&self.rbac_preview_sql);
+                                if ui.small_button("复制 SQL").clicked() {
+                                    ui.ctx().copy_text(self.rbac_preview_sql.clone());
+                                    self.status_text = "已复制 GRANT/REVOKE 预览 SQL".into();
+                                }
+                            }
+                        }
+                    } else {
+                        ui.label("请先选择数据库连接。");
+                    }
+                });
+            self.show_rbac_modal = open;
+        }
         self.render_toasts(ctx);
 
         // Wake the UI while background model/query/GIS/export tasks are running so

@@ -167,7 +167,7 @@ fn build_pg_tls_config(profile: &ConnectionProfile) -> Result<rustls::ClientConf
     Ok(config)
 }
 
-async fn connect_pg(profile: &ConnectionProfile) -> Result<Client> {
+pub(crate) async fn connect_pg(profile: &ConnectionProfile) -> Result<Client> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
     let port = profile.port.unwrap_or(5432);
     let user = profile.user.as_deref().unwrap_or("postgres");

@@ -153,7 +153,7 @@ async fn verify_mysql_ca_preflight(profile: &ConnectionProfile, host: &str, port
     Ok(())
 }
 
-async fn connect_mysql(profile: &ConnectionProfile) -> Result<(Pool, Conn)> {
+pub(crate) async fn connect_mysql(profile: &ConnectionProfile) -> Result<(Pool, Conn)> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
     let port = profile.port.unwrap_or(3306);
     let user = profile.user.as_deref().unwrap_or("root");
