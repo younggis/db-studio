@@ -30,26 +30,95 @@ fn ensure_input(input: Option<&LayerHandle>) -> Result<&LayerHandle, String> {
 pub fn run_detect_encoding(input: Option<&LayerHandle>) -> Result<(String, Vec<String>), String> {
     let h = ensure_input(input)?;
     let p = PathBuf::from(&h.path);
-    let bytes = std::fs::read(&p).unwrap_or_default();
-    let sample = &bytes[..bytes.len().min(64 * 1024)];
-    let enc = if sample.starts_with(&[0xEF, 0xBB, 0xBF]) {
-        "UTF-8-BOM"
-    } else if std::str::from_utf8(sample).is_ok() {
-        "UTF-8"
-    } else {
-        "GB18030 / ANSI"
-    };
-    let cpg_hint = p.with_extension("cpg");
-    let mut warnings = Vec::new();
-    let summary = if cpg_hint.exists() {
-        let cpg = std::fs::read_to_string(&cpg_hint).unwrap_or_default();
-        format!("探测编码：{enc}（同目录 .cpg 声明：{}）", cpg.trim())
-    } else {
-        if enc != "UTF-8" && enc != "UTF-8-BOM" {
-            warnings.push("文件可能非 UTF-8 编码，导入前建议显式指定源文件编码（如 GB18030）。".into());
+    let detection = gis_core::encoding::detect_gis_encoding(&p, None)
+        .map_err(|e| e.to_string())?;
+    let mut warnings = detection.warnings.clone();
+    let encoding = detection
+        .detected_encoding
+        .clone()
+        .or_else(|| detection.declared_encoding.clone());
+    let ext = p
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
+        .unwrap_or_default();
+    let is_text = matches!(
+        ext.as_str(),
+        ".csv"
+            | ".tsv"
+            | ".geojson"
+            | ".json"
+            | ".geojsonl"
+            | ".geojsonseq"
+            | ".kml"
+            | ".gml"
+            | ".dxf"
+            | ".mif"
+    );
+    let is_legacy = matches!(ext.as_str(), ".shp" | ".dbf" | ".tab");
+    // Text formats default to UTF-8 in GDAL, so when detection is inconclusive
+    // (e.g. mojibake text) we fall back to UTF-8 to still run the repair pass.
+    let prepare_encoding = match &encoding {
+        Some(e) => {
+            let is_utf8 = gis_core::encoding::normalize_text_encoding(e)
+                .ok()
+                .as_deref()
+                == Some("UTF-8");
+            if is_legacy && is_utf8 {
+                None
+            } else {
+                Some(e.clone())
+            }
         }
-        format!("探测编码：{enc}（样本 {} 字节）", sample.len())
+        None => {
+            if is_text {
+                Some("UTF-8".to_string())
+            } else {
+                None
+            }
+        }
     };
+    let summary = match &encoding {
+        Some(e) => format!("探测编码：{e}（来源：{}）", detection.source),
+        None if is_text => "探测编码：UTF-8（回退，来源：unknown）".to_string(),
+        None => format!("探测编码：未识别（来源：{}）", detection.source),
+    };
+    // Analyse (report-only) so reversible repairs and irreversible blocking are
+    // surfaced to the agent, without ever creating an import-blocking failure.
+    let prepared = prepare_encoding
+        .map(|enc| {
+            gis_core::encoding::prepare_gis_encoding_copy(
+                &p,
+                Some(&enc),
+                &gis_core::encoding::EncodingPrepareOptions {
+                    layers: Vec::new(),
+                    accept_garbled_text: false,
+                    report_only: true,
+                },
+            )
+        })
+        .transpose();
+    match prepared {
+        Ok(Some(prep)) => {
+            warnings.extend(prep.warnings.iter().cloned());
+            if let Some(repair) = &prep.repair {
+                if repair.applied {
+                    warnings.push(format!(
+                        "可修复乱码 {} 处（字段：{}）",
+                        repair.count,
+                        repair.fields.join(", ")
+                    ));
+                }
+            }
+            if let Some(issue) = &prep.issue {
+                warnings.push(format!("检测到乱码问题：{}", issue.message));
+            }
+            if prep.path.as_path() != p.as_path() {
+                prep.cleanup();
+            }
+        }
+        Ok(None) => {}
+        Err(e) => warnings.push(format!("乱码分析不可用：{e}")),
+    }
     Ok((summary, warnings))
 }
 

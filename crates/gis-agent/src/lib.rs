@@ -2492,6 +2492,35 @@ mod tests {
     }
 
     #[test]
+    fn detect_encoding_tool_reports_mojibake_repair() {
+        let dir = std::env::temp_dir()
+            .join(format!("dbstudio-gis-enc-detect-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("garbled.csv");
+        // UTF-8 bytes that decode to GBK mojibake ("合并输出" re-encoded as UTF-8).
+        std::fs::write(&csv, "name\r\n鍚堝苟杈撳嚭\r\n").unwrap();
+        let handle = LayerHandle {
+            id: "L1".into(),
+            path: csv.display().to_string(),
+            label: "garbled.csv".into(),
+            is_temp: false,
+            geometry_type: None,
+            feature_count: None,
+            crs: None,
+        };
+        let (summary, warnings) =
+            vector_tools::run_detect_encoding(Some(&handle)).expect("detect encoding");
+        assert!(summary.contains("UTF-8"), "summary={summary}");
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("可修复乱码") || w.contains("乱码问题")),
+            "warnings={warnings:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn sample_workspace_plan_runs_with_approval_gate() {
         let mut session = AgentSession::new();
         let handles = session.load_sample_workspace().expect("sample workspace");

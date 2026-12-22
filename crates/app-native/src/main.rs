@@ -235,7 +235,13 @@ enum BgEvent {
     ColumnsLoaded { table: String, columns: Result<Vec<ColumnInfo>, String> },
     GisExportColumnsLoaded { table: String, columns: Result<Vec<ColumnInfo>, String> },
     ConnectionTested { msg: String, ok: bool },
-    GisInspectDone(Result<gis_core::gdal_ffi::NativeInspectResult, String>),
+    GisInspectDone {
+        result: Result<gis_core::gdal_ffi::NativeInspectResult, String>,
+        summary: String,
+        warnings: Vec<String>,
+        issue: Option<gis_core::encoding::EncodingIssue>,
+    },
+    GisEncodingBlocked { issue: gis_core::encoding::EncodingIssue, warnings: Vec<String> },
     GisGeometryCheckDone { layer: String, result: Result<(usize, usize), String> },
     LayerHealthDone {
         path: String,
@@ -243,7 +249,12 @@ enum BgEvent {
         invalid_count: Option<usize>,
     },
     GisPreviewBatch { name: String, batch: gis_core::gdal_ffi::NativePreviewResult, is_first: bool },
-    GisPreviewDone { name: String, result: Result<gis_core::gdal_ffi::NativePreviewResult, String> },
+    GisPreviewDone {
+        name: String,
+        result: Result<gis_core::gdal_ffi::NativePreviewResult, String>,
+        warnings: Vec<String>,
+        issue: Option<gis_core::encoding::EncodingIssue>,
+    },
     GisOpDone(Result<String, String>),
     MigrateDone(Result<String, String>),
     GisMigrateDatabasesLoaded { conn_id: String, databases: Result<Vec<String>, String> },
@@ -506,6 +517,10 @@ struct DbStudioNextApp {
     gis_src_crs: String,
     gis_dst_crs: String,
     gis_encoding: String,
+    gis_encoding_warnings: Vec<String>,
+    gis_encoding_issue: Option<gis_core::encoding::EncodingIssue>,
+    gis_accept_garbled_text: bool,
+    gis_encoding_summary: String,
     gis_inspect: Option<gis_core::gdal_ffi::NativeInspectResult>,
     gis_selected_layer: String,
     gis_preview_loading: bool,
@@ -781,6 +796,197 @@ fn spatial_preview_srid(value: &Value) -> Option<u32> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Shared GIS encoding detection / repair integration (gis_core::encoding).
+// ---------------------------------------------------------------------------
+
+/// Outcome of preparing a staged, encoding-repaired copy for inspection,
+/// preview, import, or conversion.
+#[derive(Debug)]
+struct GisEncodingPrep {
+    prepared: gis_core::encoding::PreparedEncodingCopy,
+    summary: String,
+    warnings: Vec<String>,
+    issue: Option<gis_core::encoding::EncodingIssue>,
+}
+
+/// Distinguishes an irreversible-mojibake block (with structured issue) from
+/// any other preparation failure so the UI can offer an explicit "continue".
+#[derive(Debug)]
+enum GisEncodingError {
+    Blocked {
+        issue: gis_core::encoding::EncodingIssue,
+        warnings: Vec<String>,
+    },
+    Other(String),
+}
+
+impl GisEncodingError {
+    fn message(&self) -> String {
+        match self {
+            GisEncodingError::Blocked { issue, .. } => issue.message.clone(),
+            GisEncodingError::Other(msg) => msg.clone(),
+        }
+    }
+}
+
+/// Cleans up a prepared copy only when it is an actually-staged temp copy (i.e.
+/// its path differs from the immutable source). `PreparedEncodingCopy::cleanup`
+/// removes a `dbstudio-gis-*` temp directory by heuristic, which must never be
+/// applied to the source's own directory.
+fn cleanup_prepared_copy(
+    prepared: &gis_core::encoding::PreparedEncodingCopy,
+    source: &std::path::Path,
+) {
+    if prepared.path.as_path() != source {
+        prepared.cleanup();
+    }
+}
+
+/// Result of the import/convert prepare + translate step (produced in a
+/// blocking thread and consumed on the UI side).
+enum ImportEncodingOutcome {
+    Blocked {
+        issue: gis_core::encoding::EncodingIssue,
+        warnings: Vec<String>,
+    },
+    Failed(String),
+    Translated(Result<(), String>),
+}
+
+fn gis_extension_lower(path: &std::path::Path) -> String {
+    path.extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
+        .unwrap_or_default()
+}
+
+/// Chooses the encoding argument forwarded to `prepare_gis_encoding_copy`.
+///
+/// Legacy formats (SHP/DBF/TAB) are only staged when a non-UTF-8 source
+/// encoding was detected or declared (preserving the previous streaming pass
+/// for clean UTF-8 Shapefiles), while text formats are always staged — falling
+/// back to UTF-8 when detection is inconclusive — so reversible mojibake repair
+/// and irreversible blocking are still applied.
+fn gis_is_text_staging_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        ".csv"
+            | ".tsv"
+            | ".geojson"
+            | ".json"
+            | ".geojsonl"
+            | ".geojsonseq"
+            | ".kml"
+            | ".gml"
+            | ".dxf"
+            | ".mif"
+    )
+}
+
+fn gis_prepare_encoding_arg(path: &std::path::Path, effective: Option<&str>) -> Option<String> {
+    let ext = gis_extension_lower(path);
+    let is_legacy = matches!(ext.as_str(), ".shp" | ".dbf" | ".tab");
+    match effective {
+        Some(effective) => {
+            let is_utf8 = gis_core::encoding::normalize_text_encoding(effective)
+                .ok()
+                .as_deref()
+                == Some("UTF-8");
+            if is_legacy && is_utf8 {
+                None
+            } else {
+                Some(effective.to_string())
+            }
+        }
+        None => {
+            if gis_is_text_staging_extension(&ext) {
+                Some("UTF-8".to_string())
+            } else {
+                None
+            }
+        }
+    }
+}
+
+fn format_gis_encoding_summary(
+    detection: &gis_core::encoding::TextEncodingDetection,
+    prepared: &gis_core::encoding::PreparedEncodingCopy,
+) -> String {
+    let encoding = detection
+        .detected_encoding
+        .clone()
+        .or_else(|| detection.declared_encoding.clone())
+        .unwrap_or_else(|| "未识别".to_string());
+    let mut parts = vec![format!("{encoding} · {}", detection.source)];
+    if let Some(confidence) = detection.confidence {
+        parts.push(format!("{:.0}%", (confidence * 100.0).round()));
+    }
+    if let Some(repair) = &prepared.repair {
+        if repair.applied {
+            parts.push(format!("已修复 {} 处乱码", repair.count));
+        }
+    }
+    if let Some(issue) = &prepared.issue {
+        parts.push(match issue.status.as_str() {
+            "irrecoverable" => "存在不可恢复乱码".to_string(),
+            other => format!("存在乱码（{other}）"),
+        });
+    }
+    parts.join(" · ")
+}
+
+/// Detects the source encoding, prepares a staged repaired copy, and bundles the
+/// human-readable summary, warnings, and blocking issue for the UI.
+fn prepare_gis_encoding(
+    path: &str,
+    user_override: &str,
+    layers: Vec<String>,
+    accept_garbled_text: bool,
+    report_only: bool,
+) -> Result<GisEncodingPrep, GisEncodingError> {
+    let p = std::path::Path::new(path);
+    let override_opt = if user_override.trim().is_empty() {
+        None
+    } else {
+        Some(user_override.trim())
+    };
+    let detection = gis_core::encoding::detect_gis_encoding(p, override_opt)
+        .map_err(|e| GisEncodingError::Other(e.to_string()))?;
+    let effective = detection
+        .detected_encoding
+        .clone()
+        .or_else(|| detection.declared_encoding.clone());
+    let encoding_arg = gis_prepare_encoding_arg(p, effective.as_deref());
+    let prepared = match gis_core::encoding::prepare_gis_encoding_copy(
+        p,
+        encoding_arg.as_deref(),
+        &gis_core::encoding::EncodingPrepareOptions {
+            layers,
+            accept_garbled_text,
+            report_only,
+        },
+    ) {
+        Ok(prepared) => prepared,
+        Err(gis_core::GisCoreError::EncodingBlocked(issue)) => {
+            return Err(GisEncodingError::Blocked {
+                issue,
+                warnings: detection.warnings,
+            });
+        }
+        Err(e) => return Err(GisEncodingError::Other(e.to_string())),
+    };
+    let mut warnings = detection.warnings.clone();
+    warnings.extend(prepared.warnings.iter().cloned());
+    let summary = format_gis_encoding_summary(&detection, &prepared);
+    let issue = prepared.issue.clone();
+    Ok(GisEncodingPrep {
+        prepared,
+        summary,
+        warnings,
+        issue,
+    })
+}
+
 impl DbStudioNextApp {
     fn new(cc: &eframe::CreationContext<'_>, started_at: Instant) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
@@ -1028,6 +1234,10 @@ impl DbStudioNextApp {
             gis_src_crs: String::new(),
             gis_dst_crs: String::new(),
             gis_encoding: String::new(),
+            gis_encoding_warnings: Vec::new(),
+            gis_encoding_issue: None,
+            gis_accept_garbled_text: false,
+            gis_encoding_summary: String::new(),
             gis_inspect: None,
             gis_selected_layer: String::new(),
             gis_preview_loading: false,
@@ -1520,27 +1730,42 @@ impl DbStudioNextApp {
                         self.push_toast(if ok { ToastKind::Success } else { ToastKind::Error }, display);
                     }
                 }
-                BgEvent::GisInspectDone(res) => match res {
-                    Ok(info) => {
-                        let first_layer = info.layers.first().map(|l| l.name.clone());
-                        self.status_text = format!("GIS 检视成功：{} ({} 图层)，正在加载空间预览…", info.driver_short_name, info.layers.len());
-                        self.gis_inspect = Some(info);
-                        self.gis_preview_error = None;
-                        if let Some(layer_name) = first_layer {
-                            self.select_gis_layer(layer_name);
-                        } else {
+                BgEvent::GisInspectDone { result, summary, warnings, issue } => {
+                    self.gis_encoding_summary = summary;
+                    self.gis_encoding_warnings = warnings;
+                    self.gis_encoding_issue = issue;
+                    match result {
+                        Ok(info) => {
+                            let first_layer = info.layers.first().map(|l| l.name.clone());
+                            self.status_text = format!("GIS 检视成功：{} ({} 图层)，正在加载空间预览…", info.driver_short_name, info.layers.len());
+                            self.gis_inspect = Some(info);
+                            self.gis_preview_error = None;
+                            if let Some(layer_name) = first_layer {
+                                self.select_gis_layer(layer_name);
+                            } else {
+                                self.gis_preview_loading = false;
+                            }
+                        }
+                        Err(e) => {
+                            self.gis_inspect = None;
                             self.gis_preview_loading = false;
+                            self.map_layers.clear();
+                            let msg = format!("GIS 检视失败：{e}");
+                            self.gis_preview_error = Some(msg.clone());
+                            self.status_text = msg.clone();
+                            self.push_toast(ToastKind::Error, msg);
                         }
                     }
-                    Err(e) => {
-                        self.gis_inspect = None;
-                        self.gis_preview_loading = false;
-                        self.map_layers.clear();
-                        let msg = format!("GIS 检视失败：{e}");
-                        self.gis_preview_error = Some(msg.clone());
-                        self.status_text = msg.clone();
-                        self.push_toast(ToastKind::Error, msg);
-                    }
+                },
+                BgEvent::GisEncodingBlocked { issue, warnings } => {
+                    self.gis_transfer_busy = false;
+                    self.gis_encoding_warnings = warnings;
+                    self.gis_encoding_issue = Some(issue.clone());
+                    self.status_text = "已阻止导入/转换：检测到乱码".into();
+                    self.push_toast(
+                        ToastKind::Warning,
+                        format!("检测到乱码：{} 勾选「按原样继续」后重试可强制导入。", issue.message),
+                    );
                 },
                 BgEvent::GisGeometryCheckDone { layer, result } => match result {
                     Ok((feature_count, invalid_count)) => {
@@ -1604,8 +1829,10 @@ impl DbStudioNextApp {
                     let loaded = self.map_layers.first().map(|l| l.geometries.len()).unwrap_or(0);
                     self.status_text = format!("正在流式加载图层「{name}」（已显示 {loaded} 要素）...");
                 }
-                BgEvent::GisPreviewDone { name, result } => {
+                BgEvent::GisPreviewDone { name, result, warnings, issue } => {
                     self.gis_preview_loading = false;
+                    self.gis_encoding_warnings = warnings;
+                    self.gis_encoding_issue = issue;
                     match result {
                         Ok(prev) => {
                             let same_layer = self.map_layers.first().is_some_and(|l| l.name == name);
@@ -2667,69 +2894,9 @@ impl DbStudioNextApp {
         });
     }
 
-    fn normalize_gis_encoding(encoding: &str) -> String {
-        let upper = encoding.trim().to_ascii_uppercase();
-        match upper.as_str() {
-            "GBK" | "GB2312" | "CP936" | "936" | "WINDOWS-936" | "WINDOWSSIMPCHINESE" => "CP936".into(),
-            "GB18030" | "54936" => "GB18030".into(),
-            "BIG5" | "CP950" | "950" => "CP950".into(),
-            "UTF8" | "UTF-8" => "UTF-8".into(),
-            _ => encoding.trim().to_string(),
-        }
-    }
-
-    /// Auto-detects Shapefile/MapInfo legacy GBK/CP936 encoding (matching `packages/gis/src/encoding.ts`)
-    /// so Chinese attribute values and field names render cleanly instead of mojibake ``.
-    fn gis_encoding_options_and_env(path: &str, user_encoding: &str) -> (Vec<String>, BTreeMap<String, String>) {
-        let mut env = BTreeMap::new();
-        let trimmed = user_encoding.trim();
-        if !trimmed.is_empty() {
-            let norm = Self::normalize_gis_encoding(trimmed);
-            env.insert("SHAPE_ENCODING".into(), norm.clone());
-            return (vec![format!("ENCODING={norm}")], env);
-        }
-
-        let p = std::path::Path::new(path);
-        let ext = p
-            .extension()
-            .and_then(|e| e.to_str())
-            .map(|s| s.to_ascii_lowercase())
-            .unwrap_or_default();
-
-        if ext == "shp" || ext == "dbf" {
-            // 1) Respect companion .cpg declaration if present.
-            let cpg_path = p.with_extension("cpg");
-            if let Ok(cpg) = std::fs::read_to_string(&cpg_path) {
-                let cpg_trimmed = cpg.trim();
-                if !cpg_trimmed.is_empty() {
-                    let norm = Self::normalize_gis_encoding(cpg_trimmed);
-                    env.insert("SHAPE_ENCODING".into(), norm.clone());
-                    return (vec![format!("ENCODING={norm}")], env);
-                }
-            }
-            // 2) Scan .dbf character fields natively for non-UTF-8 sequences (GBK/CP936).
-            let dbf_path = if ext == "dbf" { p.to_path_buf() } else { p.with_extension("dbf") };
-            if dbf_path.exists() {
-                if let Ok(Some(bad)) = gis_core::encoding::find_invalid_dbf_utf8_field(&dbf_path) {
-                    if !bad.incomplete_tail_only {
-                        env.insert("SHAPE_ENCODING".into(), "CP936".into());
-                        return (vec!["ENCODING=CP936".into()], env);
-                    }
-                }
-            }
-        } else if ext == "tab" {
-            // MapInfo TAB often omits charset or mislabels GBK/CP936 bytes.
-            if let Ok(bytes) = std::fs::read(p) {
-                if std::str::from_utf8(&bytes).is_err() {
-                    env.insert("SHAPE_ENCODING".into(), "CP936".into());
-                    return (vec!["ENCODING=CP936".into()], env);
-                }
-            }
-        }
-
-        (Vec::new(), env)
-    }
-
+    /// Inspect a vector file: detect + prepare a staged, encoding-repaired copy
+    /// (`report_only` so it never blocks), run GDAL metadata inspection against
+    /// it, then surface the encoding summary/warnings/issue into UI state.
     fn start_gis_inspect(&mut self, path: String) {
         self.gis_input_path = path.clone();
         self.gis_preview_loading = true;
@@ -2741,20 +2908,56 @@ impl DbStudioNextApp {
         self.gis_geometry_report = None;
         self.map_layers.clear();
         self.map_state.selected_feature = None;
-        let (open_options, env) = Self::gis_encoding_options_and_env(&path, &self.gis_encoding);
+        self.gis_encoding_warnings.clear();
+        self.gis_encoding_issue = None;
+        self.gis_encoding_summary.clear();
+        let encoding_override = self.gis_encoding.clone();
+        let accept = self.gis_accept_garbled_text;
         let tx = self.tx.clone();
         self.rt.spawn_blocking(move || {
-            let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                path,
-                open_options,
-                gdal_bin: None,
-                env,
-            })
-            .map_err(|e| e.to_string());
-            let _ = tx.send(BgEvent::GisInspectDone(res));
+            let prep = prepare_gis_encoding(&path, &encoding_override, Vec::new(), accept, true);
+            match prep {
+                Ok(prep) => {
+                    let path_for_gdal = prep.prepared.path.display().to_string();
+                    let open_options = prep.prepared.open_options.clone();
+                    let env = prep.prepared.env.clone();
+                    let result = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                        path: path_for_gdal,
+                        open_options,
+                        gdal_bin: None,
+                        env,
+                    })
+                    .map_err(|e| e.to_string());
+                    cleanup_prepared_copy(&prep.prepared, std::path::Path::new(&path));
+                    let _ = tx.send(BgEvent::GisInspectDone {
+                        result,
+                        summary: prep.summary,
+                        warnings: prep.warnings,
+                        issue: prep.issue,
+                    });
+                }
+                Err(e) => {
+                    let result = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                        path: path.clone(),
+                        open_options: Vec::new(),
+                        gdal_bin: None,
+                        env: BTreeMap::new(),
+                    })
+                    .map_err(|e| e.to_string());
+                    let _ = tx.send(BgEvent::GisInspectDone {
+                        result,
+                        summary: String::new(),
+                        warnings: vec![e.message()],
+                        issue: None,
+                    });
+                }
+            }
         });
     }
 
+    /// Preview a single selected layer: detect + prepare a staged, encoding-repaired
+    /// copy (`report_only`, scoped to the selected layer), stream its attributes,
+    /// then surface warnings/issue and clean up the staged copy.
     fn start_gis_preview(&mut self, layer_name: String) {
         let path_str = self.gis_input_path.trim().to_string();
         if path_str.is_empty() {
@@ -2763,16 +2966,35 @@ impl DbStudioNextApp {
         }
         self.gis_preview_loading = true;
         self.gis_preview_error = None;
+        let encoding_override = self.gis_encoding.clone();
+        let accept = self.gis_accept_garbled_text;
+        let layers = vec![layer_name.clone()];
         let tx = self.tx.clone();
-        let (open_options, env) = Self::gis_encoding_options_and_env(&path_str, &self.gis_encoding);
         let name_for_ev = layer_name.clone();
         self.rt.spawn_blocking(move || {
+            let prep = prepare_gis_encoding(&path_str, &encoding_override, layers, accept, true);
+            let (prepared, warnings, issue) = match prep {
+                Ok(prep) => (Some(prep.prepared), prep.warnings, prep.issue),
+                Err(e) => (None, vec![e.message()], None),
+            };
+            let path_for_gdal = match &prepared {
+                Some(p) => p.path.display().to_string(),
+                None => path_str.clone(),
+            };
+            let open_options = prepared
+                .as_ref()
+                .map(|p| p.open_options.clone())
+                .unwrap_or_default();
+            let env = prepared
+                .as_ref()
+                .map(|p| p.env.clone())
+                .unwrap_or_default();
             let mut is_first = true;
             let tx_batch = tx.clone();
             let name_batch = name_for_ev.clone();
             let res = gis_core::gdal_ffi::gdal_preview_attributes_streaming(
                 &gis_core::gdal_ffi::GdalPreviewRequest {
-                    path: path_str,
+                    path: path_for_gdal,
                     layer_name,
                     limit: 100_000,
                     max_bytes: Some(512 * 1024 * 1024),
@@ -2795,7 +3017,15 @@ impl DbStudioNextApp {
                 },
             )
             .map_err(|e| e.to_string());
-            let _ = tx.send(BgEvent::GisPreviewDone { name: name_for_ev, result: res });
+            if let Some(p) = &prepared {
+                cleanup_prepared_copy(p, std::path::Path::new(&path_str));
+            }
+            let _ = tx.send(BgEvent::GisPreviewDone {
+                name: name_for_ev,
+                result: res,
+                warnings,
+                issue,
+            });
         });
     }
 
@@ -7057,7 +7287,11 @@ impl DbStudioNextApp {
                                     }
                                 }
                                 let enc_summary = if self.gis_encoding.trim().is_empty() {
-                                    detect_gis_encoding_summary(&self.gis_input_path)
+                                    if self.gis_encoding_summary.is_empty() {
+                                        "—".to_string()
+                                    } else {
+                                        self.gis_encoding_summary.clone()
+                                    }
                                 } else {
                                     format!("{} · 手动指定", self.gis_encoding.trim())
                                 };
@@ -7194,7 +7428,11 @@ impl DbStudioNextApp {
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "自动识别结果", false, dark);
                                     let detected = if self.gis_encoding.trim().is_empty() {
-                                        detect_gis_encoding_summary(&self.gis_input_path)
+                                        if self.gis_encoding_summary.is_empty() {
+                                            "—".to_string()
+                                        } else {
+                                            self.gis_encoding_summary.clone()
+                                        }
                                     } else {
                                         format!("{} · 手动指定", self.gis_encoding.trim())
                                     };
@@ -7205,6 +7443,32 @@ impl DbStudioNextApp {
                                     });
                                 });
                             });
+                            // Encoding warnings / irreversible-block confirmation (shared across import & convert).
+                            let enc_warnings = self.gis_encoding_warnings.clone();
+                            let enc_issue = self.gis_encoding_issue.clone();
+                            if !enc_warnings.is_empty() || enc_issue.is_some() {
+                                ui.add_space(8.0);
+                                for warning in &enc_warnings {
+                                    antd_alert(ui, AlertKind::Warning, warning, dark);
+                                    ui.add_space(4.0);
+                                }
+                                if let Some(issue) = &enc_issue {
+                                    let kind = if issue.status == "irrecoverable" {
+                                        AlertKind::Danger
+                                    } else {
+                                        AlertKind::Warning
+                                    };
+                                    antd_alert(ui, kind, &issue.message, dark);
+                                    ui.add_space(6.0);
+                                    antd_checkbox(
+                                        ui,
+                                        &mut self.gis_accept_garbled_text,
+                                        "按原样继续（忽略乱码风险，强制导入/转换）",
+                                        dark,
+                                    );
+                                    ui.add_space(4.0);
+                                }
+                            }
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -7484,21 +7748,47 @@ impl DbStudioNextApp {
                                             make_valid: self.gis_make_valid,
                                         };
                                         match gis_exchange::build_import_request(&spec) {
-                                            Ok(req) => {
+                                            Ok(mut req) => {
                                                 let tx = self.tx.clone();
                                                 let target_profile = profile.clone();
                                                 let target_table = self.gis_target_table.trim().to_string();
                                                 let geom_col = self.gis_geom_col.trim().to_string();
                                                 let create_index = self.gis_create_index;
                                                 let input_path = self.gis_input_path.trim().to_string();
+                                                let input_path_msg = input_path.clone();
+                                                let encoding_override = self.gis_encoding.trim().to_string();
+                                                let accept = self.gis_accept_garbled_text;
+                                                let import_layers = vec![spec.layer_name.clone()];
                                                 self.gis_transfer_busy = true;
                                                 self.status_text = format!("正在导入：{input_path} -> {target_table}...");
                                                 self.rt.spawn(async move {
-                                                    let translate = tokio::task::spawn_blocking(move || {
-                                                        gis_core::gdal_ffi::gdal_vector_translate(&req)
+                                                    let outcome = tokio::task::spawn_blocking(move || -> ImportEncodingOutcome {
+                                                        match prepare_gis_encoding(&input_path, &encoding_override, import_layers, accept, false) {
+                                                            Err(GisEncodingError::Blocked { issue, warnings }) => {
+                                                                ImportEncodingOutcome::Blocked { issue, warnings }
+                                                            }
+                                                            Err(GisEncodingError::Other(e)) => {
+                                                                ImportEncodingOutcome::Failed(format!("导入失败：{e}"))
+                                                            }
+                                                            Ok(prep) => {
+                                                                req.input_path = prep.prepared.path.display().to_string();
+                                                                req.open_options = prep.prepared.open_options.clone();
+                                                                req.env = prep.prepared.env.clone();
+                                                                let translated = gis_core::gdal_ffi::gdal_vector_translate(&req)
+                                                                    .map_err(|e| format!("导入失败：{e}"));
+                                                                cleanup_prepared_copy(&prep.prepared, std::path::Path::new(&input_path));
+                                                                ImportEncodingOutcome::Translated(translated)
+                                                            }
+                                                        }
                                                     }).await;
-                                                    let res: Result<String, String> = match translate {
-                                                        Ok(Ok(())) => {
+                                                    match outcome {
+                                                        Ok(ImportEncodingOutcome::Blocked { issue, warnings }) => {
+                                                            let _ = tx.send(BgEvent::GisEncodingBlocked { issue, warnings });
+                                                        }
+                                                        Ok(ImportEncodingOutcome::Failed(e)) => {
+                                                            let _ = tx.send(BgEvent::GisOpDone(Err(e)));
+                                                        }
+                                                        Ok(ImportEncodingOutcome::Translated(Ok(()))) => {
                                                             let (schema_opt, table) = gis_exchange::split_qualified_name(&target_table);
                                                             let schema = schema_opt.unwrap_or_else(|| match target_profile.engine {
                                                                 DatabaseEngine::Postgres => "public".into(),
@@ -7506,7 +7796,7 @@ impl DbStudioNextApp {
                                                                 DatabaseEngine::Sqlite => "main".into(),
                                                                 _ => String::new(),
                                                             });
-                                                            let mut msg = format!("导入完成：{input_path} -> {target_table}");
+                                                            let mut msg = format!("导入完成：{input_path_msg} -> {target_table}");
                                                             let count_sql = gis_exchange::count_rows_sql(target_profile.engine, &schema, &table);
                                                             if let Ok(qr) = db_core::execute_query(&target_profile, &count_sql, 1).await {
                                                                 if let Some(n) = qr.rows.first().and_then(|r| r.get("n")).and_then(|v| v.as_i64()) {
@@ -7521,12 +7811,15 @@ impl DbStudioNextApp {
                                                                     }
                                                                 }
                                                             }
-                                                            Ok(msg)
+                                                            let _ = tx.send(BgEvent::GisOpDone(Ok(msg)));
                                                         }
-                                                        Ok(Err(e)) => Err(format!("导入失败：{e}")),
-                                                        Err(e) => Err(format!("导入任务失败：{e}")),
-                                                    };
-                                                    let _ = tx.send(BgEvent::GisOpDone(res));
+                                                        Ok(ImportEncodingOutcome::Translated(Err(e))) => {
+                                                            let _ = tx.send(BgEvent::GisOpDone(Err(e)));
+                                                        }
+                                                        Err(e) => {
+                                                            let _ = tx.send(BgEvent::GisOpDone(Err(format!("导入任务失败：{e}"))));
+                                                        }
+                                                    }
                                                 });
                                             }
                                             Err(e) => self.push_toast(ToastKind::Warning, e),
@@ -8412,25 +8705,39 @@ impl DbStudioNextApp {
                                     if !src_layer_sel.trim().is_empty() {
                                         args.push(src_layer_sel.trim().to_string());
                                     }
-                                    let mut open_options = Vec::new();
-                                    if !self.gis_encoding.trim().is_empty() {
-                                        open_options.push(format!("ENCODING={}", self.gis_encoding.trim()));
-                                    }
-                                    let req = gis_core::gdal_ffi::GdalVectorTranslateRequest {
-                                        input_path: input_path.clone(),
-                                        output_path: output_path.clone(),
-                                        args,
-                                        open_options,
-                                        gdal_bin: None,
-                                        env: BTreeMap::new(),
+                                    let encoding_override = self.gis_encoding.trim().to_string();
+                                    let accept = self.gis_accept_garbled_text;
+                                    let convert_layers = if src_layer_sel.trim().is_empty() {
+                                        Vec::new()
+                                    } else {
+                                        vec![src_layer_sel.trim().to_string()]
                                     };
                                     let tx = self.tx.clone();
                                     self.status_text = format!("正在转换：{input_path} -> {output_path} ({driver})...");
                                     self.rt.spawn_blocking(move || {
-                                        let res = gis_core::gdal_ffi::gdal_vector_translate(&req)
-                                            .map(|_| format!("矢量转换完成：{output_path}"))
-                                            .map_err(|e| format!("矢量转换失败：{e}"));
-                                        let _ = tx.send(BgEvent::GisOpDone(res));
+                                        match prepare_gis_encoding(&input_path, &encoding_override, convert_layers, accept, false) {
+                                            Err(GisEncodingError::Blocked { issue, warnings }) => {
+                                                let _ = tx.send(BgEvent::GisEncodingBlocked { issue, warnings });
+                                            }
+                                            Err(GisEncodingError::Other(e)) => {
+                                                let _ = tx.send(BgEvent::GisOpDone(Err(format!("矢量转换失败：{e}"))));
+                                            }
+                                            Ok(prep) => {
+                                                let req = gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                                                    input_path: prep.prepared.path.display().to_string(),
+                                                    output_path: output_path.clone(),
+                                                    args,
+                                                    open_options: prep.prepared.open_options.clone(),
+                                                    gdal_bin: None,
+                                                    env: prep.prepared.env.clone(),
+                                                };
+                                                let res = gis_core::gdal_ffi::gdal_vector_translate(&req)
+                                                    .map(|_| format!("矢量转换完成：{output_path}"))
+                                                    .map_err(|e| format!("矢量转换失败：{e}"));
+                                                cleanup_prepared_copy(&prep.prepared, std::path::Path::new(&input_path));
+                                                let _ = tx.send(BgEvent::GisOpDone(res));
+                                            }
+                                        }
                                     });
                                 }
                             });
@@ -18921,90 +19228,6 @@ fn gis_target_type_label(value: &str) -> &'static str {
     }
 }
 
-fn normalize_encoding_name(raw: &str) -> String {
-    let v = raw.trim().trim_matches('"').trim();
-    let upper = v.to_ascii_uppercase().replace(['_', ' '], "-");
-    match upper.as_str() {
-        "UTF8" | "UTF-8" => "UTF-8".into(),
-        "GBK" | "CP936" | "GB2312" | "936" => "CP936".into(),
-        "GB18030" | "54936" => "GB18030".into(),
-        "BIG5" | "CP950" | "950" => "CP950".into(),
-        "CP932" | "SHIFTJIS" | "SHIFT-JIS" | "SJIS" | "932" => "CP932".into(),
-        "CP949" | "EUCKR" | "EUC-KR" | "949" => "CP949".into(),
-        "CP1252" | "WINDOWS1252" | "1252" => "CP1252".into(),
-        other if !other.is_empty() => other.to_string(),
-        _ => "UTF-8".into(),
-    }
-}
-
-fn detect_dbf_ldid_encoding(ldid: u8) -> Option<&'static str> {
-    let enc = match ldid {
-        0x03 | 0x58 => "CP1252",
-        0x57 => "ISO-8859-1",
-        0x4d | 0x7a | 0xfa => "CP936",
-        0x4e | 0x79 | 0xf9 => "CP949",
-        0x4f | 0x78 | 0xf8 => "CP950",
-        0x13 | 0x7b | 0xfb => "CP932",
-        0x50 | 0x7c | 0xfc => "CP874",
-        0xc8 => "CP1250",
-        0xc9 => "CP1251",
-        0xca => "CP1254",
-        0xcb => "CP1253",
-        0xcc => "CP1257",
-        0xcd => "CP1258",
-        0x26 | 0x65 | 0xf6 => "CP866",
-        0x02 | 0x10 | 0x12 | 0x14 | 0x16 | 0x1a | 0x1d | 0x25 | 0x37 | 0xf1 => "CP850",
-        0x01 | 0x09 | 0x0b | 0x0d | 0x0f | 0x11 | 0x15 | 0x18 | 0x19 | 0x1b | 0xf0 => "CP437",
-        _ => return None,
-    };
-    Some(enc)
-}
-
-fn detect_gis_encoding_summary(path: &str) -> String {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return "—".into();
-    }
-    let p = std::path::Path::new(trimmed);
-    let ext = p
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e.to_ascii_lowercase())
-        .unwrap_or_default();
-    if let Ok(cpg) = std::fs::read_to_string(p.with_extension("cpg")) {
-        if !cpg.trim().is_empty() {
-            return format!("{} · metadata", normalize_encoding_name(&cpg));
-        }
-    }
-    match ext.as_str() {
-        "shp" => {
-            if let Ok(bytes) = std::fs::read(p.with_extension("dbf")) {
-                if bytes.len() > 29 {
-                    if let Some(enc) = detect_dbf_ldid_encoding(bytes[29]) {
-                        return format!("{enc} · metadata");
-                    }
-                }
-            }
-            "ISO-8859-1 · 默认（可手动指定）".into()
-        }
-        "geojson" | "json" | "gpkg" | "gml" | "kml" | "fgb" | "geojsonl" | "jsonfg" | "parquet" | "arrow" | "gpx" => {
-            "UTF-8 · 格式".into()
-        }
-        "tab" | "mif" | "dxf" => "由文件元数据管理（可手动指定）".into(),
-        "csv" | "tsv" => match std::fs::read(p) {
-            Ok(bytes) => {
-                if std::str::from_utf8(&bytes).is_ok() {
-                    "UTF-8 · 自动识别".into()
-                } else {
-                    "GB18030 / CP936 候选 · 可手动指定".into()
-                }
-            }
-            Err(_) => "自动识别（GDAL）".into(),
-        },
-        _ => "自动识别（GDAL）".into(),
-    }
-}
-
 fn suggest_gis_target_table(layer_name: &str, profile: &ConnectionProfile) -> String {
     let base: String = layer_name
         .to_ascii_lowercase()
@@ -19707,5 +19930,121 @@ mod history_panel_tests {
                 "missing favorite modal text: {expect}; got {modal_texts:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod encoding_integration_tests {
+    use super::*;
+
+    fn test_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "dbstudio-app-native-encoding-{label}-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn gbk_csv_bytes() -> Vec<u8> {
+        // "name,city\r\n" + GBK("北京市路") + "," + GBK("道路名称") + "\r\n"
+        let mut out = b"name,city\r\n".to_vec();
+        out.extend_from_slice(&[0xB1, 0xB1, 0xBE, 0xA9, 0xCA, 0xD0, 0xC2, 0xB7]); // 北京市路
+        out.push(b',');
+        out.extend_from_slice(&[0xB5, 0xC0, 0xC2, 0xB7, 0xC3, 0xFB, 0xB3, 0xC6]); // 道路名称
+        out.extend_from_slice(b"\r\n");
+        out
+    }
+
+    #[test]
+    fn gbk_csv_auto_select_repairs_without_changing_source() {
+        let dir = test_dir("gbk-csv");
+        let csv = dir.join("legacy.csv");
+        let original = gbk_csv_bytes();
+        std::fs::write(&csv, &original).unwrap();
+
+        let prep = prepare_gis_encoding(csv.to_str().unwrap(), "", Vec::new(), false, false)
+            .expect("GBK CSV prepares");
+        assert!(prep.summary.contains("GB18030"), "summary={}", prep.summary);
+        assert_ne!(prep.prepared.path, csv, "should stage a repaired copy");
+        assert!(!prep.warnings.is_empty());
+        let repaired = std::fs::read_to_string(&prep.prepared.path).unwrap();
+        assert!(repaired.contains("北京市路"), "repaired={repaired:?}");
+        assert_eq!(std::fs::read(&csv).unwrap(), original);
+        let staged = prep.prepared.path.clone();
+        prep.prepared.cleanup();
+        assert!(!staged.exists(), "staged copy should be removed after cleanup");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn irreversible_text_blocks_report_only_and_accept() {
+        let dir = test_dir("irrecoverable");
+        let csv = dir.join("bad.csv");
+        let original = "name,city\r\n\"锟斤拷\",\"ï¿½\"\r\n".as_bytes().to_vec();
+        std::fs::write(&csv, &original).unwrap();
+        let path = csv.to_str().unwrap();
+
+        match prepare_gis_encoding(path, "", Vec::new(), false, false) {
+            Err(GisEncodingError::Blocked { issue, .. }) => {
+                assert_eq!(issue.code, "garbled-text-blocked");
+                assert_eq!(issue.status, "irrecoverable");
+            }
+            other => panic!("expected Blocked, got {other:?}"),
+        }
+
+        let report = prepare_gis_encoding(path, "", Vec::new(), false, true)
+            .expect("report_only prepares");
+        assert!(report.issue.is_some());
+        assert_eq!(report.issue.as_ref().unwrap().status, "irrecoverable");
+        assert_eq!(std::fs::read(&csv).unwrap(), original);
+        let staged = report.prepared.path.clone();
+        report.prepared.cleanup();
+        assert!(!staged.exists());
+
+        let accepted = prepare_gis_encoding(path, "", Vec::new(), true, false)
+            .expect("accept prepares");
+        assert_eq!(accepted.issue.as_ref().unwrap().code, "garbled-text-blocked");
+        assert!(accepted
+            .warnings
+            .iter()
+            .any(|w| w.to_lowercase().contains("irreversible")));
+        assert_eq!(std::fs::read(&csv).unwrap(), original);
+        accepted.prepared.cleanup();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn encoding_arg_and_summary_helpers_respect_layer_scope_rules() {
+        let shp = std::path::Path::new("roads.shp");
+        assert_eq!(gis_prepare_encoding_arg(shp, Some("UTF-8")), None);
+        assert_eq!(
+            gis_prepare_encoding_arg(shp, Some("CP936")),
+            Some("CP936".to_string())
+        );
+        assert_eq!(
+            gis_prepare_encoding_arg(std::path::Path::new("x.csv"), Some("UTF-8")),
+            Some("UTF-8".to_string())
+        );
+        assert_eq!(
+            gis_prepare_encoding_arg(std::path::Path::new("x.csv"), Some("GB18030")),
+            Some("GB18030".to_string())
+        );
+
+        let dir = test_dir("layer-scope");
+        let csv = dir.join("l.csv");
+        std::fs::write(&csv, "name\r\n合并输出\r\n").unwrap();
+        let prep = prepare_gis_encoding(
+            csv.to_str().unwrap(),
+            "",
+            vec!["roads".to_string()],
+            false,
+            false,
+        )
+        .expect("layer-scoped prepare");
+        assert!(prep.summary.contains("UTF-8"), "summary={}", prep.summary);
+        prep.prepared.cleanup();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
