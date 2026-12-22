@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
+import { copyFile, mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { GdalService, GisEncodingBlockedError } from "../../packages/gis/dist/index.js";
@@ -111,6 +111,27 @@ try {
   assert.match(utf8TabText, /Charset\s+"UTF-8"/i, "UTF-8 MapInfo TAB Table header must declare UTF-8.");
   const utf8TabPreview = await gdal.previewAttributes(utf8Tab);
   assert.equal(utf8TabPreview.rows[0]?.name, "道路名称", "UTF-8 MapInfo TAB must preserve Chinese text.");
+
+  const neutralTab = path.join(directory, "roads-neutral.tab");
+  for (const extension of [".tab", ".dat", ".map", ".id"]) {
+    await copyFile(path.join(directory, `roads${extension}`), path.join(directory, `roads-neutral${extension}`));
+  }
+  const neutralHeader = (await readFile(neutralTab)).toString("latin1").replace(/WindowsSimpChinese/g, "Neutral");
+  await writeFile(neutralTab, Buffer.from(neutralHeader, "latin1"));
+  const neutralTabBytes = await readFile(neutralTab);
+  const neutralDatBytes = await readFile(path.join(directory, "roads-neutral.dat"));
+  const neutralInfo = await gdal.inspect(neutralTab);
+  assert.equal(neutralInfo.encoding.source, "heuristic");
+  assert.ok(["CP936", "GB18030"].includes(neutralInfo.encoding.detectedEncoding), "Neutral GBK TAB should auto-detect GBK.");
+  assert.ok(neutralInfo.warnings?.some((warning) => /Neutral/i.test(warning) && /preview/i.test(warning)));
+  const neutralPreview = await gdal.previewAttributes(neutralTab);
+  assert.equal(neutralPreview.requiresUserChoice, false);
+  assert.equal(neutralPreview.encodingIssue, undefined);
+  assert.equal(neutralPreview.rows[0]?.name ?? neutralPreview.rows[0]?.Name, "道路名称", "Neutral GBK TAB must auto-detect and preserve Chinese text.");
+  assert.equal(neutralPreview.rows[0]?.note, "中文编码验证");
+  assert.deepEqual(await readFile(neutralTab), neutralTabBytes, "Neutral TAB preview must leave the TAB file unchanged.");
+  assert.deepEqual(await readFile(path.join(directory, "roads-neutral.dat")), neutralDatBytes, "Neutral TAB preview must leave the DAT file unchanged.");
+  results.push({ tabEncoding: { neutralDetected: neutralInfo.encoding.detectedEncoding, warnings: neutralPreview.warnings.length } });
 
   const shapefile = path.join(directory, "roads.shp");
   const projected = path.join(directory, "roads-3857.shp");
@@ -285,6 +306,21 @@ try {
       properties: { name: "鍚堝苟杈撳嚭", note: "正常中文" },
     }],
   }), "utf8");
+  const rawContainerSourceBytes = await readFile(rawContainerSource);
+  const rawMojibakePreview = await gdal.previewAttributes(rawContainerSource);
+  assert.equal(rawMojibakePreview.requiresUserChoice, false);
+  assert.equal(rawMojibakePreview.encodingIssue, undefined);
+  assert.equal(rawMojibakePreview.encoding.repair?.applied, true);
+  assert.equal(rawMojibakePreview.rows[0]?.name, "合并输出");
+  assert.equal(rawMojibakePreview.rows[0]?.note, "正常中文");
+  assert.ok(rawMojibakePreview.warnings.some((warning) => /repaired/i.test(warning)));
+  const rawMojibakeOutput = path.join(directory, "raw-mojibake-out.geojson");
+  const rawMojibakeConverted = await gdal.convert(rawContainerSource, rawMojibakeOutput);
+  assert.ok(rawMojibakeConverted.operationReport?.warnings?.some((warning) => /repaired/i.test(warning)));
+  const rawMojibakeFeature = JSON.parse(await readFile(rawMojibakeOutput, "utf8")).features[0];
+  assert.equal(rawMojibakeFeature.properties.name, "合并输出", "UTF-8 GeoJSON mojibake should be repaired in the output.");
+  assert.deepEqual(await readFile(rawContainerSource), rawContainerSourceBytes, "GeoJSON repair must leave source bytes untouched.");
+  results.push({ encodingRepair: { geojsonMojibakeRepaired: true } });
   const reversibleContainer = path.join(directory, "container-reversible.gpkg");
   await gdal.executeOgr2Ogr(["-f", "GPKG", reversibleContainer, rawContainerSource, "-nln", "roads"]);
   const reversibleContainerBytes = await readFile(reversibleContainer);
