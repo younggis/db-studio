@@ -51,6 +51,25 @@ describe("GDAL runtime environment discovery", () => {
     expect(environment).toMatchObject({ PROJ_DATA: projData, PROJ_LIB: projData });
   });
 
+  it("normalizes a Windows-style Path key without mutating the source environment", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gdal-path-case-"));
+    temporaryDirectories.push(root);
+    const bin = path.join(root, "bin");
+    const projData = path.join(root, "share", "proj");
+    await Promise.all([mkdir(bin), mkdir(projData, { recursive: true })]);
+    await Promise.all([
+      writeFile(path.join(bin, process.platform === "win32" ? "ogr2ogr.exe" : "ogr2ogr"), ""),
+      writeFile(path.join(projData, "proj.db"), ""),
+    ]);
+    const original = { Path: [bin, "other"].join(path.delimiter) };
+
+    const environment = resolveGdalRuntimeEnvironment(original);
+
+    expect(environment.PATH).toBe(original.Path);
+    expect(environment).toMatchObject({ PROJ_DATA: projData, PROJ_LIB: projData });
+    expect(original).toEqual({ Path: [bin, "other"].join(path.delimiter) });
+  });
+
   it("preserves explicitly configured GDAL and PROJ data paths", async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gdal-explicit-"));
     temporaryDirectories.push(root);

@@ -7,6 +7,13 @@ const GDAL_DATA_MARKERS = ["gdalvrt.xsd", "gcs.csv", "pcs.csv"];
 /** Adds sibling GDAL/PROJ data paths without changing the caller's environment. */
 export function resolveGdalRuntimeEnvironment(source) {
     const environment = { ...source };
+    // Windows commonly exposes PATH as "Path"; spreading process.env into a
+    // plain object makes property lookups case-sensitive, so normalize PATH.
+    if (!environment.PATH) {
+        const pathKey = Object.keys(environment).find((key) => key.toUpperCase() === "PATH");
+        if (pathKey)
+            environment.PATH = environment[pathKey];
+    }
     const candidates = [environment.DBSTUDIO_GDAL_BIN, ...(environment.PATH ?? "").split(delimiter)]
         .filter((directory) => Boolean(directory))
         .map((directory) => path.resolve(directory));
