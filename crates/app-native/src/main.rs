@@ -972,11 +972,11 @@ fn prepare_gis_encoding(
         .clone()
         .or_else(|| detection.declared_encoding.clone());
     let encoding_arg = gis_prepare_encoding_arg(p, effective.as_deref());
-    let prepared = match gis_core::encoding::prepare_gis_encoding_copy(
+    let mut prepared = match gis_core::encoding::prepare_gis_encoding_copy(
         p,
         encoding_arg.as_deref(),
         &gis_core::encoding::EncodingPrepareOptions {
-            layers,
+            layers: layers.clone(),
             accept_garbled_text,
             report_only,
         },
@@ -992,6 +992,35 @@ fn prepare_gis_encoding(
     };
     let mut warnings = detection.warnings.clone();
     warnings.extend(prepared.warnings.iter().cloned());
+    // Bounded attribute-sample analysis for non-rewritable containers
+    // (GPKG/FileGDB/Parquet/...): reversible mojibake warns only, irreversible
+    // damage blocks unless `accept_garbled_text`/`report_only`. The container
+    // is never rewritten.
+    match gis_core::encoding::analyze_non_rewritable_container(
+        p,
+        &prepared,
+        &layers,
+        accept_garbled_text,
+        report_only,
+    ) {
+        Ok(analysis) => {
+            warnings.extend(analysis.warnings.iter().cloned());
+            if let Some(repair) = analysis.repair {
+                prepared.repair = Some(repair);
+            }
+            if let Some(issue) = analysis.issue {
+                prepared.issue = Some(issue);
+            }
+        }
+        Err(gis_core::GisCoreError::EncodingBlocked(issue)) => {
+            return Err(GisEncodingError::Blocked { issue, warnings });
+        }
+        Err(e) => {
+            // GDAL sampling failure is non-fatal here; the subsequent preview /
+            // inspect / translate surfaces the real GDAL error.
+            warnings.push(format!("编码容器抽样失败：{e}"));
+        }
+    }
     let summary = format_gis_encoding_summary(&detection, &prepared);
     let issue = prepared.issue.clone();
     Ok(GisEncodingPrep {
@@ -8743,7 +8772,7 @@ impl DbStudioNextApp {
                                     let encoding_override = self.gis_encoding.trim().to_string();
                                     let accept = self.gis_accept_garbled_text;
                                     let convert_layers = if src_layer_sel.trim().is_empty() {
-                                        Vec::new()
+                                        src_layers.clone()
                                     } else {
                                         vec![src_layer_sel.trim().to_string()]
                                     };

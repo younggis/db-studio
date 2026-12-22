@@ -112,6 +112,36 @@ pub fn run_detect_encoding(input: Option<&LayerHandle>) -> Result<(String, Vec<S
             if let Some(issue) = &prep.issue {
                 warnings.push(format!("检测到乱码问题：{}", issue.message));
             }
+            // Non-rewritable containers (GPKG/FileGDB/Parquet/...) are sampled
+            // through GDAL and analysed (report-only, warning-only); the
+            // container content is never rewritten.
+            if gis_core::encoding::is_non_rewritable_encoding_source(&p) {
+                let layers: Vec<String> = gdal_inspect_layer(&h.path)
+                    .map(|info| info.layers.iter().map(|layer| layer.name.clone()).collect())
+                    .unwrap_or_default();
+                match gis_core::encoding::analyze_non_rewritable_container(
+                    &p,
+                    &prep,
+                    &layers,
+                    false,
+                    true,
+                ) {
+                    Ok(analysis) => {
+                        warnings.extend(analysis.warnings.iter().cloned());
+                        if let Some(repair) = &analysis.repair {
+                            warnings.push(format!(
+                                "容器可修复乱码 {} 处（字段：{}，未改写容器内容）",
+                                repair.count,
+                                repair.fields.join(", ")
+                            ));
+                        }
+                        if let Some(issue) = &analysis.issue {
+                            warnings.push(format!("检测到乱码问题：{}", issue.message));
+                        }
+                    }
+                    Err(e) => warnings.push(format!("乱码分析不可用：{e}")),
+                }
+            }
             if prep.path.as_path() != p.as_path() {
                 prep.cleanup();
             }
