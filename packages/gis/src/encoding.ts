@@ -1,13 +1,17 @@
 import chardet from "chardet";
 import { isUtf8 } from "node:buffer";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream } from "node:fs";
 import { copyFile, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { Transform } from "node:stream";
-import { pipeline } from "node:stream/promises";
+import { isTextStagingExtension, stageTextFormatInput } from "./encoding-staging.js";
 import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
-import { analyzeTextMojibake, type EncodingIssue, type EncodingRepairSummary } from "./mojibake.js";
+import {
+  analyzeTextMojibake,
+  GisEncodingBlockedError,
+  type EncodingIssue,
+  type EncodingRepairSummary,
+} from "./mojibake.js";
 
 export type EncodingSource = "metadata" | "format" | "user" | "heuristic" | "ascii-compatible" | "unknown";
 
@@ -21,11 +25,19 @@ export interface EncodingDetectionResult {
   issue?: EncodingIssue;
 }
 
+export interface PrepareGisInputOptions {
+  layers?: string[];
+  acceptGarbledText?: boolean;
+  reportOnly?: boolean;
+}
+
 export interface PreparedGisInput {
   path: string;
   env: NodeJS.ProcessEnv;
   openOptions?: string[];
   warnings?: string[];
+  repair?: EncodingRepairSummary;
+  encodingIssue?: EncodingIssue;
   cleanup(): Promise<void>;
 }
 
@@ -171,32 +183,6 @@ async function isFileValidEncoding(filePath: string, encoding: string): Promise<
   }
 }
 
-async function transcodeFileToUtf8(sourcePath: string, outputPath: string, encoding: string): Promise<void> {
-  const decoder = new TextDecoder(textDecoderLabel(encoding), { fatal: true });
-  const invalidSequence = () => new Error("The source file contains byte sequences that are invalid for " + encoding + ".");
-  const converter = new Transform({
-    transform(chunk, _encoding, callback) {
-      try {
-        callback(null, Buffer.from(decoder.decode(chunk, { stream: true }), "utf8"));
-      } catch {
-        callback(invalidSequence());
-      }
-    },
-    flush(callback) {
-      try {
-        callback(null, Buffer.from(decoder.decode(), "utf8"));
-      } catch {
-        callback(invalidSequence());
-      }
-    },
-  });
-  await pipeline(
-    createReadStream(sourcePath),
-    converter,
-    createWriteStream(outputPath, { flags: "wx" }),
-  );
-}
-
 export function toGdalEncodingName(value: string): string {
   const normalized = normalizeTextEncoding(value);
   return GDAL_ENCODING_NAMES[normalized] ?? normalized;
@@ -329,6 +315,7 @@ export async function prepareGisInput(
   baseEnvironment: NodeJS.ProcessEnv,
   zipFilenameEncoding?: string,
   replaceIncompleteUtf8Tails = false,
+  options: PrepareGisInputOptions = {},
 ): Promise<PreparedGisInput> {
   const extension = path.extname(filePath).toLowerCase();
   const normalized = encoding ? normalizeTextEncoding(encoding) : undefined;
@@ -398,10 +385,25 @@ export async function prepareGisInput(
     };
   }
   if (!encoding && extension !== ".tab") return { path: filePath, env, cleanup: async () => undefined };
-  if (extension === ".dxf") {
-    // DXF declares its code page in $DWGCODEPAGE; GDAL reads that declaration
-    // itself, and does not accept an encoding override for this driver.
-    return { path: filePath, env, cleanup: async () => undefined };
+  if (normalized && isTextStagingExtension(extension)) {
+    const layer = options.layers?.length === 1 ? options.layers[0] : undefined;
+    const staged = await stageTextFormatInput(filePath, extension, {
+      decoderLabel: textDecoderLabel(normalized),
+      encodingName: normalized,
+      ...(layer ? { layer } : {}),
+    });
+    if (staged.issue && !options.acceptGarbledText && !options.reportOnly) {
+      await staged.cleanup();
+      throw new GisEncodingBlockedError(staged.issue);
+    }
+    return {
+      path: staged.path,
+      env,
+      ...(staged.warnings.length ? { warnings: staged.warnings } : {}),
+      ...(staged.repair ? { repair: staged.repair } : {}),
+      ...(staged.issue ? { encodingIssue: staged.issue } : {}),
+      cleanup: staged.cleanup,
+    };
   }
   if (extension === ".tab") {
     const charset = normalized ? MAPINFO_CHARSETS[normalized] : undefined;
@@ -459,21 +461,6 @@ export async function prepareGisInput(
         path: tabPath,
         env,
         ...(normalizedHeader.changed ? { warnings: ["MapInfo TAB field names contained unsupported ASCII characters; an isolated copy replaces punctuation with underscores and prefixes leading digits. The source files are unchanged."] } : {}),
-        cleanup: async () => rm(directory, { recursive: true, force: true }),
-      };
-    } catch (error) {
-      await rm(directory, { recursive: true, force: true });
-      throw error;
-    }
-  }
-  if ([".geojson", ".json", ".csv"].includes(extension) && normalized !== "UTF-8") {
-    const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-"));
-    const utf8Path = path.join(directory, path.basename(filePath));
-    try {
-      await transcodeFileToUtf8(filePath, utf8Path, normalized!);
-      return {
-        path: utf8Path,
-        env,
         cleanup: async () => rm(directory, { recursive: true, force: true }),
       };
     } catch (error) {

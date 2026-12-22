@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { detectGisEncoding, encodingForGisDriver, effectiveSourceEncoding, findInvalidDbfUtf8Field, normalizeTextEncoding, prepareGisInput, toGdalEncodingName } from "./encoding.js";
+import { detectGisEncoding, encodingForGisDriver, effectiveSourceEncoding, findInvalidDbfUtf8Field, GisEncodingBlockedError, normalizeTextEncoding, prepareGisInput, toGdalEncodingName, type PrepareGisInputOptions } from "./encoding.js";
 
 const temporaryDirectories: string[] = [];
 
@@ -959,5 +959,249 @@ describe("GIS source encoding", () => {
     expect(detected.detectedEncoding).toBeUndefined();
     expect(detected.warnings).toEqual([]);
     expect(await readFile(mif)).toEqual(original);
+  });
+
+  it("repairs UTF-8 CSV cells in quoted multiline fields without changing the source", async () => {
+    const directory = await makeDirectory();
+    const csv = path.join(directory, "garbled.csv");
+    const original = Buffer.from(
+      'name,note\r\n"鍚堝苟杈撳嚭","line1\nline2"\r\n"正常中文","第一行\r\n第二行"\r\n',
+      "utf8",
+    );
+    await writeFile(csv, original);
+
+    const prepared = await prepareGisInput(csv, "UTF-8", process.env);
+    expect(prepared.path).not.toBe(csv);
+    try {
+      expect(await readFile(prepared.path, "utf8")).toBe(
+        'name,note\r\n"合并输出","line1\nline2"\r\n"正常中文","第一行\r\n第二行"\r\n',
+      );
+      expect(prepared.repair).toMatchObject({
+        applied: true,
+        fields: ["name"],
+        count: 1,
+      });
+      expect(prepared.repair?.samples).toEqual([
+        { field: "name", before: "鍚堝苟杈撳嚭", after: "合并输出" },
+      ]);
+      expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(await readFile(csv)).toEqual(original);
+    } finally {
+      await prepared.cleanup();
+    }
+    await expect(readFile(prepared.path)).rejects.toThrow();
+  });
+
+  it("repairs GeoJSON property names and values while preserving structure and rejects invalid JSON", async () => {
+    const directory = await makeDirectory();
+    const geojson = path.join(directory, "garbled.geojson");
+    const original = {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {
+            "鍚堝苟杈撳嚭": "鍚堝苟杈撳嚭",
+            name: "鍚堝苟杈撳嚭",
+            normal: "正常中文",
+            ascii: "road",
+          },
+          geometry: { type: "Point", coordinates: [116.4, 39.9] },
+        },
+      ],
+    };
+    const originalBytes = Buffer.from(JSON.stringify(original), "utf8");
+    await writeFile(geojson, originalBytes);
+
+    const prepared = await prepareGisInput(geojson, "UTF-8", process.env);
+    expect(prepared.path).not.toBe(geojson);
+    try {
+      const parsed = JSON.parse(await readFile(prepared.path, "utf8")) as {
+        type: string;
+        features: Array<{
+          type: string;
+          properties: Record<string, string>;
+          geometry: { type: string; coordinates: number[] };
+        }>;
+      };
+      expect(parsed.type).toBe("FeatureCollection");
+      expect(parsed.features[0]?.type).toBe("Feature");
+      expect(parsed.features[0]?.geometry).toEqual({ type: "Point", coordinates: [116.4, 39.9] });
+      expect(parsed.features[0]?.properties).toEqual({
+        "合并输出": "合并输出",
+        name: "合并输出",
+        normal: "正常中文",
+        ascii: "road",
+      });
+      expect(prepared.repair).toMatchObject({ applied: true });
+      expect(prepared.repair?.fields).toEqual(expect.arrayContaining(["合并输出", "name"]));
+      expect(prepared.repair?.count).toBeGreaterThanOrEqual(3);
+      expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(await readFile(geojson)).toEqual(originalBytes);
+    } finally {
+      await prepared.cleanup();
+    }
+    await expect(readFile(prepared.path)).rejects.toThrow();
+
+    const invalid = path.join(directory, "invalid.geojson");
+    await writeFile(invalid, '{"type":"FeatureCollection","features":[');
+    await expect(prepareGisInput(invalid, "UTF-8", process.env)).rejects.toThrow();
+  });
+
+  it("blocks irrecoverable CSV garbled text by default and supports reportOnly and acceptGarbledText", async () => {
+    const directory = await makeDirectory();
+    const csv = path.join(directory, "irrecoverable.csv");
+    const original = Buffer.from('name,city\r\n"锟斤拷","ï¿½"\r\n', "utf8");
+    await writeFile(csv, original);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(csv, "UTF-8", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    const blockedError = blocked as GisEncodingBlockedError;
+    expect(blockedError.code).toBe("garbled-text-blocked");
+    expect(blockedError.issue.code).toBe("garbled-text-blocked");
+    expect(blockedError.issue.status).toBe("irrecoverable");
+    expect(blockedError.issue.fields).toEqual(expect.arrayContaining(["name", "city"]));
+    expect(blockedError.issue.samples.map((sample) => sample.before)).toEqual(expect.arrayContaining(["锟斤拷", "ï¿½"]));
+
+    const reportOptions: PrepareGisInputOptions = { reportOnly: true };
+    const reported = await prepareGisInput(csv, "UTF-8", process.env, undefined, false, reportOptions);
+    try {
+      expect(reported.encodingIssue).toMatchObject({
+        code: "garbled-text-blocked",
+        status: "irrecoverable",
+      });
+      expect(reported.encodingIssue?.samples.map((sample) => sample.before)).toEqual(expect.arrayContaining(["锟斤拷", "ï¿½"]));
+      expect(await readFile(reported.path, "utf8")).toBe('name,city\r\n"锟斤拷","ï¿½"\r\n');
+      expect(await readFile(csv)).toEqual(original);
+    } finally {
+      await reported.cleanup();
+    }
+
+    const accepted = await prepareGisInput(csv, "UTF-8", process.env, undefined, false, { acceptGarbledText: true });
+    try {
+      expect(accepted.encodingIssue).toMatchObject({ code: "garbled-text-blocked" });
+      expect(accepted.warnings?.some((warning) => /garbled|irreversible/i.test(warning))).toBe(true);
+      expect(await readFile(accepted.path, "utf8")).toBe('name,city\r\n"锟斤拷","ï¿½"\r\n');
+      expect(await readFile(csv)).toEqual(original);
+    } finally {
+      await accepted.cleanup();
+    }
+  });
+
+  it("scans the complete CSV beyond the bounded encoding sample window", async () => {
+    const directory = await makeDirectory();
+    const csv = path.join(directory, "large-garbled.csv");
+    const padding = "row\r\n".repeat(70_000);
+    expect(padding.length).toBeGreaterThan(256 * 1024);
+    await writeFile(csv, Buffer.from(`name\r\n${padding}锟斤拷\r\n`, "utf8"));
+
+    await expect(prepareGisInput(csv, "UTF-8", process.env)).rejects.toBeInstanceOf(GisEncodingBlockedError);
+
+    const reported = await prepareGisInput(csv, "UTF-8", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.encodingIssue).toMatchObject({ code: "garbled-text-blocked" });
+      expect(reported.encodingIssue?.samples.some((sample) => sample.before === "锟斤拷")).toBe(true);
+    } finally {
+      await reported.cleanup();
+    }
+  });
+
+  it("only repairs mojibake values and leaves normal Chinese and ASCII values in the same field unchanged", async () => {
+    const directory = await makeDirectory();
+    const csv = path.join(directory, "mixed.csv");
+    await writeFile(csv, Buffer.from("name\r\n鍚堝苟杈撳嚭\r\n合并输出\r\nroad\r\n", "utf8"));
+
+    const prepared = await prepareGisInput(csv, "UTF-8", process.env);
+    try {
+      expect(await readFile(prepared.path, "utf8")).toBe("name\r\n合并输出\r\n合并输出\r\nroad\r\n");
+      expect(prepared.repair).toMatchObject({ applied: true, fields: ["name"], count: 1 });
+      expect(prepared.repair?.samples).toEqual([
+        { field: "name", before: "鍚堝苟杈撳嚭", after: "合并输出" },
+      ]);
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  it("stages repaired UTF-8 copies for KML, GML, DXF and MIF text formats", async () => {
+    const directory = await makeDirectory();
+
+    const kml = path.join(directory, "places.kml");
+    const kmlOriginal = Buffer.from(
+      '<?xml version="1.0" encoding="UTF-8"?>\r\n<kml><Placemark><name>鍚堝苟杈撳嚭</name><ExtendedData><Data name="name"><value>鍚堝苟杈撳嚭</value></Data></ExtendedData><Point><coordinates>116.4,39.9,0</coordinates></Point></Placemark></kml>',
+      "utf8",
+    );
+    await writeFile(kml, kmlOriginal);
+    const preparedKml = await prepareGisInput(kml, "UTF-8", process.env);
+    try {
+      expect(preparedKml.path).not.toBe(kml);
+      expect(preparedKml.repair?.applied).toBe(true);
+      const stagedKml = await readFile(preparedKml.path, "utf8");
+      expect(stagedKml).toContain("<name>合并输出</name>");
+      expect(stagedKml).toContain('<Data name="name"><value>合并输出</value></Data>');
+      expect(stagedKml).toContain("<Point><coordinates>116.4,39.9,0</coordinates></Point>");
+      expect(await readFile(kml)).toEqual(kmlOriginal);
+    } finally {
+      await preparedKml.cleanup();
+    }
+    await expect(readFile(preparedKml.path)).rejects.toThrow();
+
+    const gml = path.join(directory, "places.gml");
+    await writeFile(gml, Buffer.from(
+      '<gml:FeatureCollection xmlns:gml="http://www.opengis.net/gml"><gml:featureMember><name>鍚堝苟杈撳嚭</name></gml:featureMember></gml:FeatureCollection>',
+      "utf8",
+    ));
+    const preparedGml = await prepareGisInput(gml, "UTF-8", process.env);
+    try {
+      expect(preparedGml.path).not.toBe(gml);
+      expect(await readFile(preparedGml.path, "utf8")).toContain("<name>合并输出</name>");
+    } finally {
+      await preparedGml.cleanup();
+    }
+
+    const dxf = path.join(directory, "labels.dxf");
+    const dxfOriginal = Buffer.from(
+      "0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nTEXT\r\n1\r\n鍚堝苟杈撳嚭\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n",
+      "utf8",
+    );
+    await writeFile(dxf, dxfOriginal);
+    const preparedDxf = await prepareGisInput(dxf, "UTF-8", process.env);
+    try {
+      expect(preparedDxf.path).not.toBe(dxf);
+      expect(preparedDxf.repair?.applied).toBe(true);
+      expect(await readFile(preparedDxf.path, "utf8")).toBe(
+        "0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nTEXT\r\n1\r\n合并输出\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n",
+      );
+      expect(await readFile(dxf)).toEqual(dxfOriginal);
+    } finally {
+      await preparedDxf.cleanup();
+    }
+
+    const mif = path.join(directory, "roads.mif");
+    const mid = path.join(directory, "roads.mid");
+    const mifOriginal = Buffer.from(
+      'Version 300\r\nCharset "UTF-8"\r\nDelimiter ","\r\nColumns 1\r\n    name Char(40)\r\nData\r\n"鍚堝苟杈撳嚭"\r\n',
+      "utf8",
+    );
+    const midOriginal = Buffer.from('"鍚堝苟杈撳嚭"\r\n', "utf8");
+    await writeFile(mif, mifOriginal);
+    await writeFile(mid, midOriginal);
+    const preparedMif = await prepareGisInput(mif, "UTF-8", process.env);
+    try {
+      expect(preparedMif.path).not.toBe(mif);
+      expect(preparedMif.repair?.applied).toBe(true);
+      expect(await readFile(preparedMif.path, "utf8")).toContain('"合并输出"');
+      const stagedMid = path.join(path.dirname(preparedMif.path), "roads.mid");
+      expect(await readFile(stagedMid, "utf8")).toBe('"合并输出"\r\n');
+      expect(await readFile(mif)).toEqual(mifOriginal);
+      expect(await readFile(mid)).toEqual(midOriginal);
+    } finally {
+      await preparedMif.cleanup();
+    }
   });
 });
