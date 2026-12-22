@@ -1204,4 +1204,181 @@ describe("GIS source encoding", () => {
       await preparedMif.cleanup();
     }
   });
+
+  it("blocks irreversible artifacts in GeoJSON geometry foreign members and crs names", async () => {
+    const directory = await makeDirectory();
+    const geojson = path.join(directory, "opaque.geojson");
+    const original = Buffer.from(JSON.stringify({
+      type: "FeatureCollection",
+      crs: { type: "name", properties: { name: "锟斤拷" } },
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "road" },
+          geometry: { type: "Point", coordinates: [116.4, 39.9], foreignMember: "ï¿½" },
+        },
+      ],
+    }), "utf8");
+    await writeFile(geojson, original);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(geojson, "UTF-8", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    const blockedError = blocked as GisEncodingBlockedError;
+    expect(blockedError.issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+    });
+    expect(blockedError.issue.fields).toEqual(expect.arrayContaining(["name", "foreignMember"]));
+    expect(blockedError.issue.samples.map((sample) => sample.before)).toEqual(
+      expect.arrayContaining(["锟斤拷", "ï¿½"]),
+    );
+
+    const reported = await prepareGisInput(geojson, "UTF-8", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.encodingIssue).toMatchObject({
+        code: "garbled-text-blocked",
+        status: "irrecoverable",
+      });
+      expect(reported.encodingIssue?.samples.map((sample) => sample.before)).toEqual(
+        expect.arrayContaining(["锟斤拷", "ï¿½"]),
+      );
+      expect(await readFile(reported.path)).toEqual(original);
+      expect(await readFile(geojson)).toEqual(original);
+    } finally {
+      await reported.cleanup();
+    }
+
+    const accepted = await prepareGisInput(geojson, "UTF-8", process.env, undefined, false, { acceptGarbledText: true });
+    try {
+      expect(accepted.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(accepted.warnings?.some((warning) => /garbled|irreversible/i.test(warning))).toBe(true);
+      expect(await readFile(accepted.path)).toEqual(original);
+    } finally {
+      await accepted.cleanup();
+    }
+  });
+
+  it("preserves raw JSON numbers and formatting when repairing JSON and GeoJSON", async () => {
+    const directory = await makeDirectory();
+    const geojson = path.join(directory, "precise.geojson");
+    const geojsonRaw = '{ "type": "Feature", "features": [ { "type": "Feature", "properties": { '
+      + '"id": 9007199254740993, "precise": 1.2345678901234567890123456789, "name": "鍚堝苟杈撳嚭" }, '
+      + '"geometry": { "type": "Point", "coordinates": [ 116.40000000000000001, 39.90000000000000001 ] } } ] }';
+    await writeFile(geojson, geojsonRaw, "utf8");
+
+    const preparedGeoJson = await prepareGisInput(geojson, "UTF-8", process.env);
+    try {
+      expect(preparedGeoJson.repair?.applied).toBe(true);
+      expect(await readFile(preparedGeoJson.path, "utf8")).toBe(geojsonRaw.replace("鍚堝苟杈撳嚭", "合并输出"));
+    } finally {
+      await preparedGeoJson.cleanup();
+    }
+
+    const json = path.join(directory, "precise.json");
+    const jsonRaw = '{\n  "id": 9007199254740993,\n  "precise": 1.2345678901234567890123456789,\n  "name": "鍚堝苟杈撳嚭"\n}\n';
+    await writeFile(json, jsonRaw, "utf8");
+    const preparedJson = await prepareGisInput(json, "UTF-8", process.env);
+    try {
+      expect(preparedJson.repair?.applied).toBe(true);
+      const staged = await readFile(preparedJson.path, "utf8");
+      expect(staged).toBe(jsonRaw.replace("鍚堝苟杈撳嚭", "合并输出"));
+      expect(staged).toContain("9007199254740993");
+      expect(staged).toContain("1.2345678901234567890123456789");
+    } finally {
+      await preparedJson.cleanup();
+    }
+  });
+
+  it("records a blocking issue instead of overwriting a property when a repaired key collides", async () => {
+    const directory = await makeDirectory();
+    const geojson = path.join(directory, "collision.geojson");
+    const original = Buffer.from(JSON.stringify({
+      type: "Feature",
+      properties: { "鍚堝苟杈撳嚭": "first", "合并输出": "second" },
+      geometry: null,
+    }), "utf8");
+    await writeFile(geojson, original);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(geojson, "UTF-8", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    const blockedError = blocked as GisEncodingBlockedError;
+    expect(blockedError.issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "uncertain",
+    });
+    expect(blockedError.issue.fields).toEqual(expect.arrayContaining(["鍚堝苟杈撳嚭"]));
+
+    const reported = await prepareGisInput(geojson, "UTF-8", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.encodingIssue).toMatchObject({
+        code: "garbled-text-blocked",
+        status: "uncertain",
+      });
+      expect(reported.encodingIssue?.samples.map((sample) => sample.before)).toContain("鍚堝苟杈撳嚭");
+      const parsed = JSON.parse(await readFile(reported.path, "utf8")) as {
+        properties: Record<string, string>;
+      };
+      expect(parsed.properties).toEqual({
+        "鍚堝苟杈撳嚭": "first",
+        "合并输出": "second",
+      });
+      expect(await readFile(geojson)).toEqual(original);
+    } finally {
+      await reported.cleanup();
+    }
+  });
+
+  it("stages clean non-UTF-8 DXF when the declared code page mismatches or is absent", async () => {
+    const directory = await makeDirectory();
+    const gbkName = Buffer.from("B5C0C2B7C3FBB3C6", "hex");
+
+    const mismatched = path.join(directory, "mismatched.dxf");
+    const mismatchedOriginal = Buffer.concat([
+      Buffer.from("0\r\nSECTION\r\n2\r\nHEADER\r\n9\r\n$DWGCODEPAGE\r\n3\r\nANSI_1252\r\n0\r\nENDSEC\r\n0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nTEXT\r\n1\r\n", "ascii"),
+      gbkName,
+      Buffer.from("\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n", "ascii"),
+    ]);
+    await writeFile(mismatched, mismatchedOriginal);
+    const prepared = await prepareGisInput(mismatched, "CP936", process.env);
+    try {
+      expect(prepared.path).not.toBe(mismatched);
+      expect(prepared.repair).toBeUndefined();
+      expect(prepared.encodingIssue).toBeUndefined();
+      const staged = await readFile(prepared.path, "utf8");
+      expect(staged).toContain("道路名称");
+      expect(staged).toMatch(/9\r?\n\$DWGCODEPAGE\r?\n3\r?\nUTF-8/);
+      expect(await readFile(mismatched)).toEqual(mismatchedOriginal);
+    } finally {
+      await prepared.cleanup();
+    }
+    await expect(readFile(prepared.path)).rejects.toThrow();
+
+    const absent = path.join(directory, "absent.dxf");
+    const absentOriginal = Buffer.concat([
+      Buffer.from("0\r\nSECTION\r\n2\r\nENTITIES\r\n0\r\nTEXT\r\n1\r\n", "ascii"),
+      gbkName,
+      Buffer.from("\r\n0\r\nENDSEC\r\n0\r\nEOF\r\n", "ascii"),
+    ]);
+    await writeFile(absent, absentOriginal);
+    const preparedAbsent = await prepareGisInput(absent, "CP936", process.env);
+    try {
+      expect(preparedAbsent.path).not.toBe(absent);
+      const staged = await readFile(preparedAbsent.path, "utf8");
+      expect(staged).toContain("道路名称");
+      expect(staged).toMatch(/9\r?\n\$DWGCODEPAGE\r?\n3\r?\nUTF-8/);
+      expect(await readFile(absent)).toEqual(absentOriginal);
+    } finally {
+      await preparedAbsent.cleanup();
+    }
+  });
 });

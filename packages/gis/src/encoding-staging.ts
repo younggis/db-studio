@@ -47,6 +47,7 @@ interface RepairSample {
 interface RepairAccumulator {
   samples: RepairSample[];
   repairs: number;
+  collisions: RepairSample[];
 }
 
 function repairTextValue(accumulator: RepairAccumulator, value: string, field?: string): string {
@@ -63,18 +64,12 @@ function repairTextValue(accumulator: RepairAccumulator, value: string, field?: 
   return value;
 }
 
-function repairObjectKey(accumulator: RepairAccumulator, key: string): string {
-  if (key.length === 0) return key;
-  const finding = analyzeTextMojibake(key);
-  if (finding.status === "repaired" && finding.repairedText !== undefined) {
-    accumulator.samples.push({ field: finding.repairedText, value: key });
-    accumulator.repairs += 1;
-    return finding.repairedText;
-  }
+function analyzeTextOnly(accumulator: RepairAccumulator, value: string, field?: string): void {
+  if (value.length === 0) return;
+  const finding = analyzeTextMojibake(value);
   if (finding.status === "uncertain" || finding.status === "irrecoverable") {
-    accumulator.samples.push({ field: key, value: key });
+    accumulator.samples.push({ ...(field ? { field } : {}), value });
   }
-  return key;
 }
 
 function decodeStrictText(bytes: Buffer, label: string, encodingName: string): string {
@@ -209,65 +204,316 @@ function repairDelimitedTable(
 
 const GEOJSON_OPAQUE_KEYS = new Set(["geometry", "geometries", "coordinates", "crs", "bbox"]);
 
-function repairJsonPropertyObject(value: unknown, accumulator: RepairAccumulator): unknown {
-  return repairJsonValue(value, false, accumulator, undefined, true);
+type JsonNode =
+  | { kind: "string"; start: number; end: number; value: string }
+  | { kind: "number"; start: number; end: number }
+  | { kind: "literal"; start: number; end: number }
+  | { kind: "array"; start: number; end: number; elements: JsonNode[] }
+  | { kind: "object"; start: number; end: number; entries: JsonPropertyNode[] };
+
+interface JsonPropertyNode {
+  key: string;
+  keyStart: number;
+  keyEnd: number;
+  value: JsonNode;
 }
 
-function repairJsonValue(
-  value: unknown,
+class JsonSyntaxParser {
+  private index = 0;
+
+  constructor(private readonly text: string) {}
+
+  parse(): JsonNode {
+    this.skipWhitespace();
+    const value = this.parseValue();
+    this.skipWhitespace();
+    if (this.index !== this.text.length) this.fail("Unexpected trailing content");
+    return value;
+  }
+
+  private fail(message: string): never {
+    throw new SyntaxError(`Invalid JSON at position ${this.index}: ${message}`);
+  }
+
+  private skipWhitespace(): void {
+    while (this.index < this.text.length) {
+      const character = this.text[this.index]!;
+      if (character === " " || character === "\t" || character === "\r" || character === "\n") {
+        this.index += 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  private parseValue(): JsonNode {
+    if (this.index >= this.text.length) this.fail("Unexpected end of input");
+    const character = this.text[this.index]!;
+    if (character === '"') return this.parseString();
+    if (character === "{") return this.parseObject();
+    if (character === "[") return this.parseArray();
+    if (character === "-" || (character >= "0" && character <= "9")) return this.parseNumber();
+    if (this.text.startsWith("true", this.index)) {
+      const start = this.index;
+      this.index += 4;
+      return { kind: "literal", start, end: this.index };
+    }
+    if (this.text.startsWith("false", this.index)) {
+      const start = this.index;
+      this.index += 5;
+      return { kind: "literal", start, end: this.index };
+    }
+    if (this.text.startsWith("null", this.index)) {
+      const start = this.index;
+      this.index += 4;
+      return { kind: "literal", start, end: this.index };
+    }
+    this.fail(`Unexpected character ${JSON.stringify(character)}`);
+  }
+
+  private parseString(): { kind: "string"; start: number; end: number; value: string } {
+    const start = this.index;
+    this.index += 1;
+    let value = "";
+    while (this.index < this.text.length) {
+      const character = this.text[this.index]!;
+      if (character === '"') {
+        this.index += 1;
+        return { kind: "string", start, end: this.index, value };
+      }
+      if (character === "\\") {
+        this.index += 1;
+        if (this.index >= this.text.length) this.fail("Unterminated escape sequence");
+        const escaped = this.text[this.index]!;
+        this.index += 1;
+        if (escaped === '"') value += '"';
+        else if (escaped === "\\") value += "\\";
+        else if (escaped === "/") value += "/";
+        else if (escaped === "b") value += "\b";
+        else if (escaped === "f") value += "\f";
+        else if (escaped === "n") value += "\n";
+        else if (escaped === "r") value += "\r";
+        else if (escaped === "t") value += "\t";
+        else if (escaped === "u") {
+          const hex = this.text.slice(this.index, this.index + 4);
+          if (!/^[0-9a-fA-F]{4}$/.test(hex)) this.fail("Invalid unicode escape");
+          value += String.fromCharCode(Number.parseInt(hex, 16));
+          this.index += 4;
+        } else {
+          this.fail("Invalid escape sequence");
+        }
+        continue;
+      }
+      if (character.charCodeAt(0) < 0x20) this.fail("Unescaped control character");
+      value += character;
+      this.index += 1;
+    }
+    this.fail("Unterminated string");
+  }
+
+  private parseNumber(): JsonNode {
+    const start = this.index;
+    const match = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
+    match.lastIndex = this.index;
+    const result = match.exec(this.text);
+    if (!result) this.fail("Invalid number");
+    this.index = match.lastIndex;
+    return { kind: "number", start, end: this.index };
+  }
+
+  private parseArray(): JsonNode {
+    const start = this.index;
+    this.index += 1;
+    this.skipWhitespace();
+    const elements: JsonNode[] = [];
+    if (this.text[this.index] === "]") {
+      this.index += 1;
+      return { kind: "array", start, end: this.index, elements };
+    }
+    while (this.index < this.text.length) {
+      this.skipWhitespace();
+      elements.push(this.parseValue());
+      this.skipWhitespace();
+      const separator = this.text[this.index];
+      if (separator === ",") {
+        this.index += 1;
+        continue;
+      }
+      if (separator === "]") {
+        this.index += 1;
+        return { kind: "array", start, end: this.index, elements };
+      }
+      this.fail("Expected ',' or ']'");
+    }
+    this.fail("Unterminated array");
+  }
+
+  private parseObject(): JsonNode {
+    const start = this.index;
+    this.index += 1;
+    this.skipWhitespace();
+    const entries: JsonPropertyNode[] = [];
+    if (this.text[this.index] === "}") {
+      this.index += 1;
+      return { kind: "object", start, end: this.index, entries };
+    }
+    while (this.index < this.text.length) {
+      this.skipWhitespace();
+      if (this.text[this.index] !== '"') this.fail("Expected property name");
+      const keyNode = this.parseString();
+      this.skipWhitespace();
+      if (this.text[this.index] !== ":") this.fail("Expected ':'");
+      this.index += 1;
+      this.skipWhitespace();
+      const value = this.parseValue();
+      entries.push({ key: keyNode.value, keyStart: keyNode.start, keyEnd: keyNode.end, value });
+      this.skipWhitespace();
+      const separator = this.text[this.index];
+      if (separator === ",") {
+        this.index += 1;
+        continue;
+      }
+      if (separator === "}") {
+        this.index += 1;
+        return { kind: "object", start, end: this.index, entries };
+      }
+      this.fail("Expected ',' or '}'");
+    }
+    this.fail("Unterminated object");
+  }
+}
+
+function analyzeJsonNodeOnly(node: JsonNode, accumulator: RepairAccumulator, field: string | undefined): void {
+  if (node.kind === "string") {
+    analyzeTextOnly(accumulator, node.value, field);
+    return;
+  }
+  if (node.kind === "array") {
+    for (const element of node.elements) analyzeJsonNodeOnly(element, accumulator, field);
+    return;
+  }
+  if (node.kind === "object") {
+    for (const entry of node.entries) {
+      analyzeTextOnly(accumulator, entry.key, entry.key);
+      analyzeJsonNodeOnly(entry.value, accumulator, entry.key);
+    }
+  }
+}
+
+type JsonEntryPlan =
+  | { kind: "properties"; entry: JsonPropertyNode }
+  | { kind: "features"; entry: JsonPropertyNode }
+  | { kind: "opaque"; entry: JsonPropertyNode }
+  | { kind: "normal"; entry: JsonPropertyNode };
+
+function classifyJsonEntry(entry: JsonPropertyNode, structural: boolean): JsonEntryPlan["kind"] {
+  if (!structural) return "normal";
+  if (entry.key === "properties") return "properties";
+  if (entry.key === "features") return "features";
+  if (GEOJSON_OPAQUE_KEYS.has(entry.key) || entry.key === "type") return "opaque";
+  return "normal";
+}
+
+function repairJsonAstNode(
+  node: JsonNode,
   geoJson: boolean,
   accumulator: RepairAccumulator,
   field: string | undefined,
   inProperties: boolean,
-): unknown {
-  if (typeof value === "string") {
-    return repairTextValue(accumulator, value, field);
-  }
-  if (Array.isArray(value)) {
-    return value.map((entry) => repairJsonValue(entry, geoJson, accumulator, field, inProperties));
-  }
-  if (value !== null && typeof value === "object") {
-    const result: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (geoJson && !inProperties) {
-        if (key === "properties") {
-          result[key] = repairJsonPropertyObject(entry, accumulator);
-          continue;
-        }
-        if (GEOJSON_OPAQUE_KEYS.has(key) || key === "type") {
-          result[key] = entry;
-          continue;
-        }
-        if (key === "features") {
-          result[key] = repairJsonValue(entry, true, accumulator, undefined, false);
-          continue;
-        }
-      }
-      const repairedKey = repairObjectKey(accumulator, key);
-      result[repairedKey] = repairJsonValue(entry, geoJson, accumulator, repairedKey, inProperties);
+  edits: TextEdit[],
+): void {
+  if (node.kind === "string") {
+    const repaired = repairTextValue(accumulator, node.value, field);
+    if (repaired !== node.value) {
+      edits.push({ start: node.start, end: node.end, replacement: JSON.stringify(repaired) });
     }
-    return result;
+    return;
   }
-  return value;
+  if (node.kind === "array") {
+    for (const element of node.elements) {
+      repairJsonAstNode(element, geoJson, accumulator, field, inProperties, edits);
+    }
+    return;
+  }
+  if (node.kind !== "object") return;
+
+  const structural = geoJson && !inProperties;
+  const kinds = node.entries.map((entry) => classifyJsonEntry(entry, structural));
+  const finalKeys = node.entries.map((entry, index) => {
+    if (kinds[index] !== "normal" || entry.key.length === 0) return entry.key;
+    const finding = analyzeTextMojibake(entry.key);
+    return finding.status === "repaired" && finding.repairedText !== undefined ? finding.repairedText : entry.key;
+  });
+  const finalKeyCounts = new Map<string, number>();
+  for (const key of finalKeys) finalKeyCounts.set(key, (finalKeyCounts.get(key) ?? 0) + 1);
+
+  for (let index = 0; index < node.entries.length; index += 1) {
+    const entry = node.entries[index]!;
+    const kind = kinds[index]!;
+    if (kind === "opaque") {
+      analyzeJsonNodeOnly(entry.value, accumulator, entry.key);
+      continue;
+    }
+    if (kind === "properties") {
+      repairJsonAstNode(entry.value, geoJson, accumulator, undefined, true, edits);
+      continue;
+    }
+    if (kind === "features") {
+      repairJsonAstNode(entry.value, true, accumulator, undefined, false, edits);
+      continue;
+    }
+
+    let effectiveKey = entry.key;
+    if (entry.key.length > 0) {
+      const finding = analyzeTextMojibake(entry.key);
+      if (finding.status === "repaired" && finding.repairedText !== undefined) {
+        const repairedKey = finding.repairedText;
+        if ((finalKeyCounts.get(repairedKey) ?? 0) > 1) {
+          accumulator.collisions.push({ field: entry.key, value: entry.key });
+        } else {
+          accumulator.samples.push({ field: repairedKey, value: entry.key });
+          accumulator.repairs += 1;
+          edits.push({ start: entry.keyStart, end: entry.keyEnd, replacement: JSON.stringify(repairedKey) });
+          effectiveKey = repairedKey;
+        }
+      } else if (finding.status === "uncertain" || finding.status === "irrecoverable") {
+        accumulator.samples.push({ field: entry.key, value: entry.key });
+      }
+    }
+    repairJsonAstNode(entry.value, geoJson, accumulator, effectiveKey, inProperties, edits);
+  }
 }
 
-function looksLikeGeoJson(value: unknown): boolean {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
-  const record = value as Record<string, unknown>;
-  if (typeof record.type === "string"
-    && /^(?:FeatureCollection|Feature|Point|MultiPoint|LineString|MultiLineString|Polygon|MultiPolygon|GeometryCollection)$/i.test(record.type)) {
+function looksLikeGeoJsonNode(node: JsonNode): boolean {
+  if (node.kind !== "object") return false;
+  const lastProperty = (name: string): JsonNode | undefined => {
+    let found: JsonNode | undefined;
+    for (const entry of node.entries) {
+      if (entry.key === name) found = entry.value;
+    }
+    return found;
+  };
+  const type = lastProperty("type");
+  if (type?.kind === "string"
+    && /^(?:FeatureCollection|Feature|Point|MultiPoint|LineString|MultiLineString|Polygon|MultiPolygon|GeometryCollection)$/i.test(type.value)) {
     return true;
   }
-  return Array.isArray(record.features)
-    || (record.geometry !== null && typeof record.geometry === "object")
-    || Array.isArray(record.coordinates);
+  const features = lastProperty("features");
+  if (features?.kind === "array") return true;
+  const geometry = lastProperty("geometry");
+  if (geometry && (geometry.kind === "object" || geometry.kind === "array")) return true;
+  const coordinates = lastProperty("coordinates");
+  return coordinates?.kind === "array";
 }
 
-function repairJsonDocument(text: string, geoJson: boolean, accumulator: RepairAccumulator): string {
-  const parsed: unknown = JSON.parse(text);
-  const repairsBefore = accumulator.repairs;
-  const processed = repairJsonValue(parsed, geoJson, accumulator, undefined, !geoJson);
-  return accumulator.repairs > repairsBefore ? JSON.stringify(processed) : text;
+function repairJsonDocument(text: string, forceGeoJson: boolean, accumulator: RepairAccumulator): string {
+  const root = new JsonSyntaxParser(text).parse();
+  const geoJson = forceGeoJson || looksLikeGeoJsonNode(root);
+  const edits: TextEdit[] = [];
+  repairJsonAstNode(root, geoJson, accumulator, undefined, !geoJson, edits);
+  if (edits.length === 0) return text;
+  edits.sort((left, right) => left.start - right.start);
+  return applyTextEdits(text, edits);
 }
 
 function repairJsonLines(text: string, accumulator: RepairAccumulator): string {
@@ -275,12 +521,7 @@ function repairJsonLines(text: string, accumulator: RepairAccumulator): string {
   for (let index = 0; index < parts.length; index += 2) {
     const content = parts[index]!;
     if (content.trim() === "") continue;
-    const parsed: unknown = JSON.parse(content);
-    const repairsBefore = accumulator.repairs;
-    const processed = repairJsonValue(parsed, true, accumulator, undefined, false);
-    if (accumulator.repairs > repairsBefore) {
-      parts[index] = JSON.stringify(processed);
-    }
+    parts[index] = repairJsonDocument(content, true, accumulator);
   }
   return parts.join("");
 }
@@ -466,10 +707,27 @@ function splitTextLines(text: string): TextLine[] {
   return lines;
 }
 
-function repairDxfDocument(text: string, accumulator: RepairAccumulator): string {
+function extractDxfCodePage(text: string): string | undefined {
+  return /(?:^|\r?\n)[ \t]*9[ \t]*\r?\n[ \t]*\$DWGCODEPAGE[ \t]*\r?\n[ \t]*3[ \t]*\r?\n([^\r\n]+)/i.exec(text)?.[1]?.trim();
+}
+
+function normalizeDxfCodePage(codePage: string): string | undefined {
+  const value = codePage.trim();
+  if (/^UTF-?8$/i.test(value)) return "UTF-8";
+  const digits = /^ANSI[_-](\d+)$/i.exec(value)?.[1];
+  if (!digits) return undefined;
+  const numeric = Number(digits);
+  if (numeric === 65001) return "UTF-8";
+  if (numeric >= 1250 && numeric <= 1258) return `CP${numeric}`;
+  if ([437, 850, 852, 866, 874, 932, 936, 949, 950].includes(numeric)) return `CP${numeric}`;
+  return undefined;
+}
+
+function repairDxfDocument(text: string, accumulator: RepairAccumulator, ensureCodePage: boolean): string {
   const lines = splitTextLines(text);
   const output: TextLine[] = [];
   let expectCodePageValue = false;
+  let sawCodePage = false;
   for (let index = 0; index < lines.length; index += 2) {
     const codeLine = lines[index]!;
     const valueLine = lines[index + 1];
@@ -483,12 +741,51 @@ function repairDxfDocument(text: string, accumulator: RepairAccumulator): string
       value = "UTF-8";
       expectCodePageValue = false;
     } else {
-      expectCodePageValue = code === "9" && value.trim().toUpperCase() === "$DWGCODEPAGE";
-      if (!(code === "9" && value.trim().toUpperCase() === "$DWGCODEPAGE")) {
+      const isCodePageDeclaration = code === "9" && value.trim().toUpperCase() === "$DWGCODEPAGE";
+      if (isCodePageDeclaration) sawCodePage = true;
+      expectCodePageValue = isCodePageDeclaration;
+      if (!isCodePageDeclaration) {
         value = repairTextValue(accumulator, value, `group ${code}`);
       }
     }
     output.push(codeLine, { content: value, ending: valueLine.ending });
+  }
+  if (ensureCodePage && !sawCodePage) {
+    const eol = lines.find((line) => line.ending.length > 0)?.ending ?? "\n";
+    const makeLine = (content: string): TextLine => ({ content, ending: eol });
+    let headerSectionStart = -1;
+    for (let index = 0; index + 3 < output.length; index += 2) {
+      if (output[index]!.content.trim() === "0"
+        && output[index + 1]!.content.trim().toUpperCase() === "SECTION"
+        && output[index + 2]!.content.trim() === "2"
+        && output[index + 3]!.content.trim().toUpperCase() === "HEADER") {
+        headerSectionStart = index + 4;
+        break;
+      }
+    }
+    if (headerSectionStart >= 0) {
+      output.splice(
+        headerSectionStart,
+        0,
+        makeLine("9"),
+        makeLine("$DWGCODEPAGE"),
+        makeLine("3"),
+        makeLine("UTF-8"),
+      );
+    } else {
+      output.unshift(
+        makeLine("0"),
+        makeLine("SECTION"),
+        makeLine("2"),
+        makeLine("HEADER"),
+        makeLine("9"),
+        makeLine("$DWGCODEPAGE"),
+        makeLine("3"),
+        makeLine("UTF-8"),
+        makeLine("0"),
+        makeLine("ENDSEC"),
+      );
+    }
   }
   return output.map((line) => line.content + line.ending).join("");
 }
@@ -615,6 +912,37 @@ function buildWarnings(repair?: EncodingRepairSummary, issue?: EncodingIssue): s
   return warnings;
 }
 
+function mergeCollisionIssues(
+  planIssue: EncodingIssue | undefined,
+  collisions: RepairSample[],
+  layer?: string,
+): EncodingIssue | undefined {
+  if (collisions.length === 0) return planIssue;
+  const fields = new Set<string>(planIssue?.fields ?? []);
+  const samples = [...(planIssue?.samples ?? [])];
+  for (const collision of collisions) {
+    if (collision.field) fields.add(collision.field);
+    if (samples.length < 8) {
+      samples.push({
+        ...(collision.field ? { field: collision.field } : {}),
+        before: collision.value,
+      });
+    }
+  }
+  const resolvedLayer = planIssue?.layer ?? layer;
+  const collisionMessage = `${collisions.length} property name repair(s) would collide with an existing key and were not applied; the original names and values were kept.`;
+  return {
+    code: "garbled-text-blocked",
+    ...(resolvedLayer ? { layer: resolvedLayer } : {}),
+    status: planIssue?.status === "irrecoverable" ? "irrecoverable" : "uncertain",
+    fields: [...fields],
+    samples,
+    message: planIssue
+      ? `${planIssue.message} ${collisionMessage}`
+      : `Detected garbled text with ambiguous property name repairs: ${collisionMessage} Verify the source encoding or explicitly confirm continuing.`,
+  };
+}
+
 export async function stageTextFormatInput(
   filePath: string,
   extension: string,
@@ -623,24 +951,22 @@ export async function stageTextFormatInput(
   const ext = extension.toLowerCase();
   const sourceBytes = await readFile(filePath);
   const decodedMain = decodeStrictText(sourceBytes, options.decoderLabel, options.encodingName);
-  const accumulator: RepairAccumulator = { samples: [], repairs: 0 };
+  const accumulator: RepairAccumulator = { samples: [], repairs: 0, collisions: [] };
+  const dxfCodePage = ext === ".dxf" ? extractDxfCodePage(decodedMain) : undefined;
   let outputMain = decodedMain;
   const companionOutputs: Array<{ name: string; content: string }> = [];
 
   if (ext === ".csv" || ext === ".tsv") {
     outputMain = repairDelimitedTable(decodedMain, ext === ".tsv" ? "\t" : ",", accumulator, { headerRow: true });
   } else if (ext === ".json" || ext === ".geojson") {
-    const parsed: unknown = JSON.parse(decodedMain);
-    const geoJson = ext === ".geojson" || looksLikeGeoJson(parsed);
-    const repairsBefore = accumulator.repairs;
-    const processed = repairJsonValue(parsed, geoJson, accumulator, undefined, !geoJson);
-    outputMain = accumulator.repairs > repairsBefore ? JSON.stringify(processed) : decodedMain;
+    outputMain = repairJsonDocument(decodedMain, ext === ".geojson", accumulator);
   } else if (ext === ".geojsonl" || ext === ".geojsonseq") {
     outputMain = repairJsonLines(decodedMain, accumulator);
   } else if (ext === ".kml" || ext === ".gml") {
     outputMain = repairXmlDocument(decodedMain, accumulator);
   } else if (ext === ".dxf") {
-    outputMain = repairDxfDocument(decodedMain, accumulator);
+    const ensureCodePage = dxfCodePage === undefined && options.encodingName !== "UTF-8";
+    outputMain = repairDxfDocument(decodedMain, accumulator, ensureCodePage);
   } else if (ext === ".mif") {
     const mifResult = repairMifDocument(decodedMain, accumulator);
     outputMain = mifResult.text;
@@ -658,10 +984,17 @@ export async function stageTextFormatInput(
 
   const plan = planEncodingRepair(accumulator.samples, options.layer);
   const repair = plan.repair;
-  const issue = plan.issue;
+  const issue = mergeCollisionIssues(plan.issue, accumulator.collisions, options.layer);
   const warnings = buildWarnings(repair, issue);
+  const declaredDxfEncoding = dxfCodePage !== undefined ? normalizeDxfCodePage(dxfCodePage) : undefined;
+  const dxfDeclarationMatches = declaredDxfEncoding !== undefined && declaredDxfEncoding === options.encodingName;
+  const dxfNeedsEncodingStage = ext === ".dxf" && (
+    options.encodingName !== "UTF-8"
+      ? !dxfDeclarationMatches
+      : dxfCodePage !== undefined && !dxfDeclarationMatches
+  );
   const shouldStage = ext === ".dxf"
-    ? Boolean(repair) || Boolean(issue)
+    ? dxfNeedsEncodingStage || Boolean(repair) || Boolean(issue)
     : options.encodingName !== "UTF-8" || Boolean(repair) || Boolean(issue);
   if (!shouldStage) {
     return {
