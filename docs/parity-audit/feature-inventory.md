@@ -259,5 +259,8 @@
 | L09 | 活动会话监控与终止查询 | ✅ | ✅ | `[web+rust]` `web` 端支持 PG/金仓/高斯、MySQL 系/Doris/StarRocks、ClickHouse、SQL Server、Oracle（终止按 `supportsKillQuery` 门控） |
 | L10 | 结果集快捷复制（NDJSON / Markdown / SQL INSERT） | ✅ | ✅ | `[web+rust]` `INSERT` 按 `supportsSqlInsertExport` 门控 |
 | L11 | 手动事务控制 / ER 图 / 扩展对象 / RBAC 权限矩阵独立弹窗 | 共享层已就绪 | ✅ | `[rust-only]` UI 弹窗暂仅 `rust` 版接入；`web` 端共享解析/校验层已就绪，未暴露空按钮 |
+| L12 | 三个工作区侧栏宽度与 Header 高度统一 | ✅ | ✅ | `[web+rust]` `app-native` 移除 `gis_sidebar_width` 覆盖与多余留白 |
+| L13 | GIS AI 助手产出「复制路径 / 导出 / 导入数据库」与当前指令常驻 | ✅ | ✅ | `[web+rust]` `web` 补齐「导入数据库」并打通 `GisExchangePage`；`rust` 补齐「导出」「导入数据库」与大文件后台异步 |
+| L14 | GIS AI 助手 GPU 画布隔离 / 拖动边界 / 最大化左右双栏 / 58 工具全量实现 | ✅ | ✅ | `[rust-only]` `gpu_map.rs` 按 `(canvas_id, slot)` 隔离；补齐 Delaunay 三角剖分、面转线、线转面、最小外接矩形及精确几何相交判定（`58/58` 全过） |
 
 

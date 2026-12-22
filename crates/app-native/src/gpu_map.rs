@@ -308,7 +308,7 @@ pub struct GpuMapResources {
     line_pipeline: wgpu::RenderPipeline,
     point_pipeline: wgpu::RenderPipeline,
     heatmap_pipeline: wgpu::RenderPipeline,
-    layers: BTreeMap<usize, GpuLayerBuffers>,
+    layers: BTreeMap<(u64, usize), GpuLayerBuffers>,
 }
 
 impl GpuMapResources {
@@ -508,6 +508,7 @@ pub struct GpuMapLayerEntry {
 }
 
 pub struct GpuMapCallback {
+    pub canvas_id: u64,
     pub center_x: f64,
     pub center_y: f64,
     pub scale: f64,
@@ -529,12 +530,13 @@ impl CallbackTrait for GpuMapCallback {
         };
 
         let active_slots: Vec<usize> = self.layers.iter().map(|e| e.slot).collect();
-        resources.layers.retain(|k, _| active_slots.contains(k));
+        resources.layers.retain(|k, _| k.0 != self.canvas_id || active_slots.contains(&k.1));
 
         for entry in &self.layers {
+            let key = (self.canvas_id, entry.slot);
             let needs_upload = resources
                 .layers
-                .get(&entry.slot)
+                .get(&key)
                 .map(|b| b.fingerprint != entry.data.fingerprint)
                 .unwrap_or(true);
             if needs_upload {
@@ -588,7 +590,7 @@ impl CallbackTrait for GpuMapCallback {
                     }],
                 });
                 resources.layers.insert(
-                    entry.slot,
+                    key,
                     GpuLayerBuffers {
                         fingerprint: entry.data.fingerprint,
                         fill_vb,
@@ -606,7 +608,7 @@ impl CallbackTrait for GpuMapCallback {
                 );
             }
 
-            if let Some(bufs) = resources.layers.get(&entry.slot) {
+            if let Some(bufs) = resources.layers.get(&key) {
                 let delta = [
                     (entry.data.origin[0] - self.center_x) as f32,
                     (entry.data.origin[1] - self.center_y) as f32,
@@ -628,7 +630,7 @@ impl CallbackTrait for GpuMapCallback {
             return;
         };
         for entry in &self.layers {
-            let Some(bufs) = resources.layers.get(&entry.slot) else {
+            let Some(bufs) = resources.layers.get(&(self.canvas_id, entry.slot)) else {
                 continue;
             };
             if let (Some(vb), Some(ib)) = (&bufs.fill_vb, &bufs.fill_ib) {

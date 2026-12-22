@@ -1560,6 +1560,7 @@ fn render_map_canvas_inner(
     }
     if !gpu_entries.is_empty() {
         let callback = GpuMapCallback {
+            canvas_id: (state as *const MapCanvasState as usize) as u64,
             center_x: state.center_x,
             center_y: state.center_y,
             scale: state.scale,

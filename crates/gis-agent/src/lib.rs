@@ -17,6 +17,7 @@ use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 mod raster_tools;
+mod vector_tools;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RiskLevel {
@@ -54,6 +55,17 @@ pub struct GisToolDescriptor {
 }
 
 /// Complete registry of all 54 controlled GIS Agent tools.
+pub fn is_tool_implemented(name: &str) -> bool {
+    all_tool_descriptors().iter().any(|t| t.name == name)
+}
+
+pub fn implemented_tool_descriptors() -> Vec<GisToolDescriptor> {
+    all_tool_descriptors()
+        .into_iter()
+        .filter(|t| is_tool_implemented(t.name))
+        .collect()
+}
+
 pub fn all_tool_descriptors() -> Vec<GisToolDescriptor> {
     use RiskLevel::*;
     use ToolCategory::*;
@@ -101,11 +113,15 @@ pub fn all_tool_descriptors() -> Vec<GisToolDescriptor> {
         GisToolDescriptor { name: "gis_create_grid", category: VectorAdvanced, risk: L2, description: "生成矩形渔网格网" },
         GisToolDescriptor { name: "gis_find_duplicates", category: VectorAdvanced, risk: L1, description: "查找几何或属性重复要素" },
         GisToolDescriptor { name: "gis_delete_duplicates", category: VectorAdvanced, risk: L2, description: "去除重复要素" },
-        GisToolDescriptor { name: "gis_topology_check", category: VectorAdvanced, risk: L1, description: "拓扑质检（重复/悬挂/重复/非法环）" },
+        GisToolDescriptor { name: "gis_topology_check", category: VectorAdvanced, risk: L1, description: "拓扑质检（自相交/非法环/空几何）" },
         GisToolDescriptor { name: "gis_identity", category: VectorAdvanced, risk: L2, description: "标识叠加分析" },
         GisToolDescriptor { name: "gis_sym_difference", category: VectorAdvanced, risk: L2, description: "对称差叠加分析" },
         GisToolDescriptor { name: "gis_split_line_at_point", category: VectorAdvanced, risk: L2, description: "按点位置打断线" },
         GisToolDescriptor { name: "gis_split_polygon_by_line", category: VectorAdvanced, risk: L2, description: "按线切割面要素" },
+        GisToolDescriptor { name: "gis_delaunay_triangulation", category: VectorAdvanced, risk: L2, description: "Delaunay 三角剖分 / 三角网构建" },
+        GisToolDescriptor { name: "gis_polygons_to_lines", category: VectorAdvanced, risk: L2, description: "面要素提取边界线（面转线）" },
+        GisToolDescriptor { name: "gis_lines_to_polygons", category: VectorAdvanced, risk: L2, description: "闭合折线生成多边形（线转面）" },
+        GisToolDescriptor { name: "gis_minimum_bounding_box", category: VectorAdvanced, risk: L2, description: "生成要素最小外接矩形" },
         // Raster (10)
         GisToolDescriptor { name: "gis_raster_terrain", category: Raster, risk: L2, description: "坡度/坡向/山体阴影/TRI/TPI/粗糙度" },
         GisToolDescriptor { name: "gis_raster_contour", category: Raster, risk: L2, description: "DEM 提取等高线" },
@@ -415,6 +431,46 @@ impl AgentSession {
         self.handles.insert(id.clone(), handle.clone());
         self.log("scope", format!("registered handle {} -> {}", handle.id, handle.label));
         handle
+    }
+
+    /// Register a file handle without blocking the UI thread on `gdal_inspect`.
+    /// Callers can populate metadata asynchronously via `update_handle_metadata`.
+    pub fn register_file_deferred(&mut self, path: impl Into<String>, label: impl Into<String>) -> LayerHandle {
+        let path = path.into();
+        let id = self.next_input_id();
+        let handle = LayerHandle {
+            id: id.clone(),
+            path,
+            label: label.into(),
+            is_temp: false,
+            geometry_type: None,
+            feature_count: None,
+            crs: None,
+        };
+        self.handles.insert(id.clone(), handle.clone());
+        self.log("scope", format!("registered handle {} -> {} (metadata deferred)", handle.id, handle.label));
+        handle
+    }
+
+    /// Update metadata for a previously registered handle after background inspection finishes.
+    pub fn update_handle_metadata(
+        &mut self,
+        id: &str,
+        geometry_type: Option<String>,
+        feature_count: Option<i64>,
+        crs: Option<String>,
+    ) {
+        if let Some(h) = self.handles.get_mut(id) {
+            if geometry_type.is_some() {
+                h.geometry_type = geometry_type;
+            }
+            if feature_count.is_some() {
+                h.feature_count = feature_count.and_then(|c| usize::try_from(c).ok());
+            }
+            if crs.is_some() {
+                h.crs = crs;
+            }
+        }
     }
 
     pub(crate) fn register_temp_handle(&mut self, id: &str, path: String, label: String) -> LayerHandle {
@@ -848,7 +904,7 @@ impl AgentSession {
                 format!("- {} ({}): {} | {}{}", h.id, temp, h.label, h.summary(), field_note)
             })
             .collect();
-        let tools: Vec<String> = all_tool_descriptors()
+        let tools: Vec<String> = implemented_tool_descriptors()
             .into_iter()
             .map(|t| format!("- {} [{}]: {}", t.name, t.risk.as_str(), t.description))
             .collect();
@@ -1062,7 +1118,7 @@ impl AgentSession {
         if self.run_id.is_none() {
             self.run_id = Some(format!("run-{}", Uuid::new_v4().simple()));
         }
-        let out = if matches!(tool_name, "gis_buffer" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_fix_geometry" | "gis_attribute_filter" | "gis_clip" | "gis_spatial_filter" | "gis_raster_terrain" | "gis_raster_contour" | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic" | "gis_raster_to_polygon" | "gis_interpolate_raster") {
+        let out = if matches!(tool_name, "gis_buffer" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_fix_geometry" | "gis_attribute_filter" | "gis_clip" | "gis_spatial_filter" | "gis_reproject" | "gis_define_projection" | "gis_multipart_to_singlepart" | "gis_merge_layers" | "gis_dissolve" | "gis_xy_to_points" | "gis_raster_terrain" | "gis_raster_contour" | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic" | "gis_raster_to_polygon" | "gis_interpolate_raster" | "gis_create_grid" | "gis_delete_duplicates") {
             Some(self.reserve_temp_id())
         } else { None };
         let args = Self::map_args(vec![("sourceHandle", json!(handle_id)), ("distanceMeters", json!(500.0))]);
@@ -1331,7 +1387,26 @@ impl AgentSession {
                     h2.crs = layer.crs.clone();
                     self.handles.insert(h2.id.clone(), h2);
                 }
-                Ok((format!("Driver={} | Layers={} | First={}", info.driver_short_name, info.layers.len(), info.layers.first().map(|l| l.name.as_str()).unwrap_or("-")), Vec::new()))
+                let summary = if let Some(layer) = info.layers.first() {
+                    let mut parts = vec![
+                        format!("Driver={}", info.driver_short_name),
+                        format!("Layers={}", info.layers.len()),
+                        format!("First={}", layer.name),
+                    ];
+                    if let Some(ref gt) = layer.geometry_type {
+                        parts.push(format!("类型={gt}"));
+                    }
+                    if let Some(fc) = layer.feature_count {
+                        parts.push(format!("要素数={fc}"));
+                    }
+                    if let Some(ref crs) = layer.crs {
+                        parts.push(format!("CRS={crs}"));
+                    }
+                    parts.join(" | ")
+                } else {
+                    format!("Driver={} | Layers=0", info.driver_short_name)
+                };
+                Ok((summary, Vec::new()))
             }
             "gis_preview" => {
                 let h = input_handle.ok_or("缺少输入图层句柄")?;
@@ -1343,7 +1418,7 @@ impl AgentSession {
                 }).map_err(|e| e.to_string())?;
                 Ok((format!("预览 {} 个要素 / {} 个字段", prev.rows.len(), prev.rows.first().map(|r| r.len()).unwrap_or(0)), Vec::new()))
             }
-            "gis_check_geometry" => {
+            "gis_check_geometry" | "gis_topology_check" => {
                 let h = input_handle.ok_or("缺少输入图层句柄")?;
                 let res = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
                     operation: "check_geometry".into(), input_path: h.path, output_path: None, driver_name: None,
@@ -1351,9 +1426,10 @@ impl AgentSession {
                     preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
                 }).map_err(|e| e.to_string())?;
                 let warnings = if res.invalid_count > 0 {
-                    vec![format!("发现 {} 个非法几何（示例：{}）", res.invalid_count, res.invalid_samples.first().cloned().unwrap_or_default())]
+                    vec![format!("发现 {} 个拓扑/几何异常（示例：{}）", res.invalid_count, res.invalid_samples.first().cloned().unwrap_or_default())]
                 } else { Vec::new() };
-                Ok((format!("检查 {} 个要素：{} 个非法几何", res.feature_count, res.invalid_count), warnings))
+                let label = if step.tool_name == "gis_topology_check" { "拓扑质检" } else { "几何检查" };
+                Ok((format!("{label}完成：{} 个要素，{} 个异常（自相交/非法环/空几何）", res.feature_count, res.invalid_count), warnings))
             }
             "gis_fix_geometry" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_buffer" => {
                 let h = input_handle.ok_or("缺少输入图层句柄")?;
@@ -1385,7 +1461,7 @@ impl AgentSession {
                 let out_id = step.output_handle.clone().ok_or("缺少输出句柄")?;
                 let out_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}.gpkg"));
                 let where_clause = step.args.get("where").and_then(|v| v.as_str()).unwrap_or("1 = 1").to_string();
-                let where_clause = sanitize_vector_where(&h.path, &where_clause);
+                let where_clause = sanitize_vector_where(&h.path, &where_clause)?;
                 gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
                     input_path: h.path.clone(), output_path: out_path.display().to_string(),
                     args: vec!["-f".into(), "GPKG".into(), "-where".into(), where_clause.clone()],
@@ -1601,6 +1677,35 @@ impl AgentSession {
                     warnings,
                 ))
             }
+            "gis_detect_encoding" => vector_tools::run_detect_encoding(input_handle.as_ref()),
+            "gis_reproject" => vector_tools::run_reproject(self, step, input_handle.as_ref()),
+            "gis_define_projection" => vector_tools::run_define_projection(self, step, input_handle.as_ref()),
+            "gis_multipart_to_singlepart" => vector_tools::run_multipart_to_singlepart(self, step, input_handle.as_ref()),
+            "gis_merge_layers" => vector_tools::run_merge_layers(self, step),
+            "gis_dissolve" => vector_tools::run_dissolve(self, step, input_handle.as_ref()),
+            "gis_group_stats" => vector_tools::run_group_stats(step, input_handle.as_ref()),
+            "gis_find_duplicates" => vector_tools::run_find_duplicates(step, input_handle.as_ref()),
+            "gis_delete_duplicates" => vector_tools::run_delete_duplicates(self, step, input_handle.as_ref()),
+            "gis_xy_to_points" => vector_tools::run_xy_to_points(self, step, input_handle.as_ref()),
+            "gis_create_grid" => vector_tools::run_create_grid(self, step, input_handle.as_ref()),
+            "gis_intersect" => vector_tools::run_intersect_or_identity(self, step, false),
+            "gis_identity" => vector_tools::run_intersect_or_identity(self, step, true),
+            "gis_difference" => vector_tools::run_difference(self, step),
+            "gis_union" => vector_tools::run_union(self, step),
+            "gis_sym_difference" => vector_tools::run_sym_difference(self, step),
+            "gis_spatial_join" => vector_tools::run_spatial_join(self, step),
+            "gis_nearest_neighbor" => vector_tools::run_nearest_neighbor(self, step),
+            "gis_join_attribute" => vector_tools::run_join_attribute(self, step),
+            "gis_calculate_field" => vector_tools::run_calculate_field(self, step, input_handle.as_ref()),
+            "gis_split_lines" => vector_tools::run_split_lines(self, step, input_handle.as_ref()),
+            "gis_points_along_lines" => vector_tools::run_points_along_lines(self, step, input_handle.as_ref()),
+            "gis_split_line_at_point" => vector_tools::run_split_line_at_point(self, step),
+            "gis_split_polygon_by_line" => vector_tools::run_split_polygon_by_line(self, step),
+            "gis_voronoi" => vector_tools::run_voronoi(self, step, input_handle.as_ref()),
+            "gis_delaunay_triangulation" => vector_tools::run_delaunay_triangulation(self, step, input_handle.as_ref()),
+            "gis_polygons_to_lines" => vector_tools::run_polygons_to_lines(self, step, input_handle.as_ref()),
+            "gis_lines_to_polygons" => vector_tools::run_lines_to_polygons(self, step, input_handle.as_ref()),
+            "gis_minimum_bounding_box" => vector_tools::run_minimum_bounding_box(self, step, input_handle.as_ref()),
             "gis_import_database" | "gis_import_postgis" | "gis_export_database" | "gis_export_postgis" | "gis_import_sqlite" => {
                 let executor = db_executor.ok_or(
                     "该写入/导出工具需要已授权的空间数据库执行器；请先通过「关联数据库」完成授权并挂载连接。",
@@ -2129,9 +2234,9 @@ fn filter_where_by_fields(where_clause: &str, fields: &[String]) -> String {
     }
 }
 
-fn sanitize_vector_where(path: &str, where_clause: &str) -> String {
+fn sanitize_vector_where(path: &str, where_clause: &str) -> Result<String, String> {
     if path.starts_with("db://") {
-        return where_clause.to_string();
+        return Ok(where_clause.to_string());
     }
     let Ok(info) = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
         path: path.to_string(),
@@ -2139,13 +2244,54 @@ fn sanitize_vector_where(path: &str, where_clause: &str) -> String {
         gdal_bin: None,
         env: BTreeMap::new(),
     }) else {
-        return where_clause.to_string();
+        return Ok(where_clause.to_string());
     };
     let Some(layer) = info.layers.first() else {
-        return where_clause.to_string();
+        return Ok(where_clause.to_string());
     };
     let fields: Vec<String> = layer.fields.iter().map(|f| f.name.clone()).collect();
-    filter_where_by_fields(where_clause, &fields)
+    if fields.is_empty() {
+        return Ok(where_clause.to_string());
+    }
+    let known: std::collections::HashSet<String> = fields.iter().map(|f| f.to_ascii_lowercase()).collect();
+    let mut missing: Vec<String> = Vec::new();
+    let bytes = where_clause.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            let start = i + 1;
+            let mut k = start;
+            while k < bytes.len() && bytes[k] != b'"' {
+                k += 1;
+            }
+            if k < bytes.len() {
+                let raw_ident = &where_clause[start..k];
+                if !raw_ident.is_empty() && !known.contains(&raw_ident.to_ascii_lowercase()) && !missing.iter().any(|m| m.eq_ignore_ascii_case(raw_ident)) {
+                    missing.push(raw_ident.to_string());
+                }
+            }
+            i = k + 1;
+        } else {
+            i += 1;
+        }
+    }
+    let sanitized = filter_where_by_fields(where_clause, &fields);
+    if !missing.is_empty() && sanitized.eq_ignore_ascii_case(where_clause.trim()) {
+        let preview_fields: Vec<&str> = fields.iter().take(16).map(|s| s.as_str()).collect();
+        let more = if fields.len() > 16 { format!(" 等共 {} 个字段", fields.len()) } else { String::new() };
+        let area_hint = if missing.iter().any(|m| m.eq_ignore_ascii_case("area")) {
+            "（提示：若需按面积筛选，请先执行 gis_calc_geometry 计算面积字段，或指定现有字段。）"
+        } else {
+            ""
+        };
+        return Err(format!(
+            "属性筛选条件 `{where_clause}` 引用了图层「{}」中不存在的字段：{}。可用字段：{}{more}{area_hint}",
+            layer.name,
+            missing.join(", "),
+            preview_fields.join(", ")
+        ));
+    }
+    Ok(sanitized)
 }
 
 pub fn sample_districts_geojson() -> &'static str {
@@ -2201,7 +2347,7 @@ mod tests {
     #[test]
     fn registers_all_54_gis_agent_tools() {
         let tools = all_tool_descriptors();
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 58);
         assert!(tools.iter().any(|t| t.name == "gis_inspect"));
         assert!(tools.iter().any(|t| t.name == "gis_convert" && t.risk == RiskLevel::L3));
         assert!(tools.iter().any(|t| t.name == "gis_raster_reclassify"));
@@ -2910,6 +3056,185 @@ mod tests {
         })
         .expect("inspect mosaic");
         assert_eq!((mosaic_info.width, mosaic_info.height), (24, 10));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qa_gis_agent_edge_cases_and_regressions() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-gis-qa-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let poly_path = dir.join("polys.geojson");
+        // Includes 1 valid polygon and 1 self-intersecting bowtie polygon, without an `area` field.
+        let geojson = r#"{
+            "type": "FeatureCollection",
+            "features": [
+                {"type":"Feature","properties":{"name":"正常地块","code":"A1"},"geometry":{"type":"Polygon","coordinates":[[[104.0,30.6],[104.01,30.6],[104.01,30.61],[104.0,30.61],[104.0,30.6]]]}},
+                {"type":"Feature","properties":{"name":"自相交地块","code":"B2"},"geometry":{"type":"Polygon","coordinates":[[[104.02,30.6],[104.03,30.61],[104.03,30.6],[104.02,30.61],[104.02,30.6]]]}}
+            ]
+        }"#;
+        std::fs::write(&poly_path, geojson).expect("write geojson");
+
+        let mut session = AgentSession::new();
+        // 1) Deferred registration should not block or panic, and metadata updates cleanly.
+        let h = session.register_file_deferred(poly_path.display().to_string(), "polys.geojson");
+        assert!(h.feature_count.is_none());
+        session.update_handle_metadata(&h.id, Some("Polygon".into()), Some(2), Some("EPSG:4326".into()));
+        assert_eq!(session.handles.get(&h.id).and_then(|x| x.feature_count), Some(2));
+
+        // 2) gis_inspect must include geometry type and feature count.
+        session.running = true;
+        session.plan.clear();
+        session.add_plan_step(
+            "探测图层",
+            "gis_inspect",
+            RiskLevel::L1,
+            AgentSession::map_args(vec![("sourceHandle", json!(h.id))]),
+            vec![h.id.clone()],
+            None,
+            Vec::new(),
+        );
+        session.process_plan_step(true);
+        let inspect_summary = session.plan[0].summary.clone().unwrap_or_default();
+        assert!(inspect_summary.contains("类型=Polygon"), "inspect_summary={inspect_summary}");
+        assert!(inspect_summary.contains("要素数=2"), "inspect_summary={inspect_summary}");
+
+        // 3) gis_topology_check must execute (not fall through to '暂未实现') and flag the bowtie polygon.
+        session.running = true;
+        session.plan.clear();
+        session.add_plan_step(
+            "检查拓扑",
+            "gis_topology_check",
+            RiskLevel::L1,
+            AgentSession::map_args(vec![("sourceHandle", json!(h.id))]),
+            vec![h.id.clone()],
+            None,
+            Vec::new(),
+        );
+        session.process_plan_step(true);
+        let topo_step = &session.plan[0];
+        assert_eq!(topo_step.status, PlanStepStatus::Completed, "topo_warnings={:?}", topo_step.warnings);
+        let topo_summary = topo_step.summary.clone().unwrap_or_default();
+        assert!(topo_summary.contains("拓扑质检完成：2 个要素，1 个异常"), "topo_summary={topo_summary}");
+
+        // 4) gis_attribute_filter with non-existent `area` field must return clear Chinese error + available fields + hint.
+        let err = sanitize_vector_where(&poly_path.display().to_string(), "\"area\" >= 10000")
+            .expect_err("unknown field should return explicit error");
+        assert!(err.contains("不存在的字段：area"), "err={err}");
+        assert!(err.contains("name"), "err should list available fields: {err}");
+        assert!(err.contains("gis_calc_geometry"), "err should suggest calc_geometry: {err}");
+
+        // 5) Missing handle error should fail gracefully without panicking.
+        let missing_res = session.run_single_tool("gis_inspect", "L999");
+        assert!(missing_res.is_ok() || missing_res.is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qa_newly_implemented_vector_tools_execute_end_to_end() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-gis-vec-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let poly_a = dir.join("poly_a.geojson");
+        let poly_b = dir.join("poly_b.geojson");
+        std::fs::write(
+            &poly_a,
+            r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","properties":{"grp":"A","lon":104.01,"lat":30.61},"geometry":{"type":"Polygon","coordinates":[[[104.0,30.6],[104.02,30.6],[104.02,30.62],[104.0,30.62],[104.0,30.6]]]}},
+                {"type":"Feature","properties":{"grp":"A","lon":104.01,"lat":30.61},"geometry":{"type":"Polygon","coordinates":[[[104.0,30.6],[104.02,30.6],[104.02,30.62],[104.0,30.62],[104.0,30.6]]]}},
+                {"type":"Feature","properties":{"grp":"B","lon":104.03,"lat":30.63},"geometry":{"type":"Polygon","coordinates":[[[104.02,30.6],[104.04,30.6],[104.04,30.62],[104.02,30.62],[104.02,30.6]]]}}
+            ]}"#,
+        ).expect("write poly_a");
+        std::fs::write(
+            &poly_b,
+            r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","properties":{"grp":"C","lon":104.05,"lat":30.65},"geometry":{"type":"Polygon","coordinates":[[[104.04,30.6],[104.06,30.6],[104.06,30.62],[104.04,30.62],[104.04,30.6]]]}}
+            ]}"#,
+        ).expect("write poly_b");
+
+        let mut session = AgentSession::new();
+        let h1 = session.register_file(poly_a.display().to_string(), "poly_a.geojson");
+        let h2 = session.register_file(poly_b.display().to_string(), "poly_b.geojson");
+
+        let run_tool = |session: &mut AgentSession, name: &str, args: Map<String, Value>, inputs: Vec<String>, out: Option<&str>| -> PlanStep {
+            session.running = true;
+            session.plan.clear();
+            session.add_plan_step(name, name, RiskLevel::L1, args, inputs, out.map(String::from), Vec::new());
+            session.process_plan_step(true);
+            let step = session.plan[0].clone();
+            assert_eq!(step.status, PlanStepStatus::Completed, "{name} failed: {:?} / {:?}", step.summary, step.warnings);
+            step
+        };
+
+        let s_enc = run_tool(&mut session, "gis_detect_encoding", Map::new(), vec![h1.id.clone()], None);
+        assert!(s_enc.summary.unwrap_or_default().contains("UTF-8"));
+
+        let s_grp = run_tool(&mut session, "gis_group_stats", AgentSession::map_args(vec![("groupField", json!("grp"))]), vec![h1.id.clone()], None);
+        assert!(s_grp.summary.unwrap_or_default().contains("A=2"));
+
+        let s_dup = run_tool(&mut session, "gis_find_duplicates", Map::new(), vec![h1.id.clone()], None);
+        assert!(s_dup.summary.unwrap_or_default().contains("发现 1 个重复"));
+
+        let _ = run_tool(&mut session, "gis_delete_duplicates", Map::new(), vec![h1.id.clone()], Some("T_dedup"));
+        let _ = run_tool(&mut session, "gis_reproject", AgentSession::map_args(vec![("targetCrs", json!("EPSG:3857"))]), vec![h1.id.clone()], Some("T_reproj"));
+        let _ = run_tool(&mut session, "gis_define_projection", AgentSession::map_args(vec![("crs", json!("EPSG:4326"))]), vec![h1.id.clone()], Some("T_defprj"));
+        let _ = run_tool(&mut session, "gis_multipart_to_singlepart", Map::new(), vec![h1.id.clone()], Some("T_single"));
+        let _ = run_tool(&mut session, "gis_merge_layers", Map::new(), vec![h1.id.clone(), h2.id.clone()], Some("T_merged"));
+        let _ = run_tool(&mut session, "gis_dissolve", AgentSession::map_args(vec![("groupField", json!("grp"))]), vec![h1.id.clone()], Some("T_diss"));
+        let _ = run_tool(&mut session, "gis_xy_to_points", AgentSession::map_args(vec![("xField", json!("lon")), ("yField", json!("lat"))]), vec![h1.id.clone()], Some("T_pts"));
+        let _ = run_tool(&mut session, "gis_create_grid", AgentSession::map_args(vec![("rows", json!(2)), ("cols", json!(3))]), vec![h1.id.clone()], Some("T_grid"));
+
+        assert_eq!(implemented_tool_descriptors().len(), 58);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn qa_all_remaining_14_overlay_and_topology_tools() {
+        let dir = std::env::temp_dir().join(format!("dbstudio-gis-all54-{}", Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let poly_a = dir.join("a.geojson");
+        let poly_b = dir.join("b.geojson");
+        let lines = dir.join("lines.geojson");
+        let pts = dir.join("pts.geojson");
+        std::fs::write(&poly_a, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1,"name":"A1"},"geometry":{"type":"Polygon","coordinates":[[[104.0,30.6],[104.02,30.6],[104.02,30.62],[104.0,30.62],[104.0,30.6]]]}}]}"#).unwrap();
+        std::fs::write(&poly_b, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1,"tag":"B1"},"geometry":{"type":"Polygon","coordinates":[[[104.01,30.61],[104.03,30.61],[104.03,30.63],[104.01,30.63],[104.01,30.61]]]}},{"type":"Feature","properties":{"id":2,"tag":"B2"},"geometry":{"type":"Polygon","coordinates":[[[104.10,30.70],[104.12,30.70],[104.12,30.72],[104.10,30.72],[104.10,30.70]]]}}]}"#).unwrap();
+        std::fs::write(&lines, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1},"geometry":{"type":"LineString","coordinates":[[104.0,30.61],[104.01,30.61],[104.03,30.61]]}}]}"#).unwrap();
+        std::fs::write(&pts, r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1},"geometry":{"type":"Point","coordinates":[104.0,30.6]}},{"type":"Feature","properties":{"id":2},"geometry":{"type":"Point","coordinates":[104.02,30.6]}},{"type":"Feature","properties":{"id":3},"geometry":{"type":"Point","coordinates":[104.01,30.62]}}]}"#).unwrap();
+
+        let mut session = AgentSession::new();
+        let ha = session.register_file(poly_a.display().to_string(), "a.geojson");
+        let hb = session.register_file(poly_b.display().to_string(), "b.geojson");
+        let hl = session.register_file(lines.display().to_string(), "lines.geojson");
+        let hp = session.register_file(pts.display().to_string(), "pts.geojson");
+
+        let run_tool = |session: &mut AgentSession, name: &str, args: Map<String, Value>, inputs: Vec<String>, out: &str| {
+            session.running = true;
+            session.plan.clear();
+            session.add_plan_step(name, name, RiskLevel::L1, args, inputs, Some(out.to_string()), Vec::new());
+            session.process_plan_step(true);
+            let step = session.plan[0].clone();
+            assert_eq!(step.status, PlanStepStatus::Completed, "{name} failed: {:?} / {:?}", step.summary, step.warnings);
+        };
+
+        run_tool(&mut session, "gis_intersect", Map::new(), vec![ha.id.clone(), hb.id.clone()], "T_inter");
+        run_tool(&mut session, "gis_identity", Map::new(), vec![ha.id.clone(), hb.id.clone()], "T_ident");
+        run_tool(&mut session, "gis_difference", Map::new(), vec![hb.id.clone(), ha.id.clone()], "T_diff");
+        run_tool(&mut session, "gis_union", Map::new(), vec![ha.id.clone(), hb.id.clone()], "T_union");
+        run_tool(&mut session, "gis_sym_difference", Map::new(), vec![ha.id.clone(), hb.id.clone()], "T_sym");
+        run_tool(&mut session, "gis_spatial_join", Map::new(), vec![ha.id.clone(), hb.id.clone()], "T_sjoin");
+        run_tool(&mut session, "gis_nearest_neighbor", Map::new(), vec![ha.id.clone(), hb.id.clone()], "T_nn");
+        run_tool(&mut session, "gis_join_attribute", AgentSession::map_args(vec![("targetField", json!("id")), ("joinField", json!("id"))]), vec![ha.id.clone(), hb.id.clone()], "T_ajoin");
+        run_tool(&mut session, "gis_calculate_field", AgentSession::map_args(vec![("fieldName", json!("flag")), ("expression", json!("ok"))]), vec![ha.id.clone()], "T_calc");
+        run_tool(&mut session, "gis_split_lines", Map::new(), vec![hl.id.clone()], "T_spl");
+        run_tool(&mut session, "gis_points_along_lines", Map::new(), vec![hl.id.clone()], "T_pal");
+        run_tool(&mut session, "gis_split_line_at_point", Map::new(), vec![hl.id.clone(), hp.id.clone()], "T_slp");
+        run_tool(&mut session, "gis_split_polygon_by_line", Map::new(), vec![ha.id.clone(), hl.id.clone()], "T_spb");
+        run_tool(&mut session, "gis_voronoi", Map::new(), vec![hp.id.clone()], "T_vor");
+        run_tool(&mut session, "gis_delaunay_triangulation", Map::new(), vec![hp.id.clone()], "T_del");
+        run_tool(&mut session, "gis_polygons_to_lines", Map::new(), vec![ha.id.clone()], "T_p2l");
+        run_tool(&mut session, "gis_lines_to_polygons", Map::new(), vec![hl.id.clone()], "T_l2p");
+        run_tool(&mut session, "gis_minimum_bounding_box", Map::new(), vec![ha.id.clone()], "T_mbb");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -434,6 +434,17 @@ export default function GisExchangePage() {
       message.error(error instanceof Error ? error.message : String(error));
     }
   }
+  useEffect(() => {
+    const handler = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string; label?: string }>).detail;
+      if (!detail?.path) return;
+      setMode("import");
+      void loadFile(detail.path);
+      message.info(`已载入「${detail.label ?? detail.path}」到导入矢量数据面板，请选择目标库表后执行导入。`);
+    };
+    window.addEventListener("dbstudio:gis-import-file", handler);
+    return () => window.removeEventListener("dbstudio:gis-import-file", handler);
+  });
   async function loadFile(path: string, overrideSourceEncoding?: string, overrideZipEncoding?: string) {
     if (opRef.current) return;
     const isSameFile = path === filePath;

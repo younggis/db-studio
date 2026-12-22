@@ -13,5 +13,14 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
   useEffect(() => subscribeGisAgentPluginEnabled(setPluginEnabled), []);
 
   if (!pluginEnabled) return null;
-  return <GisAgentPanelCore active={active} transport={transport} mode="drawer" />;
+  return (
+    <GisAgentPanelCore
+      active={active}
+      transport={transport}
+      mode="drawer"
+      onImportToDatabase={(filePath, displayName) => {
+        window.dispatchEvent(new CustomEvent("dbstudio:gis-import-file", { detail: { path: filePath, label: displayName } }));
+      }}
+    />
+  );
 }

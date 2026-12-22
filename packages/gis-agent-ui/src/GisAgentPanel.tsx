@@ -862,12 +862,14 @@ export interface GisAgentPanelProps {
   active?: boolean;
   transport: GisAgentTransport;
   mode?: "drawer" | "standalone";
+  onImportToDatabase?: (filePath: string, displayName: string) => void;
 }
 
-export default function GisAgentPanel({ active = true, transport, mode = "drawer" }: GisAgentPanelProps) {
+export default function GisAgentPanel({ active = true, transport, mode = "drawer", onImportToDatabase }: GisAgentPanelProps) {
   const isStandalone = mode === "standalone";
   const [open, setOpen] = useState(isStandalone);
   const [maximized, setMaximized] = useState(false);
+  const [lastSubmittedPrompt, setLastSubmittedPrompt] = useState("");
   const isPanelOpen = isStandalone || open;
   const isMaximized = !isStandalone && maximized;
   const [dragPosition, setDragPosition] = useState<{ left: number; top: number } | null>(() => {
@@ -1519,6 +1521,7 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
       return;
     }
     if (state.running || busy) return;
+    setLastSubmittedPrompt(prompt);
     setBusy(true);
     try {
       let sessionId = sessionRef.current;
@@ -2075,6 +2078,22 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
               </div>
             ) : null}
 
+            {lastSubmittedPrompt ? (
+              <div
+                style={{
+                  padding: "6px 10px",
+                  borderRadius: 6,
+                  background: "var(--ga-soft-bg, rgba(22, 119, 255, 0.08))",
+                  border: "1px solid var(--ga-border, #d9d9d9)",
+                  fontSize: 12,
+                  lineHeight: 1.45,
+                }}
+              >
+                <strong style={{ marginRight: 6 }}>当前指令：</strong>
+                <span>{lastSubmittedPrompt}</span>
+              </div>
+            ) : null}
+
             <section className={`gis-agent-plan-wrap${collapsedSections.timeline ? " is-collapsed" : ""}`} aria-label="流程时间线">
               <button
                 type="button"
@@ -2128,6 +2147,20 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                           {handle.kind === "temp_layer" ? (
                             <Space size={2}>
                               <Button size="small" className="gis-agent-export-btn" icon={<Download size={12} />} onClick={() => void exportTempLayer(handle.handleId)}>导出</Button>
+                              {onImportToDatabase && previewPath ? (
+                                <Button
+                                  size="small"
+                                  type="primary"
+                                  ghost
+                                  icon={<Database size={12} />}
+                                  onClick={() => {
+                                    onImportToDatabase(previewPath, handle.displayName);
+                                    if (!isStandalone) setOpen(false);
+                                  }}
+                                >
+                                  导入数据库
+                                </Button>
+                              ) : null}
                             </Space>
                           ) : null}
                           {previewPath ? (

@@ -43,7 +43,7 @@ use antd_ui::{
     antd_select_sized, antd_submenu, antd_switch, antd_trash_btn, antd_underline_tabs, AlertKind,
     AntPalette, BtnKind,
 };
-use gis_agent::{all_tool_descriptors, AgentSession, PlanStepStatus, RiskLevel, ToolCategory};
+use gis_agent::{AgentSession, PlanStepStatus, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
 use map_view::{measurement_value_text, render_map_canvas_with_basemap, BasemapSpec, MapCanvasState, MapLayer, MapToolMode, TileCache};
 use storage_core::{
@@ -248,6 +248,15 @@ enum BgEvent {
     MigrateDone(Result<String, String>),
     GisMigrateDatabasesLoaded { conn_id: String, databases: Result<Vec<String>, String> },
     GisAgentModelPlanDone { prompt: String, preferred: String, result: Result<Vec<gis_agent::ModelPlanStep>, String> },
+    AgentPreviewLoaded {
+        seq: u64,
+        layers: Vec<MapLayer>,
+        metadata: Vec<(String, Option<String>, Option<i64>, Option<String>)>,
+    },
+    AgentStepDone {
+        session: Box<AgentSession>,
+        handles_count: usize,
+    },
     ExportDone(Result<String, String>),
     IndexDiagDone(Result<QueryResult, String>),
     BiQueryDone(Result<QueryResult, String>),
@@ -411,7 +420,6 @@ struct DbStudioNextApp {
     active_schema: String,
     sidebar_conn_height: f32,
     sidebar_width: f32,
-    gis_sidebar_width: f32,
     ui_layout_dirty: bool,
     focus_table_filter: bool,
     tables: Vec<TableInfo>,
@@ -587,6 +595,9 @@ struct DbStudioNextApp {
     agent_template_name: String,
     agent_steer_text: String,
     agent_model_planning: bool,
+    agent_step_running: bool,
+    agent_preview_loading: bool,
+    agent_preview_seq: u64,
     agent_preview_open: bool,
     agent_map_state: MapCanvasState,
     agent_map_layers: Vec<MapLayer>,
@@ -934,7 +945,6 @@ impl DbStudioNextApp {
             active_schema: String::new(),
             sidebar_conn_height: ui_layout.sidebar_conn_height,
             sidebar_width: ui_layout.sidebar_width,
-            gis_sidebar_width: 424.0,
             ui_layout_dirty: false,
             focus_table_filter: false,
             tables: Vec::new(),
@@ -1103,6 +1113,9 @@ impl DbStudioNextApp {
             agent_template_name: String::new(),
             agent_steer_text: String::new(),
             agent_model_planning: false,
+            agent_step_running: false,
+            agent_preview_loading: false,
+            agent_preview_seq: 0,
             agent_preview_open: true,
             agent_map_state: MapCanvasState::default(),
             agent_map_layers: Vec::new(),
@@ -1657,6 +1670,27 @@ impl DbStudioNextApp {
                             self.status_text = msg.clone();
                             self.push_toast(ToastKind::Error, msg);
                         }
+                    }
+                }
+                BgEvent::AgentPreviewLoaded { seq, layers, metadata } => {
+                    if seq == self.agent_preview_seq {
+                        self.agent_preview_loading = false;
+                        for (id, gtype, fc, crs) in metadata {
+                            self.agent_session.update_handle_metadata(&id, gtype, fc, crs);
+                        }
+                        if !layers.is_empty() {
+                            self.agent_map_state.fit_layers(&layers, Vec2::new(430.0, 150.0));
+                        }
+                        self.agent_map_layers = layers;
+                    }
+                }
+                BgEvent::AgentStepDone { session, handles_count } => {
+                    self.agent_step_running = false;
+                    let prev_count = self.agent_session.handles.len();
+                    self.agent_session = *session;
+                    save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+                    if handles_count != prev_count {
+                        self.refresh_agent_preview();
                     }
                 }
                 BgEvent::GisAgentModelPlanDone { prompt, preferred, result } => {
@@ -2480,43 +2514,63 @@ impl DbStudioNextApp {
             let num = h.id[1..].parse::<usize>().unwrap_or(0);
             (prefix, num)
         });
-        let palette = [
-            Color32::from_rgb(0x16, 0x77, 0xFF),
-            Color32::from_rgb(0xFA, 0x8C, 0x16),
-            Color32::from_rgb(0x52, 0xC4, 0x1A),
-            Color32::from_rgb(0xEB, 0x2F, 0x96),
-            Color32::from_rgb(0x72, 0x2E, 0xD1),
-            Color32::from_rgb(0x13, 0xC2, 0xC2),
-        ];
-        let mut layers: Vec<MapLayer> = Vec::new();
-        for (idx, h) in handles.iter().enumerate() {
-            let Ok(info) = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-            }) else { continue };
-            let Some(first_layer) = info.layers.first() else { continue };
-            let Ok(prev) = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
-                path: h.path.clone(),
-                layer_name: first_layer.name.clone(),
-                limit: 100_000,
-                max_bytes: Some(512 * 1024 * 1024),
-                open_options: Vec::new(),
-                gdal_bin: None,
-                env: BTreeMap::new(),
-            }) else { continue };
-            layers.push(MapLayer {
-                name: format!("{} · {}", h.id, h.label),
-                geometries: prev.geometries,
-                properties: prev.rows,
-                feature_colors: Vec::new(),
-                heatmap: false,
-                color: palette[idx % palette.len()],
-                visible: true,
-            });
+        if handles.is_empty() {
+            self.agent_preview_loading = false;
+            self.agent_map_layers.clear();
+            return;
         }
-        if !layers.is_empty() {
-            self.agent_map_state.fit_layers(&layers, Vec2::new(430.0, 150.0));
-        }
-        self.agent_map_layers = layers;
+        self.agent_preview_seq = self.agent_preview_seq.wrapping_add(1);
+        let seq = self.agent_preview_seq;
+        self.agent_preview_loading = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let palette = [
+                Color32::from_rgb(0x16, 0x77, 0xFF),
+                Color32::from_rgb(0xFA, 0x8C, 0x16),
+                Color32::from_rgb(0x52, 0xC4, 0x1A),
+                Color32::from_rgb(0xEB, 0x2F, 0x96),
+                Color32::from_rgb(0x72, 0x2E, 0xD1),
+                Color32::from_rgb(0x13, 0xC2, 0xC2),
+            ];
+            let mut layers: Vec<MapLayer> = Vec::new();
+            let mut metadata: Vec<(String, Option<String>, Option<i64>, Option<String>)> = Vec::new();
+            for (idx, h) in handles.iter().enumerate() {
+                if h.path.starts_with("db://") {
+                    continue;
+                }
+                let Ok(info) = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                    path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                }) else { continue };
+                let Some(first_layer) = info.layers.first() else { continue };
+                metadata.push((
+                    h.id.clone(),
+                    first_layer.geometry_type.clone(),
+                    first_layer.feature_count,
+                    first_layer.crs.clone(),
+                ));
+                // Keep the 150px AI overlay thumbnail lightweight so huge GeoJSON files
+                // (hundreds of MB) stay responsive and never stall the UI thread.
+                let Ok(prev) = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
+                    path: h.path.clone(),
+                    layer_name: first_layer.name.clone(),
+                    limit: 2_000,
+                    max_bytes: Some(12 * 1024 * 1024),
+                    open_options: Vec::new(),
+                    gdal_bin: None,
+                    env: BTreeMap::new(),
+                }) else { continue };
+                layers.push(MapLayer {
+                    name: format!("{} · {}", h.id, h.label),
+                    geometries: prev.geometries,
+                    properties: Vec::new(),
+                    feature_colors: Vec::new(),
+                    heatmap: false,
+                    color: palette[idx % palette.len()],
+                    visible: true,
+                });
+            }
+            let _ = tx.send(BgEvent::AgentPreviewLoaded { seq, layers, metadata });
+        });
     }
 
     fn refresh_tables(&mut self) {
@@ -4768,7 +4822,7 @@ impl DbStudioNextApp {
 
         let head_w = ui.available_width().max(320.0);
         ui.allocate_ui_with_layout(
-            Vec2::new(head_w, 34.0),
+            Vec2::new(head_w, 40.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 let (badge_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::hover());
@@ -6587,7 +6641,6 @@ impl DbStudioNextApp {
     }
 
     fn render_gis_exchange(&mut self, ui: &mut egui::Ui) {
-        ui.add_space(12.0);
         self.render_workspace_head(ui, Icon::Layers, "GIS 数据交换", "查看矢量元数据，与多种空间数据库双向交换");
 
         let dark = self.dark_mode;
@@ -9272,11 +9325,19 @@ impl DbStudioNextApp {
         let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
         let (w, h) = (118.0_f32, 36.0_f32);
         let default_pos = egui::pos2((screen.right() - w - 20.0).max(8.0), (screen.bottom() - h - 38.0).max(60.0));
+        let bounds_left = screen.left() + self.sidebar_width;
+        let bounds_top = screen.top() + 90.0;
+        let bounds_bottom = screen.bottom() - 48.0;
+        let margin = 12.0_f32;
+        let min_x = bounds_left + margin;
+        let min_y = bounds_top + margin;
+        let max_x = (screen.right() - w - margin).max(min_x);
+        let max_y = (bounds_bottom - h).max(min_y);
         let mut pos = self.agent_launcher_pos
             .map(|(x, y)| egui::pos2(x, y))
             .unwrap_or(default_pos);
-        pos.x = pos.x.clamp(screen.left() + 4.0, (screen.right() - w - 4.0).max(screen.left() + 4.0));
-        pos.y = pos.y.clamp(screen.top() + 44.0, (screen.bottom() - h - 4.0).max(screen.top() + 44.0));
+        pos.x = pos.x.clamp(min_x, max_x);
+        pos.y = pos.y.clamp(min_y, max_y);
         let mut open_now = false;
         let mut save_pos = false;
         egui::Area::new(egui::Id::new("gis_agent_launcher_area"))
@@ -9305,8 +9366,8 @@ impl DbStudioNextApp {
                 if resp.dragged() {
                     let d = resp.drag_delta();
                     pos += d;
-                    pos.x = pos.x.clamp(screen.left() + 4.0, (screen.right() - w - 4.0).max(screen.left() + 4.0));
-                    pos.y = pos.y.clamp(screen.top() + 44.0, (screen.bottom() - h - 4.0).max(screen.top() + 44.0));
+                    pos.x = pos.x.clamp(min_x, max_x);
+                    pos.y = pos.y.clamp(min_y, max_y);
                     self.agent_launcher_pos = Some((pos.x, pos.y));
                     ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     ctx.request_repaint();
@@ -9335,33 +9396,43 @@ impl DbStudioNextApp {
         let pal = AntPalette::for_theme(dark);
         let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
         let screen = ctx.screen_rect();
+        // Match web edition getGisPageBounds() + .gis-agent-root.is-maximized (margin = 12px)
+        let bounds_left = screen.left() + self.sidebar_width;
+        let bounds_top = screen.top() + 90.0;
+        let bounds_right = screen.right();
+        let bounds_bottom = screen.bottom() - 48.0;
+        let margin = 12.0_f32;
+        let min_left = bounds_left + margin;
+        let min_top = bounds_top + margin;
         let maximized = self.agent_maximized;
         let (panel_w, panel_h, cur_pos) = if maximized {
-            let left = screen.left() + 316.0_f32.min((screen.width() * 0.28).max(220.0));
-            let top = screen.top() + 96.0;
-            let right = screen.right() - 12.0;
-            let bottom = screen.bottom() - 44.0;
+            let right = bounds_right - margin;
+            let bottom = bounds_bottom;
             (
-                (right - left).max(420.0),
-                (bottom - top).max(360.0),
-                egui::pos2(left, top),
+                (right - min_left).max(420.0),
+                (bottom - min_top).max(360.0),
+                egui::pos2(min_left, min_top),
             )
         } else {
-            let (w, h) = (520.0_f32, 640.0_f32);
+            let w = 460.0_f32.min((bounds_right - min_left - margin).max(360.0));
+            let max_h = (bounds_bottom - min_top).max(360.0);
+            let h = 620.0_f32.min(max_h);
             let default_pos = egui::pos2(
-                (screen.right() - w - 20.0).max(8.0),
-                (screen.bottom() - h - 34.0).max(42.0),
+                (bounds_right - w - margin).max(min_left),
+                (bounds_bottom - h).max(min_top),
             );
             let mut pos = self.agent_panel_pos.map(|(x, y)| egui::pos2(x, y)).unwrap_or(default_pos);
-            pos.x = pos.x.clamp(screen.left() + 4.0, (screen.right() - w - 4.0).max(screen.left() + 4.0));
-            pos.y = pos.y.clamp(screen.top() + 44.0, (screen.bottom() - h - 4.0).max(screen.top() + 44.0));
+            pos.x = pos.x.clamp(min_left, (bounds_right - w - margin).max(min_left));
+            pos.y = pos.y.clamp(min_top, (bounds_bottom - h).max(min_top));
             (w, h, pos)
         };
         let win_id = egui::Id::new("gis_agent_floating_popup");
         let mut close_clicked = false;
         let mut toggle_max = false;
         let mut save_pos = false;
-        let header_h = 58.0_f32;
+        let head_pad_x = if maximized { 18.0_f32 } else { 16.0_f32 };
+        let head_pad_y = if maximized { 12.0_f32 } else { 10.0_f32 };
+        let header_h = if maximized { 62.0_f32 } else { 58.0_f32 };
         let body_pad_v = 24.0_f32;
         let body_h = (panel_h - header_h - body_pad_v).max(220.0);
 
@@ -9376,12 +9447,12 @@ impl DbStudioNextApp {
                 egui::Frame::new()
                     .fill(pal.surface)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(CornerRadius::same(10))
+                    .corner_radius(CornerRadius::same(if maximized { 12 } else { 10 }))
                     .shadow(egui::Shadow {
-                        offset: [0, 8],
-                        blur: 24,
+                        offset: [0, if maximized { 18 } else { 8 }],
+                        blur: if maximized { 52 } else { 24 },
                         spread: 0,
-                        color: Color32::from_black_alpha(if dark { 120 } else { 36 }),
+                        color: Color32::from_black_alpha(if dark { 120 } else { if maximized { 51 } else { 36 } }),
                     })
                     .inner_margin(Margin::ZERO)
                     .show(ui, |ui| {
@@ -9390,10 +9461,10 @@ impl DbStudioNextApp {
                         // Header (draggable when not maximized; includes maximize/restore + close actions).
                         let header_resp = egui::Frame::new()
                             .fill(pal.surface)
-                            .inner_margin(Margin::symmetric(16, 10))
+                            .inner_margin(Margin::symmetric(head_pad_x as i8, head_pad_y as i8))
                             .show(ui, |ui| {
-                                ui.set_width((panel_w - 32.0).max(200.0));
-                                ui.set_height(header_h - 20.0);
+                                ui.set_width((panel_w - head_pad_x * 2.0).max(200.0));
+                                ui.set_height(header_h - head_pad_y * 2.0);
                                 ui.horizontal(|ui| {
                                     let (badge, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
                                     ui.painter().rect_filled(badge, CornerRadius::same(6), pal.brand_soft);
@@ -9429,8 +9500,8 @@ impl DbStudioNextApp {
                             if drag_resp.dragged() {
                                 let d = drag_resp.drag_delta();
                                 let mut np = cur_pos + d;
-                                np.x = np.x.clamp(screen.left() + 4.0, (screen.right() - panel_w - 4.0).max(screen.left() + 4.0));
-                                np.y = np.y.clamp(screen.top() + 44.0, (screen.bottom() - panel_h - 4.0).max(screen.top() + 44.0));
+                                np.x = np.x.clamp(min_left, (bounds_right - panel_w - margin).max(min_left));
+                                np.y = np.y.clamp(min_top, (bounds_bottom - panel_h).max(min_top));
                                 self.agent_panel_pos = Some((np.x, np.y));
                                 ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                                 ctx.request_repaint();
@@ -14050,21 +14121,34 @@ impl DbStudioNextApp {
     }
 
     fn step_gis_agent_plan(&mut self) {
-        if self.agent_model_planning || !self.agent_session.running || self.agent_session.plan.is_empty() {
+        if self.agent_step_running
+            || self.agent_model_planning
+            || !self.agent_session.running
+            || self.agent_session.plan.is_empty()
+            || self.agent_session.checkpoints.iter().any(|c| c.approved.is_none())
+        {
             return;
         }
+        self.agent_step_running = true;
         let auto = self.agent_auto_approve;
         let connections = self.connections.clone();
         let auth = self.gis_auth_authorized_db.clone();
-        let executor = |tool: &str,
-                        args: &serde_json::Map<String, Value>,
-                        session: &AgentSession|
-         -> Result<gis_agent::DbToolResult, String> {
-            execute_gis_db_tool(tool, args, session, &connections, auth.as_ref())
-        };
-        self.agent_session
-            .process_plan_step_with_db(auto, Some(&executor));
-        save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+        let mut session = self.agent_session.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let executor = |tool: &str,
+                            args: &serde_json::Map<String, Value>,
+                            session: &AgentSession|
+             -> Result<gis_agent::DbToolResult, String> {
+                execute_gis_db_tool(tool, args, session, &connections, auth.as_ref())
+            };
+            session.process_plan_step_with_db(auto, Some(&executor));
+            let handles_count = session.handles.len();
+            let _ = tx.send(BgEvent::AgentStepDone {
+                session: Box::new(session),
+                handles_count,
+            });
+        });
     }
 
     fn render_gis_agent_body(&mut self, ui: &mut egui::Ui) {
@@ -14110,7 +14194,8 @@ impl DbStudioNextApp {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                if ui.small_button("54 工具").on_hover_text("展开受控工具目录").clicked() {
+                let tools_kind = if self.agent_show_tools_catalog { BtnKind::Primary } else { BtnKind::Default };
+                if antd_button(ui, "54 工具", Some(Icon::Sliders), tools_kind, dark).on_hover_text("展开受控工具目录").clicked() {
                     self.agent_show_tools_catalog = !self.agent_show_tools_catalog;
                 }
                 let hist_active = self.agent_history_open;
@@ -14135,7 +14220,7 @@ impl DbStudioNextApp {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(format!("历史记录  {}", history_snapshot.len())).strong().size(12.0).color(fg));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("关闭").on_hover_text("关闭历史记录面板").clicked() {
+                            if antd_button(ui, "关闭", None, BtnKind::Default, dark).on_hover_text("关闭历史记录面板").clicked() {
                                 self.agent_history_open = false;
                             }
                         });
@@ -14151,7 +14236,7 @@ impl DbStudioNextApp {
                                         ui.add(egui::Label::new(RichText::new(if entry.prompt.is_empty() { "(空指令)" } else { entry.prompt.as_str() }).size(11.5).color(fg)).truncate());
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("回填").on_hover_text("将该次运行的输入文件与指令回填到当前会话").clicked() {
+                                        if antd_button(ui, "回填", None, BtnKind::Default, dark).on_hover_text("将该次运行的输入文件与指令回填到当前会话").clicked() {
                                             backfill_history = Some(idx);
                                         }
                                     });
@@ -14164,11 +14249,130 @@ impl DbStudioNextApp {
             ui.add_space(6.0);
         }
 
+        let outer_dw = dw;
+        let scroll_max_h = (ui.available_height() - 78.0).max(200.0);
+        let use_two_col = self.agent_maximized && !handles_snapshot.is_empty() && outer_dw >= 780.0;
+        let col_gap = 14.0_f32;
+        let left_w = if use_two_col {
+            ((outer_dw - col_gap) * 0.56).floor().clamp(340.0, (outer_dw - col_gap - 360.0).max(340.0))
+        } else {
+            outer_dw
+        };
+        let main_w = if use_two_col { (outer_dw - col_gap - left_w).max(340.0) } else { outer_dw };
+        let dw = if use_two_col { main_w - 6.0 } else { outer_dw };
+
+        let render_preview_card = |ui: &mut egui::Ui,
+                                   card_w: f32,
+                                   map_h: f32,
+                                   list_max_h: f32,
+                                   agent_preview_open: &mut bool,
+                                   agent_preview_loading: bool,
+                                   agent_map_state: &mut MapCanvasState,
+                                   agent_map_layers: &mut Vec<MapLayer>,
+                                   tile_cache: &mut map_view::TileCache,
+                                   rt: &tokio::runtime::Runtime| {
+            egui::Frame::new()
+                .fill(card_bg)
+                .stroke(Stroke::new(1.0_f32, border_col))
+                .corner_radius(CornerRadius::same(10))
+                .inner_margin(Margin::same(10))
+                .show(ui, |ui| {
+                    ui.set_width((card_w - 20.0).max(220.0));
+                    ui.horizontal(|ui| {
+                        let arrow = if *agent_preview_open { Icon::ChevronDown } else { Icon::ChevronRight };
+                        let _ = tool_btn(ui, arrow, None, muted, false);
+                        if ui
+                            .add(egui::Label::new(RichText::new("图层叠加预览").strong().size(12.0).color(fg)).sense(egui::Sense::click()))
+                            .on_hover_text(if *agent_preview_open { "收起图层叠加预览" } else { "展开图层叠加预览" })
+                            .clicked()
+                        {
+                            *agent_preview_open = !*agent_preview_open;
+                        }
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui.label(RichText::new(format!("{} 层", handles_snapshot.len())).size(11.0).color(muted));
+                        });
+                    });
+                    if *agent_preview_open {
+                        ui.add_space(4.0);
+                        if agent_preview_loading && agent_map_layers.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(RichText::new("正在后台加载图层叠加预览（大文件自动采样）…").size(11.0).color(muted));
+                            });
+                        } else if agent_map_layers.is_empty() {
+                            ui.label(RichText::new("暂无可预览的矢量图层").size(11.0).color(muted));
+                        } else {
+                            render_map_canvas_with_basemap(
+                                ui,
+                                agent_map_state,
+                                agent_map_layers,
+                                map_h,
+                                None,
+                                tile_cache,
+                                rt,
+                            );
+                        }
+                        ui.add_space(4.0);
+                        ScrollArea::vertical()
+                            .id_salt("agent_preview_layer_list_scroll")
+                            .max_height(list_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for layer in agent_map_layers.iter_mut() {
+                                    ui.horizontal(|ui| {
+                                        let (sr, _) = ui.allocate_exact_size(Vec2::new(9.0, 9.0), egui::Sense::hover());
+                                        ui.painter().rect_filled(sr, CornerRadius::same(2), layer.color);
+                                        let mut vis = layer.visible;
+                                        let count = layer.geometries.len();
+                                        if antd_checkbox(ui, &mut vis, &format!("{}（{} 要素）", layer.name, count), dark).changed() {
+                                            layer.visible = vis;
+                                        }
+                                    });
+                                }
+                            });
+                    }
+                });
+        };
+
+        let mut main_ui_opt = if use_two_col {
+            let (row_rect, _) = ui.allocate_exact_size(Vec2::new(outer_dw, scroll_max_h), egui::Sense::hover());
+            let left_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(left_w, scroll_max_h));
+            let right_rect = egui::Rect::from_min_size(
+                egui::pos2(row_rect.min.x + left_w + col_gap, row_rect.min.y),
+                Vec2::new(main_w, scroll_max_h),
+            );
+            let mut left_ui = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(left_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            let map_h = (scroll_max_h - 150.0).clamp(280.0, 380.0);
+            render_preview_card(
+                &mut left_ui,
+                left_w,
+                map_h,
+                240.0,
+                &mut self.agent_preview_open,
+                self.agent_preview_loading,
+                &mut self.agent_map_state,
+                &mut self.agent_map_layers,
+                &mut self.tile_cache,
+                &self.rt,
+            );
+            Some(ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(right_rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            ))
+        } else {
+            None
+        };
+        let scroll_ui: &mut egui::Ui = main_ui_opt.as_mut().unwrap_or(ui);
         ScrollArea::vertical()
             .id_salt("agent_panel_scroll")
-            .max_height((ui.available_height() - 78.0).max(200.0))
+            .max_height(scroll_max_h)
             .auto_shrink([false, false])
-            .show(ui, |ui| {
+            .show(scroll_ui, |ui| {
                 // 1. 当前工作集
                 ui.horizontal(|ui| {
                     let (lr, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
@@ -14181,13 +14385,13 @@ impl DbStudioNextApp {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
-                        if ui.small_button("关联数据库").on_hover_text("选择数据库连接并设置 GIS AI 授权级别").clicked() {
+                        if antd_button(ui, "关联数据库", Some(Icon::Database), BtnKind::Default, dark).on_hover_text("选择数据库连接并设置 GIS AI 授权级别").clicked() {
                             if self.gis_auth_conn_id.is_empty() {
                                 self.gis_auth_conn_id = self.active_conn_id.clone().or_else(|| self.connections.first().map(|c| c.id.clone())).unwrap_or_default();
                             }
                             self.modal = ActiveModal::GisDbAuth;
                         }
-                        if inputs_snapshot.is_empty() && ui.small_button("加载示例").on_hover_text("加载内置示范行政区与路网 GeoJSON，零配置立即体验 GIS AI 助手").clicked() {
+                        if inputs_snapshot.is_empty() && antd_button(ui, "加载示例", Some(Icon::Sparkles), BtnKind::Default, dark).on_hover_text("加载内置示范行政区与路网 GeoJSON，零配置立即体验 GIS AI 助手").clicked() {
                             match self.agent_session.load_sample_workspace() {
                                 Ok(hs) => {
                                     if let Some(h) = hs.first() { self.agent_selected_handle = h.id.clone(); }
@@ -14200,7 +14404,7 @@ impl DbStudioNextApp {
                                 Err(e) => self.push_toast(ToastKind::Error, format!("加载示例失败：{e}")),
                             }
                         }
-                        if ui.small_button("选择文件").on_hover_text("选择本地矢量 / 栅格文件加入当前工作集").clicked() {
+                        if antd_button(ui, "选择文件", Some(Icon::FolderOpen), BtnKind::Primary, dark).on_hover_text("选择本地矢量 / 栅格文件加入当前工作集").clicked() {
                             if let Some(paths) = rfd::FileDialog::new()
                                 .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab", "tif", "tiff"])
                                 .pick_files()
@@ -14208,7 +14412,7 @@ impl DbStudioNextApp {
                                 for p in paths {
                                     let ps = p.display().to_string();
                                     let lbl = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ps.clone());
-                                    let h = self.agent_session.register_file(ps, lbl);
+                                    let h = self.agent_session.register_file_deferred(ps, lbl);
                                     self.agent_selected_handle = h.id;
                                     preview_dirty = true;
                                 }
@@ -14250,7 +14454,7 @@ impl DbStudioNextApp {
                         for p in paths {
                             let ps = p.display().to_string();
                             let lbl = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ps.clone());
-                            let h = self.agent_session.register_file(ps, lbl);
+                            let h = self.agent_session.register_file_deferred(ps, lbl);
                             self.agent_selected_handle = h.id;
                             preview_dirty = true;
                         }
@@ -14286,58 +14490,20 @@ impl DbStudioNextApp {
                         }
                     });
                 }
-                if !handles_snapshot.is_empty() {
+                if !handles_snapshot.is_empty() && !use_two_col {
                     ui.add_space(8.0);
-                    egui::Frame::new()
-                        .fill(card_bg)
-                        .stroke(Stroke::new(1.0_f32, border_col))
-                        .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(10))
-                        .show(ui, |ui| {
-                            ui.set_width(dw - 16.0);
-                            ui.horizontal(|ui| {
-                                let arrow = if self.agent_preview_open { Icon::ChevronDown } else { Icon::ChevronRight };
-                                let _ = tool_btn(ui, arrow, None, muted, false);
-                                if ui
-                                    .add(egui::Label::new(RichText::new("图层叠加预览").strong().size(12.0).color(fg)).sense(egui::Sense::click()))
-                                    .on_hover_text(if self.agent_preview_open { "收起图层叠加预览" } else { "展开图层叠加预览" })
-                                    .clicked()
-                                {
-                                    self.agent_preview_open = !self.agent_preview_open;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    ui.label(RichText::new(format!("{} 层", handles_snapshot.len())).size(11.0).color(muted));
-                                });
-                            });
-                            if self.agent_preview_open {
-                                ui.add_space(4.0);
-                                if self.agent_map_layers.is_empty() {
-                                    ui.label(RichText::new("正在加载图层叠加预览…").size(11.0).color(muted));
-                                } else {
-                                    render_map_canvas_with_basemap(
-                                        ui,
-                                        &mut self.agent_map_state,
-                                        &self.agent_map_layers,
-                                        150.0,
-                                        None,
-                                        &mut self.tile_cache,
-                                        &self.rt,
-                                    );
-                                }
-                                ui.add_space(4.0);
-                                for layer in self.agent_map_layers.iter_mut() {
-                                    ui.horizontal(|ui| {
-                                        let (sr, _) = ui.allocate_exact_size(Vec2::new(9.0, 9.0), egui::Sense::hover());
-                                        ui.painter().rect_filled(sr, CornerRadius::same(2), layer.color);
-                                        let mut vis = layer.visible;
-                                        let count = layer.geometries.len();
-                                        if antd_checkbox(ui, &mut vis, &format!("{}（{} 要素）", layer.name, count), dark).changed() {
-                                            layer.visible = vis;
-                                        }
-                                    });
-                                }
-                            }
-                        });
+                    render_preview_card(
+                        ui,
+                        dw + 4.0,
+                        150.0,
+                        180.0,
+                        &mut self.agent_preview_open,
+                        self.agent_preview_loading,
+                        &mut self.agent_map_state,
+                        &mut self.agent_map_layers,
+                        &mut self.tile_cache,
+                        &self.rt,
+                    );
                 }
 
                 ui.add_space(8.0);
@@ -14479,6 +14645,23 @@ impl DbStudioNextApp {
                     ui.add_space(6.0);
                 }
 
+                // Current run original prompt readout so the user never loses sight of what was asked.
+                if let Some(last_entry) = history_snapshot.last().filter(|e| !e.prompt.trim().is_empty()) {
+                    egui::Frame::new()
+                        .fill(soft_bg)
+                        .stroke(Stroke::new(1.0_f32, border_col))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(dw - 20.0);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(RichText::new("当前指令：").strong().size(11.0).color(accent));
+                                ui.label(RichText::new(&last_entry.prompt).size(11.0).color(fg));
+                            });
+                        });
+                    ui.add_space(6.0);
+                }
+
                 // 4. Flow timeline card
                 egui::Frame::new()
                     .fill(card_bg)
@@ -14597,8 +14780,34 @@ impl DbStudioNextApp {
                                     ui.colored_label(accent, RichText::new(&h.id).monospace().size(10.5));
                                     ui.label(RichText::new(&h.label).strong().size(11.0).color(fg));
                                     ui.label(RichText::new(h.summary()).size(10.5).color(muted));
-                                    if ui.small_button("复制路径").on_hover_text("复制产出文件路径到剪贴板").clicked() {
+                                    if antd_button(ui, "复制路径", None, BtnKind::Default, dark).on_hover_text("复制产出文件路径到剪贴板").clicked() {
                                         ui.ctx().copy_text(h.path.clone());
+                                        self.push_toast(ToastKind::Success, "已复制产出文件路径");
+                                    }
+                                    if !h.path.starts_with("db://") {
+                                        if antd_button(ui, "导出", Some(Icon::Download), BtnKind::Default, dark).on_hover_text("将临时图层导出保存到本地文件").clicked() {
+                                            let default_name = std::path::Path::new(&h.path)
+                                                .file_name()
+                                                .map(|n| n.to_string_lossy().to_string())
+                                                .unwrap_or_else(|| format!("{}.geojson", h.id));
+                                            if let Some(dest) = rfd::FileDialog::new().set_file_name(&default_name).save_file() {
+                                                match std::fs::copy(&h.path, &dest) {
+                                                    Ok(_) => self.push_toast(ToastKind::Success, format!("已导出临时图层：{}", dest.display())),
+                                                    Err(e) => self.push_toast(ToastKind::Error, format!("导出失败：{e}")),
+                                                }
+                                            }
+                                        }
+                                        if antd_button(ui, "导入数据库", Some(Icon::Database), BtnKind::Primary, dark).on_hover_text("载入到「导入矢量数据」面板，选择目标库表后导入").clicked() {
+                                            self.workspace = WorkspaceMode::GisExchange;
+                                            self.gis_mode = GisExchangeMode::Import;
+                                            self.gis_target_table_touched = false;
+                                            self.gis_target_table.clear();
+                                            self.gis_src_crs.clear();
+                                            self.gis_field_map.clear();
+                                            self.start_gis_inspect(h.path.clone());
+                                            self.drawer = RightDrawer::None;
+                                            self.push_toast(ToastKind::Success, format!("已载入「{}」到导入矢量数据面板", h.label));
+                                        }
                                     }
                                 });
                                 ui.add(egui::Label::new(RichText::new(&h.path).monospace().size(10.0).color(muted)).truncate());
@@ -14626,7 +14835,7 @@ impl DbStudioNextApp {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.agent_template_name).desired_width((dw - 130.0).max(100.0)).hint_text("模板名称（保存后可在任意匹配输入的会话复用）"));
-                                if ui.small_button("保存为模板").on_hover_text("将本次成功流水线保存为可复用模板").clicked() {
+                                if antd_button(ui, "保存为模板", None, BtnKind::Default, dark).on_hover_text("将本次成功流水线保存为可复用模板").clicked() {
                                     match self.agent_session.save_template(&self.agent_template_name.clone()) {
                                         Ok(()) => {
                                             self.agent_template_name.clear();
@@ -14651,7 +14860,7 @@ impl DbStudioNextApp {
                                     ui.label(RichText::new(&tpl.name).strong().size(11.0).color(fg));
                                     ui.label(RichText::new(format!("{} 步", tpl.steps.len())).size(10.5).color(muted));
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui.small_button("运行").on_hover_text("使用该模板重新执行流水线").clicked() {
+                                        if antd_button(ui, "运行", Some(Icon::Play), BtnKind::Primary, dark).on_hover_text("使用该模板重新执行流水线").clicked() {
                                             run_template_id = Some(tpl.id.clone());
                                         }
                                     });
@@ -14682,7 +14891,7 @@ impl DbStudioNextApp {
                                 }
                             });
                             let term = self.agent_tool_filter.trim().to_ascii_lowercase();
-                            for t in all_tool_descriptors() {
+                            for t in gis_agent::implemented_tool_descriptors() {
                                 if let Some(c) = self.agent_category_filter {
                                     if t.category != c { continue; }
                                 }
@@ -14692,8 +14901,13 @@ impl DbStudioNextApp {
                                     ui.colored_label(rc, RichText::new(format!("[{}]", t.risk.as_str())).size(10.5));
                                     ui.label(RichText::new(t.name).monospace().size(10.5).color(fg));
                                     ui.add(egui::Label::new(RichText::new(t.description).size(10.0).color(muted)).truncate());
-                                    if ui
-                                        .small_button(if t.risk == RiskLevel::L3 { "审批" } else { "运行" })
+                                    if antd_button(
+                                        ui,
+                                        if t.risk == RiskLevel::L3 { "审批" } else { "运行" },
+                                        Some(Icon::Play),
+                                        if t.risk == RiskLevel::L3 { BtnKind::Default } else { BtnKind::Primary },
+                                        dark,
+                                    )
                                         .on_hover_text(format!(
                                             "{}工具 {}",
                                             if t.risk == RiskLevel::L3 { "审批并运行 L3 " } else { "立即运行" },
@@ -14708,6 +14922,8 @@ impl DbStudioNextApp {
                         });
                 }
             });
+        drop(main_ui_opt);
+        let dw = outer_dw;
 
         // 7. Bottom live log console bar (fixed under the scroll area)
         ui.add_space(4.0);
@@ -17181,6 +17397,7 @@ impl eframe::App for DbStudioNextApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
         if !self.agent_model_planning
+            && !self.agent_step_running
             && self.agent_session.running
             && !self.agent_session.plan.is_empty()
             && !self
@@ -17247,21 +17464,9 @@ impl eframe::App for DbStudioNextApp {
                 });
             });
 
-        let gis_exchange_sidebar = self.workspace == WorkspaceMode::GisExchange;
-        let sidebar_id = if gis_exchange_sidebar {
-            "gis_exchange_object_browser"
-        } else {
-            "object_browser"
-        };
-        let active_sidebar_width = if gis_exchange_sidebar {
-            self.gis_sidebar_width
-        } else {
-            self.sidebar_width
-        };
-        let active_sidebar_min_width = if gis_exchange_sidebar { 360.0 } else { 220.0 };
-        let side_resp = egui::SidePanel::left(sidebar_id)
-            .default_width(active_sidebar_width.clamp(active_sidebar_min_width, 480.0))
-            .min_width(active_sidebar_min_width)
+        let side_resp = egui::SidePanel::left("object_browser")
+            .default_width(self.sidebar_width.clamp(220.0, 480.0))
+            .min_width(220.0)
             .max_width(480.0)
             .resizable(true)
             .show_separator_line(true)
@@ -17274,14 +17479,7 @@ impl eframe::App for DbStudioNextApp {
                 self.render_sidebar(ui);
             });
         let side_w = side_resp.response.rect.width();
-        if gis_exchange_sidebar {
-            if (side_w - self.gis_sidebar_width).abs() > 0.5
-                && (active_sidebar_min_width..=480.0).contains(&side_w)
-                && ctx.input(|i| !i.pointer.any_down())
-            {
-                self.gis_sidebar_width = side_w;
-            }
-        } else if (side_w - self.sidebar_width).abs() > 0.5
+        if (side_w - self.sidebar_width).abs() > 0.5
             && (220.0..=480.0).contains(&side_w)
             && ctx.input(|i| !i.pointer.any_down())
         {
@@ -17701,6 +17899,8 @@ impl eframe::App for DbStudioNextApp {
             || self.mongo_indexes_loading
             || self.mongo_ai_busy
             || self.agent_model_planning
+            || self.agent_step_running
+            || self.agent_preview_loading
             || self.agent_session.running
             || !self.ai_schema_tables_loading.is_empty()
             || self.ai_busy
