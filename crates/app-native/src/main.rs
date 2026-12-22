@@ -2667,13 +2667,67 @@ impl DbStudioNextApp {
         });
     }
 
-    fn gis_open_options_for_encoding(encoding: &str) -> Vec<String> {
-        let trimmed = encoding.trim();
-        if trimmed.is_empty() {
-            Vec::new()
-        } else {
-            vec![format!("ENCODING={trimmed}")]
+    fn normalize_gis_encoding(encoding: &str) -> String {
+        let upper = encoding.trim().to_ascii_uppercase();
+        match upper.as_str() {
+            "GBK" | "GB2312" | "CP936" | "936" | "WINDOWS-936" | "WINDOWSSIMPCHINESE" => "CP936".into(),
+            "GB18030" | "54936" => "GB18030".into(),
+            "BIG5" | "CP950" | "950" => "CP950".into(),
+            "UTF8" | "UTF-8" => "UTF-8".into(),
+            _ => encoding.trim().to_string(),
         }
+    }
+
+    /// Auto-detects Shapefile/MapInfo legacy GBK/CP936 encoding (matching `packages/gis/src/encoding.ts`)
+    /// so Chinese attribute values and field names render cleanly instead of mojibake ``.
+    fn gis_encoding_options_and_env(path: &str, user_encoding: &str) -> (Vec<String>, BTreeMap<String, String>) {
+        let mut env = BTreeMap::new();
+        let trimmed = user_encoding.trim();
+        if !trimmed.is_empty() {
+            let norm = Self::normalize_gis_encoding(trimmed);
+            env.insert("SHAPE_ENCODING".into(), norm.clone());
+            return (vec![format!("ENCODING={norm}")], env);
+        }
+
+        let p = std::path::Path::new(path);
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+
+        if ext == "shp" || ext == "dbf" {
+            // 1) Respect companion .cpg declaration if present.
+            let cpg_path = p.with_extension("cpg");
+            if let Ok(cpg) = std::fs::read_to_string(&cpg_path) {
+                let cpg_trimmed = cpg.trim();
+                if !cpg_trimmed.is_empty() {
+                    let norm = Self::normalize_gis_encoding(cpg_trimmed);
+                    env.insert("SHAPE_ENCODING".into(), norm.clone());
+                    return (vec![format!("ENCODING={norm}")], env);
+                }
+            }
+            // 2) Scan .dbf character fields natively for non-UTF-8 sequences (GBK/CP936).
+            let dbf_path = if ext == "dbf" { p.to_path_buf() } else { p.with_extension("dbf") };
+            if dbf_path.exists() {
+                if let Ok(Some(bad)) = gis_core::encoding::find_invalid_dbf_utf8_field(&dbf_path) {
+                    if !bad.incomplete_tail_only {
+                        env.insert("SHAPE_ENCODING".into(), "CP936".into());
+                        return (vec!["ENCODING=CP936".into()], env);
+                    }
+                }
+            }
+        } else if ext == "tab" {
+            // MapInfo TAB often omits charset or mislabels GBK/CP936 bytes.
+            if let Ok(bytes) = std::fs::read(p) {
+                if std::str::from_utf8(&bytes).is_err() {
+                    env.insert("SHAPE_ENCODING".into(), "CP936".into());
+                    return (vec!["ENCODING=CP936".into()], env);
+                }
+            }
+        }
+
+        (Vec::new(), env)
     }
 
     fn start_gis_inspect(&mut self, path: String) {
@@ -2687,14 +2741,14 @@ impl DbStudioNextApp {
         self.gis_geometry_report = None;
         self.map_layers.clear();
         self.map_state.selected_feature = None;
-        let open_options = Self::gis_open_options_for_encoding(&self.gis_encoding);
+        let (open_options, env) = Self::gis_encoding_options_and_env(&path, &self.gis_encoding);
         let tx = self.tx.clone();
         self.rt.spawn_blocking(move || {
             let res = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
                 path,
                 open_options,
                 gdal_bin: None,
-                env: BTreeMap::new(),
+                env,
             })
             .map_err(|e| e.to_string());
             let _ = tx.send(BgEvent::GisInspectDone(res));
@@ -2710,7 +2764,7 @@ impl DbStudioNextApp {
         self.gis_preview_loading = true;
         self.gis_preview_error = None;
         let tx = self.tx.clone();
-        let open_options = Self::gis_open_options_for_encoding(&self.gis_encoding);
+        let (open_options, env) = Self::gis_encoding_options_and_env(&path_str, &self.gis_encoding);
         let name_for_ev = layer_name.clone();
         self.rt.spawn_blocking(move || {
             let mut is_first = true;
@@ -2724,7 +2778,7 @@ impl DbStudioNextApp {
                     max_bytes: Some(512 * 1024 * 1024),
                     open_options,
                     gdal_bin: None,
-                    env: BTreeMap::new(),
+                    env,
                 },
                 2_000,
                 10_000,
@@ -7508,8 +7562,21 @@ impl DbStudioNextApp {
                                         let mut meta_parts = vec![format!("图层：{}", layer.name)];
                                         if let Some(ref gtype) = layer.geometry_type { meta_parts.push(gtype.clone()); }
                                         if let Some(fc) = layer.feature_count { meta_parts.push(format!("{fc} 要素")); }
-                                        if let Some(ref crs) = layer.crs { meta_parts.push(crs.clone()); }
-                                        ui.label(RichText::new(meta_parts.join(" · ")).size(11.0).color(muted));
+                                        let full_crs = layer.crs.as_deref().unwrap_or("");
+                                        if !full_crs.is_empty() {
+                                            meta_parts.push(format_short_crs_label(full_crs));
+                                        }
+                                        let max_meta_w = (inner_w - 400.0).max(120.0);
+                                        ui.allocate_ui_with_layout(
+                                            Vec2::new(max_meta_w, 20.0),
+                                            egui::Layout::left_to_right(egui::Align::Center),
+                                            |ui| {
+                                                let lbl = ui.add(egui::Label::new(RichText::new(meta_parts.join(" · ")).size(11.0).color(muted)).truncate());
+                                                if !full_crs.is_empty() {
+                                                    lbl.on_hover_text(full_crs);
+                                                }
+                                            },
+                                        );
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -7637,13 +7704,14 @@ impl DbStudioNextApp {
                                                 .color(if dark { Color32::from_rgb(0x94, 0xA3, 0xB8) } else { Color32::from_rgb(0x64, 0x74, 0x8B) }),
                                             );
                                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                let crs_label = self.gis_src_crs.clone();
-                                                let crs_label = if crs_label.trim().is_empty() {
+                                                let full_crs = if self.gis_src_crs.trim().is_empty() {
                                                     sel_layer.as_ref().and_then(|l| l.crs.clone()).unwrap_or_else(|| "未定义".into())
                                                 } else {
-                                                    crs_label
+                                                    self.gis_src_crs.trim().to_string()
                                                 };
-                                                ui.label(RichText::new(crs_label).size(10.5).color(muted));
+                                                let short_crs = format_short_crs_label(&full_crs);
+                                                ui.add(egui::Label::new(RichText::new(short_crs).size(10.5).color(muted)).truncate())
+                                                    .on_hover_text(full_crs);
                                             });
                                         });
                                     });
@@ -7680,7 +7748,9 @@ impl DbStudioNextApp {
                                                     ui.label(RichText::new(geom_type).size(10.5).color(fg));
                                                     ui.end_row();
                                                     ui.label(RichText::new("坐标系").size(10.5).color(muted));
-                                                    ui.label(RichText::new(crs_val).size(10.5).color(fg));
+                                                    let short_crs = format_short_crs_label(&crs_val);
+                                                    ui.add(egui::Label::new(RichText::new(short_crs).size(10.5).color(fg)).truncate())
+                                                        .on_hover_text(&crs_val);
                                                     ui.end_row();
                                                     ui.label(RichText::new("要素总数").size(10.5).color(muted));
                                                     ui.label(RichText::new(feature_total).size(10.5).color(fg));
@@ -18968,6 +19038,35 @@ fn format_gis_preview_value(value: Option<&Value>) -> String {
         Some(Value::Bool(b)) => if *b { "true" } else { "false" }.into(),
         Some(Value::Number(n)) => n.to_string(),
         Some(other) => serde_json::to_string(other).unwrap_or_else(|_| other.to_string()),
+    }
+}
+
+fn format_short_crs_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return "未定义".into();
+    }
+    if trimmed.len() <= 32 && !trimmed.contains('[') {
+        return trimmed.to_string();
+    }
+    let name = if let Some(start) = trimmed.find('"') {
+        let rest = &trimmed[start + 1..];
+        rest.find('"').map(|end| rest[..end].trim().to_string())
+    } else {
+        None
+    };
+    let epsg = trimmed.rsplit("AUTHORITY[\"EPSG\",\"").next().and_then(|tail| {
+        if tail.len() < trimmed.len() {
+            tail.find('"').map(|end| format!("EPSG:{}", &tail[..end]))
+        } else {
+            None
+        }
+    });
+    match (name, epsg) {
+        (Some(n), Some(e)) if !n.is_empty() => format!("{n} ({e})"),
+        (Some(n), None) if !n.is_empty() => n,
+        (None, Some(e)) => e,
+        _ => trimmed.chars().take(28).collect::<String>() + "…",
     }
 }
 
