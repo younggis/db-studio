@@ -68,6 +68,25 @@ describe("mojibake text analysis", () => {
     });
   });
 
+  it("blocks a single isolated replacement character surrounded by ASCII as irrecoverable", () => {
+    // The recorded ruling classifies any U+FFFD as irrecoverable (blocking),
+    // even a single isolated one in otherwise-clean ASCII text — never
+    // warning-only, matching the Global Constraint default-block rule.
+    const finding = analyzeTextMojibake("G318-\uFFFD");
+    expect(finding.status).toBe("irrecoverable");
+    expect(finding.kind).toBeTruthy();
+    expect(finding.repairedText).toBeUndefined();
+
+    const plan = planEncodingRepair([{ field: "code", value: "G318-\uFFFD" }], "roads");
+    expect(plan.repair).toBeUndefined();
+    expect(plan.issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      fields: ["code"],
+      samples: [{ field: "code", before: "G318-\uFFFD" }],
+    });
+  });
+
   it("returns uncertain for ambiguous candidates instead of guessing", () => {
     const finding = analyzeTextMojibake("¼­¿ï");
     expect(finding.status).toBe("uncertain");
