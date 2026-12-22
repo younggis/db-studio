@@ -7,6 +7,7 @@ import path from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
+import { analyzeTextMojibake, type EncodingIssue, type EncodingRepairSummary } from "./mojibake.js";
 
 export type EncodingSource = "metadata" | "format" | "user" | "heuristic" | "ascii-compatible" | "unknown";
 
@@ -16,6 +17,8 @@ export interface EncodingDetectionResult {
   source: EncodingSource;
   confidence: number | null;
   warnings: string[];
+  repair?: EncodingRepairSummary;
+  issue?: EncodingIssue;
 }
 
 export interface PreparedGisInput {
@@ -569,11 +572,137 @@ function decodedTextScore(bytes: Buffer, encoding: string): number {
   return score;
 }
 
+const CONTENT_ENCODING_CANDIDATES = [
+  "UTF-8", "CP936", "GB18030", "CP950", "CP932", "CP949",
+  "CP1252", "ISO-8859-1", "CP1250", "CP1251", "CP1253", "CP1254",
+  "CP1255", "CP1256", "CP1257", "CP1258", "CP874",
+  "CP437", "CP850", "CP852", "CP866", "MACINTOSH",
+] as const;
+
+const CSV_CONTENT_ENCODING_CANDIDATES = [
+  "UTF-8", "GB18030", "CP936", "CP950", "CP932", "CP949",
+  "CP1252", "ISO-8859-1", "CP1250", "CP1251", "CP1253", "CP1254",
+  "CP1255", "CP1256", "CP1257", "CP1258", "CP874",
+] as const;
+
+const MAPINFO_CONTENT_ENCODING_CANDIDATES = [
+  "UTF-8", "CP936", "CP950", "CP1252", "ISO-8859-1", "CP1250", "ISO-8859-2",
+  "CP1251", "CP1253", "CP1254", "CP1255", "CP1256", "CP1257", "CP1258", "CP874",
+] as const;
+
+interface ContentEncodingSelection {
+  encoding: string;
+  confidence: number;
+  score: number;
+  margin: number;
+}
+
+interface ContentEncodingSelectionOptions {
+  candidates?: readonly string[];
+  minScore?: number;
+  minMargin?: number;
+}
+
+function decodeStrictText(bytes: Buffer, encoding: string): string | undefined {
+  if (encoding === "ASCII") {
+    return bytes.every((byte) => byte < 0x80) ? bytes.toString("ascii") : undefined;
+  }
+  try {
+    return new TextDecoder(textDecoderLabel(encoding), { fatal: true }).decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
+function selectContentEncoding(bytes: Buffer, options: ContentEncodingSelectionOptions = {}): ContentEncodingSelection | undefined {
+  if (bytes.length === 0 || !bytes.some((byte) => byte >= 0x80)) return undefined;
+  const candidates: string[] = [];
+  for (const raw of options.candidates ?? CONTENT_ENCODING_CANDIDATES) {
+    try {
+      const encoding = normalizeTextEncoding(raw);
+      if (!candidates.includes(encoding)) candidates.push(encoding);
+    } catch { /* Ignore unsupported candidate labels. */ }
+  }
+  const seenText = new Set<string>();
+  const scored: Array<{ encoding: string; score: number; order: number }> = [];
+  candidates.forEach((encoding, order) => {
+    const decoded = decodeStrictText(bytes, encoding);
+    if (decoded === undefined || decoded.includes("\uFFFD")) return;
+    // Equivalently decoding candidates (for example CP936 and GB18030 on GBK
+    // bytes) are collapsed to the first preference in the candidate ordering.
+    if (seenText.has(decoded)) return;
+    seenText.add(decoded);
+    scored.push({ encoding, score: decodedTextScore(bytes, encoding), order });
+  });
+  scored.sort((left, right) => right.score - left.score || left.order - right.order);
+  const best = scored[0];
+  if (!best) return undefined;
+  const margin = best.score - (scored[1]?.score ?? 0);
+  if (best.score < (options.minScore ?? 20) || margin < (options.minMargin ?? 10)) return undefined;
+  const confidence = Math.round(Math.min(0.99, Math.max(0.8, 0.85 + Math.min(0.13, margin / 100))) * 100) / 100;
+  return { encoding: best.encoding, confidence, score: best.score, margin };
+}
+
+interface DeclaredContentCheck {
+  strictDecodable: boolean;
+  garbled: boolean;
+  reason?: string;
+}
+
+function inspectDeclaredEncodingContent(
+  sample: Buffer,
+  declaredEncoding: string,
+  contentLabel: string,
+  plural = true,
+): DeclaredContentCheck {
+  const decoded = decodeStrictText(sample, declaredEncoding);
+  if (decoded === undefined) {
+    return {
+      strictDecodable: false,
+      garbled: false,
+      reason: `${contentLabel} ${plural ? "are" : "is"} not valid ${declaredEncoding}`,
+    };
+  }
+  const finding = analyzeTextMojibake(decoded);
+  if (finding.status !== "clean" || finding.repairedText !== undefined) {
+    return {
+      strictDecodable: true,
+      garbled: true,
+      reason: `${contentLabel} ${plural ? "appear" : "appears"} garbled after decoding as ${declaredEncoding} (${finding.kind ?? finding.status})`,
+    };
+  }
+  return { strictDecodable: true, garbled: false };
+}
+
+function conflictReselectionWarning(
+  declaration: string,
+  check: DeclaredContentCheck,
+  selection: ContentEncodingSelection,
+): string {
+  return `${declaration}, but ${check.reason}; the declaration conflicts with the content. Auto-selected ${selection.encoding} from the content sample (confidence ${Math.round(selection.confidence * 100)}%); verify the attribute preview before importing.`;
+}
+
+function trimDbfFieldSample(field: Buffer): Buffer {
+  let end = field.length;
+  while (end > 0 && (field[end - 1] === 0x20 || field[end - 1] === 0x00)) end -= 1;
+  return field.subarray(0, end);
+}
+
+function joinDbfSampleFields(fields: Buffer[]): Buffer {
+  const parts = fields
+    .map(trimDbfFieldSample)
+    .filter((field) => field.length > 0);
+  return Buffer.concat(parts.flatMap((field) => [field, Buffer.from(" ", "ascii")]));
+}
+
 // MapInfo `Neutral` means "do not translate", so the TAB header field names may
 // contain raw (and sometimes damaged) DBCS bytes. The .DAT header repeats the
 // field names in the source encoding and its values are plain text records, so
 // those NUL-terminated runs are a much better encoding sample than the header.
 async function mapInfoTextSample(filePath: string, header: Buffer): Promise<Buffer> {
+  if (path.extname(filePath).toLowerCase() === ".mif") {
+    return readHeaderBytes(filePath, MAPINFO_NEUTRAL_SAMPLE_BYTES);
+  }
   const companion = await findCompanion(filePath, ".dat");
   const bytes = companion
     ? await readHeaderBytes(companion, MAPINFO_NEUTRAL_SAMPLE_BYTES)
@@ -647,6 +776,7 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
           try {
             const declaredEncoding = normalizeTextEncoding(cpg);
             const warnings: string[] = [];
+            const declaration = `The Shapefile .cpg declares ${declaredEncoding}`;
             const dbfPath = await findCompanion(filePath, ".dbf");
             if (dbfPath) {
               const ldid = await readDbfLdid(dbfPath);
@@ -666,13 +796,37 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
                   };
                 }
               }
-              if (sample.fields.length > 0 && !isDbfSampleDecodable(sample.fields, declaredEncoding)) {
-                return {
-                  declaredEncoding,
-                  source: "unknown",
-                  confidence: null,
-                  warnings: [`The Shapefile .cpg declares ${declaredEncoding}, but sampled DBF character fields are not valid ${declaredEncoding}. Specify the source encoding manually and verify the preview.`],
-                };
+              if (sample.fields.length > 0 && sample.hasNonAscii) {
+                const sampleBytes = joinDbfSampleFields(sample.fields);
+                const check = inspectDeclaredEncodingContent(sampleBytes, declaredEncoding, "sampled DBF character fields");
+                if (!check.strictDecodable || check.garbled) {
+                  const selection = selectContentEncoding(sampleBytes, {
+                    candidates: [declaredEncoding, ...CONTENT_ENCODING_CANDIDATES],
+                  });
+                  if (selection && selection.encoding !== declaredEncoding) {
+                    warnings.push(conflictReselectionWarning(declaration, check, selection));
+                    return {
+                      declaredEncoding,
+                      detectedEncoding: selection.encoding,
+                      source: "heuristic",
+                      confidence: selection.confidence,
+                      warnings,
+                    };
+                  }
+                  if (check.strictDecodable) {
+                    warnings.push(`${declaration}, but ${check.reason}; no other encoding scored significantly better, so verify the attribute preview.`);
+                    return encodingResult("metadata", declaredEncoding, 1, warnings);
+                  }
+                  return {
+                    declaredEncoding,
+                    source: "unknown",
+                    confidence: null,
+                    warnings: [
+                      ...warnings,
+                      `${declaration}, but ${check.reason}; the declaration conflicts with the content, and no reliable replacement encoding was identified. Specify the source encoding manually and verify the preview.`,
+                    ],
+                  };
+                }
               }
             }
             return encodingResult("metadata", declaredEncoding, 1, warnings);
@@ -686,18 +840,52 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
     if (ldid !== undefined && ldid !== 0) {
       const mapped = DBF_LDID_ENCODINGS[ldid];
       if (mapped) {
+        const declaredEncoding = normalizeTextEncoding(mapped);
+        const ldidLabel = `DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()}`;
+        const declaration = `${ldidLabel} maps to ${declaredEncoding}`;
+        const warnings = [`Encoding came from ${ldidLabel}; LDID declarations can be inaccurate, so confirm the preview.`];
         const sample = await readDbfCharacterSample(dbfPath!);
-        if (sample.fields.length > 0 && !isDbfSampleDecodable(sample.fields, mapped)) {
+        if (sample.fields.length > 0 && sample.hasNonAscii) {
+          const sampleBytes = joinDbfSampleFields(sample.fields);
+          const check = inspectDeclaredEncodingContent(sampleBytes, declaredEncoding, "sampled character fields");
+          if (!check.strictDecodable || check.garbled) {
+            const selection = selectContentEncoding(sampleBytes, {
+              candidates: [declaredEncoding, ...CONTENT_ENCODING_CANDIDATES],
+            });
+            if (selection && selection.encoding !== declaredEncoding) {
+              return {
+                declaredEncoding,
+                detectedEncoding: selection.encoding,
+                source: "heuristic",
+                confidence: selection.confidence,
+                warnings: [...warnings, conflictReselectionWarning(declaration, check, selection)],
+              };
+            }
+            if (check.strictDecodable) {
+              return encodingResult("metadata", declaredEncoding, 0.95, [
+                ...warnings,
+                `${declaration}, but ${check.reason}; no other encoding scored significantly better, so verify the preview.`,
+              ]);
+            }
+            return {
+              declaredEncoding,
+              source: "unknown",
+              confidence: null,
+              warnings: [
+                ...warnings,
+                `${declaration}, but ${check.reason}; the declaration conflicts with the content, and no reliable replacement encoding was identified. Specify the source encoding manually and verify the preview.`,
+              ],
+            };
+          }
+        } else if (sample.fields.length > 0 && !isDbfSampleDecodable(sample.fields, declaredEncoding)) {
           return {
-            declaredEncoding: normalizeTextEncoding(mapped),
+            declaredEncoding,
             source: "unknown",
             confidence: null,
-            warnings: [`DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()} maps to ${mapped}, but sampled character fields are not valid ${mapped}. Specify the source encoding manually and verify the preview.`],
+            warnings: [`${ldidLabel} maps to ${declaredEncoding}, but sampled character fields are not valid ${declaredEncoding}. Specify the source encoding manually and verify the preview.`],
           };
         }
-        return encodingResult("metadata", normalizeTextEncoding(mapped), 0.95, [
-          `Encoding came from DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()}; LDID declarations can be inaccurate, so confirm the preview.`,
-        ]);
+        return encodingResult("metadata", declaredEncoding, 0.95, warnings);
       }
       return encodingResult("unknown", undefined, null, [`DBF LDID 0x${ldid.toString(16).padStart(2, "0").toUpperCase()} is not mapped. Specify the source encoding manually.`]);
     }
@@ -713,7 +901,41 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
         ?? header.match(/\bCharset\s+["']([^"']+)["']/i)?.[1];
       if (charset) {
         const normalized = mapInfoCharsetToEncoding(charset.trim());
-        if (normalized) return encodingResult("metadata", normalized, 1);
+        if (normalized) {
+          const sample = await mapInfoTextSample(filePath, headerBytes);
+          if (sample.length > 0 && sample.some((byte) => byte >= 0x80)) {
+            const declaration = `${extension === ".tab" ? "MapInfo TAB" : "MapInfo MIF"} declares Charset "${charset.trim()}" (${normalized})`;
+            const check = inspectDeclaredEncodingContent(sample, normalized, "sampled MapInfo attribute text", false);
+            if (!check.strictDecodable || check.garbled) {
+              const selection = selectContentEncoding(sample, {
+                candidates: [normalized, ...MAPINFO_CONTENT_ENCODING_CANDIDATES],
+              });
+              if (selection && selection.encoding !== normalized) {
+                return {
+                  declaredEncoding: normalized,
+                  detectedEncoding: selection.encoding,
+                  source: "heuristic",
+                  confidence: selection.confidence,
+                  warnings: [conflictReselectionWarning(declaration, check, selection)],
+                };
+              }
+              if (check.strictDecodable) {
+                return encodingResult("metadata", normalized, 1, [
+                  `${declaration}, but ${check.reason}; no other MapInfo-compatible encoding scored significantly better, so verify the attribute preview.`,
+                ]);
+              }
+              return {
+                declaredEncoding: normalized,
+                source: "unknown",
+                confidence: null,
+                warnings: [
+                  `${declaration}, but ${check.reason}; the declaration conflicts with the attribute content, and no reliable replacement encoding was identified. Specify the source encoding manually and verify the preview.`,
+                ],
+              };
+            }
+          }
+          return encodingResult("metadata", normalized, 1);
+        }
         const inferred = await detectMapInfoNeutralEncoding(filePath, headerBytes);
         return inferred.source === "heuristic"
           ? inferred
@@ -763,6 +985,15 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
         warnings: [`CSV text contains invalid ${bomEncoding} byte sequences. Choose the source encoding manually before importing.`],
       };
     }
+    const bomText = await readDecodedTextSample(filePath, bomEncoding);
+    if (bomText) {
+      const finding = analyzeTextMojibake(bomText);
+      if (finding.status !== "clean" || finding.repairedText !== undefined) {
+        return encodingResult("metadata", bomEncoding, 1, [
+          `CSV text contains a ${bomEncoding} byte-order mark, but the decoded sample appears garbled (${finding.kind ?? finding.status}). Verify the attribute preview before importing.`,
+        ]);
+      }
+    }
     return encodingResult("metadata", bomEncoding, 1);
   }
   if (extension === ".geojson" || extension === ".json") {
@@ -779,13 +1010,35 @@ async function detectDeclaredOrHeuristicEncoding(filePath: string): Promise<Enco
         ],
       };
     }
+    if (bomEncoding) {
+      const bomText = await readDecodedTextSample(filePath, bomEncoding);
+      if (bomText) {
+        const finding = analyzeTextMojibake(bomText);
+        if (finding.status !== "clean" || finding.repairedText !== undefined) {
+          return encodingResult("metadata", bomEncoding, 1, [
+            `JSON text contains a ${bomEncoding} byte-order mark, but the decoded sample appears garbled (${finding.kind ?? finding.status}). Verify the attribute preview before importing.`,
+          ]);
+        }
+      }
+    }
     return encodingResult("metadata", detectedEncoding, 1);
   }
   if (extension === ".kml") {
     const headerBytes = await readHeaderBytes(filePath, 4096);
     const header = headerBytes.toString("latin1");
     const bom = detectBom(headerBytes);
-    if (bom) return encodingResult("metadata", bom, 1);
+    if (bom) {
+      const bomText = await readDecodedTextSample(filePath, bom);
+      if (bomText) {
+        const finding = analyzeTextMojibake(bomText);
+        if (finding.status !== "clean" || finding.repairedText !== undefined) {
+          return encodingResult("metadata", bom, 1, [
+            `KML text contains a ${bom} byte-order mark, but the decoded sample appears garbled (${finding.kind ?? finding.status}). Verify the attribute preview before importing.`,
+          ]);
+        }
+      }
+      return encodingResult("metadata", bom, 1);
+    }
     if (extension === ".kml") {
       const declared = header.match(/^\s*<\?xml[^>]*\bencoding\s*=\s*["']([^"']+)["']/i)?.[1];
       if (declared) {
@@ -1122,7 +1375,18 @@ async function detectHeuristicTextEncoding(filePath: string): Promise<EncodingDe
   const message = highConfidence
     ? `${candidate.encoding} was inferred from a bounded text sample and strict decoding validated the complete file; verify the attribute preview before importing.`
     : `${candidate.encoding} is the best full-file-decodable encoding candidate (${Math.round(candidate.confidence * 100)}%) from a bounded text sample, but the confidence margin or validation is insufficient. Specify the source encoding manually and verify the attribute preview.`;
-  return encodingResult(highConfidence ? "heuristic" : "unknown", candidate.encoding, candidate.confidence, [message]);
+  if (highConfidence) return encodingResult("heuristic", candidate.encoding, candidate.confidence, [message]);
+  const selection = selectContentEncoding(sample, {
+    candidates: CSV_CONTENT_ENCODING_CANDIDATES,
+    minScore: 20,
+    minMargin: 10,
+  });
+  if (selection && await isFileValidEncoding(filePath, selection.encoding)) {
+    return encodingResult("heuristic", selection.encoding, selection.confidence, [
+      `${selection.encoding} was inferred from a bounded text sample and strict decoding validated the complete file; verify the attribute preview before importing.`,
+    ]);
+  }
+  return encodingResult("unknown", candidate.encoding, candidate.confidence, [message]);
 }
 
 async function isEntireFileAsciiCompatible(filePath: string): Promise<boolean> {
@@ -1245,6 +1509,7 @@ async function detectDbfTextEncoding(filePath: string): Promise<EncodingDetectio
   const top = candidates[0];
   const next = candidates.find((item) => item.encoding !== top?.encoding);
   if (top && top.confidence >= 0.8 && top.confidence - (next?.confidence ?? 0) >= 0.1 &&
+      isDbfSampleDecodable(fields, top.encoding) &&
       ((validUtf8 && top.encoding === "UTF-8") || (!validUtf8 && top.encoding !== "UTF-8"))) {
     return encodingResult("heuristic", top.encoding, top.confidence, [`${top.encoding} was inferred from DBF character-field samples; detection is heuristic, so verify the preview.`]);
   }
@@ -1470,6 +1735,15 @@ function detectBom(header: Buffer): string | undefined {
 
 async function readHeader(filePath: string): Promise<string> {
   return (await readHeaderBytes(filePath, 4096)).toString("latin1");
+}
+
+async function readDecodedTextSample(filePath: string, encoding: string, maxBytes = MAPINFO_NEUTRAL_SAMPLE_BYTES): Promise<string | undefined> {
+  const bytes = await readHeaderBytes(filePath, maxBytes + 4);
+  for (let trim = 0; trim <= 4 && bytes.length - trim > 0; trim += 1) {
+    const text = decodeStrictText(bytes.subarray(0, bytes.length - trim), encoding);
+    if (text !== undefined) return text;
+  }
+  return undefined;
 }
 
 async function readHeaderBytes(filePath: string, length: number): Promise<Buffer> {

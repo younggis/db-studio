@@ -281,8 +281,10 @@ describe("GIS source encoding", () => {
     await writeFile(csv, original);
 
     const detected = await detectGisEncoding(csv);
-    expect(detected.source).toBe("unknown");
-    expect(effectiveSourceEncoding(detected)).toBeUndefined();
+    expect(detected).toMatchObject({ source: "heuristic", detectedEncoding: "GB18030" });
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.8);
+    expect(detected.warnings[0]).toContain("complete file");
+    expect(effectiveSourceEncoding(detected)).toBe("GB18030");
     const overridden = await detectGisEncoding(csv, "GBK");
     expect(overridden).toMatchObject({ source: "user", detectedEncoding: "CP936" });
     expect(overridden.warnings.some((warning) => warning.includes("CSV source will be transcoded into a UTF-8 temporary copy"))).toBe(true);
@@ -332,7 +334,7 @@ describe("GIS source encoding", () => {
     expect(result.warnings).toContain("The Shapefile .cpg declares CP936, but DBF LDID declares ISO-8859-1; .cpg takes precedence, so verify the attribute preview.");
   });
 
-  it("rejects a CPG declaration that cannot decode sampled DBF text and accepts a manual override", async () => {
+  it("auto-reselects CP936 when a UTF-8 CPG conflicts with GBK DBF content", async () => {
     const directory = await makeDirectory();
     const shape = path.join(directory, "roads.shp");
     const chineseGbk = "D6D0CEC4B5C0C2B7C3FBB3C6B1B1BEA9CAD0C2B7";
@@ -341,8 +343,12 @@ describe("GIS source encoding", () => {
     await writeFile(path.join(directory, "roads.dbf"), makeDbf(Array(20).fill(chineseGbk)));
 
     const detected = await detectGisEncoding(shape);
-    expect(detected).toMatchObject({ source: "unknown", declaredEncoding: "UTF-8", confidence: null });
+    expect(detected).toMatchObject({ source: "heuristic", declaredEncoding: "UTF-8", detectedEncoding: "CP936" });
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.8);
     expect(detected.warnings[0]).toContain("sampled DBF character fields are not valid UTF-8");
+    expect(detected.warnings[0]).toContain("declares UTF-8");
+    expect(detected.warnings[0]).toMatch(/conflict/i);
+    expect(detected.warnings[0]).toMatch(/auto-selected CP936/i);
 
     const overridden = await detectGisEncoding(shape, "GBK");
     expect(overridden).toMatchObject({ source: "user", declaredEncoding: "UTF-8", detectedEncoding: "CP936" });
@@ -762,5 +768,137 @@ describe("GIS source encoding", () => {
     } finally {
       await prepared.cleanup();
     }
+  });
+
+  it("auto-reselects CP936 when a Shapefile UTF-8 CPG conflicts with GBK DBF bytes", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "conflict.shp");
+    const chineseGbk = "B1B1BEA9CAD0C2B7";
+    await writeFile(shape, Buffer.from([0]));
+    await writeFile(path.join(directory, "conflict.cpg"), "UTF-8\r\n");
+    await writeFile(path.join(directory, "conflict.dbf"), makeDbf(Array(12).fill(chineseGbk)));
+
+    const detected = await detectGisEncoding(shape);
+    expect(detected).toMatchObject({ source: "heuristic", declaredEncoding: "UTF-8", detectedEncoding: "CP936" });
+    expect(detected.source).not.toBe("metadata");
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.8);
+    const warning = detected.warnings.join("\n");
+    expect(warning).toContain("declares UTF-8");
+    expect(warning).toMatch(/conflict/i);
+    expect(warning).toMatch(/auto-selected CP936/i);
+
+    const overridden = await detectGisEncoding(shape, "UTF-8");
+    expect(overridden).toMatchObject({ source: "user", declaredEncoding: "UTF-8", detectedEncoding: "UTF-8", confidence: 1 });
+    expect(overridden.warnings.some((item) => item.includes("explicitly set to UTF-8"))).toBe(true);
+    expect(overridden.warnings.some((item) => /conflict/i.test(item))).toBe(true);
+  });
+
+  it("auto-reselects CP936 when a DBF LDID Latin-1 declaration conflicts with GBK content", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "roads.shp");
+    const chineseGbk = "B1B1BEA9CAD0C2B7";
+    await writeFile(shape, Buffer.from([0]));
+    await writeFile(path.join(directory, "roads.dbf"), makeDbf(Array(12).fill(chineseGbk), { ldid: 0x57 }));
+
+    const detected = await detectGisEncoding(shape);
+    expect(detected).toMatchObject({ source: "heuristic", declaredEncoding: "ISO-8859-1", detectedEncoding: "CP936" });
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.8);
+    const warning = detected.warnings.join("\n");
+    expect(warning).toContain("DBF LDID 0x57");
+    expect(warning).toContain("ISO-8859-1");
+    expect(warning).toMatch(/conflict/i);
+    expect(warning).toMatch(/auto-selected CP936/i);
+  });
+
+  it("auto-reselects UTF-8 when a MapInfo TAB charset conflicts with UTF-8 DAT content", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    await writeFile(tab, '!table\r\n!version 900\r\n!charset WindowsSimpChinese\r\nDefinition Table\r\n  Type NATIVE Charset "WindowsSimpChinese"\r\n  Fields 2\r\n    name Char (40) ;\r\n    city Char (40) ;\r\n', "latin1");
+    await writeFile(path.join(directory, "roads.dat"), Buffer.concat([
+      Buffer.from("北京市路", "utf8"), Buffer.from([0]),
+      Buffer.from("道路名称", "utf8"), Buffer.from([0]),
+    ]));
+
+    const detected = await detectGisEncoding(tab);
+    expect(detected).toMatchObject({ source: "heuristic", declaredEncoding: "CP936", detectedEncoding: "UTF-8" });
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.8);
+    const warning = detected.warnings.join("\n");
+    expect(warning).toContain("WindowsSimpChinese");
+    expect(warning).toMatch(/conflict/i);
+    expect(warning).toMatch(/auto-selected UTF-8/i);
+
+    const overridden = await detectGisEncoding(tab, "CP936");
+    expect(overridden).toMatchObject({ source: "user", declaredEncoding: "CP936", detectedEncoding: "CP936" });
+    expect(overridden.warnings.some((item) => item.includes("explicitly set to CP936"))).toBe(true);
+  });
+
+  it("auto-reselects UTF-8 when a MapInfo MIF charset conflicts with UTF-8 attribute text", async () => {
+    const directory = await makeDirectory();
+    const mif = path.join(directory, "roads.mif");
+    await writeFile(mif, Buffer.concat([
+      Buffer.from('Version 300\r\nCharset "WindowsSimpChinese"\r\nDelimiter ","\r\nColumns 1\r\n  name Char(40)\r\nData\r\n', "ascii"),
+      Buffer.from('"北京市路"\r\n', "utf8"),
+    ]));
+
+    const detected = await detectGisEncoding(mif);
+    expect(detected).toMatchObject({ source: "heuristic", declaredEncoding: "CP936", detectedEncoding: "UTF-8" });
+    expect(detected.warnings.join("\n")).toContain("WindowsSimpChinese");
+  });
+
+  it("auto-detects a short BOM-less CSV with clear GBK Chinese content and warns", async () => {
+    const directory = await makeDirectory();
+    const csv = path.join(directory, "short-gbk.csv");
+    await writeFile(csv, Buffer.concat([
+      Buffer.from("name,city\r\n", "ascii"),
+      Buffer.from("B1B1BEA9CAD0C2B7", "hex"),
+      Buffer.from(",", "ascii"),
+      Buffer.from("C3FBB3C6", "hex"),
+      Buffer.from("\r\n", "ascii"),
+    ]));
+
+    const detected = await detectGisEncoding(csv);
+    expect(detected).toMatchObject({ source: "heuristic", detectedEncoding: "GB18030" });
+    expect(detected.confidence).toBeGreaterThanOrEqual(0.8);
+    expect(detected.warnings[0]).toContain("complete file");
+    expect(detected.warnings[0]).toContain("verify the attribute preview");
+    expect(effectiveSourceEncoding(detected)).toBe("GB18030");
+
+    const overridden = await detectGisEncoding(csv, "UTF-8");
+    expect(overridden).toMatchObject({ source: "user", detectedEncoding: "UTF-8" });
+    expect(overridden.warnings.some((warning) => warning.includes("explicitly set to UTF-8"))).toBe(true);
+  });
+
+  it("keeps clean UTF-8 and GBK declarations without mis-selecting and honours explicit overrides", async () => {
+    const directory = await makeDirectory();
+    const utf8Shape = path.join(directory, "utf8.shp");
+    const gbkShape = path.join(directory, "gbk.shp");
+    const gbkHex = "B1B1BEA9CAD0C2B7";
+    const utf8Hex = Buffer.from("北京市路", "utf8").toString("hex");
+    await writeFile(utf8Shape, Buffer.from([0]));
+    await writeFile(path.join(directory, "utf8.cpg"), "UTF-8");
+    await writeFile(path.join(directory, "utf8.dbf"), makeDbf(Array(12).fill(utf8Hex)));
+    await writeFile(gbkShape, Buffer.from([0]));
+    await writeFile(path.join(directory, "gbk.cpg"), "GBK");
+    await writeFile(path.join(directory, "gbk.dbf"), makeDbf(Array(12).fill(gbkHex)));
+
+    const utf8Result = await detectGisEncoding(utf8Shape);
+    expect(utf8Result).toMatchObject({ source: "metadata", declaredEncoding: "UTF-8", confidence: 1 });
+    expect(utf8Result.detectedEncoding).toBeUndefined();
+    expect(utf8Result.warnings).toEqual([]);
+    const gbkResult = await detectGisEncoding(gbkShape);
+    expect(gbkResult).toMatchObject({ source: "metadata", declaredEncoding: "CP936", confidence: 1 });
+    expect(gbkResult.detectedEncoding).toBeUndefined();
+    expect(gbkResult.warnings).toEqual([]);
+
+    const normalTab = path.join(directory, "normal.tab");
+    await writeFile(normalTab, '!table\r\n!version 300\r\n!charset WindowsSimpChinese\r\nDefinition Table\r\n', "latin1");
+    await writeFile(path.join(directory, "normal.dat"), Buffer.concat([
+      Buffer.from("B1B1BEA9CAD0C2B7", "hex"), Buffer.from([0]),
+      Buffer.from("D6D0CEC4B5C0C2B7", "hex"), Buffer.from([0]),
+    ]));
+    expect(await detectGisEncoding(normalTab)).toMatchObject({ source: "metadata", declaredEncoding: "CP936", confidence: 1 });
+
+    const explicit = await detectGisEncoding(gbkShape, "UTF-8");
+    expect(explicit).toMatchObject({ source: "user", declaredEncoding: "CP936", detectedEncoding: "UTF-8", confidence: 1 });
   });
 });

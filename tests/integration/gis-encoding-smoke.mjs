@@ -22,9 +22,13 @@ try {
   await writeFile(legacyCsv, legacyCsvBytes);
   const csvInfo = await gdal.inspect(legacyCsv);
   assert.equal(csvInfo.driver, "CSV");
-  assert.equal(csvInfo.encoding.source, "unknown", "A CSV without a BOM must require an explicit source encoding.");
-  const undecodedCsvPreview = await gdal.previewAttributes(legacyCsv);
-  assert.equal(undecodedCsvPreview.requiresUserChoice, true);
+  assert.equal(csvInfo.encoding.source, "heuristic", "A short CSV with clear GBK Chinese content should be auto-detected.");
+  assert.equal(csvInfo.encoding.detectedEncoding, "GB18030");
+  assert.ok(csvInfo.warnings?.some((warning) => warning.includes("verify the attribute preview")));
+  const autoDecodedCsvPreview = await gdal.previewAttributes(legacyCsv);
+  assert.equal(autoDecodedCsvPreview.requiresUserChoice, false);
+  assert.equal(autoDecodedCsvPreview.rows[0]?.name, "北京市路");
+  assert.equal(autoDecodedCsvPreview.rows[0]?.note, "名称");
   const decodedCsvPreview = await gdal.previewAttributes(legacyCsv, { sourceEncoding: "GBK" });
   assert.equal(decodedCsvPreview.requiresUserChoice, false);
   assert.equal(decodedCsvPreview.rows[0]?.name, "北京市路");
