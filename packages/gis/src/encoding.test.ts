@@ -45,6 +45,74 @@ function makeDbf(rows: string[], options: { ldid?: number; fieldLength?: number;
   return Buffer.concat([header, ...descriptors, terminator, ...records, Buffer.from([0x1a])]);
 }
 
+function decodeMapInfoDatRows(dat: Buffer, widths: number[], encoding: string): string[][] {
+  const recordWidth = 1 + widths.reduce((total, width) => total + width, 0);
+  const start = 32 + widths.length * 32 + 1;
+  const decoder = new TextDecoder(encoding, { fatal: true });
+  const rows: string[][] = [];
+  for (let recordOffset = start; recordOffset + recordWidth <= dat.length; recordOffset += recordWidth) {
+    const values: string[] = [];
+    let fieldOffset = recordOffset + 1;
+    for (const width of widths) {
+      let end = fieldOffset + width;
+      while (end > fieldOffset && dat[end - 1] === 0) end -= 1;
+      values.push(decoder.decode(dat.subarray(fieldOffset, end)));
+      fieldOffset += width;
+    }
+    rows.push(values);
+  }
+  return rows;
+}
+
+function makeMapInfoDat(
+  fields: Array<{ name: string | Buffer; type?: "Char" | "Integer"; width: number }>,
+  rows: Array<{ values: Buffer[]; deleted?: boolean }>,
+): Buffer {
+  const header = Buffer.alloc(32, 0);
+  header[0] = 0x03;
+  header[1] = 0x63;
+  header.writeUInt16LE(32 + fields.length * 32 + 1, 8);
+  header.writeUInt16LE(1 + fields.reduce((total, field) => total + field.width, 0), 10);
+  header.writeUInt32LE(rows.length, 4);
+  const descriptors = fields.map((field) => {
+    const descriptor = Buffer.alloc(32, 0);
+    const name = typeof field.name === "string" ? Buffer.from(field.name, "latin1") : field.name;
+    name.copy(descriptor, 0, 0, Math.min(name.length, 10));
+    descriptor[11] = 0x43;
+    descriptor.writeUInt32LE(field.width, 16);
+    return descriptor;
+  });
+  const records = rows.map((row) => {
+    const record = Buffer.alloc(1 + fields.reduce((total, field) => total + field.width, 0), 0);
+    record[0] = row.deleted ? 0x2a : 0x20;
+    let offset = 1;
+    fields.forEach((field, index) => {
+      const value = row.values[index] ?? Buffer.alloc(0);
+      value.copy(record, offset, 0, Math.min(value.length, field.width));
+      offset += field.width;
+    });
+    return record;
+  });
+  return Buffer.concat([header, ...descriptors, Buffer.from([0x0d]), ...records, Buffer.from([0x1a])]);
+}
+
+function makeMapInfoTab(
+  fields: Array<{ name: string | Buffer; type?: "Char" | "Integer"; width?: number }>,
+  options: { charset?: string; version?: number } = {},
+): Buffer {
+  const charset = options.charset ?? "Neutral";
+  const version = options.version ?? 900;
+  const fieldLines = fields.map((field) => {
+    const name = typeof field.name === "string" ? Buffer.from(field.name, "latin1") : field.name;
+    const type = field.type === "Integer" ? "Integer" : `Char (${field.width ?? 40})`;
+    return Buffer.concat([Buffer.from("    ", "ascii"), name, Buffer.from(` ${type} ;\r\n`, "ascii")]);
+  });
+  return Buffer.concat([
+    Buffer.from(`!table\r\n!version ${version}\r\n!charset ${charset}\r\n\r\nDefinition Table\r\n  Type NATIVE Charset "${charset}"\r\n  Fields ${fields.length}\r\n`, "ascii"),
+    ...fieldLines,
+  ]);
+}
+
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
 });
@@ -1379,6 +1447,379 @@ describe("GIS source encoding", () => {
       expect(await readFile(absent)).toEqual(absentOriginal);
     } finally {
       await preparedAbsent.cleanup();
+    }
+  });
+
+  it("repairs UTF-8 DBF character fields in a staged Shapefile copy and preserves companions", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "roads.shp");
+    const dbf = path.join(directory, "roads.dbf");
+    const originalShp = Buffer.from([0, 1, 2, 3, 4]);
+    const originalShx = Buffer.from([5, 6, 7]);
+    const originalPrj = Buffer.from('GEOGCS["WGS 84"]', "ascii");
+    const originalQix = Buffer.from([8, 9]);
+    await writeFile(shape, originalShp);
+    await writeFile(path.join(directory, "roads.shx"), originalShx);
+    await writeFile(path.join(directory, "roads.prj"), originalPrj);
+    await writeFile(path.join(directory, "roads.qix"), originalQix);
+    await writeFile(path.join(directory, "roads.cpg"), "UTF-8");
+    const fields: TestDbfField[] = [
+      { name: "NAME", type: "C", length: 24 },
+      { name: "COUNT", type: "N", length: 4 },
+    ];
+    const row = (value: string, count: string): string => {
+      const encoded = Buffer.from(value, "utf8");
+      return Buffer.concat([
+        encoded,
+        Buffer.alloc(24 - encoded.length, 0x20),
+        Buffer.from(count.padStart(4, " "), "ascii"),
+      ]).toString("hex");
+    };
+    const mojibake = "鍚堝苟杈撳嚭";
+    const originalDbf = makeDbf([row(mojibake, "7"), row("正常中文", "42"), row("road", "100")], { fields });
+    await writeFile(dbf, originalDbf);
+
+    const prepared = await prepareGisInput(shape, "UTF-8", process.env);
+    const stagedDirectory = path.dirname(prepared.path);
+    try {
+      expect(prepared.path).not.toBe(shape);
+      expect(prepared.openOptions).toEqual(["ENCODING=UTF-8"]);
+      const stagedDbf = await readFile(path.join(stagedDirectory, "roads.dbf"));
+      expect(await readFile(path.join(stagedDirectory, "roads.cpg"), "utf8")).toBe("UTF-8");
+      const headerLength = stagedDbf.readUInt16LE(8);
+      const recordLength = stagedDbf.readUInt16LE(10);
+      expect(headerLength).toBe(originalDbf.readUInt16LE(8));
+      expect(recordLength).toBe(originalDbf.readUInt16LE(10));
+      expect(stagedDbf.readUInt32LE(4)).toBe(3);
+      const readName = (index: number) => stagedDbf
+        .subarray(headerLength + index * recordLength + 1, headerLength + index * recordLength + 1 + 24)
+        .toString("utf8")
+        .replace(/ +$/, "");
+      const readCount = (index: number) => stagedDbf
+        .subarray(headerLength + index * recordLength + 25, headerLength + index * recordLength + 29)
+        .toString("ascii");
+      expect([readName(0), readName(1), readName(2)]).toEqual(["合并输出", "正常中文", "road"]);
+      expect([readCount(0), readCount(1), readCount(2)]).toEqual(["   7", "  42", " 100"]);
+      expect(stagedDbf.length).toBe(headerLength + 3 * recordLength + 1);
+      expect(stagedDbf[stagedDbf.length - 1]).toBe(0x1a);
+      expect(prepared.repair).toMatchObject({ applied: true, fields: ["NAME"], count: 1 });
+      expect(prepared.repair?.samples).toEqual([{ field: "NAME", before: mojibake, after: "合并输出" }]);
+      expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(await readFile(path.join(stagedDirectory, "roads.shp"))).toEqual(originalShp);
+      expect(await readFile(path.join(stagedDirectory, "roads.shx"))).toEqual(originalShx);
+      expect(await readFile(path.join(stagedDirectory, "roads.prj"))).toEqual(originalPrj);
+      expect(await readFile(path.join(stagedDirectory, "roads.qix"))).toEqual(originalQix);
+      expect(await readFile(shape)).toEqual(originalShp);
+      expect(await readFile(dbf)).toEqual(originalDbf);
+      expect(await readFile(path.join(directory, "roads.cpg"), "utf8")).toBe("UTF-8");
+    } finally {
+      await prepared.cleanup();
+    }
+    await expect(readFile(path.join(stagedDirectory, "roads.dbf"))).rejects.toThrow();
+  });
+
+  it("widens DBF fields and switches the staged charset to UTF-8 when repaired text exceeds the original width", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "roads.shp");
+    const dbf = path.join(directory, "roads.dbf");
+    await writeFile(shape, Buffer.from([1, 2, 3]));
+    await writeFile(path.join(directory, "roads.shx"), Buffer.from([4, 5, 6]));
+    await writeFile(path.join(directory, "roads.cpg"), "Windows-1252");
+    const mojibake = "ºÏ²¢Êä³ö";
+    const mojibakeBytes = Buffer.from(mojibake, "latin1");
+    expect(mojibakeBytes.length).toBe(8);
+    const originalDbf = makeDbf([
+      Buffer.concat([mojibakeBytes, Buffer.from("  ", "ascii")]).toString("hex"),
+    ], { fields: [{ name: "NAME", type: "C", length: 10 }] });
+    await writeFile(dbf, originalDbf);
+
+    const prepared = await prepareGisInput(shape, "CP1252", process.env);
+    const stagedDirectory = path.dirname(prepared.path);
+    try {
+      expect(prepared.path).not.toBe(shape);
+      expect(prepared.openOptions).toEqual(["ENCODING=UTF-8"]);
+      expect(await readFile(path.join(stagedDirectory, "roads.cpg"), "utf8")).toBe("UTF-8");
+      const stagedDbf = await readFile(path.join(stagedDirectory, "roads.dbf"));
+      const headerLength = stagedDbf.readUInt16LE(8);
+      const recordLength = stagedDbf.readUInt16LE(10);
+      expect(headerLength).toBe(65);
+      expect(recordLength).toBe(13);
+      expect(stagedDbf.readUInt32LE(4)).toBe(1);
+      expect(stagedDbf[32 + 16]).toBe(12);
+      expect(stagedDbf[32 + 32]).toBe(0x0d);
+      expect(stagedDbf.length).toBe(headerLength + recordLength + 1);
+      expect(stagedDbf[stagedDbf.length - 1]).toBe(0x1a);
+      expect(stagedDbf.subarray(headerLength + 1, headerLength + 1 + 12).toString("utf8")).toBe("合并输出");
+      expect(prepared.repair).toMatchObject({ applied: true, fields: ["NAME"], count: 1 });
+      expect(prepared.repair?.samples).toEqual([{ field: "NAME", before: mojibake, after: "合并输出" }]);
+      expect(await readFile(dbf)).toEqual(originalDbf);
+      expect(await readFile(path.join(directory, "roads.cpg"), "utf8")).toBe("Windows-1252");
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  it("blocks irrecoverable DBF text by default and supports reportOnly and acceptGarbledText", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "roads.shp");
+    const dbf = path.join(directory, "roads.dbf");
+    await writeFile(shape, Buffer.from([1]));
+    await writeFile(path.join(directory, "roads.cpg"), "UTF-8");
+    const garbled = "锟斤拷";
+    const row = (value: string): string => {
+      const encoded = Buffer.from(value, "utf8");
+      return Buffer.concat([encoded, Buffer.alloc(40 - encoded.length, 0x20)]).toString("hex");
+    };
+    const originalDbf = makeDbf([row(garbled), row("正常")], { fields: [{ name: "NAME", type: "C", length: 40 }] });
+    await writeFile(dbf, originalDbf);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(shape, "UTF-8", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    const blockedError = blocked as GisEncodingBlockedError;
+    expect(blockedError.code).toBe("garbled-text-blocked");
+    expect(blockedError.issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      fields: ["NAME"],
+    });
+    expect(blockedError.issue.samples).toEqual([{ field: "NAME", before: garbled }]);
+    expect(await readFile(dbf)).toEqual(originalDbf);
+
+    const reported = await prepareGisInput(shape, "UTF-8", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.path).not.toBe(shape);
+      expect(reported.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(reported.repair).toBeUndefined();
+      const stagedDbf = await readFile(path.join(path.dirname(reported.path), "roads.dbf"));
+      const headerLength = stagedDbf.readUInt16LE(8);
+      const recordLength = stagedDbf.readUInt16LE(10);
+      expect(stagedDbf.subarray(headerLength + 1, headerLength + 1 + 9).toString("utf8")).toBe(garbled);
+      expect(stagedDbf.subarray(headerLength + recordLength + 1, headerLength + recordLength + 1 + 40).toString("utf8").trimEnd()).toBe("正常");
+      expect(await readFile(dbf)).toEqual(originalDbf);
+    } finally {
+      await reported.cleanup();
+    }
+    await expect(readFile(reported.path)).rejects.toThrow();
+
+    const accepted = await prepareGisInput(shape, "UTF-8", process.env, undefined, false, { acceptGarbledText: true });
+    try {
+      expect(accepted.path).not.toBe(shape);
+      expect(accepted.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(accepted.warnings?.some((warning) => /garbled|irreversible/i.test(warning))).toBe(true);
+      const stagedDbf = await readFile(path.join(path.dirname(accepted.path), "roads.dbf"));
+      const headerLength = stagedDbf.readUInt16LE(8);
+      expect(stagedDbf.subarray(headerLength + 1, headerLength + 1 + 9).toString("utf8")).toBe(garbled);
+      expect(await readFile(dbf)).toEqual(originalDbf);
+    } finally {
+      await accepted.cleanup();
+    }
+  });
+
+  it("stages MapInfo TAB copies with charset declarations matching the staged bytes", async () => {
+    const directory = await makeDirectory();
+    const gbkDirectory = path.join(directory, "gbk");
+    await mkdir(gbkDirectory);
+    const gbkFields = [
+      { name: "name", type: "Char" as const, width: 40 },
+      { name: "count", type: "Integer" as const, width: 4 },
+    ];
+    const gbkTab = path.join(gbkDirectory, "roads.tab");
+    const gbkOriginalTab = makeMapInfoTab(gbkFields, { charset: "Neutral", version: 900 });
+    const gbkOriginalDat = makeMapInfoDat(gbkFields, [
+      { values: [Buffer.from("B1B1BEA9CAD0C2B7", "hex"), Buffer.from([42, 0, 0, 0])] },
+      { values: [Buffer.from("B5C0C2B7C3FBB3C6", "hex"), Buffer.from([7, 0, 0, 0])] },
+    ]);
+    const originalMap = Buffer.from([1, 2, 3, 4]);
+    const originalId = Buffer.from([5, 6, 7, 8]);
+    await writeFile(gbkTab, gbkOriginalTab);
+    await writeFile(path.join(gbkDirectory, "roads.dat"), gbkOriginalDat);
+    await writeFile(path.join(gbkDirectory, "roads.map"), originalMap);
+    await writeFile(path.join(gbkDirectory, "roads.id"), originalId);
+
+    const gbkPrepared = await prepareGisInput(gbkTab, "GBK", process.env);
+    const gbkStagedDirectory = path.dirname(gbkPrepared.path);
+    try {
+      expect(gbkPrepared.path).not.toBe(gbkTab);
+      const stagedTab = (await readFile(gbkPrepared.path)).toString("latin1");
+      expect(stagedTab).toContain("!charset WindowsSimpChinese");
+      expect(stagedTab).toContain('Charset "WindowsSimpChinese"');
+      expect(stagedTab).not.toMatch(/Neutral/i);
+      expect(await readFile(path.join(gbkStagedDirectory, "roads.dat"))).toEqual(gbkOriginalDat);
+      expect(await readFile(path.join(gbkStagedDirectory, "roads.map"))).toEqual(originalMap);
+      expect(await readFile(path.join(gbkStagedDirectory, "roads.id"))).toEqual(originalId);
+      expect(gbkPrepared.repair).toBeUndefined();
+      expect(gbkPrepared.encodingIssue).toBeUndefined();
+      expect(await readFile(gbkTab)).toEqual(gbkOriginalTab);
+      expect(await readFile(path.join(gbkDirectory, "roads.dat"))).toEqual(gbkOriginalDat);
+    } finally {
+      await gbkPrepared.cleanup();
+    }
+    await expect(readFile(path.join(gbkStagedDirectory, "roads.tab"))).rejects.toThrow();
+
+    const utf8Directory = path.join(directory, "utf8");
+    await mkdir(utf8Directory);
+    const utf8Fields = [{ name: "name", type: "Char" as const, width: 40 }];
+    const utf8Tab = path.join(utf8Directory, "roads.tab");
+    const utf8OriginalTab = makeMapInfoTab(utf8Fields, { charset: "Neutral", version: 300 });
+    const utf8OriginalDat = makeMapInfoDat(utf8Fields, [
+      { values: [Buffer.from("北京市路", "utf8")] },
+    ]);
+    await writeFile(utf8Tab, utf8OriginalTab);
+    await writeFile(path.join(utf8Directory, "roads.dat"), utf8OriginalDat);
+    await writeFile(path.join(utf8Directory, "roads.map"), originalMap);
+    await writeFile(path.join(utf8Directory, "roads.id"), originalId);
+
+    const utf8Prepared = await prepareGisInput(utf8Tab, "UTF-8", process.env);
+    try {
+      expect(utf8Prepared.path).not.toBe(utf8Tab);
+      const stagedTab = (await readFile(utf8Prepared.path)).toString("latin1");
+      expect(stagedTab).toContain("!charset UTF-8");
+      expect(stagedTab).toContain("!version 1520");
+      expect(stagedTab).toContain('Charset "UTF-8"');
+      expect(stagedTab).not.toMatch(/Neutral/i);
+      expect(decodeMapInfoDatRows(await readFile(path.join(path.dirname(utf8Prepared.path), "roads.dat")), [40], "utf-8"))
+        .toEqual([["北京市路"]]);
+      expect(await readFile(path.join(path.dirname(utf8Prepared.path), "roads.map"))).toEqual(originalMap);
+      expect(await readFile(path.join(path.dirname(utf8Prepared.path), "roads.id"))).toEqual(originalId);
+      expect(await readFile(utf8Tab)).toEqual(utf8OriginalTab);
+      expect(await readFile(path.join(utf8Directory, "roads.dat"))).toEqual(utf8OriginalDat);
+    } finally {
+      await utf8Prepared.cleanup();
+    }
+  });
+
+  it("repairs mojibake MapInfo TAB field values and field names without changing source files", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const mojibakeFieldName = Buffer.from("e59088e5b9b6", "hex");
+    const fields = [
+      { name: "name", type: "Char" as const, width: 40 },
+      { name: mojibakeFieldName, type: "Char" as const, width: 40 },
+    ];
+    const originalTab = makeMapInfoTab(fields, { charset: "Neutral", version: 900 });
+    const originalDat = makeMapInfoDat(fields, [{
+      values: [
+        Buffer.from("e59088e5b9b6e8be93e587ba", "hex"),
+        Buffer.from("B5C0C2B7C3FBB3C6", "hex"),
+      ],
+    }]);
+    const originalMap = Buffer.from([9, 8, 7]);
+    const originalId = Buffer.from([6, 5]);
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+    await writeFile(path.join(directory, "roads.map"), originalMap);
+    await writeFile(path.join(directory, "roads.id"), originalId);
+
+    const prepared = await prepareGisInput(tab, "GBK", process.env);
+    const stagedDirectory = path.dirname(prepared.path);
+    try {
+      expect(prepared.path).not.toBe(tab);
+      const stagedTabBytes = await readFile(prepared.path);
+      const stagedTab = new TextDecoder("gbk", { fatal: true }).decode(stagedTabBytes);
+      expect(stagedTab).toContain("!charset WindowsSimpChinese");
+      expect(stagedTab).toContain('Charset "WindowsSimpChinese"');
+      expect(stagedTab).toContain("合并 Char (40) ;");
+      expect(stagedTab).not.toContain("鍚堝苟");
+      expect(stagedTab).not.toMatch(/Neutral/i);
+      const stagedDat = await readFile(path.join(stagedDirectory, "roads.dat"));
+      expect(decodeMapInfoDatRows(stagedDat, [40, 40], "gbk")).toEqual([["合并输出", "道路名称"]]);
+      expect(prepared.repair).toMatchObject({ applied: true });
+      expect(prepared.repair?.count).toBe(2);
+      expect(prepared.repair?.samples).toEqual(expect.arrayContaining([
+        expect.objectContaining({ before: "鍚堝苟", after: "合并" }),
+        expect.objectContaining({ before: "鍚堝苟杈撳嚭", after: "合并输出" }),
+      ]));
+      expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(await readFile(path.join(stagedDirectory, "roads.map"))).toEqual(originalMap);
+      expect(await readFile(path.join(stagedDirectory, "roads.id"))).toEqual(originalId);
+      expect(await readFile(tab)).toEqual(originalTab);
+      expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+    } finally {
+      await prepared.cleanup();
+    }
+    await expect(readFile(path.join(stagedDirectory, "roads.dat"))).rejects.toThrow();
+  });
+
+  it("stages MapInfo TAB repairs as UTF-8 with version 1520 when the source charset cannot encode the repaired text", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const fields = [{ name: "name", type: "Char" as const, width: 8 }];
+    const originalTab = makeMapInfoTab(fields, { charset: "WindowsLatin1", version: 900 });
+    const mojibake = "ºÏ²¢Êä³ö";
+    const originalDat = makeMapInfoDat(fields, [{ values: [Buffer.from(mojibake, "latin1")] }]);
+    const originalMap = Buffer.from([3, 3, 3]);
+    const originalId = Buffer.from([4, 4]);
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+    await writeFile(path.join(directory, "roads.map"), originalMap);
+    await writeFile(path.join(directory, "roads.id"), originalId);
+
+    const prepared = await prepareGisInput(tab, "CP1252", process.env);
+    const stagedDirectory = path.dirname(prepared.path);
+    try {
+      expect(prepared.path).not.toBe(tab);
+      const stagedTab = (await readFile(prepared.path)).toString("latin1");
+      expect(stagedTab).toContain("!charset UTF-8");
+      expect(stagedTab).toContain("!version 1520");
+      expect(stagedTab).toContain('Charset "UTF-8"');
+      expect(stagedTab).toContain("name Char (12) ;");
+      expect(stagedTab).not.toMatch(/Neutral|WindowsLatin1/);
+      const stagedDat = await readFile(path.join(stagedDirectory, "roads.dat"));
+      expect(stagedDat.readUInt32LE(32 + 16)).toBe(12);
+      expect(stagedDat.readUInt16LE(8)).toBe(32 + 32 + 1);
+      expect(stagedDat.readUInt16LE(10)).toBe(1 + 12);
+      expect(decodeMapInfoDatRows(stagedDat, [12], "utf-8")).toEqual([["合并输出"]]);
+      expect(stagedDat.length).toBe(32 + 32 + 1 + 1 + 12 + 1);
+      expect(prepared.repair).toMatchObject({ applied: true, fields: ["name"], count: 1 });
+      expect(prepared.repair?.samples).toEqual([{ field: "name", before: mojibake, after: "合并输出" }]);
+      expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(await readFile(path.join(stagedDirectory, "roads.map"))).toEqual(originalMap);
+      expect(await readFile(path.join(stagedDirectory, "roads.id"))).toEqual(originalId);
+      expect(await readFile(tab)).toEqual(originalTab);
+      expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  it("falls back to a blocking issue instead of truncating MapInfo TAB repairs that cannot fit losslessly", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const fields = [{ name: "name", type: "Char" as const, width: 254 }];
+    const originalTab = makeMapInfoTab(fields, { charset: "WindowsLatin1", version: 900 });
+    const longMojibake = "ºÏ²¢Êä³ö".repeat(31);
+    const originalDat = makeMapInfoDat(fields, [{ values: [Buffer.from(longMojibake, "latin1")] }]);
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(tab, "CP1252", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blocked as GisEncodingBlockedError).issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "uncertain",
+      fields: ["name"],
+    });
+
+    const reported = await prepareGisInput(tab, "CP1252", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.path).toBe(tab);
+      expect(reported.repair).toBeUndefined();
+      expect(reported.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "uncertain" });
+      expect(reported.warnings?.some((warning) => /truncat|lossless|width/i.test(warning))).toBe(true);
+      expect(await readFile(tab)).toEqual(originalTab);
+      expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+    } finally {
+      await reported.cleanup();
     }
   });
 });

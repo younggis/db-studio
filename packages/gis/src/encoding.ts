@@ -1,10 +1,11 @@
 import chardet from "chardet";
-import { isUtf8 } from "node:buffer";
 import { createReadStream } from "node:fs";
 import { copyFile, mkdtemp, open, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { isTextStagingExtension, stageTextFormatInput } from "./encoding-staging.js";
+import { stageRepairedShapefile } from "./encoding-dbf.js";
+import { stageRepairedMapInfoTab } from "./encoding-tab.js";
 import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
 import {
   analyzeTextMojibake,
@@ -243,72 +244,6 @@ export function encodingForGisDriver(driverShortName: string, result: EncodingDe
   return encodingResult("format", "UTF-8", 1);
 }
 
-function normalizeMapInfoFieldNames(header: Buffer, encoding?: string): { header: Buffer; changed: boolean } {
-  const text = header.toString("latin1");
-  const usedNames = new Set<string>();
-  let changed = false;
-  const normalized = text.replace(
-    /^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim,
-    (_line, indent: string, originalName: string, typeAndTerminator: string) => {
-      // Bytes below 0x40 cannot be trailing bytes in GBK, Big5, or Shift-JIS;
-      // preserve 0x40-0x7e because those ranges can occur inside multibyte names.
-      let name = originalName;
-      if (encoding === "UTF-8" && /[\x80-\xff]/.test(originalName)) {
-        const rawBytes = Buffer.from(originalName, "latin1");
-        if (!isUtf8(rawBytes)) {
-          // OGR writes MapInfo field-name bytes verbatim to PostgreSQL, where invalid
-          // UTF-8 is rejected. Keep ASCII letters/digits and use safe placeholders for
-          // undecodable bytes; valid UTF-8 field names stay byte-preserved.
-          name = Array.from(rawBytes, (byte) => byte >= 0x20 && byte <= 0x7e ? String.fromCharCode(byte) : "_").join("");
-        }
-      }
-      name = name.replace(/[\x20-\x3f]/g, (character) =>
-        /[A-Za-z0-9_]/.test(character) ? character : "_",
-      );
-      if (/^[0-9]/.test(name)) name = `_${name}`;
-      if (name === "") name = "_field";
-      const baseName = name;
-      let suffix = 2;
-      while (usedNames.has(name.toLowerCase())) {
-        name = `${baseName}_${suffix++}`;
-      }
-      usedNames.add(name.toLowerCase());
-      if (name !== originalName) changed = true;
-      return `${indent}${name}${typeAndTerminator}`;
-    },
-  );
-  return { header: changed ? Buffer.from(normalized, "latin1") : header, changed };
-}
-
-function mapInfoFieldNamesFromDat(bytes: Buffer, count: number): string[] {
-  const names: string[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const offset = 32 + index * 32;
-    if (offset + 32 > bytes.length) break;
-    const descriptor = bytes.subarray(offset, offset + 32);
-    const terminator = descriptor.indexOf(0);
-    if (terminator < 1) break;
-    const name = descriptor.subarray(0, terminator).toString("latin1");
-    if (/[\x00-\x1f";]/.test(name)) break;
-    names.push(name);
-  }
-  return names;
-}
-
-function replaceMapInfoFieldNames(header: string, names: string[]): string {
-  let index = 0;
-  return header.replace(
-    /^([\t ]*)([^\r\n]*?)([\t ]+(?:Char|Integer|SmallInt|Decimal|Float|DateTime|Date|Time|Logical|Blob)\b[^\r\n]*;[\t ]*)$/gim,
-    (line, indent: string, originalName: string, typeAndTerminator: string) => {
-      const replacement = names[index++];
-      // .DAT truncates ASCII names to 10 characters; only replace names that
-      // actually contain undecodable DBCS bytes in the TAB header.
-      if (!replacement || /^[\x20-\x7e]*$/.test(originalName)) return line;
-      return `${indent}${replacement}${typeAndTerminator}`;
-    },
-  );
-}
-
 export async function prepareGisInput(
   filePath: string,
   encoding: string | undefined,
@@ -355,15 +290,52 @@ export async function prepareGisInput(
   if (extension === ".shp") {
     const shapefileEnvironment = { ...env };
     delete shapefileEnvironment.SHAPE_ENCODING;
-    const repairedCopy = replaceIncompleteUtf8Tails
-      ? await stageShapefileWithIncompleteUtf8Tails(filePath)
-      : undefined;
+    let repairedCopy: Awaited<ReturnType<typeof stageShapefileWithIncompleteUtf8Tails>>;
+    let repairStaged: {
+      path: string;
+      cleanup(): Promise<void>;
+    } | undefined;
+    let repairWarnings: string[] = [];
+    let repairSummary: EncodingRepairSummary | undefined;
+    let repairIssue: EncodingIssue | undefined;
     let fieldNameCopy: Awaited<ReturnType<typeof stageShapefileWithSafeFieldNames>>;
     try {
+      repairedCopy = replaceIncompleteUtf8Tails
+        ? await stageShapefileWithIncompleteUtf8Tails(filePath)
+        : undefined;
+      const repairSourcePath = repairedCopy?.path ?? filePath;
+      if (normalized) {
+        const outputDirectory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-dbf-"));
+        let stagedResult: Awaited<ReturnType<typeof stageRepairedShapefile>>;
+        try {
+          stagedResult = await stageRepairedShapefile(repairSourcePath, outputDirectory, normalized);
+        } catch (error) {
+          await rm(outputDirectory, { recursive: true, force: true });
+          throw error;
+        }
+        const stagedChanged = stagedResult.path !== repairSourcePath;
+        if (!stagedChanged) await rm(outputDirectory, { recursive: true, force: true });
+        repairWarnings = stagedResult.warnings;
+        repairSummary = stagedResult.repair;
+        repairIssue = stagedResult.issue;
+        if (stagedResult.issue && !options.acceptGarbledText && !options.reportOnly) {
+          if (stagedChanged) await rm(outputDirectory, { recursive: true, force: true });
+          throw new GisEncodingBlockedError(stagedResult.issue);
+        }
+        if (stagedChanged) {
+          repairStaged = {
+            path: stagedResult.path,
+            cleanup: async () => rm(outputDirectory, { recursive: true, force: true }),
+          };
+        }
+      }
+      const fieldNameSourcePath = repairStaged?.path ?? repairedCopy?.path ?? filePath;
       fieldNameCopy = normalized === "UTF-8"
-        ? await stageShapefileWithSafeFieldNames(repairedCopy?.path ?? filePath)
+        ? await stageShapefileWithSafeFieldNames(fieldNameSourcePath)
         : undefined;
     } catch (error) {
+      await fieldNameCopy?.cleanup();
+      await repairStaged?.cleanup();
       await repairedCopy?.cleanup();
       throw error;
     }
@@ -371,15 +343,29 @@ export async function prepareGisInput(
     const omittedAliases = Math.max(0, (fieldNameCopy?.aliases.length ?? 0) - 8);
     const warnings = [
       ...(repairedCopy ? [repairedCopy.warning] : []),
+      ...repairWarnings,
       ...(fieldNameCopy ? [`Invalid UTF-8 DBF field-name descriptors were replaced in a temporary copy (${aliasSummary}${omittedAliases > 0 ? `, and ${omittedAliases} more` : ""}); source files are unchanged.`] : []),
     ];
+    let openEncoding = normalized;
+    if (repairStaged) {
+      const cpgPath = await findCompanion(repairStaged.path, ".cpg");
+      if (cpgPath) {
+        try {
+          const cpg = (await readFile(cpgPath, "utf8")).replace(/^\uFEFF/, "").trim().split(/[\r\n;]/, 1)[0]?.trim();
+          if (cpg) openEncoding = normalizeTextEncoding(cpg);
+        } catch { /* Keep the selected encoding when the staged .cpg cannot be read. */ }
+      }
+    }
     return {
-      path: fieldNameCopy?.path ?? repairedCopy?.path ?? filePath,
+      path: fieldNameCopy?.path ?? repairStaged?.path ?? repairedCopy?.path ?? filePath,
       env: shapefileEnvironment,
-      ...(normalized ? { openOptions: [`ENCODING=${toGdalEncodingName(normalized)}`] } : {}),
+      ...(openEncoding ? { openOptions: [`ENCODING=${toGdalEncodingName(openEncoding)}`] } : {}),
       ...(warnings.length ? { warnings } : {}),
+      ...(repairSummary ? { repair: repairSummary } : {}),
+      ...(repairIssue ? { encodingIssue: repairIssue } : {}),
       cleanup: async () => {
         await fieldNameCopy?.cleanup();
+        await repairStaged?.cleanup();
         await repairedCopy?.cleanup();
       },
     };
@@ -408,65 +394,28 @@ export async function prepareGisInput(
   if (extension === ".tab") {
     const charset = normalized ? MAPINFO_CHARSETS[normalized] : undefined;
     if (normalized && !charset) throw new Error(`MapInfo TAB cannot apply the ${normalized} encoding override. Choose UTF-8, GBK/CP936, Big5/CP950, or a supported Windows/ISO-8859 charset.`);
-    const originalHeader = await readFile(filePath);
-    // Some TAB writers (including GBK exports) store damaged DBCS bytes in the
-    // header field names while the .DAT header keeps the correct names. When an
-    // explicit MapInfo charset is applied, splice those names back in as raw
-    // bytes so OGR decodes them with the same charset as the attribute values.
-    let headerForRewrite = originalHeader;
-    if (normalized && MAPINFO_CHARSETS[normalized]) {
-      const datPath = await findCompanion(filePath, ".dat");
-      if (datPath) {
-        const fieldCount = Number(/^\s*Fields\s+(\d+)/im.exec(originalHeader.toString("latin1"))?.[1] ?? 0);
-        if (fieldCount > 0 && fieldCount <= 256) {
-          const datBytes = await readHeaderBytes(datPath, 4096);
-          const names = mapInfoFieldNamesFromDat(datBytes, fieldCount);
-          if (names.length === fieldCount && decodesStrictly(Buffer.from(names.join(" "), "latin1"), normalized)) {
-            headerForRewrite = Buffer.from(replaceMapInfoFieldNames(originalHeader.toString("latin1"), names), "latin1");
-          }
-        }
-      }
-    }
-    const normalizedHeader = normalizeMapInfoFieldNames(headerForRewrite, normalized);
-    if (!normalized && !normalizedHeader.changed) return { path: filePath, env, cleanup: async () => undefined };
-    const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-"));
+    const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-tab-"));
+    let staged: Awaited<ReturnType<typeof stageRepairedMapInfoTab>>;
     try {
-      const originalBase = path.basename(filePath, path.extname(filePath));
-      const sourceDirectory = path.dirname(path.resolve(filePath));
-      const entries = await readdir(sourceDirectory);
-      const companionSuffixes = new Set([".tab", ".dat", ".map", ".id", ".ind"]);
-      const companions = entries.filter((entry) => {
-        const lower = entry.toLowerCase();
-        return lower.startsWith(`${originalBase.toLowerCase()}.`) && companionSuffixes.has(lower.slice(originalBase.length));
-      });
-      if (!companions.some((entry) => entry.toLowerCase().endsWith(".tab"))) throw new Error("MapInfo TAB header was not found.");
-      for (const entry of companions) await copyFile(path.join(sourceDirectory, entry), path.join(directory, entry));
-      const tabName = companions.find((entry) => entry.toLowerCase().endsWith(".tab"))!;
-      const tabPath = path.join(directory, tabName);
-      const originalText = normalizedHeader.header.toString("latin1");
-      let rewritten = originalText;
-      if (charset) {
-        rewritten = rewritten.replace(/^\s*!charset\s+([^\r\n]+)$/im, `!charset ${charset}`);
-        rewritten = rewritten.replace(/(\bCharset\s+")[^"]*(")/i, `$1${charset}$2`);
-        if (rewritten === originalText) {
-          const versionLine = /(^!version[^\r\n]*\r?\n)/im;
-          rewritten = versionLine.test(originalText)
-            ? originalText.replace(versionLine, `$1!charset ${charset}\r\n`)
-            : `!charset ${charset}\r\n${originalText}`;
-        }
-        rewritten = normalizeMapInfoFieldNames(Buffer.from(rewritten, "latin1"), normalized).header.toString("latin1");
-      }
-      await writeFile(tabPath, Buffer.from(rewritten, "latin1"));
-      return {
-        path: tabPath,
-        env,
-        ...(normalizedHeader.changed ? { warnings: ["MapInfo TAB field names contained unsupported ASCII characters; an isolated copy replaces punctuation with underscores and prefixes leading digits. The source files are unchanged."] } : {}),
-        cleanup: async () => rm(directory, { recursive: true, force: true }),
-      };
+      staged = await stageRepairedMapInfoTab(filePath, directory, normalized);
     } catch (error) {
       await rm(directory, { recursive: true, force: true });
       throw error;
     }
+    const isStaged = staged.path !== filePath;
+    if (!isStaged) await rm(directory, { recursive: true, force: true });
+    if (staged.issue && !options.acceptGarbledText && !options.reportOnly) {
+      if (isStaged) await rm(directory, { recursive: true, force: true });
+      throw new GisEncodingBlockedError(staged.issue);
+    }
+    return {
+      path: staged.path,
+      env,
+      ...(staged.warnings.length ? { warnings: staged.warnings } : {}),
+      ...(staged.repair ? { repair: staged.repair } : {}),
+      ...(staged.issue ? { encodingIssue: staged.issue } : {}),
+      cleanup: isStaged ? async () => rm(directory, { recursive: true, force: true }) : async () => undefined,
+    };
   }
   if ([".geojson", ".json", ".kml", ".mif", ".gpkg", ...SELF_DESCRIBING_VECTOR_EXTENSIONS].includes(extension)) {
     return { path: filePath, env, cleanup: async () => undefined };
