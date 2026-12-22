@@ -791,6 +791,110 @@ describe("GIS geometry validation", () => {
     expect(calls.some((call) => call.executable.endsWith("gdal.exe"))).toBe(true);
     expect(await geometryCheckTempDirectories()).toEqual(before);
   });
+
+  it("warns on reversible container mojibake and blocks irreversible samples in checkGeometry", async () => {
+    const { input, service } = await createGeometryCheckService(".gpkg");
+    const containerDataset: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [{ name: "roads", featureCount: 3, geometryFields: [{ type: "Point" }], fields: [{ name: "name", type: "String" }] }],
+    };
+    const reversibleMojibake = "鍚堝苟杈撳嚭";
+    const calls: Array<{ executable: string; args: readonly string[] }> = [];
+    vi.mocked(childProcess.execFile).mockImplementation(((...args: unknown[]) => {
+      const executable = String(args[0]);
+      const commandArgs = args[1] as readonly string[];
+      const callback = args[3] as (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void;
+      calls.push({ executable, args: commandArgs });
+      let stdout = "";
+      let stderr = "";
+      let error: NodeJS.ErrnoException | null = null;
+      if (executable.endsWith("ogrinfo.exe")) {
+        const last = commandArgs.at(-1) ?? "";
+        stdout = last.includes("geometry-issues.gpkg")
+          ? JSON.stringify({ layers: [{ name: "error_location", featureCount: 0, geometryFields: [{ type: "Point" }], fields: [{ name: "error", type: "String" }] }] })
+          : JSON.stringify(containerDataset);
+      } else if (executable.endsWith("gdal.exe")) {
+        // geometry check succeeds without output
+      } else if (executable.endsWith("ogr2ogr.exe")) {
+        if (commandArgs[1] === "CSV") {
+          stdout = "geometry_0_feature_count,geometry_0_null_count,geometry_0_empty_count\n3,1,1\n";
+        } else {
+          const layerName = commandArgs.at(-1) ?? "";
+          const rows = layerName === "roads"
+            ? [{ name: reversibleMojibake }]
+            : layerName === "damaged" ? [{ name: "锟斤拷" }] : [];
+          stdout = JSON.stringify({
+            type: "FeatureCollection",
+            features: rows.map((row) => ({ type: "Feature", geometry: { type: "Point", coordinates: [1, 2] }, properties: row })),
+          });
+        }
+      } else {
+        error = Object.assign(new Error(`Unexpected executable: ${executable}`), { code: "1" });
+      }
+      callback(error, stdout, stderr);
+      return {} as never;
+    }) as never);
+
+    // Reversible mojibake: warning-only, no block, geometry validation proceeds.
+    const reversible = await service.checkGeometry(input, { sourceLayer: "roads" });
+    expect(reversible.issueCount).toBe(0);
+    expect(reversible.warnings.join(" ")).toMatch(/mojibake/i);
+    expect(reversible.warnings.join(" ")).toMatch(/non-rewritable|not modified|not rewritten/i);
+
+    // Irreversible samples: default blocks; acceptGarbledText continues with warnings.
+    const irreversibleContainer: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [{ name: "damaged", featureCount: 3, geometryFields: [{ type: "Point" }], fields: [{ name: "name", type: "String" }] }],
+    };
+    const damagedInput = input.replace(".gpkg", "-damaged.gpkg");
+    await writeFile(damagedInput, Buffer.alloc(64));
+    const damagedCalls: Array<{ executable: string; args: readonly string[] }> = [];
+    vi.mocked(childProcess.execFile).mockImplementation(((...args: unknown[]) => {
+      const executable = String(args[0]);
+      const commandArgs = args[1] as readonly string[];
+      const callback = args[3] as (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void;
+      damagedCalls.push({ executable, args: commandArgs });
+      let stdout = "";
+      let stderr = "";
+      let error: NodeJS.ErrnoException | null = null;
+      if (executable.endsWith("ogrinfo.exe")) {
+        const last = commandArgs.at(-1) ?? "";
+        stdout = last.includes("geometry-issues.gpkg")
+          ? JSON.stringify({ layers: [{ name: "error_location", featureCount: 0, geometryFields: [{ type: "Point" }], fields: [{ name: "error", type: "String" }] }] })
+          : JSON.stringify(irreversibleContainer);
+      } else if (executable.endsWith("gdal.exe")) {
+        // success
+      } else if (executable.endsWith("ogr2ogr.exe")) {
+        if (commandArgs[1] === "CSV") {
+          stdout = "geometry_0_feature_count,geometry_0_null_count,geometry_0_empty_count\n3,1,1\n";
+        } else {
+          const layerName = commandArgs.at(-1) ?? "";
+          const rows = layerName === "damaged" ? [{ name: "锟斤拷" }] : [];
+          stdout = JSON.stringify({
+            type: "FeatureCollection",
+            features: rows.map((row) => ({ type: "Feature", geometry: { type: "Point", coordinates: [1, 2] }, properties: row })),
+          });
+        }
+      } else {
+        error = Object.assign(new Error(`Unexpected executable: ${executable}`), { code: "1" });
+      }
+      callback(error, stdout, stderr);
+      return {} as never;
+    }) as never);
+
+    const blocked = await rejectionOf(service.checkGeometry(damagedInput, { sourceLayer: "damaged" }));
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blocked as GisEncodingBlockedError).issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      layer: "damaged",
+    });
+    expect(damagedCalls.some((call) => call.executable.endsWith("gdal.exe"))).toBe(false);
+
+    const accepted = await service.checkGeometry(damagedInput, { sourceLayer: "damaged", acceptGarbledText: true });
+    expect(accepted.issueCount).toBe(0);
+    expect(accepted.warnings.join(" ")).toMatch(/irreversible|garbled|unchanged|kept unchanged/i);
+  });
 });
 
 describe("GIS companion-file checks", () => {

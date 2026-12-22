@@ -1059,12 +1059,23 @@ export class GdalService {
       false,
       { layers: [layer.name], acceptGarbledText: options.acceptGarbledText },
     );
+    const warnings = mergeUniqueStrings(dataset.warnings, prepared.warnings);
     const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-geometry-check-"));
     const issuesPath = path.join(temporaryDirectory, "geometry-issues.gpkg");
     const geometryFields = layer.geometryFields?.length
       ? layer.geometryFields
       : layer.geometryType ? [{ name: null, type: layer.geometryType }] : [];
     try {
+      // Geometry validation is a first-class operation: analyse non-rewritable
+      // container attributes so reversible mojibake warns and irreversible
+      // damage blocks (unless `acceptGarbledText`), consistent with convert/preview.
+      await this.applyNonRewritableContainerEncoding(
+        filePath,
+        prepared,
+        [layer.name],
+        options.acceptGarbledText,
+        warnings,
+      );
       const gdalExecutable = this.resolveExecutable("gdal");
       const usesOgrSqliteFallback = !gdalExecutable;
       if (gdalExecutable) {
@@ -1091,7 +1102,7 @@ export class GdalService {
           issues: [],
           issuesTruncated: false,
           warnings: [
-            ...(dataset.warnings ?? []),
+            ...warnings,
             "The selected layer has no geometry fields to validate.",
           ],
         };
@@ -1140,7 +1151,7 @@ export class GdalService {
         issues,
         issuesTruncated: issueCount > issues.length,
         warnings: [
-          ...(dataset.warnings ?? []),
+          ...warnings,
           "GDAL checks polygon validity, line simplicity, and GeometryCollection components; other geometry types are not checked. GEOS permits repeated ring points and does not enforce ring orientation.",
         ],
       };
