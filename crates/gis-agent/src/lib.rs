@@ -1477,25 +1477,10 @@ impl AgentSession {
                                 path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
                             }).map_err(|e| e.to_string())?;
                             let lyr_name = info.layers.first().map(|l| l.name.clone()).ok_or("未找到图层")?;
-                            let prev = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
-                                path: h.path.clone(), layer_name: lyr_name, limit: 50_000, max_bytes: Some(128 * 1024 * 1024),
-                                open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                            }).map_err(|e| e.to_string())?;
                             let enriched_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}_metrics.geojson"));
-                            let mut features = Vec::with_capacity(prev.geometries.len());
-                            for (idx, g) in prev.geometries.into_iter().enumerate() {
-                                let (l_km, a_km2) = geometry_totals(std::slice::from_ref(&g));
-                                let mut props = prev.rows.get(idx).cloned().unwrap_or_default();
-                                props.insert("area_m2".into(), json!(a_km2 * 1_000_000.0));
-                                props.insert("area_km2".into(), json!(a_km2));
-                                props.insert("length_m".into(), json!(l_km * 1_000.0));
-                                props.insert("length_km".into(), json!(l_km));
-                                features.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
-                            }
-                            let fc = json!({ "type": "FeatureCollection", "features": features });
-                            std::fs::write(&enriched_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                            let (total_count, _, _) = write_enriched_metrics_streaming(&h.path, &lyr_name, &enriched_path)?;
                             filter_input_path = enriched_path.display().to_string();
-                            auto_note = format!("（已自动补算几何指标：{} 个要素）", features.len());
+                            auto_note = format!("（已自动补算全量几何指标：{total_count} 个要素）");
                             raw_where.replace("\"area\"", "\"area_m2\"")
                         } else {
                             return Err(err);
@@ -1547,11 +1532,34 @@ impl AgentSession {
                 let layer = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
                     path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
                 }).map_err(|e| e.to_string())?.layers.first().map(|l| l.name.clone()).ok_or("未找到图层")?;
-                let prev = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
-                    path: h.path.clone(), layer_name: layer, limit: 5000, max_bytes: Some(64 * 1024 * 1024),
-                    open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
-                }).map_err(|e| e.to_string())?;
-                let (length_km, area_km2) = geometry_totals(&prev.geometries);
+                let (total_count, length_km, area_km2) = if let Some(out_id) = step.output_handle.clone() {
+                    let out_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}.geojson"));
+                    let res = write_enriched_metrics_streaming(&h.path, &layer, &out_path)?;
+                    self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · 几何指标", h.label));
+                    res
+                } else {
+                    let mut count = 0usize;
+                    let mut tot_len = 0.0_f64;
+                    let mut tot_area = 0.0_f64;
+                    let mut accum = |batch: gis_core::gdal_ffi::NativePreviewResult| {
+                        let (l, a) = geometry_totals(&batch.geometries);
+                        count += batch.geometries.len();
+                        tot_len += l;
+                        tot_area += a;
+                        true
+                    };
+                    let last = gis_core::gdal_ffi::gdal_preview_attributes_streaming(
+                        &gis_core::gdal_ffi::GdalPreviewRequest {
+                            path: h.path.clone(), layer_name: layer, limit: usize::MAX, max_bytes: None,
+                            open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                        },
+                        4000,
+                        4000,
+                        &mut accum,
+                    ).map_err(|e| e.to_string())?;
+                    let _ = accum(last);
+                    (count, tot_len, tot_area)
+                };
                 let mut summary = String::new();
                 if length_km > 0.0 { summary.push_str(&format!("总长度 {:.2} km", length_km)); }
                 if area_km2 > 0.0 {
@@ -1559,21 +1567,8 @@ impl AgentSession {
                     summary.push_str(&format!("总面积 {:.2} km²", area_km2));
                 }
                 if summary.is_empty() { summary = "未检测到可计算的线/面几何".into(); }
-                if let Some(out_id) = step.output_handle.clone() {
-                    let out_path = PathBuf::from(&self.temp_dir).join(format!("{out_id}.geojson"));
-                    let mut features = Vec::with_capacity(prev.geometries.len());
-                    for (idx, g) in prev.geometries.into_iter().enumerate() {
-                        let (l_km, a_km2) = geometry_totals(std::slice::from_ref(&g));
-                        let mut props = prev.rows.get(idx).cloned().unwrap_or_default();
-                        props.insert("area_m2".into(), json!(a_km2 * 1_000_000.0));
-                        props.insert("area_km2".into(), json!(a_km2));
-                        props.insert("length_m".into(), json!(l_km * 1_000.0));
-                        props.insert("length_km".into(), json!(l_km));
-                        features.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
-                    }
-                    let fc = json!({ "type": "FeatureCollection", "features": features });
-                    std::fs::write(&out_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-                    self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · 几何指标", h.label));
+                summary.push_str(&format!("（全量 {total_count} 个要素）"));
+                if let Some(out_id) = step.output_handle.as_deref() {
                     summary.push_str(&format!(" → {out_id}（已写入 area_m2 / area_km2 / length_m / length_km）"));
                 }
                 Ok((summary, Vec::new()))
@@ -2292,6 +2287,76 @@ fn filter_where_by_fields(where_clause: &str, fields: &[String]) -> String {
     } else {
         kept.join(" OR ")
     }
+}
+
+fn write_enriched_metrics_streaming(
+    input_path: &str,
+    layer_name: &str,
+    out_path: &std::path::Path,
+) -> Result<(usize, f64, f64), String> {
+    use std::io::{BufWriter, Write};
+    let file = std::fs::File::create(out_path).map_err(|e| e.to_string())?;
+    let mut writer = BufWriter::with_capacity(256 * 1024, file);
+    writer
+        .write_all(br#"{"type":"FeatureCollection","features":["#)
+        .map_err(|e| e.to_string())?;
+
+    let mut total_count = 0usize;
+    let mut total_len_km = 0.0_f64;
+    let mut total_area_km2 = 0.0_f64;
+    let mut write_err: Option<String> = None;
+
+    let mut handle_batch = |batch: gis_core::gdal_ffi::NativePreviewResult| -> bool {
+        if write_err.is_some() {
+            return false;
+        }
+        for (idx, g) in batch.geometries.into_iter().enumerate() {
+            let (l_km, a_km2) = geometry_totals(std::slice::from_ref(&g));
+            total_len_km += l_km;
+            total_area_km2 += a_km2;
+            let mut props = batch.rows.get(idx).cloned().unwrap_or_default();
+            props.insert("area_m2".into(), json!(a_km2 * 1_000_000.0));
+            props.insert("area_km2".into(), json!(a_km2));
+            props.insert("length_m".into(), json!(l_km * 1_000.0));
+            props.insert("length_km".into(), json!(l_km));
+            if total_count > 0 {
+                if let Err(e) = writer.write_all(b",") {
+                    write_err = Some(e.to_string());
+                    return false;
+                }
+            }
+            let feat = json!({ "type": "Feature", "properties": props, "geometry": g });
+            if let Err(e) = serde_json::to_writer(&mut writer, &feat) {
+                write_err = Some(e.to_string());
+                return false;
+            }
+            total_count += 1;
+        }
+        true
+    };
+
+    let last = gis_core::gdal_ffi::gdal_preview_attributes_streaming(
+        &gis_core::gdal_ffi::GdalPreviewRequest {
+            path: input_path.to_string(),
+            layer_name: layer_name.to_string(),
+            limit: usize::MAX,
+            max_bytes: None,
+            open_options: Vec::new(),
+            gdal_bin: None,
+            env: BTreeMap::new(),
+        },
+        4000,
+        4000,
+        &mut handle_batch,
+    )
+    .map_err(|e| e.to_string())?;
+    let _ = handle_batch(last);
+    if let Some(e) = write_err {
+        return Err(e);
+    }
+    writer.write_all(b"]}").map_err(|e| e.to_string())?;
+    writer.flush().map_err(|e| e.to_string())?;
+    Ok((total_count, total_len_km, total_area_km2))
 }
 
 fn sanitize_vector_where(path: &str, where_clause: &str) -> Result<String, String> {

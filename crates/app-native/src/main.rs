@@ -598,6 +598,7 @@ struct DbStudioNextApp {
     agent_step_running: bool,
     agent_preview_loading: bool,
     agent_preview_seq: u64,
+    agent_preview_handle_key: String,
     agent_preview_open: bool,
     agent_map_state: MapCanvasState,
     agent_map_layers: Vec<MapLayer>,
@@ -1116,6 +1117,7 @@ impl DbStudioNextApp {
             agent_step_running: false,
             agent_preview_loading: false,
             agent_preview_seq: 0,
+            agent_preview_handle_key: String::new(),
             agent_preview_open: true,
             agent_map_state: MapCanvasState::default(),
             agent_map_layers: Vec::new(),
@@ -1696,6 +1698,14 @@ impl DbStudioNextApp {
                             self.agent_map_state.fit_layers(&layers, Vec2::new(430.0, 150.0));
                         }
                         self.agent_map_layers = layers;
+                        let mut keys: Vec<String> = self
+                            .agent_session
+                            .handles
+                            .values()
+                            .map(|h| format!("{}:{}", h.id, h.path))
+                            .collect();
+                        keys.sort();
+                        self.agent_preview_handle_key = keys.join("|");
                     }
                 }
                 BgEvent::AgentStepDone { session, handle_key } => {
@@ -2535,14 +2545,27 @@ impl DbStudioNextApp {
             let num = h.id[1..].parse::<usize>().unwrap_or(0);
             (prefix, num)
         });
+        let mut keys: Vec<String> = handles.iter().map(|h| format!("{}:{}", h.id, h.path)).collect();
+        keys.sort();
+        let target_key = keys.join("|");
         if handles.is_empty() {
             self.agent_preview_loading = false;
+            self.agent_preview_handle_key.clear();
             self.agent_map_layers.clear();
             return;
         }
         self.agent_preview_seq = self.agent_preview_seq.wrapping_add(1);
         let seq = self.agent_preview_seq;
+        self.agent_preview_handle_key = target_key;
         self.agent_preview_loading = true;
+        // Re-use already loaded preview layers (e.g. a 400 MB L1 GeoJSON) so new temp
+        // layers (T1, T2, ...) appear in the overlay map almost instantly.
+        let cached_by_name: std::collections::BTreeMap<String, MapLayer> = self
+            .agent_map_layers
+            .iter()
+            .cloned()
+            .map(|l| (l.name.clone(), l))
+            .collect();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let palette = [
@@ -2559,6 +2582,11 @@ impl DbStudioNextApp {
                 if h.path.starts_with("db://") {
                     continue;
                 }
+                let layer_title = format!("{} · {}", h.id, h.label);
+                if let Some(existing) = cached_by_name.get(&layer_title) {
+                    layers.push(existing.clone());
+                    continue;
+                }
                 let Ok(info) = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
                     path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
                 }) else { continue };
@@ -2569,7 +2597,7 @@ impl DbStudioNextApp {
                     first_layer.feature_count,
                     first_layer.crs.clone(),
                 ));
-                // Keep the 150px AI overlay thumbnail lightweight so huge GeoJSON files
+                // Keep the AI overlay thumbnail lightweight so huge GeoJSON files
                 // (hundreds of MB) stay responsive and never stall the UI thread.
                 let Ok(prev) = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
                     path: h.path.clone(),
@@ -2581,7 +2609,7 @@ impl DbStudioNextApp {
                     env: BTreeMap::new(),
                 }) else { continue };
                 layers.push(MapLayer {
-                    name: format!("{} · {}", h.id, h.label),
+                    name: layer_title,
                     geometries: prev.geometries,
                     properties: Vec::new(),
                     feature_colors: Vec::new(),
@@ -17426,6 +17454,19 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
 impl eframe::App for DbStudioNextApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
+        if !self.agent_preview_loading && !self.agent_session.handles.is_empty() {
+            let mut cur_keys: Vec<String> = self
+                .agent_session
+                .handles
+                .values()
+                .map(|h| format!("{}:{}", h.id, h.path))
+                .collect();
+            cur_keys.sort();
+            let cur_key = cur_keys.join("|");
+            if cur_key != self.agent_preview_handle_key {
+                self.refresh_agent_preview();
+            }
+        }
         if !self.agent_model_planning
             && !self.agent_step_running
             && self.agent_session.running

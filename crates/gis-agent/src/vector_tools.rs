@@ -648,8 +648,8 @@ fn load_preview(path: &str) -> Result<(String, gis_core::gdal_ffi::NativePreview
     let prev = gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
         path: path.to_string(),
         layer_name: layer.name.clone(),
-        limit: 50_000,
-        max_bytes: Some(64 * 1024 * 1024),
+        limit: usize::MAX,
+        max_bytes: None,
         open_options: Vec::new(),
         gdal_bin: None,
         env: BTreeMap::new(),
