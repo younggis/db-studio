@@ -18,6 +18,7 @@ use encoding_rs::{
     Encoding, BIG5, EUC_KR, GB18030, GBK, SHIFT_JIS, UTF_8, WINDOWS_1252,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::{GisCoreError, Result};
 
@@ -232,6 +233,9 @@ const UTF8_DECODE_BONUS: f64 = 8.0;
 const GARBLED_TEXT_ISSUE_THRESHOLD: usize = 0;
 const MAX_REPAIR_SAMPLES: usize = 8;
 const MAX_ISSUE_SAMPLES: usize = 8;
+/// Bounded attribute-sample window for non-rewritable container analysis,
+/// matching the Web `CONTAINER_ENCODING_SAMPLE_LIMIT` (20 rows).
+pub const CONTAINER_ENCODING_SAMPLE_LIMIT: usize = 20;
 
 const CORE_CJK_CHARS: &str = "的一是在不了有和人这中大为上个国我以要他时来用们生到作地于出就分对成会可主发年动同工也能下过子说产种面而方后多定行学法所民得经十三之进着等部度家电力里如水化高自二理起小物现实加量都两体制机当使点从业本去把性好应开它合还因由其些然前外天政四日那社义事平形相全表间样与关各重新线内数正心反你明看原又么利比或但质气第向道命此变条只没结解问意建月公无系军很情者最立代想已通并提直题党程展五果料象员革位入常文总次品式活设及管特件长求老头基资边流路级少图山统接知较将组见计别她手角期根论运农指几九区强放决西被干做必战先回则任取据处队南给色光门即保治北造百规热领七海口东导器压志世金增争济阶油思术极交受联什认六共权收证改清己美再采转更单风切打白教速花带安场身车例真务具万每目至达走积示议声报斗完类八离华名确才科张信马节话米整空元况今集温传土许步群广石记需段研界拉林律叫且究观越织装影算低持音众书布复容儿须际商非验连断深难近矿千周委素技备半办青省列习响约支般史感劳便团往酸历市克何除消构府称太准精值号率族维划选标写存候毛亲快效斯院查江型眼王按格养易置派层片始却专状育厂京识适属圆包火住调满县局照参红细引听该铁价严龙飞川村镇乡街桥湖公园风景名胜坝州藏羌彝臺臺灣縣區鎮鄉號國東門長開關萬廣華龍飛車馬風雲電點線圖體學機發經實無義動點產種進著過這為時來們與關條結問建軍變總級統處給導壓濟術聯權證單場車務萬達積議聲報類離確張節話傳許廣記研織裝眾書復須際驗斷礦備辦響歷構稱準維劃標寫親院查養置層專廠識適圓調滿縣照參紅細聽鐵價嚴橋園景勝";
 
@@ -1032,6 +1036,239 @@ pub fn plan_encoding_repair(
     };
 
     (repair, issue)
+}
+
+/// Extensions whose contents are rewritten in a temporary copy during encoding
+/// repair. Everything else (GPKG, FileGDB, Parquet, SQLite, etc.) is treated as
+/// a non-rewritable container and only sampled for mojibake detection.
+const REWRITABLE_ENCODING_EXTENSIONS: [&str; 12] = [
+    ".shp", ".tab", ".csv", ".tsv", ".geojson", ".json", ".geojsonl", ".geojsonseq",
+    ".kml", ".gml", ".dxf", ".mif",
+];
+
+/// Mirrors `isNonRewritableEncodingSource` in the Web `GdalService`: any source
+/// whose extension is not in the rewritable staging set is a non-rewritable
+/// container (virtual ZIP paths are handled by the caller when applicable).
+pub fn is_non_rewritable_encoding_source(path: &Path) -> bool {
+    let extension = path
+        .extension()
+        .map(|ext| format!(".{}", ext.to_string_lossy().to_lowercase()))
+        .unwrap_or_default();
+    !REWRITABLE_ENCODING_EXTENSIONS.contains(&extension.as_str())
+}
+
+/// Collects non-empty string attribute values from sampled GDAL rows, mirroring
+/// `collectEncodingSamplesFromRows` in the Web `GdalService`.
+pub fn collect_encoding_samples_from_rows(rows: &[Map<String, Value>]) -> Vec<(String, String)> {
+    let mut samples = Vec::new();
+    for row in rows {
+        for (field, value) in row {
+            if let Value::String(text) = value {
+                if !text.is_empty() {
+                    samples.push((field.clone(), text.clone()));
+                }
+            }
+        }
+    }
+    samples
+}
+
+/// Result of bounded attribute-sample analysis for a non-rewritable container.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ContainerEncodingAnalysis {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repair: Option<EncodingRepairSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<EncodingIssue>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+impl ContainerEncodingAnalysis {
+    fn empty() -> Self {
+        Self {
+            repair: None,
+            issue: None,
+            warnings: Vec::new(),
+        }
+    }
+}
+
+/// Human-readable warning text for a single layer's container analysis,
+/// mirroring `containerEncodingWarnings` in the Web `GdalService`.
+pub fn container_encoding_warnings(
+    layer: &str,
+    repair: Option<&EncodingRepairSummary>,
+    issue: Option<&EncodingIssue>,
+) -> Vec<String> {
+    let mut warnings = Vec::new();
+    if let Some(repair) = repair {
+        let fields = if repair.fields.is_empty() {
+            "unknown fields".to_string()
+        } else {
+            repair.fields.join(", ")
+        };
+        let kind = repair
+            .kind
+            .as_ref()
+            .map(|kind| format!(" via {kind}"))
+            .unwrap_or_default();
+        warnings.push(format!(
+            "Layer \"{layer}\" contains reversible mojibake text in a non-rewritable container ({} value(s) in {fields}{kind}); automatic repair was not applied, original values were kept and the source container was not modified.",
+            repair.count
+        ));
+    }
+    if let Some(issue) = issue {
+        warnings.push(format!(
+            "Layer \"{layer}\": {} Original values were kept unchanged; source files are unchanged.",
+            issue.message
+        ));
+    }
+    warnings
+}
+
+/// Merges per-layer repair summaries across a container, mirroring
+/// `mergeContainerRepairSummaries` in the Web `GdalService`. The merged summary
+/// is always `applied: false` because containers are never rewritten.
+pub fn merge_container_repair_summaries(
+    entries: &[(String, EncodingRepairSummary)],
+) -> Option<EncodingRepairSummary> {
+    if entries.is_empty() {
+        return None;
+    }
+    let mut fields: Vec<String> = Vec::new();
+    let mut kinds: Vec<String> = Vec::new();
+    let mut layers: Vec<String> = Vec::new();
+    let mut samples: Vec<MojibakeRepairSample> = Vec::new();
+    let mut count = 0usize;
+    let mut confidence_total = 0.0f64;
+    let mut confidence_count = 0usize;
+    for (layer, repair) in entries {
+        layers.push(layer.clone());
+        for field in &repair.fields {
+            push_unique(&mut fields, field);
+        }
+        if let Some(kind) = &repair.kind {
+            push_unique(&mut kinds, kind);
+        }
+        count += repair.count;
+        if let Some(confidence) = repair.confidence {
+            let weight = repair.count.max(1);
+            confidence_total += confidence * weight as f64;
+            confidence_count += weight;
+        }
+        for sample in &repair.samples {
+            if samples.len() >= MAX_REPAIR_SAMPLES {
+                break;
+            }
+            samples.push(sample.clone());
+        }
+    }
+    let confidence = if confidence_count > 0 {
+        Some((confidence_total / confidence_count as f64 * 100.0).round() / 100.0)
+    } else {
+        None
+    };
+    Some(EncodingRepairSummary {
+        applied: false,
+        kind: if kinds.len() == 1 {
+            Some(kinds[0].clone())
+        } else {
+            None
+        },
+        layers: Some(layers),
+        fields,
+        count,
+        confidence,
+        samples,
+    })
+}
+
+/// Merges per-layer container issues, mirroring `mergeContainerIssues` in the
+/// Web `GdalService`. Any `irrecoverable` layer makes the merged issue
+/// `irrecoverable`.
+pub fn merge_container_issues(issues: &[EncodingIssue]) -> Option<EncodingIssue> {
+    if issues.is_empty() {
+        return None;
+    }
+    if issues.len() == 1 {
+        return Some(issues[0].clone());
+    }
+    let mut layers: Vec<String> = Vec::new();
+    let mut fields: Vec<String> = Vec::new();
+    let mut samples: Vec<MojibakeIssueSample> = Vec::new();
+    for issue in issues {
+        if let Some(layer) = &issue.layer {
+            layers.push(layer.clone());
+        }
+        for field in &issue.fields {
+            push_unique(&mut fields, field);
+        }
+        for sample in &issue.samples {
+            if samples.len() >= MAX_ISSUE_SAMPLES {
+                break;
+            }
+            samples.push(sample.clone());
+        }
+    }
+    let layer_list = layers.join(", ");
+    let status = if issues.iter().any(|issue| issue.status == "irrecoverable") {
+        "irrecoverable"
+    } else {
+        "uncertain"
+    };
+    let message = format!(
+        "{}{}",
+        if layer_list.is_empty() {
+            String::new()
+        } else {
+            format!("Detected garbled text in layers: {layer_list}. ")
+        },
+        issues
+            .iter()
+            .map(|issue| issue.message.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    Some(EncodingIssue {
+        code: "garbled-text-blocked".to_string(),
+        layer: if layer_list.is_empty() {
+            None
+        } else {
+            Some(layer_list)
+        },
+        status: status.to_string(),
+        fields,
+        samples,
+        message,
+    })
+}
+
+/// Runs `plan_encoding_repair` over per-layer samples and merges the results
+/// plus warning text, mirroring `analyzeContainerEncodingLayers` in the Web
+/// `GdalService`. Pure and GDAL-free so it can be unit-tested directly.
+pub fn analyze_container_encoding(
+    rows_by_layer: &[(String, Vec<(String, String)>)],
+) -> ContainerEncodingAnalysis {
+    let mut repairs: Vec<(String, EncodingRepairSummary)> = Vec::new();
+    let mut issues: Vec<EncodingIssue> = Vec::new();
+    let mut warnings: Vec<String> = Vec::new();
+    for (layer, samples) in rows_by_layer {
+        let (repair, issue) = plan_encoding_repair(samples, Some(layer));
+        warnings.extend(container_encoding_warnings(layer, repair.as_ref(), issue.as_ref()));
+        if let Some(repair) = repair {
+            repairs.push((layer.clone(), repair));
+        }
+        if let Some(issue) = issue {
+            issues.push(issue);
+        }
+    }
+    ContainerEncodingAnalysis {
+        repair: merge_container_repair_summaries(&repairs),
+        issue: merge_container_issues(&issues),
+        warnings,
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -7088,9 +7325,13 @@ fn stage_repaired_mapinfo_tab(
     for index in 0..field_count {
         if new_widths[index] != old_widths[index] {
             let offset = 32 + index * 32 + 16;
-            if offset + 4 <= header_and_descriptors.len() {
-                header_and_descriptors[offset..offset + 4]
-                    .copy_from_slice(&(new_widths[index] as u32).to_le_bytes());
+            if offset + 2 <= header_and_descriptors.len() {
+                // MapInfo DAT field descriptor byte 16 holds the 1-byte stored
+                // width and byte 17 the decimal scale (0 for Char); bytes 18-19
+                // are reserved. Write only the width byte and zero the scale,
+                // preserving the reserved bytes instead of a 4-byte overwrite.
+                header_and_descriptors[offset] = new_widths[index] as u8;
+                header_and_descriptors[offset + 1] = 0;
             }
         }
     }
@@ -7403,6 +7644,46 @@ pub fn prepare_gis_encoding_copy(
     Ok(passthrough())
 }
 
+/// Samples a bounded attribute window (20 rows) from each target layer of a
+/// non-rewritable container via GDAL and analyses it for reversible mojibake
+/// (warning-only) and irreversible damage (blocks unless `accept_garbled_text`
+/// or `report_only`). The container is never rewritten.
+///
+/// Returns `Ok` with an empty analysis for rewritable sources or when no layers
+/// are scoped. Callers decide whether a GDAL sampling error should surface as a
+/// warning or a hard failure.
+pub fn analyze_non_rewritable_container(
+    path: &Path,
+    prepared: &PreparedEncodingCopy,
+    layers: &[String],
+    accept_garbled_text: bool,
+    report_only: bool,
+) -> Result<ContainerEncodingAnalysis> {
+    if !is_non_rewritable_encoding_source(path) || layers.is_empty() {
+        return Ok(ContainerEncodingAnalysis::empty());
+    }
+    let mut rows_by_layer: Vec<(String, Vec<(String, String)>)> = Vec::with_capacity(layers.len());
+    for layer in layers {
+        let preview = crate::gdal_ffi::gdal_preview_attributes(&crate::gdal_ffi::GdalPreviewRequest {
+            path: prepared.path.display().to_string(),
+            layer_name: layer.clone(),
+            limit: CONTAINER_ENCODING_SAMPLE_LIMIT,
+            max_bytes: Some(48 * 1024 * 1024),
+            open_options: prepared.open_options.clone(),
+            gdal_bin: None,
+            env: prepared.env.clone(),
+        })?;
+        rows_by_layer.push((layer.clone(), collect_encoding_samples_from_rows(&preview.rows)));
+    }
+    let analysis = analyze_container_encoding(&rows_by_layer);
+    if let Some(issue) = &analysis.issue {
+        if !accept_garbled_text && !report_only {
+            return Err(GisCoreError::EncodingBlocked(issue.clone()));
+        }
+    }
+    Ok(analysis)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7561,6 +7842,29 @@ mod tests {
     }
 
     #[test]
+    fn blocks_single_isolated_replacement_character_surrounded_by_ascii() {
+        // The recorded ruling classifies any U+FFFD as irrecoverable (blocking),
+        // even a single isolated one in otherwise-clean ASCII text — never
+        // warning-only, matching the Global Constraint default-block rule.
+        let finding = analyze_text_mojibake("G318-\u{FFFD}");
+        assert_eq!(finding.status, MojibakeStatus::Irrecoverable);
+        assert!(finding.kind.as_deref().is_some_and(|kind| !kind.is_empty()));
+        assert_eq!(finding.repaired_text, None);
+
+        let (repair, issue) = plan_encoding_repair(
+            &[("code".to_string(), "G318-\u{FFFD}".to_string())],
+            Some("roads"),
+        );
+        assert!(repair.is_none());
+        let issue = issue.expect("isolated replacement sample yields issue");
+        assert_eq!(issue.code, "garbled-text-blocked");
+        assert_eq!(issue.status, "irrecoverable");
+        assert_eq!(issue.fields, vec!["code".to_string()]);
+        assert_eq!(issue.samples[0].field.as_deref(), Some("code"));
+        assert_eq!(issue.samples[0].before, "G318-\u{FFFD}");
+    }
+
+    #[test]
     fn returns_uncertain_for_ambiguous_candidates_instead_of_guessing() {
         let finding = analyze_text_mojibake("¼­¿ï");
         assert_eq!(finding.status, MojibakeStatus::Uncertain);
@@ -7619,6 +7923,85 @@ mod tests {
         let (repair, issue) = plan_encoding_repair(&samples, None);
         assert!(repair.is_none());
         assert!(issue.is_none());
+    }
+
+    #[test]
+    fn classifies_rewritable_and_non_rewritable_sources() {
+        assert!(!is_non_rewritable_encoding_source(Path::new("roads.shp")));
+        assert!(!is_non_rewritable_encoding_source(Path::new("roads.tab")));
+        assert!(!is_non_rewritable_encoding_source(Path::new("roads.geojson")));
+        assert!(is_non_rewritable_encoding_source(Path::new("roads.gpkg")));
+        assert!(is_non_rewritable_encoding_source(Path::new("roads.gdb")));
+        assert!(is_non_rewritable_encoding_source(Path::new("roads.parquet")));
+        // Directory-based containers carry no extension.
+        assert!(is_non_rewritable_encoding_source(Path::new("roads.gdb")));
+    }
+
+    #[test]
+    fn collects_non_empty_string_samples_from_rows() {
+        let mut row = Map::new();
+        row.insert("name".to_string(), Value::String("道路".to_string()));
+        row.insert("rank".to_string(), Value::from(3));
+        row.insert("blank".to_string(), Value::String(String::new()));
+        row.insert("missing".to_string(), Value::Null);
+        let samples = collect_encoding_samples_from_rows(&[row]);
+        assert_eq!(samples, vec![("name".to_string(), "道路".to_string())]);
+    }
+
+    #[test]
+    fn analyzes_container_reversible_mojibake_as_warning_only() {
+        let analysis = analyze_container_encoding(&[(
+            "roads".to_string(),
+            vec![("name".to_string(), "鍚堝苟杈撳嚭".to_string())],
+        )]);
+        assert!(analysis.issue.is_none());
+        let repair = analysis.repair.expect("reversible mojibake summary");
+        assert!(!repair.applied);
+        assert_eq!(repair.fields, vec!["name".to_string()]);
+        assert_eq!(repair.count, 1);
+        assert!(analysis
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("non-rewritable container")));
+    }
+
+    #[test]
+    fn analyzes_container_irreversible_mojibake_as_issue() {
+        let analysis = analyze_container_encoding(&[(
+            "roads".to_string(),
+            vec![("name".to_string(), "锟斤拷".to_string())],
+        )]);
+        assert!(analysis.repair.is_none());
+        let issue = analysis.issue.expect("irreversible container issue");
+        assert_eq!(issue.code, "garbled-text-blocked");
+        assert_eq!(issue.status, "irrecoverable");
+        assert_eq!(issue.layer.as_deref(), Some("roads"));
+        assert!(analysis
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("kept unchanged")));
+    }
+
+    #[test]
+    fn merges_multi_layer_container_analysis_with_layer_scope() {
+        let analysis = analyze_container_encoding(&[
+            ("clean".to_string(), vec![("name".to_string(), "正常中文".to_string())]),
+            ("damaged".to_string(), vec![("name".to_string(), "锟斤拷".to_string())]),
+        ]);
+        let repair = analysis.repair;
+        assert!(repair.is_none());
+        let issue = analysis.issue.expect("damaged layer yields merged issue");
+        assert_eq!(issue.status, "irrecoverable");
+        assert_eq!(issue.layer.as_deref(), Some("damaged"));
+        assert_eq!(issue.fields, vec!["name".to_string()]);
+    }
+
+    #[test]
+    fn empty_container_analysis_has_no_repair_issue_or_warnings() {
+        let analysis = analyze_container_encoding(&[]);
+        assert!(analysis.repair.is_none());
+        assert!(analysis.issue.is_none());
+        assert!(analysis.warnings.is_empty());
     }
 
     #[test]
@@ -7803,7 +8186,8 @@ mod tests {
             let name_len = name.len().min(10);
             descriptor[..name_len].copy_from_slice(&name[..name_len]);
             descriptor[11] = 0x43;
-            descriptor[16..20].copy_from_slice(&(*width as u32).to_le_bytes());
+            descriptor[16] = *width as u8;
+            descriptor[17] = 0;
             out.extend_from_slice(&descriptor);
         }
         out.push(0x0d);
@@ -8487,6 +8871,10 @@ mod tests {
         assert!(!staged_tab.contains("WindowsLatin1"));
         let staged_dat = std::fs::read(staged_dir.join("roads.dat")).unwrap();
         assert_eq!(staged_dat.len(), 32 + 32 + 1 + 1 + 12 + 1);
+        // Byte 16 stores the widened 1-byte width; byte 17 the decimal scale (0
+        // for Char) — the rewrite must not corrupt the reserved bytes 18-19.
+        assert_eq!(staged_dat[32 + 16], 12);
+        assert_eq!(staged_dat[32 + 17], 0);
         let row = &staged_dat[65..65 + 13];
         assert_eq!(std::str::from_utf8(&row[1..13]).unwrap(), "合并输出");
         assert_eq!(
@@ -8562,6 +8950,39 @@ mod tests {
             .any(|warning| warning.to_lowercase().contains("losslessly")));
         assert_eq!(std::fs::read(&fallback_tab).unwrap(), fallback_original_tab);
         assert_eq!(std::fs::read(fallback_dir.file("roads.dat")).unwrap(), fallback_dat);
+    }
+
+    #[test]
+    fn preserves_tab_dat_reserved_descriptor_bytes_when_widening_char_fields() {
+        let dir = TestDir::new("tab-reserved-bytes");
+        let tab = dir.file("roads.tab");
+        let fields = vec![(b"name".to_vec(), "Char", 8usize)];
+        let original_tab = make_tab(&fields, "WindowsLatin1", 900);
+        let mojibake = "ºÏ²¢Êä³ö";
+        let mut original_dat = make_tab_dat(
+            &[(b"name", 8)],
+            &[vec![cp1252_bytes(mojibake)]],
+        );
+        // Patch the reserved descriptor bytes 18-19 with a sentinel so we can
+        // prove the rewrite no longer overwrites them with a 4-byte width write.
+        original_dat[32 + 18] = 0xab;
+        original_dat[32 + 19] = 0xcd;
+        std::fs::write(&tab, &original_tab).unwrap();
+        std::fs::write(dir.file("roads.dat"), &original_dat).unwrap();
+
+        let prepared =
+            prepare_gis_encoding_copy(&tab, Some("CP1252"), &default_options()).unwrap();
+        assert_ne!(prepared.path, tab);
+        let staged_dir = prepared.path.parent().unwrap().to_path_buf();
+        let staged_dat = std::fs::read(staged_dir.join("roads.dat")).unwrap();
+        assert_eq!(staged_dat[32 + 16], 12);
+        assert_eq!(staged_dat[32 + 17], 0);
+        assert_eq!(staged_dat[32 + 18], 0xab);
+        assert_eq!(staged_dat[32 + 19], 0xcd);
+        assert_eq!(std::fs::read(&tab).unwrap(), original_tab);
+        assert_eq!(std::fs::read(dir.file("roads.dat")).unwrap(), original_dat);
+        prepared.cleanup();
+        assert!(!staged_dir.exists());
     }
 
     #[test]
