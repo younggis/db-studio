@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { GdalService } from "../../packages/gis/dist/index.js";
+import { GdalService, GisEncodingBlockedError } from "../../packages/gis/dist/index.js";
 
 const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-encoding-smoke-"));
 
@@ -198,6 +198,149 @@ try {
     gdal.convert(source, path.join(directory, "wrong-crs.geojson"), { targetCrs: "EPSG:3857" }),
     /RFC 7946 GeoJSON output uses WGS 84/,
   );
+
+  const reversibleCsv = path.join(directory, "mojibake-reversible.csv");
+  const reversibleCsvBytes = Buffer.from("\uFEFFname,note\r\n鍚堝苟杈撳嚭,正常中文\r\n", "utf8");
+  await writeFile(reversibleCsv, reversibleCsvBytes);
+  const reversiblePreview = await gdal.previewAttributes(reversibleCsv);
+  assert.equal(reversiblePreview.requiresUserChoice, false);
+  assert.equal(reversiblePreview.encodingIssue, undefined);
+  assert.equal(reversiblePreview.rows[0]?.name, "合并输出");
+  assert.equal(reversiblePreview.rows[0]?.note, "正常中文");
+  assert.ok(reversiblePreview.warnings.some((warning) => /repaired/i.test(warning)));
+  assert.equal(reversiblePreview.encoding.repair?.applied, true);
+  assert.deepEqual(await readFile(reversibleCsv), reversibleCsvBytes, "Repaired CSV preview must leave source bytes untouched.");
+  const reversibleConvertedPath = path.join(directory, "mojibake-reversible.geojson");
+  const reversibleConverted = await gdal.convert(reversibleCsv, reversibleConvertedPath);
+  assert.ok(reversibleConverted.operationReport?.warnings?.some((warning) => /repaired/i.test(warning)));
+  const reversibleFeature = JSON.parse(await readFile(reversibleConvertedPath, "utf8")).features[0];
+  assert.equal(reversibleFeature.properties.name, "合并输出");
+  assert.equal(reversibleFeature.properties.note, "正常中文");
+  assert.deepEqual(await readFile(reversibleCsv), reversibleCsvBytes, "Repaired CSV conversion must leave source bytes untouched.");
+  const reversibleDatabase = path.join(directory, "mojibake-reversible.gpkg");
+  const reversibleImport = await gdal.importToSqlite(reversibleCsv, reversibleDatabase, "reversible", "geopackage");
+  assert.ok(reversibleImport.warnings?.some((warning) => /repaired/i.test(warning)));
+  const reversibleDatabasePreview = await gdal.previewAttributes(reversibleDatabase, { sourceLayer: "reversible" });
+  assert.equal(reversibleDatabasePreview.rows[0]?.name, "合并输出");
+  assert.deepEqual(await readFile(reversibleCsv), reversibleCsvBytes, "Repaired CSV import must leave source bytes untouched.");
+  results.push({ encodingRepair: { repaired: true, warnings: reversiblePreview.warnings.length } });
+
+  const irrecoverableCsv = path.join(directory, "mojibake-irrecoverable.csv");
+  const irrecoverableCsvBytes = Buffer.from('name,note\r\n"锟斤拷","ï¿½"\r\n', "utf8");
+  await writeFile(irrecoverableCsv, irrecoverableCsvBytes);
+  const irrecoverableInfo = await gdal.inspect(irrecoverableCsv, { sourceEncoding: "UTF-8" });
+  assert.equal(irrecoverableInfo.encoding.issue?.status, "irrecoverable");
+  assert.ok(irrecoverableInfo.warnings?.some((warning) => /garbled|irreversible/i.test(warning)));
+  const irrecoverablePreview = await gdal.previewAttributes(irrecoverableCsv, { sourceEncoding: "UTF-8" });
+  assert.equal(irrecoverablePreview.requiresUserChoice, true);
+  assert.equal(irrecoverablePreview.encodingIssue?.code, "garbled-text-blocked");
+  assert.equal(irrecoverablePreview.encodingIssue?.status, "irrecoverable");
+  assert.ok(irrecoverablePreview.encodingIssue?.fields.includes("name"));
+  assert.deepEqual(await readFile(irrecoverableCsv), irrecoverableCsvBytes);
+  const blockedConvertPath = path.join(directory, "irrecoverable.geojson");
+  await assert.rejects(
+    gdal.convert(irrecoverableCsv, blockedConvertPath, { sourceEncoding: "UTF-8" }),
+    (error) => error instanceof GisEncodingBlockedError && error.code === "garbled-text-blocked",
+  );
+  const acceptedConvertPath = path.join(directory, "irrecoverable-accepted.geojson");
+  const acceptedConvertResult = await gdal.convert(irrecoverableCsv, acceptedConvertPath, {
+    sourceEncoding: "UTF-8",
+    acceptGarbledText: true,
+  });
+  assert.ok(acceptedConvertResult.operationReport?.warnings?.some((warning) => /garbled|irreversible/i.test(warning)));
+  const acceptedFeature = JSON.parse(await readFile(acceptedConvertPath, "utf8")).features[0];
+  assert.equal(acceptedFeature.properties.name, "锟斤拷");
+  assert.deepEqual(await readFile(irrecoverableCsv), irrecoverableCsvBytes);
+  const blockedDatabase = path.join(directory, "irrecoverable-blocked.gpkg");
+  await assert.rejects(
+    gdal.importToSqlite(irrecoverableCsv, blockedDatabase, "irrecoverable", "geopackage", { sourceEncoding: "UTF-8" }),
+    GisEncodingBlockedError,
+  );
+  const acceptedDatabase = path.join(directory, "irrecoverable-accepted.gpkg");
+  const acceptedImport = await gdal.importToSqlite(irrecoverableCsv, acceptedDatabase, "irrecoverable", "geopackage", {
+    sourceEncoding: "UTF-8",
+    acceptGarbledText: true,
+  });
+  assert.ok(acceptedImport.warnings?.some((warning) => /garbled|irreversible/i.test(warning)));
+  assert.deepEqual(await readFile(irrecoverableCsv), irrecoverableCsvBytes);
+  results.push({ encodingRepair: { irreversibleBlocked: true, acceptedWithWarning: true } });
+
+  const rawContainerSource = path.join(directory, "raw-container-reversible.geojson");
+  await writeFile(rawContainerSource, JSON.stringify({
+    type: "FeatureCollection",
+    features: [{
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [121.5, 31.2] },
+      properties: { name: "鍚堝苟杈撳嚭", note: "正常中文" },
+    }],
+  }), "utf8");
+  const reversibleContainer = path.join(directory, "container-reversible.gpkg");
+  await gdal.executeOgr2Ogr(["-f", "GPKG", reversibleContainer, rawContainerSource, "-nln", "roads"]);
+  const reversibleContainerBytes = await readFile(reversibleContainer);
+  const containerPreview = await gdal.previewAttributes(reversibleContainer);
+  assert.equal(containerPreview.requiresUserChoice, false);
+  assert.equal(containerPreview.encodingIssue, undefined);
+  assert.equal(containerPreview.rows[0]?.name, "鍚堝苟杈撳嚭");
+  assert.equal(containerPreview.encoding.repair?.applied, false);
+  assert.ok(containerPreview.warnings.some((warning) => /non-rewritable/i.test(warning)));
+  const containerConvertedPath = path.join(directory, "container-reversible-out.geojson");
+  const containerConverted = await gdal.convert(reversibleContainer, containerConvertedPath);
+  assert.ok(containerConverted.operationReport?.warnings?.some((warning) => /non-rewritable/i.test(warning)));
+  const containerFeature = JSON.parse(await readFile(containerConvertedPath, "utf8")).features[0];
+  assert.equal(containerFeature.properties.name, "鍚堝苟杈撳嚭", "Non-rewritable container values must not be rewritten in flight.");
+  assert.deepEqual(await readFile(reversibleContainer), reversibleContainerBytes);
+  results.push({ encodingRepair: { containerReversibleWarningOnly: true } });
+
+  const rawContainerDamagedSource = path.join(directory, "raw-container-damaged.geojson");
+  await writeFile(rawContainerDamagedSource, JSON.stringify({
+    type: "FeatureCollection",
+    features: [{
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [121.5, 31.2] },
+      properties: { name: "锟斤拷", note: "ï¿½" },
+    }],
+  }), "utf8");
+  const damagedContainer = path.join(directory, "container-damaged.gpkg");
+  await gdal.executeOgr2Ogr(["-f", "GPKG", damagedContainer, rawContainerDamagedSource, "-nln", "damaged"]);
+  const damagedContainerBytes = await readFile(damagedContainer);
+  const damagedContainerPreview = await gdal.previewAttributes(damagedContainer);
+  assert.equal(damagedContainerPreview.requiresUserChoice, true);
+  assert.equal(damagedContainerPreview.encodingIssue?.code, "garbled-text-blocked");
+  assert.equal(damagedContainerPreview.encodingIssue?.status, "irrecoverable");
+  assert.equal(damagedContainerPreview.encodingIssue?.layer, "damaged");
+  const damagedContainerConvertedPath = path.join(directory, "container-damaged-out.geojson");
+  await assert.rejects(
+    gdal.convert(damagedContainer, damagedContainerConvertedPath),
+    GisEncodingBlockedError,
+  );
+  const damagedContainerAcceptedPath = path.join(directory, "container-damaged-accepted.geojson");
+  const damagedContainerAccepted = await gdal.convert(damagedContainer, damagedContainerAcceptedPath, { acceptGarbledText: true });
+  assert.ok(damagedContainerAccepted.operationReport?.warnings?.some((warning) => /garbled|irreversible/i.test(warning)));
+  assert.deepEqual(await readFile(damagedContainer), damagedContainerBytes);
+  results.push({ encodingRepair: { containerIrreversibleBlocked: true, acceptedWithWarning: true } });
+
+  const multiLayerGpkg = path.join(directory, "multi-layer.gpkg");
+  await gdal.executeOgr2Ogr(["-f", "GPKG", multiLayerGpkg, source, "-nln", "clean"]);
+  await gdal.executeOgr2Ogr(["-f", "GPKG", "-update", multiLayerGpkg, rawContainerDamagedSource, "-nln", "damaged"]);
+  const multiLayerBytes = await readFile(multiLayerGpkg);
+  const cleanLayerPreview = await gdal.previewAttributes(multiLayerGpkg, { sourceLayer: "clean" });
+  assert.equal(cleanLayerPreview.requiresUserChoice, false);
+  assert.equal(cleanLayerPreview.encodingIssue, undefined);
+  const damagedLayerPreview = await gdal.previewAttributes(multiLayerGpkg, { sourceLayer: "damaged" });
+  assert.equal(damagedLayerPreview.requiresUserChoice, true);
+  assert.equal(damagedLayerPreview.encodingIssue?.layer, "damaged");
+  const cleanLayerOutput = path.join(directory, "multi-layer-clean-out.geojson");
+  await gdal.convert(multiLayerGpkg, cleanLayerOutput, { sourceLayer: "clean" });
+  await assert.rejects(
+    gdal.convert(multiLayerGpkg, path.join(directory, "multi-layer-damaged-out.geojson"), { sourceLayer: "damaged" }),
+    GisEncodingBlockedError,
+  );
+  await assert.rejects(
+    gdal.convert(multiLayerGpkg, path.join(directory, "multi-layer-all-out.geojson")),
+    GisEncodingBlockedError,
+  );
+  assert.deepEqual(await readFile(multiLayerGpkg), multiLayerBytes);
+  results.push({ encodingRepair: { multiLayerScoped: true } });
 
   console.log(JSON.stringify({ ok: true, gdalVersion: runtime.version, results, projectedCrs: projectedLayer.crs, rfc7946Coordinates: coordinates, utmCrs: utmProjectedLayer.crs, utmWebMercatorExtent: utmWebMercatorLayer.extent, utmRfc7946Coordinates: utmRoundTripCoordinates, cgcsCrs: cgcsLayer.crs, cgcsRoundTripCoordinates, customWktCoordinates, preciseRfc7946Coordinates: preciseGeoJson.features[0].geometry.coordinates }, null, 2));
 } finally {

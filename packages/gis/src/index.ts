@@ -12,11 +12,16 @@ import {
   encodingForGisDriver,
   effectiveSourceEncoding,
   findInvalidDbfUtf8Field,
+  GisEncodingBlockedError,
   isVirtualZipPath,
   normalizeTextEncoding,
+  planEncodingRepair,
   prepareGisInput,
   toGdalEncodingName,
   type EncodingDetectionResult,
+  type EncodingIssue,
+  type EncodingRepairSummary,
+  type MojibakeRepairSample,
   type PreparedGisInput,
 } from "./encoding.js";
 import { gisPreviewSimplifyTolerance } from "./preview.js";
@@ -55,8 +60,21 @@ export {
   wgs84ToGcj02,
 } from "./china-crs.js";
 
-export type { EncodingDetectionResult, EncodingSource } from "./encoding.js";
-export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } from "./encoding.js";
+export type {
+  EncodingDetectionResult,
+  EncodingIssue,
+  EncodingRepairSummary,
+  EncodingSource,
+  MojibakeFinding,
+  MojibakeRepairSample,
+  MojibakeStatus,
+} from "./encoding.js";
+export {
+  detectGisEncoding,
+  findInvalidDbfUtf8Field,
+  GisEncodingBlockedError,
+  type InvalidDbfUtf8Field,
+} from "./encoding.js";
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
 export {
   formatGdalCommand,
@@ -164,6 +182,8 @@ export interface GisAttributePreview {
   featureCount: number | null;
   encoding: EncodingDetectionResult;
   requiresUserChoice: boolean;
+  /** Structured garbled-text issue for the selected layer; set together with requiresUserChoice. */
+  encodingIssue?: EncodingIssue;
   warnings: string[];
   /** True when line/polygon geometry was simplified for the preview map only. */
   geometrySimplified?: boolean;
@@ -235,6 +255,8 @@ export interface GisInputOptions {
   sourceEncoding?: string;
   /** Character encoding used by entry names stored inside a ZIP archive. */
   zipFilenameEncoding?: string;
+  /** Continue with irrecoverable/uncertain garbled text after explicit confirmation; warnings are still reported. */
+  acceptGarbledText?: boolean;
 }
 
 export interface GdalOperationOptions {
@@ -420,6 +442,142 @@ const OUTPUT_EXTENSION_COMPANIONS: Record<string, Set<string>> = {
   ".gdb": new Set([".gdb"]),
 };
 
+const REWRITABLE_ENCODING_EXTENSIONS = new Set([
+  ".shp", ".tab",
+  ".csv", ".tsv", ".geojson", ".json", ".geojsonl", ".geojsonseq",
+  ".kml", ".gml", ".dxf", ".mif",
+]);
+
+const CONTAINER_ENCODING_SAMPLE_LIMIT = 20;
+
+function mergeUniqueStrings(...groups: Array<readonly string[] | undefined>): string[] {
+  const result: string[] = [];
+  const seen = new Set<string>();
+  for (const group of groups) {
+    for (const value of group ?? []) {
+      if (seen.has(value)) continue;
+      seen.add(value);
+      result.push(value);
+    }
+  }
+  return result;
+}
+
+function encodingWithPreparation(
+  encoding: EncodingDetectionResult,
+  preparation: { repair?: EncodingRepairSummary; encodingIssue?: EncodingIssue },
+): EncodingDetectionResult {
+  const { repair: _existingRepair, issue: _existingIssue, ...base } = encoding;
+  return {
+    ...base,
+    ...(preparation.repair ? { repair: preparation.repair } : {}),
+    ...(preparation.encodingIssue ? { issue: preparation.encodingIssue } : {}),
+  };
+}
+
+function isNonRewritableEncodingSource(filePath: string): boolean {
+  if (isVirtualZipPath(filePath)) return true;
+  return !REWRITABLE_ENCODING_EXTENSIONS.has(path.extname(filePath).toLowerCase());
+}
+
+function collectEncodingSamplesFromRows(
+  rows: Array<Record<string, unknown>>,
+): Array<{ field?: string; value: string }> {
+  const samples: Array<{ field?: string; value: string }> = [];
+  for (const row of rows) {
+    for (const [field, value] of Object.entries(row)) {
+      if (typeof value === "string" && value.length > 0) samples.push({ field, value });
+    }
+  }
+  return samples;
+}
+
+function containerEncodingWarnings(
+  layer: string,
+  plan: { repair?: EncodingRepairSummary; issue?: EncodingIssue },
+): string[] {
+  const warnings: string[] = [];
+  if (plan.repair) {
+    const fields = plan.repair.fields.length > 0 ? plan.repair.fields.join(", ") : "unknown fields";
+    warnings.push(
+      `Layer "${layer}" contains reversible mojibake text in a non-rewritable container (${plan.repair.count} value(s) in ${fields}`
+      + `${plan.repair.kind ? ` via ${plan.repair.kind}` : ""}); automatic repair was not applied, original values were kept and the source container was not modified.`,
+    );
+  }
+  if (plan.issue) {
+    warnings.push(`Layer "${layer}": ${plan.issue.message} Original values were kept unchanged; source files are unchanged.`);
+  }
+  return warnings;
+}
+
+function mergeContainerRepairSummaries(
+  entries: Array<{ layer: string; repair: EncodingRepairSummary }>,
+): EncodingRepairSummary | undefined {
+  if (entries.length === 0) return undefined;
+  const fields: string[] = [];
+  const kinds = new Set<string>();
+  const layers: string[] = [];
+  const samples: MojibakeRepairSample[] = [];
+  let count = 0;
+  let confidenceTotal = 0;
+  let confidenceCount = 0;
+  for (const entry of entries) {
+    layers.push(entry.layer);
+    for (const field of entry.repair.fields) {
+      if (!fields.includes(field)) fields.push(field);
+    }
+    if (entry.repair.kind) kinds.add(entry.repair.kind);
+    count += entry.repair.count;
+    if (entry.repair.confidence !== undefined) {
+      const weight = Math.max(1, entry.repair.count);
+      confidenceTotal += entry.repair.confidence * weight;
+      confidenceCount += weight;
+    }
+    for (const sample of entry.repair.samples) {
+      if (samples.length >= 8) break;
+      samples.push(sample);
+    }
+  }
+  const kindsList = [...kinds];
+  return {
+    applied: false,
+    ...(kindsList.length === 1 ? { kind: kindsList[0] } : {}),
+    layers,
+    fields,
+    count,
+    ...(confidenceCount > 0 ? { confidence: Math.round((confidenceTotal / confidenceCount) * 100) / 100 } : {}),
+    samples,
+  };
+}
+
+function mergeContainerIssues(issues: EncodingIssue[]): EncodingIssue | undefined {
+  if (issues.length === 0) return undefined;
+  if (issues.length === 1) return issues[0];
+  const layers = issues
+    .map((issue) => issue.layer)
+    .filter((layer): layer is string => Boolean(layer));
+  const fields: string[] = [];
+  const samples: EncodingIssue["samples"] = [];
+  for (const issue of issues) {
+    for (const field of issue.fields) {
+      if (!fields.includes(field)) fields.push(field);
+    }
+    for (const sample of issue.samples) {
+      if (samples.length >= 8) break;
+      samples.push(sample);
+    }
+  }
+  const layerList = layers.join(", ");
+  return {
+    code: "garbled-text-blocked",
+    ...(layerList ? { layer: layerList } : {}),
+    status: issues.some((issue) => issue.status === "irrecoverable") ? "irrecoverable" : "uncertain",
+    fields,
+    samples,
+    message: `${layerList ? `Detected garbled text in layers: ${layerList}. ` : ""}${issues.map((issue) => issue.message).join(" ")}`,
+  };
+}
+
 export class GdalService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly onLog?: (entry: GdalStructuredLog) => void;
@@ -467,9 +625,16 @@ export class GdalService {
     const executable = this.requireExecutable("ogrinfo");
     let encoding = await detectGisEncoding(filePath, options.sourceEncoding);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(encoding);
-    const prepared = await prepareGisInput(filePath, selectedEncoding, this.env, options.zipFilenameEncoding);
+    const prepared = await prepareGisInput(
+      filePath,
+      selectedEncoding,
+      this.env,
+      options.zipFilenameEncoding,
+      false,
+      { reportOnly: true },
+    );
     const companionWarnings = await inspectCompanionWarnings(filePath);
-    let warnings = [...companionWarnings, ...encoding.warnings, ...(prepared.warnings ?? [])];
+    let warnings = mergeUniqueStrings(companionWarnings, encoding.warnings, prepared.warnings);
     try {
       const native = loadGisNativeAddon(this.env);
       const nativeGdalBin = native?.gdalInspectAsync ? resolveNativeGdalBin(prepared.env) : null;
@@ -499,7 +664,11 @@ export class GdalService {
 
       const driver = asString(raw.driverShortName) || "Unknown";
       encoding = encodingForGisDriver(driver, encoding);
-      warnings = [...companionWarnings, ...encoding.warnings, ...(prepared.warnings ?? [])];
+      encoding = encodingWithPreparation(encoding, {
+        repair: prepared.repair,
+        encodingIssue: prepared.encodingIssue,
+      });
+      warnings = mergeUniqueStrings(companionWarnings, encoding.warnings, prepared.warnings);
       const longName = asString(raw.driverLongName);
       const rawLayers = Array.isArray(raw.layers) ? raw.layers : [];
       return {
@@ -659,6 +828,114 @@ export class GdalService {
     return this.inspectRaster(resolvedOutput);
   }
 
+  private async readAttributeSample(
+    prepared: PreparedGisInput,
+    layerName: string,
+    limit: number,
+    warnings: string[],
+  ): Promise<{ rows: Array<Record<string, unknown>>; features: Array<{ geometry: unknown }> }> {
+    const native = loadGisNativeAddon(this.env);
+    const nativeGdalBin = native?.gdalPreviewAttributesAsync ? resolveNativeGdalBin(prepared.env) : null;
+    if (native?.gdalPreviewAttributesAsync && nativeGdalBin) {
+      try {
+        const rawPreview = JSON.parse(await native.gdalPreviewAttributesAsync(JSON.stringify({
+          path: prepared.path,
+          layerName,
+          limit,
+          maxBytes: 48 * 1024 * 1024,
+          openOptions: prepared.openOptions ?? [],
+          gdalBin: nativeGdalBin,
+          env: pickGdalEnvMap(prepared.env),
+        }))) as { rows: Array<Record<string, unknown>>; geometries: unknown[]; truncatedByBytes: boolean };
+        if (rawPreview.truncatedByBytes) {
+          warnings.push(`图层原始几何体积较大，已按原始几何预览前 ${rawPreview.rows.length.toLocaleString()} 个要素（导入全量数据不受影响）。`);
+        }
+        return {
+          rows: rawPreview.rows,
+          features: rawPreview.geometries.map((geometry) => ({ geometry: geometry ?? null })),
+        };
+      } catch (nativeError) {
+        if (resolveGisEngineMode(this.env) === "rust") throw nativeError;
+      }
+    }
+    const executable = this.requireExecutable("ogr2ogr");
+    const args = [
+      "-f", "GeoJSON", "/vsistdout/", "-limit", String(limit),
+      ...openOptionArguments(prepared), prepared.path, layerName,
+    ];
+    let features: unknown[];
+    try {
+      const { stdout } = await executeFile(executable, args, prepared.env, undefined, 64 * 1024 * 1024);
+      let raw: Record<string, unknown>;
+      try {
+        raw = JSON.parse(stdout) as Record<string, unknown>;
+      } catch {
+        throw new Error("OGR returned invalid GeoJSON while previewing GIS attributes.");
+      }
+      features = Array.isArray(raw.features) ? raw.features : [];
+    } catch (error) {
+      const errText = error instanceof Error ? error.message : String(error);
+      const isMaxBuffer = /maxBuffer/i.test(errText)
+        || (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
+      if (!isMaxBuffer) throw error;
+      // Large unsimplified layers can exceed the 64 MiB single-document GeoJSON buffer.
+      // Fall back to streaming GeoJSONSeq with a 48 MiB byte budget so we preserve original
+      // unsimplified geometries without failing or spiking memory.
+      const seqArgs = [
+        "-f", "GeoJSONSeq", "/vsistdout/", "-limit", String(limit),
+        ...openOptionArguments(prepared), prepared.path, layerName,
+      ];
+      features = await streamGeoJsonSeqPreview(executable, seqArgs, prepared.env, 48 * 1024 * 1024, limit);
+      warnings.push(`图层原始几何体积较大，已按原始几何预览前 ${features.length.toLocaleString()} 个要素（导入全量数据不受影响）。`);
+    }
+    return {
+      rows: features.map((feature) => recordOf(recordOf(feature).properties)),
+      features: features.map((feature) => ({ geometry: recordOf(feature).geometry ?? null })),
+    };
+  }
+
+  private async analyzeContainerEncodingLayers(
+    prepared: PreparedGisInput,
+    layerNames: string[],
+    warnings: string[],
+    rowsByLayer?: Map<string, Array<Record<string, unknown>>>,
+  ): Promise<{ repair?: EncodingRepairSummary; issue?: EncodingIssue }> {
+    const repairs: Array<{ layer: string; repair: EncodingRepairSummary }> = [];
+    const issues: EncodingIssue[] = [];
+    for (const layerName of layerNames) {
+      let rows = rowsByLayer?.get(layerName);
+      if (!rows) {
+        const sampleWarnings: string[] = [];
+        const sample = await this.readAttributeSample(prepared, layerName, CONTAINER_ENCODING_SAMPLE_LIMIT, sampleWarnings);
+        warnings.push(...sampleWarnings);
+        rows = sample.rows;
+      }
+      const plan = planEncodingRepair(collectEncodingSamplesFromRows(rows), layerName);
+      warnings.push(...containerEncodingWarnings(layerName, plan));
+      if (plan.repair) repairs.push({ layer: layerName, repair: plan.repair });
+      if (plan.issue) issues.push(plan.issue);
+    }
+    const repair = mergeContainerRepairSummaries(repairs);
+    const issue = mergeContainerIssues(issues);
+    return {
+      ...(repair ? { repair } : {}),
+      ...(issue ? { issue } : {}),
+    };
+  }
+
+  private async applyNonRewritableContainerEncoding(
+    filePath: string,
+    prepared: PreparedGisInput,
+    layerNames: string[],
+    acceptGarbledText: boolean | undefined,
+    warnings: string[],
+  ): Promise<{ repair?: EncodingRepairSummary; issue?: EncodingIssue } | undefined> {
+    if (!isNonRewritableEncodingSource(filePath)) return undefined;
+    const plan = await this.analyzeContainerEncodingLayers(prepared, layerNames, warnings);
+    if (plan.issue && !acceptGarbledText) throw new GisEncodingBlockedError(plan.issue);
+    return plan;
+  }
+
   async previewAttributes(
     filePath: string,
     options: GisInputOptions & { sourceLayer?: string; limit?: number } = {},
@@ -672,7 +949,7 @@ export class GdalService {
     });
     const layer = selectSourceLayer(dataset, options.sourceLayer);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(dataset.encoding);
-    const warnings = [...(dataset.warnings ?? [])];
+    let warnings = [...(dataset.warnings ?? [])];
     const hasTextFields = layer.fields.some((field) => /string/i.test(field.type));
     if (!selectedEncoding && hasTextFields) {
       return {
@@ -688,78 +965,43 @@ export class GdalService {
       };
     }
 
-    const prepared = await prepareGisInput(filePath, selectedEncoding, this.env, options.zipFilenameEncoding);
+    const prepared = await prepareGisInput(
+      filePath,
+      selectedEncoding,
+      this.env,
+      options.zipFilenameEncoding,
+      false,
+      { layers: [layer.name], reportOnly: true },
+    );
     try {
-      const native = loadGisNativeAddon(this.env);
-      const nativeGdalBin = native?.gdalPreviewAttributesAsync ? resolveNativeGdalBin(prepared.env) : null;
-      if (native?.gdalPreviewAttributesAsync && nativeGdalBin) {
-        try {
-          const rawPreview = JSON.parse(await native.gdalPreviewAttributesAsync(JSON.stringify({
-            path: prepared.path,
-            layerName: layer.name,
-            limit,
-            maxBytes: 48 * 1024 * 1024,
-            openOptions: prepared.openOptions ?? [],
-            gdalBin: nativeGdalBin,
-            env: pickGdalEnvMap(prepared.env),
-          }))) as { rows: Array<Record<string, unknown>>; geometries: unknown[]; truncatedByBytes: boolean };
-          if (rawPreview.truncatedByBytes) {
-            warnings.push(`图层原始几何体积较大，已按原始几何预览前 ${rawPreview.rows.length.toLocaleString()} 个要素（导入全量数据不受影响）。`);
-          }
-          return {
-            layer: layer.name,
-            fields: layer.fields,
-            rows: rawPreview.rows,
-            features: rawPreview.geometries.map((geometry) => ({ geometry: geometry ?? null })),
-            featureCount: layer.featureCount,
-            encoding: dataset.encoding,
-            requiresUserChoice: false,
-            warnings,
-            geometrySimplified: false,
-          };
-        } catch (nativeError) {
-          if (resolveGisEngineMode(this.env) === "rust") throw nativeError;
-        }
+      warnings = mergeUniqueStrings(dataset.warnings, prepared.warnings);
+      const sample = await this.readAttributeSample(prepared, layer.name, limit, warnings);
+      let repair = prepared.repair;
+      let encodingIssue = prepared.encodingIssue;
+      if (isNonRewritableEncodingSource(filePath)) {
+        const containerRows = limit >= CONTAINER_ENCODING_SAMPLE_LIMIT
+          ? sample.rows.slice(0, CONTAINER_ENCODING_SAMPLE_LIMIT)
+          : undefined;
+        const containerPlan = await this.analyzeContainerEncodingLayers(
+          prepared,
+          [layer.name],
+          warnings,
+          containerRows ? new Map([[layer.name, containerRows]]) : undefined,
+        );
+        if (containerPlan.repair) repair = containerPlan.repair;
+        if (containerPlan.issue) encodingIssue = containerPlan.issue;
       }
-      const executable = this.requireExecutable("ogr2ogr");
-      const args = [
-        "-f", "GeoJSON", "/vsistdout/", "-limit", String(limit),
-        ...openOptionArguments(prepared), prepared.path, layer.name,
-      ];
-      let features: unknown[];
-      try {
-        const { stdout } = await executeFile(executable, args, prepared.env, undefined, 64 * 1024 * 1024);
-        let raw: Record<string, unknown>;
-        try {
-          raw = JSON.parse(stdout) as Record<string, unknown>;
-        } catch {
-          throw new Error("OGR returned invalid GeoJSON while previewing GIS attributes.");
-        }
-        features = Array.isArray(raw.features) ? raw.features : [];
-      } catch (error) {
-        const errText = error instanceof Error ? error.message : String(error);
-        const isMaxBuffer = /maxBuffer/i.test(errText)
-          || (typeof error === "object" && error !== null && (error as { code?: unknown }).code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER");
-        if (!isMaxBuffer) throw error;
-        // Large unsimplified layers can exceed the 64 MiB single-document GeoJSON buffer.
-        // Fall back to streaming GeoJSONSeq with a 48 MiB byte budget so we preserve original
-        // unsimplified geometries without failing or spiking memory.
-        const seqArgs = [
-          "-f", "GeoJSONSeq", "/vsistdout/", "-limit", String(limit),
-          ...openOptionArguments(prepared), prepared.path, layer.name,
-        ];
-        features = await streamGeoJsonSeqPreview(executable, seqArgs, prepared.env, 48 * 1024 * 1024, limit);
-        warnings.push(`图层原始几何体积较大，已按原始几何预览前 ${features.length.toLocaleString()} 个要素（导入全量数据不受影响）。`);
-      }
+      const encoding = encodingWithPreparation(dataset.encoding, { repair, encodingIssue });
       return {
         layer: layer.name,
         fields: layer.fields,
-        rows: features.map((feature) => recordOf(recordOf(feature).properties)),
-        features: features.map((feature) => ({ geometry: recordOf(feature).geometry ?? null })),
+        rows: sample.rows,
+        features: sample.features,
         featureCount: layer.featureCount,
-        encoding: dataset.encoding,
-        requiresUserChoice: false,
-        warnings,
+        encoding,
+        requiresUserChoice: Boolean(encodingIssue),
+        ...(encodingIssue ? { encodingIssue } : {}),
+        warnings: mergeUniqueStrings(warnings),
         geometrySimplified: false,
       };
     } finally {
@@ -782,7 +1024,14 @@ export class GdalService {
     });
     const layer = selectSourceLayer(dataset, options.sourceLayer);
     const selectedEncoding = options.sourceEncoding ?? effectiveSourceEncoding(dataset.encoding);
-    const prepared = await prepareGisInput(filePath, selectedEncoding, this.env, options.zipFilenameEncoding);
+    const prepared = await prepareGisInput(
+      filePath,
+      selectedEncoding,
+      this.env,
+      options.zipFilenameEncoding,
+      false,
+      { layers: [layer.name], acceptGarbledText: options.acceptGarbledText },
+    );
     const temporaryDirectory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-geometry-check-"));
     const issuesPath = path.join(temporaryDirectory, "geometry-issues.gpkg");
     const geometryFields = layer.geometryFields?.length
@@ -924,6 +1173,7 @@ export class GdalService {
       sourceLayer?: string;
       sourceEncoding?: string;
       zipFilenameEncoding?: string;
+      acceptGarbledText?: boolean;
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;
     },
@@ -941,6 +1191,7 @@ export class GdalService {
         sourceLayer: options.sourceLayer,
         sourceEncoding: options.sourceEncoding,
         zipFilenameEncoding: options.zipFilenameEncoding,
+        acceptGarbledText: options.acceptGarbledText,
         replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
         spatialFilter: options.spatialFilter,
         sourceCrs: plan.preStageSourceCrs,
@@ -1066,11 +1317,28 @@ export class GdalService {
     }
     appendGeometryValidityOptions(args, options.makeValid);
     args.push("-progress");
-    const prepared = await prepareGisInput(input, sourceEncoding, this.env, options.zipFilenameEncoding, options.replaceIncompleteUtf8Tails);
+    const prepared = await prepareGisInput(
+      input,
+      sourceEncoding,
+      this.env,
+      options.zipFilenameEncoding,
+      options.replaceIncompleteUtf8Tails,
+      {
+        layers: selectedLayers.map((layer) => layer.name),
+        acceptGarbledText: options.acceptGarbledText,
+      },
+    );
     warnings.push(...(prepared.warnings ?? []));
     args.splice(3, 1, ...openOptionArguments(prepared), prepared.path);
     let temporary: { directory: string; output: string } | undefined;
     try {
+      await this.applyNonRewritableContainerEncoding(
+        input,
+        prepared,
+        selectedLayers.map((layer) => layer.name),
+        options.acceptGarbledText,
+        warnings,
+      );
       let usesSqlProjection = false;
       const isTabOutput = path.extname(output).toLowerCase() === ".tab";
       if ((isTabOutput || fieldMappingChanges) && selectedLayers.length === 1) {
@@ -1138,11 +1406,12 @@ export class GdalService {
         successfulFeatures: outputFeatureCount,
         failedFeatures: 0,
         failedSamples: [],
-        ...(warnings.length > 0 ? { warnings } : {}),
+        ...(warnings.length > 0 ? { warnings: mergeUniqueStrings(warnings) } : {}),
       };
       return { ...info, path: resolvedOutput, operationReport: report };
     } catch (error) {
-      throw makeOperationError("convert", input, resolvedOutput, sourceFeatureCount, error, operationOptions.signal, prepared.env, warnings);
+      if (error instanceof GisEncodingBlockedError) throw error;
+      throw makeOperationError("convert", input, resolvedOutput, sourceFeatureCount, error, operationOptions.signal, prepared.env, mergeUniqueStrings(warnings));
     } finally {
       if (temporary) await rm(temporary.directory, { recursive: true, force: true });
       await prepared.cleanup();
@@ -1162,6 +1431,7 @@ export class GdalService {
       fieldMappings?: GisFieldMapping[];
       sourceEncoding?: string;
       zipFilenameEncoding?: string;
+      acceptGarbledText?: boolean;
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;
       makeValid?: boolean;
@@ -1308,11 +1578,22 @@ export class GdalService {
       this.env,
       options.zipFilenameEncoding,
       options.replaceIncompleteUtf8Tails,
+      {
+        layers: [sourceLayer.name],
+        acceptGarbledText: options.acceptGarbledText,
+      },
     );
     importWarnings.push(...(prepared.warnings ?? []));
     const connectionEnvironment = postgresEnvironment(connection, prepared.env);
     let schemaOverrideDirectory: string | undefined;
     try {
+      await this.applyNonRewritableContainerEncoding(
+        input,
+        prepared,
+        [sourceLayer.name],
+        options.acceptGarbledText,
+        importWarnings,
+      );
       const schemaOverride = source.driver.toLocaleLowerCase() === "geojson"
         ? buildGeoJsonStringSubtypeSchemaOverride(sourceLayer, options.fieldMappings ?? [])
         : undefined;
@@ -1404,9 +1685,10 @@ export class GdalService {
         successfulFeatures: operationFeatureCount,
         failedFeatures: spatialFilter && operationFeatureCount === null ? null : 0,
         failedSamples: [],
-        ...(importWarnings.length > 0 ? { warnings: importWarnings } : {}),
+        ...(importWarnings.length > 0 ? { warnings: mergeUniqueStrings(importWarnings) } : {}),
       };
     } catch (error) {
+      if (error instanceof GisEncodingBlockedError) throw error;
       const errorObject = error && typeof error === "object" ? error as { stderr?: unknown } : undefined;
       const errorText = typeof errorObject?.stderr === "string"
         ? errorObject.stderr
@@ -1424,7 +1706,7 @@ export class GdalService {
       }
       throw makeOperationError(
         "import", input, `${tableRef.schema}.${tableRef.name}`, operationFeatureCount, error, operationOptions.signal,
-        connectionEnvironment, failedImportWarnings,
+        connectionEnvironment, mergeUniqueStrings(failedImportWarnings),
       );
     } finally {
       try { await prepared.cleanup(); }
@@ -1701,6 +1983,7 @@ export class GdalService {
       fieldMappings?: GisFieldMapping[];
       sourceEncoding?: string;
       zipFilenameEncoding?: string;
+      acceptGarbledText?: boolean;
       replaceIncompleteUtf8Tails?: boolean;
       spatialFilter?: GisSpatialExtent;
       makeValid?: boolean;
@@ -1780,11 +2063,22 @@ export class GdalService {
       this.env,
       options.zipFilenameEncoding,
       options.replaceIncompleteUtf8Tails,
+      {
+        layers: [sourceLayer.name],
+        acceptGarbledText: options.acceptGarbledText,
+      },
     );
     warnings.push(...(prepared.warnings ?? []));
     const existingDatabase = existsSync(resolvedDatabase);
     let existingLayer: GisLayerInfo | undefined;
     try {
+      await this.applyNonRewritableContainerEncoding(
+        input,
+        prepared,
+        [sourceLayer.name],
+        options.acceptGarbledText,
+        warnings,
+      );
       if (existingDatabase) {
         const current = await this.inspect(resolvedDatabase);
         existingLayer = current.layers.find((layer) => layer.name.toLocaleLowerCase("en-US") === table.toLocaleLowerCase("en-US"));
@@ -1851,10 +2145,11 @@ export class GdalService {
         successfulFeatures,
         failedFeatures: 0,
         failedSamples: [],
-        ...(warnings.length > 0 ? { warnings } : {}),
+        ...(warnings.length > 0 ? { warnings: mergeUniqueStrings(warnings) } : {}),
       };
     } catch (error) {
-      throw makeOperationError("import", input, `${resolvedDatabase}::${table}`, featureCount, error, operationOptions.signal, prepared.env, warnings);
+      if (error instanceof GisEncodingBlockedError) throw error;
+      throw makeOperationError("import", input, `${resolvedDatabase}::${table}`, featureCount, error, operationOptions.signal, prepared.env, mergeUniqueStrings(warnings));
     } finally {
       await prepared.cleanup();
     }

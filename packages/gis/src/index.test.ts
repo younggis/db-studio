@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import * as childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
@@ -5,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { appendCrsOptions, appendGeometryValidityOptions, buildFieldProjectionSql, buildGeoJsonStringSubtypeSchemaOverride, buildKmlIdAttributeMapping, buildPostgresColumnTypeOverrides, buildPostgresNumericColumnTypeOverrides, companionFileWarnings, formatConversionWarnings, geoJsonJsonSubtypeImportWarning, GdalService, gisPreviewFeatureLimit, gisPreviewSimplifyTolerance, parseGisDriverCreationOptions, parseGisSpatialExtent, normalizeBaseGeometryType, resolvePostgisGeometryColumn } from "./index.js";
+import { appendCrsOptions, appendGeometryValidityOptions, buildFieldProjectionSql, buildGeoJsonStringSubtypeSchemaOverride, buildKmlIdAttributeMapping, buildPostgresColumnTypeOverrides, buildPostgresNumericColumnTypeOverrides, companionFileWarnings, formatConversionWarnings, geoJsonJsonSubtypeImportWarning, GdalService, GisEncodingBlockedError, gisPreviewFeatureLimit, gisPreviewSimplifyTolerance, parseGisDriverCreationOptions, parseGisSpatialExtent, normalizeBaseGeometryType, resolvePostgisGeometryColumn } from "./index.js";
 
 vi.mock("node:child_process", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:child_process")>();
@@ -1399,5 +1400,571 @@ describe("normalizeBaseGeometryType", () => {
     expect(normalizeBaseGeometryType("Point")).toBe("Point");
     expect(normalizeBaseGeometryType("Polygon")).toBe("Polygon");
     expect(normalizeBaseGeometryType("MultiLineString")).toBe("MultiLineString");
+  });
+});
+
+interface EncodingMockDataset {
+  driverShortName: string;
+  layers: Array<{
+    name: string;
+    featureCount?: number;
+    geometryFields?: Array<{ name?: string | null; type?: string | null }>;
+    fields?: Array<{ name: string; type: string }>;
+    crs?: string | null;
+  }>;
+}
+
+function parseSimpleCsvRows(filePath: string): Array<Record<string, unknown>> {
+  const text = readFileSync(filePath, "utf8").replace(/^\uFEFF/, "");
+  const lines = text.split(/\r?\n/).filter((line) => line.length > 0);
+  const header = (lines.shift() ?? "").split(",");
+  return lines.map((line) => {
+    const cells = line.split(",");
+    return Object.fromEntries(header.map((name, index) => [name, cells[index] ?? ""]));
+  });
+}
+
+function mockEncodingGdal(options: {
+  dataset: EncodingMockDataset;
+  rowsByLayer?: Record<string, Array<Record<string, unknown>>>;
+  rowsFromInputPath?: (filePath: string, layerName: string) => Array<Record<string, unknown>>;
+  outputDataset?: EncodingMockDataset;
+  outputPath?: string;
+}): { spawnCalls: string[][] } {
+  const spawnCalls: string[][] = [];
+  vi.mocked(childProcess.execFile).mockImplementation(((...args: unknown[]) => {
+    const executable = String(args[0]);
+    const commandArgs = args[1] as string[];
+    const callback = args[3] as (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void;
+    let stdout = "";
+    let stderr = "";
+    let error: NodeJS.ErrnoException | null = null;
+    if (executable.endsWith("ogrinfo.exe")) {
+      const last = commandArgs.at(-1) ?? "";
+      const isOutputInspection = Boolean(options.outputDataset) && (
+        last.includes(".dbstudio-gis-")
+        || (options.outputPath !== undefined && path.resolve(last) === path.resolve(options.outputPath))
+      );
+      if (commandArgs.includes("PG:")) {
+        stdout = JSON.stringify({
+          layers: [{ name: "result", featureCount: 0, geometryFields: [], fields: [] }],
+        });
+      } else if (isOutputInspection) {
+        stdout = JSON.stringify(options.outputDataset);
+      } else {
+        stdout = JSON.stringify(options.dataset);
+      }
+    } else if (executable.endsWith("ogr2ogr.exe")) {
+      if (commandArgs[1] === "GeoJSON" && commandArgs[2] === "/vsistdout/") {
+        const layerName = commandArgs.at(-1) ?? "";
+        const inputPath = commandArgs.at(-2) ?? "";
+        const rows = options.rowsByLayer?.[layerName]
+          ?? options.rowsFromInputPath?.(inputPath, layerName)
+          ?? [];
+        stdout = JSON.stringify({
+          type: "FeatureCollection",
+          features: rows.map((row) => ({
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [1, 2] },
+            properties: row,
+          })),
+        });
+      } else {
+        error = Object.assign(new Error(`Unexpected ogr2ogr arguments: ${commandArgs.join(" ")}`), { code: "1" });
+      }
+    } else {
+      error = Object.assign(new Error(`Unexpected executable: ${executable}`), { code: "1" });
+    }
+    callback(error, stdout, stderr);
+    return {} as never;
+  }) as never);
+  vi.mocked(childProcess.spawn).mockImplementation(((...args: unknown[]) => {
+    const commandArgs = args[1] as string[];
+    spawnCalls.push(commandArgs);
+    const child = new EventEmitter() as EventEmitter & {
+      stderr: PassThrough;
+      stdout: PassThrough;
+      kill: () => boolean;
+    };
+    child.stderr = new PassThrough();
+    child.stdout = new PassThrough();
+    child.kill = () => true;
+    void Promise.resolve().then(async () => {
+      const output = commandArgs[2];
+      if (output && output !== "PG:" && !output.startsWith("/vsistdout/")) {
+        try {
+          await mkdir(path.dirname(output), { recursive: true });
+          const extension = path.extname(output).toLowerCase();
+          const content = extension === ".geojson" || extension === ".json"
+            ? '{"type":"FeatureCollection","features":[]}'
+            : extension === ".csv"
+              ? "name\r\n"
+              : "";
+          await writeFile(output, content);
+        } catch { /* The mocked operation only needs a readable artifact for commit/readback. */ }
+      }
+      child.stderr.end();
+      child.stdout.end();
+      child.emit("close", 0, null);
+    });
+    return child as never;
+  }) as never);
+  return { spawnCalls };
+}
+
+async function createEncodingIndexFixture() {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "dbstudio-gis-encoding-index-test-"));
+  temporaryDirectories.push(directory);
+  const bin = path.join(directory, "bin");
+  await mkdir(bin);
+  for (const name of ["gdal.exe", "ogrinfo.exe", "ogr2ogr.exe"]) {
+    await writeFile(path.join(bin, name), "test executable");
+  }
+  return {
+    directory,
+    service: new GdalService({ DBSTUDIO_GDAL_BIN: bin, PATH: "", PGDATABASE: "test", PGUSER: "test" }),
+  };
+}
+
+function makeEncodingDbf(rows: string[], fieldLength = 40): Buffer {
+  const headerLength = 32 + 32 + 1;
+  const recordLength = fieldLength + 1;
+  const header = Buffer.alloc(32);
+  header[0] = 0x03;
+  header.writeUInt32LE(rows.length, 4);
+  header.writeUInt16LE(headerLength, 8);
+  header.writeUInt16LE(recordLength, 10);
+  const descriptor = Buffer.alloc(32);
+  descriptor.write("NAME", 0, "ascii");
+  descriptor[11] = "C".charCodeAt(0);
+  descriptor[16] = fieldLength;
+  const terminator = Buffer.from([0x0d]);
+  const records = rows.map((hex) => {
+    const record = Buffer.alloc(recordLength, 0x20);
+    record[0] = 0x20;
+    Buffer.from(hex, "hex").copy(record, 1, 0, fieldLength);
+    return record;
+  });
+  return Buffer.concat([header, descriptor, terminator, ...records, Buffer.from([0x1a])]);
+}
+
+function makeEncodingTabDat(value: Buffer, width = 40): Buffer {
+  const header = Buffer.alloc(32, 0);
+  header[0] = 0x03;
+  header[1] = 0x63;
+  header.writeUInt32LE(1, 4);
+  header.writeUInt16LE(32 + 32 + 1, 8);
+  header.writeUInt16LE(1 + width, 10);
+  const descriptor = Buffer.alloc(32, 0);
+  Buffer.from("name", "latin1").copy(descriptor, 0);
+  descriptor[11] = 0x43;
+  descriptor.writeUInt32LE(width, 16);
+  const record = Buffer.alloc(1 + width, 0);
+  record[0] = 0x20;
+  value.copy(record, 1, 0, Math.min(value.length, width));
+  return Buffer.concat([header, descriptor, Buffer.from([0x0d]), record, Buffer.from([0x1a])]);
+}
+
+function makeEncodingTab(): Buffer {
+  return Buffer.from(
+    "!table\r\n!version 900\r\n!charset WindowsSimpChinese\r\n\r\nDefinition Table\r\n"
+    + "  Type NATIVE Charset \"WindowsSimpChinese\"\r\n  Fields 1\r\n    name Char (40) ;\r\n",
+    "ascii",
+  );
+}
+
+async function rejectionOf(promise: Promise<unknown>): Promise<unknown> {
+  try {
+    await promise;
+  } catch (error) {
+    return error;
+  }
+  throw new Error("Expected promise to reject.");
+}
+
+const csvLayer = {
+  name: "roads",
+  featureCount: 1,
+  geometryFields: [{ name: "geometry", type: "Point" }],
+  fields: [{ name: "name", type: "String" }],
+  crs: "EPSG:4326",
+};
+const csvDataset: EncodingMockDataset = { driverShortName: "CSV", layers: [csvLayer] };
+const geojsonOutputDataset: EncodingMockDataset = {
+  driverShortName: "GeoJSON",
+  layers: [{ name: "roads", featureCount: 1, geometryFields: [{ name: "geometry", type: "Point" }], fields: [{ name: "name", type: "String" }], crs: "EPSG:4326" }],
+};
+const postgresConnection = { host: "127.0.0.1", port: 5432, database: "test", user: "test", password: "test" };
+
+describe("GdalService encoding repair integration", () => {
+  it("previews reversible mojibake CSV rows from the repaired temporary copy and reports repair metadata", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const csv = path.join(directory, "garbled.csv");
+    const original = Buffer.from("\uFEFFname,note\r\n鍚堝苟杈撳嚭,正常中文\r\n", "utf8");
+    await writeFile(csv, original);
+    const rowsFromInputPath = (inputPath: string) => {
+      expect(inputPath).not.toBe(csv);
+      return parseSimpleCsvRows(inputPath);
+    };
+    mockEncodingGdal({ dataset: csvDataset, rowsFromInputPath });
+
+    const preview = await service.previewAttributes(csv);
+
+    expect(preview.requiresUserChoice).toBe(false);
+    expect(preview.encodingIssue).toBeUndefined();
+    expect(preview.rows).toEqual([{ name: "合并输出", note: "正常中文" }]);
+    expect(preview.warnings.join(" ")).toMatch(/repaired/i);
+    expect(preview.encoding.repair).toMatchObject({ applied: true, fields: ["name"], count: 1 });
+    expect(await readFile(csv)).toEqual(original);
+  });
+
+  it("repairs explicit-source-encoding reversible values in preview and keeps source bytes unchanged across operations", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const csv = path.join(directory, "garbled-explicit.csv");
+    const original = Buffer.from("name\r\n鍚堝苟杈撳嚭\r\n", "utf8");
+    await writeFile(csv, original);
+    mockEncodingGdal({
+      dataset: csvDataset,
+      rowsFromInputPath: (inputPath) => parseSimpleCsvRows(inputPath),
+    });
+
+    const preview = await service.previewAttributes(csv, { sourceEncoding: "UTF-8" });
+    expect(preview.requiresUserChoice).toBe(false);
+    expect(preview.rows[0]?.name).toBe("合并输出");
+    expect(preview.encoding.repair?.applied).toBe(true);
+    expect(preview.warnings.join(" ")).toMatch(/repaired/i);
+
+    const output = path.join(directory, "garbled-out.geojson");
+    const conversionMock = mockEncodingGdal({
+      dataset: csvDataset,
+      outputDataset: geojsonOutputDataset,
+    });
+    const converted = await service.convert(csv, output, { sourceEncoding: "UTF-8" });
+    expect(converted.operationReport?.warnings?.join(" ")).toMatch(/repaired/i);
+    expect(conversionMock.spawnCalls).toHaveLength(1);
+    expect(conversionMock.spawnCalls[0]).not.toContain(csv);
+    expect(await readFile(csv)).toEqual(original);
+
+    const database = path.join(directory, "garbled.sqlite");
+    const sqliteMock = mockEncodingGdal({
+      dataset: csvDataset,
+      outputPath: database,
+      outputDataset: { driverShortName: "GPKG", layers: [{ ...csvLayer, name: "roads" }] },
+    });
+    const imported = await service.importToSqlite(csv, database, "roads", "geopackage", { sourceEncoding: "UTF-8" });
+    expect(imported.warnings?.join(" ")).toMatch(/repaired/i);
+    expect(sqliteMock.spawnCalls).toHaveLength(1);
+    expect(sqliteMock.spawnCalls[0]).not.toContain(csv);
+    expect(await readFile(csv)).toEqual(original);
+  });
+
+  it("blocks irrecoverable CSV in preview, convert and imports unless acceptGarbledText is set", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const csv = path.join(directory, "irrecoverable.csv");
+    const original = Buffer.from("name\r\n锟斤拷\r\n", "utf8");
+    await writeFile(csv, original);
+    const rowsByLayer = { roads: [{ name: "锟斤拷" }] };
+    mockEncodingGdal({ dataset: csvDataset, rowsByLayer });
+
+    const preview = await service.previewAttributes(csv, { sourceEncoding: "UTF-8" });
+    expect(preview.requiresUserChoice).toBe(true);
+    expect(preview.encodingIssue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      fields: ["name"],
+    });
+    expect(preview.warnings.join(" ")).toMatch(/garbled|irreversible|garbled-text/i);
+    expect(preview.warnings.join(" ")).toMatch(/Original values were kept|garbled/i);
+    expect(await readFile(csv)).toEqual(original);
+
+    const convertOutput = path.join(directory, "blocked.geojson");
+    let convertMock = mockEncodingGdal({ dataset: csvDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const convertError = await rejectionOf(service.convert(csv, convertOutput, { sourceEncoding: "UTF-8" }));
+    expect(convertError).toBeInstanceOf(GisEncodingBlockedError);
+    expect((convertError as GisEncodingBlockedError).code).toBe("garbled-text-blocked");
+    expect((convertError as GisEncodingBlockedError).issue.status).toBe("irrecoverable");
+    expect(convertMock.spawnCalls).toHaveLength(0);
+    expect(await readFile(csv)).toEqual(original);
+
+    convertMock = mockEncodingGdal({ dataset: csvDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const acceptedConversion = await service.convert(csv, path.join(directory, "accepted.geojson"), {
+      sourceEncoding: "UTF-8",
+      acceptGarbledText: true,
+    });
+    expect(acceptedConversion.operationReport?.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(convertMock.spawnCalls).toHaveLength(1);
+    expect(await readFile(csv)).toEqual(original);
+
+    let postgresMock = mockEncodingGdal({ dataset: csvDataset, rowsByLayer });
+    const postgresError = await rejectionOf(service.importToPostgres(csv, "public.roads", postgresConnection, { sourceEncoding: "UTF-8" }));
+    expect(postgresError).toBeInstanceOf(GisEncodingBlockedError);
+    expect(postgresMock.spawnCalls).toHaveLength(0);
+
+    postgresMock = mockEncodingGdal({ dataset: csvDataset, rowsByLayer });
+    const acceptedPostgres = await service.importToPostgres(csv, "public.roads", postgresConnection, {
+      sourceEncoding: "UTF-8",
+      acceptGarbledText: true,
+    });
+    expect(acceptedPostgres.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(postgresMock.spawnCalls).toHaveLength(1);
+
+    const database = path.join(directory, "blocked.sqlite");
+    let sqliteMock = mockEncodingGdal({
+      dataset: csvDataset,
+      rowsByLayer,
+      outputPath: database,
+      outputDataset: { driverShortName: "GPKG", layers: [{ ...csvLayer, name: "roads" }] },
+    });
+    const sqliteError = await rejectionOf(service.importToSqlite(csv, database, "roads", "geopackage", { sourceEncoding: "UTF-8" }));
+    expect(sqliteError).toBeInstanceOf(GisEncodingBlockedError);
+    expect(sqliteMock.spawnCalls).toHaveLength(0);
+    expect(await readFile(csv)).toEqual(original);
+
+    sqliteMock = mockEncodingGdal({
+      dataset: csvDataset,
+      rowsByLayer,
+      outputPath: database,
+      outputDataset: { driverShortName: "GPKG", layers: [{ ...csvLayer, name: "roads" }] },
+    });
+    const acceptedSqlite = await service.importToSqlite(csv, database, "roads", "geopackage", {
+      sourceEncoding: "UTF-8",
+      acceptGarbledText: true,
+    });
+    expect(acceptedSqlite.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(sqliteMock.spawnCalls).toHaveLength(1);
+    expect(await readFile(csv)).toEqual(original);
+  });
+
+  it("blocks irrecoverable DBF text by default and continues with acceptGarbledText", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const shape = path.join(directory, "roads.shp");
+    const dbf = path.join(directory, "roads.dbf");
+    await writeFile(shape, Buffer.from([1, 2, 3]));
+    await writeFile(path.join(directory, "roads.shx"), Buffer.from([4, 5, 6]));
+    await writeFile(path.join(directory, "roads.cpg"), "UTF-8");
+    const garbled = "锟斤拷";
+    const originalDbf = makeEncodingDbf([Buffer.concat([
+      Buffer.from(garbled, "utf8"),
+      Buffer.alloc(40 - Buffer.byteLength(garbled, "utf8"), 0x20),
+    ]).toString("hex")]);
+    await writeFile(dbf, originalDbf);
+    const shapefileDataset: EncodingMockDataset = {
+      driverShortName: "ESRI Shapefile",
+      layers: [{
+        name: "roads",
+        featureCount: 1,
+        geometryFields: [{ name: "geometry", type: "Point" }],
+        fields: [{ name: "NAME", type: "String" }],
+        crs: "EPSG:4326",
+      }],
+    };
+    mockEncodingGdal({ dataset: shapefileDataset, rowsByLayer: { roads: [{ NAME: garbled }] } });
+
+    const preview = await service.previewAttributes(shape, { sourceEncoding: "UTF-8" });
+    expect(preview.requiresUserChoice).toBe(true);
+    expect(preview.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable", fields: ["NAME"] });
+    expect(await readFile(dbf)).toEqual(originalDbf);
+    expect(await readFile(shape)).toEqual(Buffer.from([1, 2, 3]));
+
+    let conversionMock = mockEncodingGdal({ dataset: shapefileDataset, rowsByLayer: { roads: [{ NAME: garbled }] }, outputDataset: geojsonOutputDataset });
+    const blocked = await rejectionOf(service.convert(shape, path.join(directory, "roads-out.geojson"), { sourceEncoding: "UTF-8" }));
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect(conversionMock.spawnCalls).toHaveLength(0);
+
+    conversionMock = mockEncodingGdal({ dataset: shapefileDataset, rowsByLayer: { roads: [{ NAME: garbled }] }, outputDataset: geojsonOutputDataset });
+    const accepted = await service.convert(shape, path.join(directory, "roads-accepted.geojson"), {
+      sourceEncoding: "UTF-8",
+      acceptGarbledText: true,
+    });
+    expect(accepted.operationReport?.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(conversionMock.spawnCalls).toHaveLength(1);
+    expect(await readFile(dbf)).toEqual(originalDbf);
+  });
+
+  it("blocks irrecoverable MapInfo TAB text by default and continues with acceptGarbledText", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const tab = path.join(directory, "roads.tab");
+    const dat = path.join(directory, "roads.dat");
+    const map = path.join(directory, "roads.map");
+    const originalTab = makeEncodingTab();
+    const originalDat = makeEncodingTabDat(Buffer.from("efbfbdefbfbd", "hex"));
+    const originalMap = Buffer.from([7, 7, 7]);
+    await writeFile(tab, originalTab);
+    await writeFile(dat, originalDat);
+    await writeFile(map, originalMap);
+    const tabDataset: EncodingMockDataset = {
+      driverShortName: "MapInfo File",
+      layers: [{
+        name: "roads",
+        featureCount: 1,
+        geometryFields: [{ name: "geometry", type: "Point" }],
+        fields: [{ name: "name", type: "String" }],
+        crs: "EPSG:4326",
+      }],
+    };
+    mockEncodingGdal({ dataset: tabDataset, rowsByLayer: { roads: [{ name: "锟斤拷" }] } });
+
+    const preview = await service.previewAttributes(tab, { sourceEncoding: "GBK" });
+    expect(preview.requiresUserChoice).toBe(true);
+    expect(preview.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable", fields: ["name"] });
+    expect(await readFile(tab)).toEqual(originalTab);
+    expect(await readFile(dat)).toEqual(originalDat);
+    expect(await readFile(map)).toEqual(originalMap);
+
+    let conversionMock = mockEncodingGdal({ dataset: tabDataset, rowsByLayer: { roads: [{ name: "锟斤拷" }] }, outputDataset: geojsonOutputDataset });
+    const blocked = await rejectionOf(service.convert(tab, path.join(directory, "tab-out.geojson"), { sourceEncoding: "GBK" }));
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect(conversionMock.spawnCalls).toHaveLength(0);
+
+    conversionMock = mockEncodingGdal({ dataset: tabDataset, rowsByLayer: { roads: [{ name: "锟斤拷" }] }, outputDataset: geojsonOutputDataset });
+    const accepted = await service.convert(tab, path.join(directory, "tab-accepted.geojson"), {
+      sourceEncoding: "GBK",
+      acceptGarbledText: true,
+    });
+    expect(accepted.operationReport?.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(conversionMock.spawnCalls).toHaveLength(1);
+    expect(await readFile(tab)).toEqual(originalTab);
+    expect(await readFile(dat)).toEqual(originalDat);
+  });
+
+  it("scopes multi-layer container encoding checks to the selected layer and leaves container bytes unchanged", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const gpkg = path.join(directory, "multi.gpkg");
+    const original = Buffer.alloc(64);
+    await writeFile(gpkg, original);
+    const multiDataset: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [
+        { name: "clean", featureCount: 1, geometryFields: [{ name: "geometry", type: "Point" }], fields: [{ name: "name", type: "String" }], crs: "EPSG:4326" },
+        { name: "damaged", featureCount: 1, geometryFields: [{ name: "geometry", type: "Point" }], fields: [{ name: "name", type: "String" }], crs: "EPSG:4326" },
+      ],
+    };
+    const rowsByLayer = {
+      clean: [{ name: "正常中文" }],
+      damaged: [{ name: "锟斤拷" }],
+    };
+    mockEncodingGdal({ dataset: multiDataset, rowsByLayer });
+
+    const cleanPreview = await service.previewAttributes(gpkg, { sourceLayer: "clean" });
+    expect(cleanPreview.requiresUserChoice).toBe(false);
+    expect(cleanPreview.encodingIssue).toBeUndefined();
+    expect(cleanPreview.warnings.join(" ")).not.toMatch(/garbled|irreversible/i);
+
+    const damagedPreview = await service.previewAttributes(gpkg, { sourceLayer: "damaged" });
+    expect(damagedPreview.requiresUserChoice).toBe(true);
+    expect(damagedPreview.encodingIssue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      layer: "damaged",
+      fields: ["name"],
+    });
+
+    let conversionMock = mockEncodingGdal({ dataset: multiDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const cleanConverted = await service.convert(gpkg, path.join(directory, "clean.geojson"), { sourceLayer: "clean" });
+    expect(cleanConverted.operationReport?.warnings?.join(" ")).not.toMatch(/garbled|irreversible/i);
+    expect(conversionMock.spawnCalls).toHaveLength(1);
+
+    conversionMock = mockEncodingGdal({ dataset: multiDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const blocked = await rejectionOf(service.convert(gpkg, path.join(directory, "damaged.geojson"), { sourceLayer: "damaged" }));
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blocked as GisEncodingBlockedError).issue.layer).toBe("damaged");
+    expect(conversionMock.spawnCalls).toHaveLength(0);
+
+    conversionMock = mockEncodingGdal({ dataset: multiDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const blockedAll = await rejectionOf(service.convert(gpkg, path.join(directory, "all.geojson")));
+    expect(blockedAll).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blockedAll as GisEncodingBlockedError).issue.layer).toContain("damaged");
+    expect(conversionMock.spawnCalls).toHaveLength(0);
+    expect(await readFile(gpkg)).toEqual(original);
+  });
+
+  it("passes reversible mojibake in a non-rewritable container with warnings only and does not rewrite values", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const gpkg = path.join(directory, "reversible.gpkg");
+    const original = Buffer.alloc(64);
+    await writeFile(gpkg, original);
+    const containerDataset: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [{ ...csvLayer, name: "roads" }],
+    };
+    const mojibake = "鍚堝苟杈撳嚭";
+    mockEncodingGdal({ dataset: containerDataset, rowsByLayer: { roads: [{ name: mojibake }] } });
+
+    const preview = await service.previewAttributes(gpkg);
+    expect(preview.requiresUserChoice).toBe(false);
+    expect(preview.encodingIssue).toBeUndefined();
+    expect(preview.rows[0]?.name).toBe(mojibake);
+    expect(preview.encoding.repair).toMatchObject({ applied: false, fields: ["name"], count: 1 });
+    expect(preview.warnings.join(" ")).toMatch(/mojibake/i);
+    expect(preview.warnings.join(" ")).toMatch(/non-rewritable|not modified|not rewritten/i);
+    expect(await readFile(gpkg)).toEqual(original);
+
+    const conversionMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer: { roads: [{ name: mojibake }] }, outputDataset: geojsonOutputDataset });
+    const converted = await service.convert(gpkg, path.join(directory, "reversible-out.geojson"));
+    expect(converted.operationReport?.warnings?.join(" ")).toMatch(/mojibake/i);
+    expect(converted.operationReport?.warnings?.join(" ")).toMatch(/non-rewritable|not modified|not rewritten/i);
+    expect(conversionMock.spawnCalls).toHaveLength(1);
+    expect(conversionMock.spawnCalls[0]).toContain(gpkg);
+    expect(await readFile(gpkg)).toEqual(original);
+  });
+
+  it("blocks irrecoverable samples in a non-rewritable container unless acceptGarbledText is set", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const gpkg = path.join(directory, "damaged-container.gpkg");
+    const original = Buffer.alloc(64);
+    await writeFile(gpkg, original);
+    const containerDataset: EncodingMockDataset = {
+      driverShortName: "GPKG",
+      layers: [{ ...csvLayer, name: "roads" }],
+    };
+    const rowsByLayer = { roads: [{ name: "锟斤拷" }] };
+    mockEncodingGdal({ dataset: containerDataset, rowsByLayer });
+
+    const preview = await service.previewAttributes(gpkg);
+    expect(preview.requiresUserChoice).toBe(true);
+    expect(preview.encodingIssue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+      layer: "roads",
+      fields: ["name"],
+    });
+
+    let conversionMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const blocked = await rejectionOf(service.convert(gpkg, path.join(directory, "blocked-container.geojson")));
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blocked as GisEncodingBlockedError).issue.layer).toBe("roads");
+    expect(conversionMock.spawnCalls).toHaveLength(0);
+
+    conversionMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer, outputDataset: geojsonOutputDataset });
+    const accepted = await service.convert(gpkg, path.join(directory, "accepted-container.geojson"), { acceptGarbledText: true });
+    expect(accepted.operationReport?.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(conversionMock.spawnCalls).toHaveLength(1);
+
+    let postgresMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer });
+    const postgresBlocked = await rejectionOf(service.importToPostgres(gpkg, "public.roads", postgresConnection));
+    expect(postgresBlocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect(postgresMock.spawnCalls).toHaveLength(0);
+
+    postgresMock = mockEncodingGdal({ dataset: containerDataset, rowsByLayer });
+    const postgresAccepted = await service.importToPostgres(gpkg, "public.roads", postgresConnection, { acceptGarbledText: true });
+    expect(postgresAccepted.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(postgresMock.spawnCalls).toHaveLength(1);
+    expect(await readFile(gpkg)).toEqual(original);
+  });
+
+  it("reports garbled text in inspect without blocking the dataset", async () => {
+    const { directory, service } = await createEncodingIndexFixture();
+    const csv = path.join(directory, "inspect-irrecoverable.csv");
+    const original = Buffer.from("name\r\n锟斤拷\r\n", "utf8");
+    await writeFile(csv, original);
+    const { spawnCalls } = mockEncodingGdal({ dataset: csvDataset, rowsByLayer: { roads: [{ name: "锟斤拷" }] } });
+
+    const info = await service.inspect(csv, { sourceEncoding: "UTF-8" });
+
+    expect(info.driver).toBe("CSV");
+    expect(info.encoding.issue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+    expect(info.warnings?.join(" ")).toMatch(/garbled|irreversible/i);
+    expect(spawnCalls).toHaveLength(0);
+    expect(await readFile(csv)).toEqual(original);
   });
 });
