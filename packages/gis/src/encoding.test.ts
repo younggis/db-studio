@@ -13,7 +13,7 @@ async function makeDirectory(): Promise<string> {
 }
 
 interface TestDbfField {
-  name: string;
+  name: string | Buffer;
   type: "C" | "N";
   length: number;
 }
@@ -30,7 +30,8 @@ function makeDbf(rows: string[], options: { ldid?: number; fieldLength?: number;
   header[29] = options.ldid ?? 0;
   const descriptors = fields.map((definition) => {
     const field = Buffer.alloc(32);
-    field.write(definition.name, 0, "ascii");
+    if (typeof definition.name === "string") field.write(definition.name, 0, "ascii");
+    else definition.name.copy(field, 0, 0, Math.min(definition.name.length, 11));
     field[11] = definition.type.charCodeAt(0);
     field[16] = definition.length;
     return field;
@@ -1820,6 +1821,217 @@ describe("GIS source encoding", () => {
       expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
     } finally {
       await reported.cleanup();
+    }
+  });
+
+  it("keeps scanning MapInfo TAB rows after an undecodable value and blocks by default", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const fields = [{ name: "name", type: "Char" as const, width: 40 }];
+    const originalTab = makeMapInfoTab(fields, { charset: "WindowsSimpChinese", version: 900 });
+    const repairable = Buffer.from("e59088e5b9b6e8be93e587ba", "hex");
+    const undecodable = Buffer.from([0x81]);
+    const irrecoverable = Buffer.from("efbfbdefbfbd", "hex");
+    const originalDat = makeMapInfoDat(fields, [
+      { values: [repairable] },
+      { values: [undecodable] },
+      { values: [irrecoverable] },
+      { values: [repairable] },
+    ]);
+    const originalMap = Buffer.from([7, 7, 7]);
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+    await writeFile(path.join(directory, "roads.map"), originalMap);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(tab, "GBK", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    const blockedIssue = (blocked as GisEncodingBlockedError).issue;
+    expect(blockedIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable", fields: ["name"] });
+    expect(blockedIssue.samples.map((sample) => sample.before)).toEqual(
+      expect.arrayContaining(["\uFFFD", "锟斤拷"]),
+    );
+    expect(await readFile(tab)).toEqual(originalTab);
+    expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+
+    const reported = await prepareGisInput(tab, "GBK", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.path).not.toBe(tab);
+      expect(reported.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(reported.repair).toMatchObject({ applied: true, fields: ["name"], count: 2 });
+      expect(reported.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(reported.warnings?.some((warning) => /irreversible/i.test(warning))).toBe(true);
+      expect(await readFile(tab)).toEqual(originalTab);
+      expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+    } finally {
+      await reported.cleanup();
+    }
+
+    const accepted = await prepareGisInput(tab, "GBK", process.env, undefined, false, { acceptGarbledText: true });
+    try {
+      expect(accepted.path).not.toBe(tab);
+      expect(accepted.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(accepted.repair).toMatchObject({ applied: true, fields: ["name"], count: 2 });
+      expect(accepted.warnings?.some((warning) => /irreversible/i.test(warning))).toBe(true);
+    } finally {
+      await accepted.cleanup();
+    }
+  });
+
+  it("warns when an existing MapInfo TAB .dat cannot be scanned and reports invalid bytes", async () => {
+    const directory = await makeDirectory();
+    const unparseableDirectory = path.join(directory, "unparseable");
+    await mkdir(unparseableDirectory);
+    const fields = [{ name: "name", type: "Char" as const, width: 40 }];
+    const unparseableTab = path.join(unparseableDirectory, "roads.tab");
+    const unparseableOriginalTab = makeMapInfoTab(fields, { charset: "WindowsSimpChinese", version: 900 });
+    const unparseableDat = Buffer.from([1, 2, 3]);
+    await writeFile(unparseableTab, unparseableOriginalTab);
+    await writeFile(path.join(unparseableDirectory, "roads.dat"), unparseableDat);
+
+    const warned = await prepareGisInput(unparseableTab, "GBK", process.env);
+    try {
+      expect(warned.path).not.toBe(unparseableTab);
+      expect(warned.encodingIssue).toBeUndefined();
+      expect(warned.warnings?.some((warning) => /\.dat/i.test(warning) && /(not scanned|not fully validated|could not be parsed)/i.test(warning)))
+        .toBe(true);
+      expect((await readFile(warned.path)).toString("latin1")).toContain("!charset WindowsSimpChinese");
+      expect(await readFile(unparseableTab)).toEqual(unparseableOriginalTab);
+      expect(await readFile(path.join(unparseableDirectory, "roads.dat"))).toEqual(unparseableDat);
+    } finally {
+      await warned.cleanup();
+    }
+
+    const incompatibleDirectory = path.join(directory, "incompatible");
+    await mkdir(incompatibleDirectory);
+    const incompatibleTab = path.join(incompatibleDirectory, "roads.tab");
+    const incompatibleOriginalTab = makeMapInfoTab(fields, { charset: "WindowsSimpChinese", version: 900 });
+    const incompatibleDat = makeMapInfoDat([{ name: "name", type: "Char", width: 10 }], [
+      { values: [Buffer.from([0x81])] },
+    ]);
+    await writeFile(incompatibleTab, incompatibleOriginalTab);
+    await writeFile(path.join(incompatibleDirectory, "roads.dat"), incompatibleDat);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(incompatibleTab, "GBK", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    expect((blocked as GisEncodingBlockedError).issue).toMatchObject({
+      code: "garbled-text-blocked",
+      status: "irrecoverable",
+    });
+
+    const reported = await prepareGisInput(incompatibleTab, "GBK", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.path).not.toBe(incompatibleTab);
+      expect(reported.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(reported.warnings?.some((warning) => /\.dat/i.test(warning) && /(schema|not scanned|not fully validated)/i.test(warning)))
+        .toBe(true);
+      expect(await readFile(incompatibleTab)).toEqual(incompatibleOriginalTab);
+      expect(await readFile(path.join(incompatibleDirectory, "roads.dat"))).toEqual(incompatibleDat);
+    } finally {
+      await reported.cleanup();
+    }
+  });
+
+  it("preserves DBF issues and continues scanning when a later row is undecodable", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "roads.shp");
+    const dbf = path.join(directory, "roads.dbf");
+    await writeFile(shape, Buffer.from([1]));
+    await writeFile(path.join(directory, "roads.cpg"), "UTF-8");
+    const repairable = Buffer.from("鍚堝苟杈撳嚭", "utf8").toString("hex");
+    const irrecoverable = Buffer.from("锟斤拷", "utf8").toString("hex");
+    const undecodable = "41e52242";
+    const originalDbf = makeDbf(
+      [irrecoverable, repairable, undecodable, repairable],
+      { fields: [{ name: "NAME", type: "C", length: 40 }] },
+    );
+    await writeFile(dbf, originalDbf);
+
+    let blocked: unknown;
+    try {
+      await prepareGisInput(shape, "UTF-8", process.env);
+    } catch (error) {
+      blocked = error;
+    }
+    expect(blocked).toBeInstanceOf(GisEncodingBlockedError);
+    const issue = (blocked as GisEncodingBlockedError).issue;
+    expect(issue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable", fields: ["NAME"] });
+    expect(issue.samples.map((sample) => sample.before)).toEqual(
+      expect.arrayContaining(["锟斤拷", expect.stringContaining("\uFFFD")]),
+    );
+    expect(await readFile(dbf)).toEqual(originalDbf);
+
+    const reported = await prepareGisInput(shape, "UTF-8", process.env, undefined, false, { reportOnly: true });
+    try {
+      expect(reported.path).not.toBe(shape);
+      expect(reported.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable", fields: ["NAME"] });
+      expect(reported.repair).toMatchObject({ applied: true, fields: ["NAME"], count: 2 });
+      expect(reported.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
+      expect(reported.warnings?.some((warning) => /irreversible/i.test(warning))).toBe(true);
+      const stagedDbf = await readFile(path.join(path.dirname(reported.path), "roads.dbf"));
+      const headerLength = stagedDbf.readUInt16LE(8);
+      const recordLength = stagedDbf.readUInt16LE(10);
+      expect(stagedDbf.subarray(headerLength + recordLength + 1, headerLength + recordLength + 13).toString("utf8"))
+        .toBe("合并输出");
+      expect(stagedDbf.subarray(headerLength + 3 * recordLength + 1, headerLength + 3 * recordLength + 13).toString("utf8"))
+        .toBe("合并输出");
+      expect(await readFile(dbf)).toEqual(originalDbf);
+    } finally {
+      await reported.cleanup();
+    }
+
+    const accepted = await prepareGisInput(shape, "UTF-8", process.env, undefined, false, { acceptGarbledText: true });
+    try {
+      expect(accepted.path).not.toBe(shape);
+      expect(accepted.encodingIssue).toMatchObject({ code: "garbled-text-blocked", status: "irrecoverable" });
+      expect(accepted.repair).toMatchObject({ applied: true, fields: ["NAME"], count: 2 });
+      expect(accepted.warnings?.some((warning) => /irreversible/i.test(warning))).toBe(true);
+    } finally {
+      await accepted.cleanup();
+    }
+  });
+
+  it("transcodes non-ASCII DBF field-name descriptors when a repair switches the staged charset to UTF-8", async () => {
+    const directory = await makeDirectory();
+    const shape = path.join(directory, "roads.shp");
+    const dbf = path.join(directory, "roads.dbf");
+    await writeFile(shape, Buffer.from([1, 2]));
+    await writeFile(path.join(directory, "roads.cpg"), "Windows-1252");
+    const fieldName = Buffer.from([0xdc, 0x4e, 0x41, 0x4d, 0x45]);
+    const mojibake = "ºÏ²¢Êä³ö";
+    const originalDbf = makeDbf([
+      Buffer.concat([Buffer.from(mojibake, "latin1"), Buffer.from("  ", "ascii")]).toString("hex"),
+    ], { fields: [{ name: fieldName, type: "C", length: 10 }] });
+    await writeFile(dbf, originalDbf);
+
+    const prepared = await prepareGisInput(shape, "CP1252", process.env);
+    try {
+      expect(prepared.path).not.toBe(shape);
+      expect(prepared.openOptions).toEqual(["ENCODING=UTF-8"]);
+      const stagedDirectory = path.dirname(prepared.path);
+      expect(await readFile(path.join(stagedDirectory, "roads.cpg"), "utf8")).toBe("UTF-8");
+      const stagedDbf = await readFile(path.join(stagedDirectory, "roads.dbf"));
+      expect(stagedDbf[29]).toBe(0);
+      expect(stagedDbf.subarray(32, 43).toString("utf8").replace(/\0+$/, "")).toBe("ÜNAME");
+      const headerLength = stagedDbf.readUInt16LE(8);
+      const recordLength = stagedDbf.readUInt16LE(10);
+      expect(stagedDbf[32 + 16]).toBe(12);
+      expect(recordLength).toBe(13);
+      expect(stagedDbf.subarray(headerLength + 1, headerLength + 1 + 12).toString("utf8")).toBe("合并输出");
+      expect(prepared.repair).toMatchObject({ applied: true, fields: ["ÜNAME"], count: 1 });
+      expect(await readFile(dbf)).toEqual(originalDbf);
+      expect(await readFile(path.join(directory, "roads.cpg"), "utf8")).toBe("Windows-1252");
+    } finally {
+      await prepared.cleanup();
     }
   });
 });

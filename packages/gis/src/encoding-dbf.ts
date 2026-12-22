@@ -79,6 +79,14 @@ export function decodesTextStrictly(bytes: Buffer, encoding: string): boolean {
   return decodeTextStrict(bytes, encoding) !== undefined;
 }
 
+export function undecodableTextSample(bytes: Buffer, encoding: string): string {
+  let text = "";
+  try {
+    text = new TextDecoder(textDecoderLabel(encoding)).decode(bytes);
+  } catch { /* Use the replacement marker below. */ }
+  return text.includes("\uFFFD") ? text : `\uFFFD${text}`;
+}
+
 const charMaps = new Map<string, Map<string, number[]> | undefined>();
 
 function charMapForEncoding(encoding: string): Map<string, number[]> | undefined {
@@ -314,6 +322,32 @@ function trimmedFieldEnd(raw: Buffer): number {
   return end;
 }
 
+function encodeDbfDescriptorName(
+  name: string,
+  encoding: string,
+  fallback: string,
+  usedNames: Set<string>,
+): Buffer {
+  const encodeWithinLimit = (text: string): Buffer | undefined => {
+    const output: number[] = [];
+    for (const character of text) {
+      const encoded = encodeTextStrict(character, encoding);
+      if (!encoded) return undefined;
+      if (output.length + encoded.length > 11) break;
+      output.push(...encoded);
+    }
+    return output.length > 0 ? Buffer.from(output) : undefined;
+  };
+  let encodedName = encodeWithinLimit(name);
+  if (!encodedName || usedNames.has(encodedName.toString("latin1").toLowerCase())) {
+    encodedName = encodeWithinLimit(fallback) ?? Buffer.from(fallback.slice(0, 11), "ascii");
+  }
+  usedNames.add(encodedName.toString("latin1").toLowerCase());
+  const descriptor = Buffer.alloc(11);
+  encodedName.copy(descriptor, 0, 0, Math.min(encodedName.length, 11));
+  return descriptor;
+}
+
 async function findCompanionFile(directory: string, baseName: string, suffix: string): Promise<string | undefined> {
   const entries = await readdir(directory, { withFileTypes: true });
   const expected = `${baseName.toLowerCase()}${suffix.toLowerCase()}`;
@@ -344,6 +378,7 @@ export async function stageRepairedShapefile(
   if (characterFields.length === 0) return { path: filePath, warnings: [] };
 
   const samples: Array<{ field?: string; value: string }> = [];
+  const undecodable: Array<{ field?: string; value: string }> = [];
   const repairs = new Map<string, string>();
   for (let row = 0; row < parsed.recordCount; row += 1) {
     const rowStart = parsed.headerLength + row * parsed.recordLength;
@@ -352,8 +387,14 @@ export async function stageRepairedShapefile(
       const raw = bytes.subarray(rowStart + field.offset, rowStart + field.offset + field.length);
       const end = trimmedFieldEnd(raw);
       if (end === 0) continue;
-      const text = decodeTextStrict(raw.subarray(0, end), encoding);
-      if (text === undefined) return { path: filePath, warnings: [] };
+      const rawText = raw.subarray(0, end);
+      const text = decodeTextStrict(rawText, encoding);
+      if (text === undefined) {
+        // Keep scanning later rows, but do not turn a legacy malformed source
+        // with no other findings into a staged copy.
+        undecodable.push({ field: field.name, value: undecodableTextSample(rawText, encoding) });
+        continue;
+      }
       const finding = analyzeTextMojibake(text);
       if (finding.status === "repaired" && finding.repairedText !== undefined) {
         repairs.set(`${row}:${field.index}`, finding.repairedText);
@@ -362,6 +403,11 @@ export async function stageRepairedShapefile(
         samples.push({ field: field.name, value: text });
       }
     }
+  }
+  if (samples.length > 0) {
+    samples.push(...undecodable);
+  } else if (undecodable.length > 0) {
+    return { path: filePath, warnings: [] };
   }
   if (samples.length === 0) return { path: filePath, warnings: [] };
 
@@ -427,7 +473,10 @@ export async function stageRepairedShapefile(
           const end = trimmedFieldEnd(raw);
           if (end === 0) continue;
           const decoded = decodeTextStrict(raw.subarray(0, end), encoding);
-          if (decoded === undefined) return { path: filePath, warnings: [] };
+          if (decoded === undefined) {
+            utf8Fits = false;
+            break;
+          }
           text = decoded;
         }
         const encoded = encodeTextStrict(text, targetEncoding);
@@ -472,6 +521,20 @@ export async function stageRepairedShapefile(
   const header = Buffer.from(bytes.subarray(0, parsed.headerLength));
   header.writeUInt16LE(newRecordLength, 10);
   header[29] = ldidForEncoding(targetEncoding);
+  if (targetEncoding !== encoding) {
+    const usedNames = new Set<string>();
+    for (const field of parsed.fields) {
+      const descriptor = bytes.subarray(field.descriptorOffset, field.descriptorOffset + 11);
+      if (!descriptor.some((byte) => byte >= 0x80)) usedNames.add(field.name.toLowerCase());
+    }
+    for (const field of parsed.fields) {
+      const descriptor = bytes.subarray(field.descriptorOffset, field.descriptorOffset + 11);
+      if (!descriptor.some((byte) => byte >= 0x80)) continue;
+      const encodedName = encodeDbfDescriptorName(field.name, targetEncoding, `field ${field.index + 1}`, usedNames);
+      header.fill(0, field.descriptorOffset, field.descriptorOffset + 11);
+      encodedName.copy(header, field.descriptorOffset);
+    }
+  }
   for (const field of characterFields) {
     const width = widths.get(field.index) ?? field.length;
     if (width !== field.length) header[field.descriptorOffset + 16] = width;

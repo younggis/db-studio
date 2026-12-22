@@ -13,6 +13,7 @@ import {
   decodesTextStrictly,
   encodeTextStrict,
   mergeEncodingIssues,
+  undecodableTextSample,
   type StagedVectorRepairResult,
 } from "./encoding-dbf.js";
 
@@ -261,6 +262,37 @@ function parseTabDat(bytes: Buffer, fieldCount: number): ParsedTabDat | undefine
   };
 }
 
+function recoverTabDatForFallback(
+  bytes: Buffer,
+  fieldCount: number,
+  tabFields: TabFieldLine[],
+): ParsedTabDat | undefined {
+  if (fieldCount <= 0 || fieldCount > 256 || tabFields.length !== fieldCount) return undefined;
+  const headerLength = 32 + fieldCount * 32 + 1;
+  if (bytes.length < headerLength || bytes[headerLength - 1] !== 0x0d) return undefined;
+  const fieldWidths: number[] = [];
+  for (let index = 0; index < fieldCount; index += 1) {
+    const width = bytes.readUInt32LE(32 + index * 32 + 16);
+    if (width < 1 || width > 65535) return undefined;
+    fieldWidths.push(width);
+  }
+  const recordWidth = 1 + fieldWidths.reduce((total, width) => total + width, 0);
+  if (recordWidth < 2 || recordWidth > 65535) return undefined;
+  const remaining = bytes.length - headerLength;
+  let usable = remaining;
+  if (remaining > 0 && bytes[bytes.length - 1] === 0x1a && (remaining - 1) % recordWidth === 0) {
+    usable = remaining - 1;
+  }
+  return {
+    bytes,
+    fieldWidths,
+    recordsStart: headerLength,
+    recordWidth,
+    recordCount: Math.floor(usable / recordWidth),
+    trailer: usable < remaining ? bytes.subarray(bytes.length - (remaining - usable)) : Buffer.alloc(0),
+  };
+}
+
 function trimmedTabValueEnd(bytes: Buffer, offset: number, width: number): number {
   let end = offset + width;
   while (end > offset && bytes[end - 1] === 0) end -= 1;
@@ -348,9 +380,11 @@ export async function stageRepairedMapInfoTab(
   const headerLines = splitTextLines(headerForRewrite.toString("latin1"));
   const tabFields = parseTabFieldLines(headerLines);
   let parsedDat: ParsedTabDat | undefined;
+  let parsedCandidate: ParsedTabDat | undefined;
   if (fieldCount > 0 && fieldCount <= 256 && datBytes && tabFields.length === fieldCount) {
     const candidate = parseTabDat(datBytes, fieldCount);
     if (candidate) {
+      parsedCandidate = candidate;
       let compatible = true;
       for (let index = 0; index < fieldCount; index += 1) {
         const fieldLine = tabFields[index]!;
@@ -365,8 +399,63 @@ export async function stageRepairedMapInfoTab(
     }
   }
 
+  const charFieldIndexes = new Set<number>();
+  for (let index = 0; index < fieldCount; index += 1) {
+    if (tabFields[index]?.typeWord.toLowerCase() === "char") charFieldIndexes.add(index);
+  }
+
+  const fallbackFieldName = (index: number): string => `field ${index + 1}`;
+
   if (!parsedDat || !datBytes) {
     const normalizedHeader = normalizeMapInfoFieldNames(headerForRewrite, encoding);
+    const warnings: string[] = [];
+    if (datEntry) {
+      warnings.push(datBytes
+        ? (parsedCandidate
+          ? "The MapInfo TAB .dat file does not match the .tab field schema; attribute values were not scanned for encoding repair and the isolated copy was not fully validated. Source files are unchanged."
+          : "The MapInfo TAB .dat file could not be parsed; attribute values were not scanned for encoding repair and the isolated copy was not fully validated. Source files are unchanged.")
+        : "The MapInfo TAB .dat file could not be read; attribute values were not scanned for encoding repair and the isolated copy was not fully validated. Source files are unchanged.");
+    }
+    let fallbackIssue: EncodingIssue | undefined;
+    const fallbackDat = parsedCandidate ?? (datBytes ? recoverTabDatForFallback(datBytes, fieldCount, tabFields) : undefined);
+    if (fallbackDat && datBytes) {
+      const fallbackSamples: Array<{ field?: string; value: string }> = [];
+      for (let row = 0; row < fallbackDat.recordCount; row += 1) {
+        const recordStart = fallbackDat.recordsStart + row * fallbackDat.recordWidth;
+        if (datBytes[recordStart] === 0x2a) continue;
+        let fieldOffset = recordStart + 1;
+        for (let index = 0; index < fieldCount; index += 1) {
+          const width = fallbackDat.fieldWidths[index]!;
+          if (charFieldIndexes.has(index)) {
+            const end = trimmedTabValueEnd(datBytes, fieldOffset, width);
+            if (end > fieldOffset) {
+              const rawValue = datBytes.subarray(fieldOffset, end);
+              const decoded = decodeTextStrict(rawValue, encoding);
+              if (decoded === undefined) {
+                fallbackSamples.push({
+                  field: fallbackFieldName(index),
+                  value: undecodableTextSample(rawValue, encoding),
+                });
+              } else {
+                const finding = analyzeTextMojibake(decoded);
+                if (finding.status !== "clean") {
+                  fallbackSamples.push({ field: fallbackFieldName(index), value: decoded });
+                }
+              }
+            }
+          }
+          fieldOffset += width;
+        }
+      }
+      const fallbackPlan = planEncodingRepair(fallbackSamples);
+      fallbackIssue = fallbackPlan.issue;
+      if (fallbackIssue) {
+        warnings.push(...buildRepairStagingWarnings(undefined, fallbackIssue, "MapInfo TAB"));
+      } else if (fallbackPlan.repair) {
+        warnings.push("MapInfo TAB attribute values contain mojibake that was not repaired because the .dat file could not be rewritten losslessly; source files are unchanged.");
+      }
+    }
+    if (normalizedHeader.changed) warnings.push(PUNCTUATION_WARNING);
     const staged = await stageHeaderOnly(
       sourceDirectory,
       entries,
@@ -375,14 +464,9 @@ export async function stageRepairedMapInfoTab(
       normalizedHeader.header,
       encoding,
       sourceCharset,
-      normalizedHeader.changed ? [PUNCTUATION_WARNING] : [],
+      warnings,
     );
-    return staged;
-  }
-
-  const charFieldIndexes = new Set<number>();
-  for (let index = 0; index < fieldCount; index += 1) {
-    if (tabFields[index]!.typeWord.toLowerCase() === "char") charFieldIndexes.add(index);
+    return { ...staged, ...(fallbackIssue ? { issue: fallbackIssue } : {}) };
   }
 
   const samples: Array<{ field?: string; value: string }> = [];
@@ -390,9 +474,14 @@ export async function stageRepairedMapInfoTab(
   const decodedFieldNames: Array<string | undefined> = [];
   for (let index = 0; index < fieldCount; index += 1) {
     const fieldLine = tabFields[index]!;
-    const decoded = decodeTextStrict(Buffer.from(fieldLine.rawName, "latin1"), encoding);
+    const rawName = Buffer.from(fieldLine.rawName, "latin1");
+    const decoded = decodeTextStrict(rawName, encoding);
     decodedFieldNames[index] = decoded;
-    if (!decoded || decoded.length === 0) continue;
+    if (decoded === undefined) {
+      samples.push({ field: "field name", value: undecodableTextSample(rawName, encoding) });
+      continue;
+    }
+    if (decoded.length === 0) continue;
     const finding = analyzeTextMojibake(decoded);
     if (finding.status === "repaired" && finding.repairedText !== undefined) {
       fieldNameRepairs.set(index, finding.repairedText);
@@ -403,8 +492,7 @@ export async function stageRepairedMapInfoTab(
   }
 
   const dataRepairs = new Map<string, string>();
-  let valuesDecodable = true;
-  for (let row = 0; row < parsedDat.recordCount && valuesDecodable; row += 1) {
+  for (let row = 0; row < parsedDat.recordCount; row += 1) {
     const recordStart = parsedDat.recordsStart + row * parsedDat.recordWidth;
     if (datBytes[recordStart] === 0x2a) continue;
     let fieldOffset = recordStart + 1;
@@ -412,19 +500,20 @@ export async function stageRepairedMapInfoTab(
       const width = parsedDat.fieldWidths[index]!;
       if (charFieldIndexes.has(index)) {
         const end = trimmedTabValueEnd(datBytes, fieldOffset, width);
-        const decoded = end === fieldOffset ? "" : decodeTextStrict(datBytes.subarray(fieldOffset, end), encoding);
-        if (decoded === undefined) {
-          valuesDecodable = false;
-          break;
-        }
-        if (decoded.length > 0) {
+        if (end > fieldOffset) {
           const field = decodedFieldNames[index] || `field ${index + 1}`;
-          const finding = analyzeTextMojibake(decoded);
-          if (finding.status === "repaired" && finding.repairedText !== undefined) {
-            dataRepairs.set(`${row}:${index}`, finding.repairedText);
-            samples.push({ field, value: decoded });
-          } else if (finding.status === "uncertain" || finding.status === "irrecoverable") {
-            samples.push({ field, value: decoded });
+          const rawValue = datBytes.subarray(fieldOffset, end);
+          const decoded = decodeTextStrict(rawValue, encoding);
+          if (decoded === undefined) {
+            samples.push({ field, value: undecodableTextSample(rawValue, encoding) });
+          } else if (decoded.length > 0) {
+            const finding = analyzeTextMojibake(decoded);
+            if (finding.status === "repaired" && finding.repairedText !== undefined) {
+              dataRepairs.set(`${row}:${index}`, finding.repairedText);
+              samples.push({ field, value: decoded });
+            } else if (finding.status === "uncertain" || finding.status === "irrecoverable") {
+              samples.push({ field, value: decoded });
+            }
           }
         }
       }
@@ -470,7 +559,6 @@ export async function stageRepairedMapInfoTab(
     widths: number[];
     encodedNames: Array<string | undefined>;
   } | undefined => {
-    if (targetEncoding !== encoding && !valuesDecodable) return undefined;
     const widths = [...parsedDat.fieldWidths];
     if (targetEncoding === encoding) {
       for (const [key, text] of dataRepairs) {
