@@ -611,6 +611,100 @@ export function buildSplitPolygonByLineSql(options) {
   WHERE NOT ST_IsEmpty(__piece) AND ST_Intersects(ST_PointOnSurface(__piece), __poly)`;
     return { sql, outputColumns: ["geom", ...options.polygonFields] };
 }
+export function buildDelaunayTriangulationSql(options) {
+    const layer = quoteSqlIdentifier(options.layer);
+    const geometry = quoteSqlIdentifier(options.geometry);
+    const sql = `WITH RECURSIVE
+  __uniq AS (
+    SELECT DISTINCT ST_AsBinary(ST_Centroid(${geometry})) AS __wkb
+    FROM ${layer}
+    WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry})
+  ),
+  __tri AS (
+    SELECT ST_DelaunayTriangulation(ST_Collect(ST_GeomFromWKB(__wkb))) AS __geom FROM __uniq
+  ),
+  __count AS (SELECT __geom, ST_NumGeometries(__geom) AS __n FROM __tri),
+  __parts(k) AS (
+    SELECT 1
+    UNION ALL
+    SELECT k + 1 FROM __parts WHERE k < (SELECT __n FROM __count)
+  )
+  SELECT k AS tri_id,
+    ST_GeometryN(c.__geom, k) AS ${quoteSqlIdentifier("geom")},
+    ST_Area(ST_GeometryN(c.__geom, k)) AS area_sq
+  FROM __parts CROSS JOIN __count c
+  WHERE c.__n IS NOT NULL AND k <= c.__n`;
+    return { sql, outputColumns: ["geom", "tri_id", "area_sq"] };
+}
+export function buildPolygonsToLinesSql(options) {
+    const layer = quoteSqlIdentifier(options.layer);
+    const geometry = quoteSqlIdentifier(options.geometry);
+    const fields = options.fields.map((field) => quoteSqlIdentifier(field));
+    const fieldList = fields.length > 0 ? `${fields.join(", ")}, ` : "";
+    const fieldRefs = fields.length > 0 ? `${fields.map((field) => `c.${field}`).join(", ")}, ` : "";
+    const sql = `WITH RECURSIVE
+  __base AS (
+    SELECT rowid AS __rowid, ${fieldList}${geometry} AS __geom
+    FROM ${layer}
+    WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry})
+  ),
+  __bounds AS (
+    SELECT __rowid, ${fieldList}CASE
+      WHEN ST_GeometryType(__geom) IN ('POLYGON', 'MULTIPOLYGON') THEN ST_Boundary(__geom)
+      ELSE NULL
+    END AS __bounds
+    FROM __base
+  ),
+  __counts AS (
+    SELECT __rowid, ${fieldList}__bounds,
+      CASE
+        WHEN __bounds IS NULL THEN 0
+        WHEN ST_NumGeometries(__bounds) IS NULL OR ST_NumGeometries(__bounds) < 1 THEN 1
+        ELSE ST_NumGeometries(__bounds)
+      END AS __count
+    FROM __bounds
+  ),
+  __parts(__rowid, __part, __count) AS (
+    SELECT __rowid, 1, __count FROM __counts WHERE __count > 0
+    UNION ALL
+    SELECT __rowid, __part + 1, __count FROM __parts WHERE __part < __count
+  )
+  SELECT ${fieldRefs}p.__part - 1 AS ${quoteSqlIdentifier("_ring_index")},
+    CASE WHEN c.__count > 1 THEN ST_GeometryN(c.__bounds, p.__part) ELSE c.__bounds END AS ${quoteSqlIdentifier("geom")}
+  FROM __counts c JOIN __parts p ON c.__rowid = p.__rowid`;
+    return { sql, outputColumns: ["geom", ...options.fields, "_ring_index"] };
+}
+export function buildLinesToPolygonsSql(options) {
+    const layer = quoteSqlIdentifier(options.layer);
+    const geometry = quoteSqlIdentifier(options.geometry);
+    const fields = options.fields.map((field) => quoteSqlIdentifier(field));
+    const fieldList = fields.length > 0 ? `${fields.join(", ")}, ` : "";
+    const closed = `ST_Equals(ST_StartPoint(${geometry}), ST_EndPoint(${geometry}))`;
+    const eligible = `ST_GeometryType(${geometry}) IN ('LINESTRING', 'LINEARRING')
+    AND (ST_NumPoints(${geometry}) >= 4 OR (ST_NumPoints(${geometry}) = 3 AND NOT ${closed}))`;
+    const sql = `SELECT ${fieldList}CASE
+    WHEN ${eligible}
+    THEN ST_MakePolygon(CASE WHEN ${closed} THEN ${geometry} ELSE ST_AddPoint(${geometry}, ST_StartPoint(${geometry})) END)
+  END AS ${quoteSqlIdentifier("geom")}
+  FROM ${layer}
+  WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry}) AND ${eligible}`;
+    return { sql, outputColumns: ["geom", ...options.fields] };
+}
+export function buildMinimumBoundingBoxSql(options) {
+    const layer = quoteSqlIdentifier(options.layer);
+    const geometry = quoteSqlIdentifier(options.geometry);
+    const fields = options.fields.map((field) => quoteSqlIdentifier(field));
+    const fieldList = fields.length > 0 ? `${fields.join(", ")}, ` : "";
+    const width = `(ST_MaxX(${geometry}) - ST_MinX(${geometry}))`;
+    const height = `(ST_MaxY(${geometry}) - ST_MinY(${geometry}))`;
+    const sql = `SELECT ${fieldList}${width} AS mb_width,
+    ${height} AS mb_height,
+    ${width} * ${height} AS mb_area,
+    ST_Envelope(${geometry}) AS ${quoteSqlIdentifier("geom")}
+  FROM ${layer}
+  WHERE ${geometry} IS NOT NULL AND NOT ST_IsEmpty(${geometry})`;
+    return { sql, outputColumns: ["geom", ...options.fields, "mb_width", "mb_height", "mb_area"] };
+}
 export function buildPostgisClipSql(options) {
     const relation = `${quoteSqlIdentifier(options.schema)}.${quoteSqlIdentifier(options.table)}`;
     const fields = options.fields.map((field) => `a.${quoteSqlIdentifier(field)}`).join(", ");

@@ -194,6 +194,10 @@ export declare class SpatialAnalysisService {
     convexHull(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions & {
         groupByField?: string;
     }): Promise<AnalysisResult>;
+    delaunayTriangulation(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions): Promise<AnalysisResult>;
+    polygonsToLines(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions): Promise<AnalysisResult>;
+    linesToPolygons(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions): Promise<AnalysisResult>;
+    minimumBoundingBox(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions): Promise<AnalysisResult>;
     voronoi(sourcePath: string, outputPath: string, options?: AnalysisOperationOptions & {
         clipExtentPath?: string;
         clipExtentLayer?: string;

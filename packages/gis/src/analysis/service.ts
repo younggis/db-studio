@@ -25,13 +25,17 @@ import {
   buildCalcGeometrySql,
   buildCalculateFieldSql,
   buildCreateGridSql,
+  buildDelaunayTriangulationSql,
   buildDeleteDuplicatesSql,
   buildDissolveSql,
   buildFindDuplicatesSql,
   buildGroupStatsSql,
   buildIdentitySql,
+  buildLinesToPolygonsSql,
+  buildMinimumBoundingBoxSql,
   buildNearestNeighborSql,
   buildPointsAlongLinesSql,
+  buildPolygonsToLinesSql,
   buildSpatialFilterSql,
   buildSpatialJoinSql,
   buildSplitLineAtPointSql,
@@ -1552,6 +1556,122 @@ export class SpatialAnalysisService {
       }
       const layerName = sanitizeLayerName(options.outputLayerName, "convex_hull");
       return this.runSqlToOutput(workspace, sql, outputPath, layerName, options, options.groupByField ? [options.groupByField] : []);
+    });
+  }
+
+  async delaunayTriangulation(
+    sourcePath: string,
+    outputPath: string,
+    options: AnalysisOperationOptions = {},
+  ): Promise<AnalysisResult> {
+    return this.withWorkspace(async (workspace) => {
+      const source = await workspace.importLayer(sourcePath, {
+        ...toSourceLayerOption(options.sourceLayer),
+        alias: "src",
+        signal: options.signal,
+        onProgress: options.onProgress,
+      });
+      const geom = quoteSqlIdentifier(source.geometryColumn);
+      const layer = quoteSqlIdentifier(source.alias);
+      const countRows = await this.queryRows(
+        workspace,
+        `WITH __uniq AS (
+          SELECT DISTINCT ST_AsBinary(ST_Centroid(${geom})) AS __wkb
+          FROM ${layer} WHERE ${geom} IS NOT NULL AND NOT ST_IsEmpty(${geom})
+        ),
+        __tri AS (
+          SELECT ST_DelaunayTriangulation(ST_Collect(ST_GeomFromWKB(__wkb))) AS __geom FROM __uniq
+        )
+        SELECT COALESCE(ST_NumGeometries(__geom), 0) AS n FROM __tri`,
+        options.signal,
+      );
+      if (Number(countRows[0]?.n ?? 0) < 1) {
+        throw new AnalysisError("Delaunay triangulation requires at least 3 non-collinear points.", "INVALID_ARGUMENT");
+      }
+      const built = buildDelaunayTriangulationSql({
+        layer: source.alias,
+        geometry: source.geometryColumn,
+      });
+      const layerName = sanitizeLayerName(options.outputLayerName, "delaunay");
+      try {
+        return await this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/no such function:\s*ST_DelaunayTriangulation/i.test(message)) {
+          throw new AnalysisUnsupportedError(
+            "ST_DelaunayTriangulation is not available in the current GDAL/SpatiaLite runtime. Upgrade GEOS to 3.12+.",
+          );
+        }
+        throw error;
+      }
+    });
+  }
+
+  async polygonsToLines(
+    sourcePath: string,
+    outputPath: string,
+    options: AnalysisOperationOptions = {},
+  ): Promise<AnalysisResult> {
+    return this.withWorkspace(async (workspace) => {
+      const source = await workspace.importLayer(sourcePath, {
+        ...toSourceLayerOption(options.sourceLayer),
+        alias: "src",
+        signal: options.signal,
+        onProgress: options.onProgress,
+      });
+      const fields = source.fieldNames.filter((field) => field !== "_ring_index");
+      const built = buildPolygonsToLinesSql({
+        layer: source.alias,
+        geometry: source.geometryColumn,
+        fields,
+      });
+      const layerName = sanitizeLayerName(options.outputLayerName, "boundary_lines");
+      return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+    });
+  }
+
+  async linesToPolygons(
+    sourcePath: string,
+    outputPath: string,
+    options: AnalysisOperationOptions = {},
+  ): Promise<AnalysisResult> {
+    return this.withWorkspace(async (workspace) => {
+      const source = await workspace.importLayer(sourcePath, {
+        ...toSourceLayerOption(options.sourceLayer),
+        alias: "src",
+        signal: options.signal,
+        onProgress: options.onProgress,
+      });
+      const built = buildLinesToPolygonsSql({
+        layer: source.alias,
+        geometry: source.geometryColumn,
+        fields: source.fieldNames,
+      });
+      const layerName = sanitizeLayerName(options.outputLayerName, "closed_polygons");
+      return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+    });
+  }
+
+  async minimumBoundingBox(
+    sourcePath: string,
+    outputPath: string,
+    options: AnalysisOperationOptions = {},
+  ): Promise<AnalysisResult> {
+    return this.withWorkspace(async (workspace) => {
+      const source = await workspace.importLayer(sourcePath, {
+        ...toSourceLayerOption(options.sourceLayer),
+        alias: "src",
+        signal: options.signal,
+        onProgress: options.onProgress,
+      });
+      const fields = source.fieldNames.filter((field) => !["mb_width", "mb_height", "mb_area"].includes(field));
+      const built = buildMinimumBoundingBoxSql({
+        layer: source.alias,
+        geometry: source.geometryColumn,
+        fields,
+      });
+      const layerName = sanitizeLayerName(options.outputLayerName, "bounding_box");
+      return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
     });
   }
 

@@ -3443,7 +3443,7 @@ impl DbStudioNextApp {
                     if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
-                    if ui.button("GIS AI (54 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
+                    if ui.button("GIS AI (58 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
                     if ui.button("AI 助手").clicked() { self.toggle_drawer(RightDrawer::AiAssistant); ui.close_menu(); }
                     if ui.button("BI 图表 / 仪表盘").clicked() { self.toggle_drawer(RightDrawer::BiCharts); ui.close_menu(); }
                     if ui.button("关闭右侧抽屉").clicked() { self.drawer = RightDrawer::None; ui.close_menu(); }
@@ -9539,7 +9539,7 @@ impl DbStudioNextApp {
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 1.0;
                                         ui.label(RichText::new("GIS AI 助手").strong().size(14.0).color(pal.text));
-                                        ui.label(RichText::new("54 个可控空间工具 · 审批门控执行").size(10.5).color(pal.text_muted));
+                                        ui.label(RichText::new("58 个可控空间工具 · 审批门控执行").size(10.5).color(pal.text_muted));
                                     });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
@@ -14267,7 +14267,7 @@ impl DbStudioNextApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let tools_kind = if self.agent_show_tools_catalog { BtnKind::Primary } else { BtnKind::Default };
-                if antd_button(ui, "54 工具", Some(Icon::Sliders), tools_kind, dark).on_hover_text("展开受控工具目录").clicked() {
+                if antd_button(ui, "58 工具", Some(Icon::Sliders), tools_kind, dark).on_hover_text("展开受控工具目录").clicked() {
                     self.agent_show_tools_catalog = !self.agent_show_tools_catalog;
                 }
                 let hist_active = self.agent_history_open;
@@ -14944,56 +14944,160 @@ impl DbStudioNextApp {
                         }
                     });
 
-                // Optional expandable 54-tool catalog
+                // Optional expandable 58-tool catalog (aligned action column + pill badges)
                 if self.agent_show_tools_catalog {
                     ui.add_space(8.0);
+                    let all_tools = gis_agent::implemented_tool_descriptors();
+                    let term = self.agent_tool_filter.trim().to_ascii_lowercase();
+                    let filtered_tools: Vec<_> = all_tools
+                        .into_iter()
+                        .filter(|t| self.agent_category_filter.is_none_or(|c| t.category == c))
+                        .filter(|t| {
+                            term.is_empty()
+                                || t.name.contains(&term)
+                                || t.description.to_ascii_lowercase().contains(&term)
+                        })
+                        .collect();
                     egui::Frame::new()
                         .fill(card_bg)
                         .stroke(Stroke::new(1.0_f32, border_col))
                         .corner_radius(CornerRadius::same(10))
-                        .inner_margin(Margin::same(10))
+                        .inner_margin(Margin::same(12))
                         .show(ui, |ui| {
-                            ui.set_width(dw - 20.0);
-                            ui.add(egui::TextEdit::singleline(&mut self.agent_tool_filter).desired_width(f32::INFINITY).hint_text("搜索 54 个 GIS 工具..."));
+                            let inner_w = (dw - 24.0).max(220.0);
+                            ui.set_width(inner_w);
+                            // Header row
+                            ui.horizontal(|ui| {
+                                let (ir, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
+                                paint_icon(ui.painter(), ir, Icon::Sliders, accent);
+                                ui.label(RichText::new("可控工具目录").strong().size(12.0).color(fg));
+                                egui::Frame::new()
+                                    .fill(soft_bg)
+                                    .corner_radius(CornerRadius::same(9))
+                                    .inner_margin(Margin::symmetric(6, 1))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(format!("{} 个", filtered_tools.len())).size(10.5).color(accent));
+                                    });
+                            });
+                            ui.add_space(6.0);
+                            // Search bar
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.agent_tool_filter)
+                                    .desired_width(inner_w)
+                                    .margin(Margin::symmetric(8, 5))
+                                    .hint_text("搜索工具名称或功能描述…"),
+                            );
+                            ui.add_space(6.0);
+                            // Category filter chips
                             ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
                                 for (label, cat) in [
                                     ("全部", None), ("核心", Some(ToolCategory::Core)), ("转换", Some(ToolCategory::Data)),
                                     ("叠加", Some(ToolCategory::Overlay)), ("矢量", Some(ToolCategory::VectorAdvanced)), ("栅格", Some(ToolCategory::Raster)),
                                 ] {
-                                    if ui.selectable_label(self.agent_category_filter == cat, label).clicked() {
+                                    let active = self.agent_category_filter == cat;
+                                    let bg = if active {
+                                        accent
+                                    } else if dark {
+                                        Color32::from_rgb(0x2B, 0x33, 0x30)
+                                    } else {
+                                        Color32::from_rgb(0xF1, 0xF5, 0xF9)
+                                    };
+                                    let tc = if active { Color32::WHITE } else { fg };
+                                    let resp = ui.add(
+                                        egui::Button::new(RichText::new(label).size(11.0).color(tc))
+                                            .fill(bg)
+                                            .stroke(Stroke::new(1.0_f32, if active { accent } else { border_col }))
+                                            .corner_radius(CornerRadius::same(12))
+                                            .min_size(Vec2::new(42.0, 22.0)),
+                                    );
+                                    if resp.clicked() {
                                         self.agent_category_filter = cat;
                                     }
                                 }
                             });
-                            let term = self.agent_tool_filter.trim().to_ascii_lowercase();
-                            for t in gis_agent::implemented_tool_descriptors() {
-                                if let Some(c) = self.agent_category_filter {
-                                    if t.category != c { continue; }
-                                }
-                                if !term.is_empty() && !t.name.contains(&term) && !t.description.to_ascii_lowercase().contains(&term) { continue; }
-                                ui.horizontal(|ui| {
-                                    let rc = match t.risk { RiskLevel::L1 => BRAND_EMERALD, RiskLevel::L2 => accent, RiskLevel::L3 => BRAND_WARN };
-                                    ui.colored_label(rc, RichText::new(format!("[{}]", t.risk.as_str())).size(10.5));
-                                    ui.label(RichText::new(t.name).monospace().size(10.5).color(fg));
-                                    ui.add(egui::Label::new(RichText::new(t.description).size(10.0).color(muted)).truncate());
-                                    if antd_button(
-                                        ui,
-                                        if t.risk == RiskLevel::L3 { "审批" } else { "运行" },
-                                        Some(Icon::Play),
-                                        if t.risk == RiskLevel::L3 { BtnKind::Default } else { BtnKind::Primary },
-                                        dark,
-                                    )
-                                        .on_hover_text(format!(
-                                            "{}工具 {}",
-                                            if t.risk == RiskLevel::L3 { "审批并运行 L3 " } else { "立即运行" },
-                                            t.name
-                                        ))
-                                        .clicked()
-                                    {
-                                        manual_tool_run = Some(t.name);
+                            ui.add_space(8.0);
+                            // Scrollable aligned tool list
+                            ScrollArea::vertical()
+                                .id_salt("agent_tools_catalog_scroll")
+                                .max_height(360.0)
+                                .auto_shrink([false, true])
+                                .show(ui, |ui| {
+                                    ui.set_width(inner_w);
+                                    if filtered_tools.is_empty() {
+                                        ui.add_space(8.0);
+                                        ui.label(RichText::new("未找到匹配的工具").size(11.0).color(muted));
+                                        ui.add_space(8.0);
+                                    }
+                                    for t in filtered_tools {
+                                        let (rc, rbg) = match t.risk {
+                                            RiskLevel::L1 => (
+                                                BRAND_EMERALD,
+                                                if dark { Color32::from_rgba_unmultiplied(0x52, 0xC4, 0x1A, 38) } else { Color32::from_rgb(0xEC, 0xFD, 0xF5) },
+                                            ),
+                                            RiskLevel::L2 => (
+                                                accent,
+                                                if dark { Color32::from_rgba_unmultiplied(0x16, 0x77, 0xFF, 38) } else { Color32::from_rgb(0xEF, 0xF6, 0xFF) },
+                                            ),
+                                            RiskLevel::L3 => (
+                                                BRAND_WARN,
+                                                if dark { Color32::from_rgba_unmultiplied(0xFA, 0x8C, 0x16, 38) } else { Color32::from_rgb(0xFF, 0xF7, 0xED) },
+                                            ),
+                                        };
+                                        egui::Frame::new()
+                                            .fill(subtle_bg)
+                                            .stroke(Stroke::new(1.0_f32, border_col))
+                                            .corner_radius(CornerRadius::same(6))
+                                            .inner_margin(Margin::symmetric(8, 6))
+                                            .show(ui, |ui| {
+                                                let row_w = (inner_w - 22.0).max(180.0);
+                                                let btn_reserve = 74.0_f32;
+                                                let info_w = (row_w - btn_reserve - 8.0).max(100.0);
+                                                ui.set_width(row_w);
+                                                ui.horizontal(|ui| {
+                                                    ui.allocate_ui_with_layout(
+                                                        Vec2::new(info_w, 30.0),
+                                                        egui::Layout::top_down(egui::Align::Min),
+                                                        |ui| {
+                                                            ui.spacing_mut().item_spacing.y = 2.0;
+                                                            ui.horizontal(|ui| {
+                                                                ui.spacing_mut().item_spacing.x = 6.0;
+                                                                egui::Frame::new()
+                                                                    .fill(rbg)
+                                                                    .stroke(Stroke::new(0.8_f32, rc.gamma_multiply(0.45)))
+                                                                    .corner_radius(CornerRadius::same(4))
+                                                                    .inner_margin(Margin::symmetric(5, 1))
+                                                                    .show(ui, |ui| {
+                                                                        ui.label(RichText::new(t.risk.as_str()).strong().size(9.5).color(rc));
+                                                                    });
+                                                                ui.label(RichText::new(t.name).monospace().strong().size(11.0).color(fg));
+                                                            });
+                                                            ui.add(egui::Label::new(RichText::new(t.description).size(10.5).color(muted)).truncate());
+                                                        },
+                                                    );
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        if antd_button(
+                                                            ui,
+                                                            if t.risk == RiskLevel::L3 { "审批" } else { "运行" },
+                                                            Some(Icon::Play),
+                                                            if t.risk == RiskLevel::L3 { BtnKind::Default } else { BtnKind::Primary },
+                                                            dark,
+                                                        )
+                                                            .on_hover_text(format!(
+                                                                "{}工具 {}",
+                                                                if t.risk == RiskLevel::L3 { "审批并运行 L3 " } else { "立即运行" },
+                                                                t.name
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            manual_tool_run = Some(t.name);
+                                                        }
+                                                    });
+                                                });
+                                            });
+                                        ui.add_space(4.0);
                                     }
                                 });
-                            }
                         });
                 }
             });

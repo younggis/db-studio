@@ -47,10 +47,10 @@ pub fn classify_spatial_geometry_type(ty: &str) -> SpatialGeometryClass {
 pub fn spatial_preview_feature_limit(class: SpatialGeometryClass) -> usize {
     match class {
         SpatialGeometryClass::Point => 100_000,
-        SpatialGeometryClass::MultiPoint => 100_000,
-        SpatialGeometryClass::Line => 100_000,
-        SpatialGeometryClass::Polygon => 100_000,
-        SpatialGeometryClass::Mixed => 100_000,
+        SpatialGeometryClass::MultiPoint => 50_000,
+        SpatialGeometryClass::Line => 40_000,
+        SpatialGeometryClass::Polygon => 10_000,
+        SpatialGeometryClass::Mixed => 10_000,
     }
 }
 

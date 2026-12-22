@@ -446,6 +446,72 @@ describe.skipIf(!gdalAvailable)("GDAL spatial analysis integration", () => {
     )).rejects.toMatchObject({ code: "CRS_MISMATCH" });
   }, 240_000);
 
+  it("builds Delaunay triangles, polygon boundaries, closed lines and bounding boxes", async () => {
+    const delaunayPointsPath = path.join(root, "delaunay-points.geojson");
+    await writeFile(delaunayPointsPath, JSON.stringify({
+      type: "FeatureCollection",
+      features: [
+        { type: "Feature", properties: { pid: 1 }, geometry: { type: "Point", coordinates: [116, 39] } },
+        { type: "Feature", properties: { pid: 2 }, geometry: { type: "Point", coordinates: [117, 39] } },
+        { type: "Feature", properties: { pid: 3 }, geometry: { type: "Point", coordinates: [116.5, 40] } },
+        { type: "Feature", properties: { pid: 4 }, geometry: { type: "Point", coordinates: [116.5, 39.5] } },
+      ],
+    }));
+    const triangles = output("delaunay.gpkg");
+    const triangleResult = await analysis.delaunayTriangulation(delaunayPointsPath, triangles);
+    expect(triangleResult.featureCount).toBe(3);
+    expect(triangleResult.fields.map((field) => field.name)).toEqual(expect.arrayContaining(["tri_id", "area_sq"]));
+    const trianglePreview = await gdal.previewAttributes(triangles, { limit: 5, sourceEncoding: "UTF-8" });
+    expect(Number(trianglePreview.rows[0]!.area_sq)).toBeGreaterThan(0);
+    await expect(analysis.delaunayTriangulation(
+      path.join(root, "polys.geojson"),
+      output("delaunay-too-few.gpkg"),
+    )).rejects.toMatchObject({ code: "INVALID_ARGUMENT" });
+
+    const boundaries = output("boundaries.gpkg");
+    const boundaryResult = await analysis.polygonsToLines(path.join(root, "polys.geojson"), boundaries);
+    expect(boundaryResult.featureCount).toBe(2);
+    expect(boundaryResult.geometryType?.toLowerCase()).toContain("line");
+    expect(boundaryResult.fields.map((field) => field.name)).toEqual(expect.arrayContaining(["name", "_ring_index"]));
+
+    const linesPath = path.join(root, "lines.geojson");
+    await writeFile(linesPath, JSON.stringify({
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: { name: "open" },
+          geometry: { type: "LineString", coordinates: [[116, 39], [117, 39], [117, 40], [116, 40]] },
+        },
+        {
+          type: "Feature",
+          properties: { name: "closed" },
+          geometry: { type: "LineString", coordinates: [[118, 39], [119, 39], [119, 40], [118, 39]] },
+        },
+        {
+          type: "Feature",
+          properties: { name: "too-short" },
+          geometry: { type: "LineString", coordinates: [[120, 39], [121, 39]] },
+        },
+      ],
+    }));
+    const closed = output("closed-polygons.gpkg");
+    const closedResult = await analysis.linesToPolygons(linesPath, closed);
+    expect(closedResult.featureCount).toBe(2);
+    expect(closedResult.geometryType?.toLowerCase()).toContain("polygon");
+    expect(closedResult.fields.map((field) => field.name)).toContain("name");
+
+    const boxes = output("bounding-boxes.gpkg");
+    const boxResult = await analysis.minimumBoundingBox(path.join(root, "polys.geojson"), boxes);
+    expect(boxResult.featureCount).toBe(2);
+    expect(boxResult.fields.map((field) => field.name)).toEqual(expect.arrayContaining(["mb_width", "mb_height", "mb_area"]));
+    const boxPreview = await gdal.previewAttributes(boxes, { limit: 5, sourceEncoding: "UTF-8" });
+    const boxRow = boxPreview.rows.find((row) => row.name === "A")!;
+    expect(Number(boxRow.mb_width)).toBeCloseTo(1, 6);
+    expect(Number(boxRow.mb_height)).toBeCloseTo(1, 6);
+    expect(Number(boxRow.mb_area)).toBeCloseTo(1, 6);
+  }, 240_000);
+
   it("reports unsupported Voronoi explicitly and aborts pre-cancelled work", async () => {
     await expect(analysis.voronoi(
       path.join(root, "points.geojson"),

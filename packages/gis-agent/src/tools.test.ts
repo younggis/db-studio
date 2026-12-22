@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
-import { GdalService, type GdalPostgresConnection } from "@db-studio/gis";
+import { GdalService, SpatialAnalysisService, type GdalPostgresConnection } from "@db-studio/gis";
 import { createGisToolRegistry, type GisToolRuntime } from "./tools.js";
 import { ScopeGuard, createSessionScope, datasetHandleFromRasterInfo } from "./scope.js";
 import type { DatasetHandle } from "./types.js";
@@ -278,4 +278,92 @@ describe.skipIf(!realGdalBin)("local raster agent tools (no PostGIS)", () => {
       mode: "slope",
     }, ctx)).rejects.toThrow(/不是栅格图层/);
   }, 300_000);
+});
+
+describe.skipIf(!realGdalBin)("local vector agent tools parity", () => {
+  it("executes Delaunay, polygons-to-lines, lines-to-polygons and minimum bounding box as temp layers", async () => {
+    const gdal = new GdalService(realGdalEnv);
+    const dir = path.join(root, "vector-tools");
+    mkdirSync(dir, { recursive: true });
+    const inputs = {
+      points: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: { pid: 1 }, geometry: { type: "Point", coordinates: [116, 39] } },
+          { type: "Feature", properties: { pid: 2 }, geometry: { type: "Point", coordinates: [117, 39] } },
+          { type: "Feature", properties: { pid: 3 }, geometry: { type: "Point", coordinates: [116.5, 40] } },
+          { type: "Feature", properties: { pid: 4 }, geometry: { type: "Point", coordinates: [116.5, 39.5] } },
+        ],
+      },
+      polygons: {
+        type: "FeatureCollection",
+        features: [{
+          type: "Feature",
+          properties: { name: "A" },
+          geometry: { type: "Polygon", coordinates: [[[116, 39], [117, 39], [117, 40], [116, 40], [116, 39]]] },
+        }],
+      },
+      lines: {
+        type: "FeatureCollection",
+        features: [
+          { type: "Feature", properties: { name: "open" }, geometry: { type: "LineString", coordinates: [[116, 39], [117, 39], [117, 40], [116, 40]] } },
+          { type: "Feature", properties: { name: "closed" }, geometry: { type: "LineString", coordinates: [[118, 39], [119, 39], [119, 40], [118, 39]] } },
+        ],
+      },
+    };
+    const toHandle = (handleId: string, name: keyof typeof inputs): DatasetHandle => {
+      const filePath = path.join(dir, `${name}.geojson`);
+      writeFileSync(filePath, JSON.stringify(inputs[name]));
+      return {
+        handleId,
+        kind: "local_file",
+        displayName: `${name}.geojson`,
+        resolvedPath: filePath,
+        layerName: name,
+        metadata: {
+          driver: "GeoJSON",
+          geometryType: name === "points" ? "Point" : name === "lines" ? "LineString" : "Polygon",
+          featureCount: inputs[name].features.length,
+          crsCode: "EPSG:4326",
+          crsUnit: "degree",
+          bbox: [116, 39, 119, 40],
+          plain: true,
+          fields: [{ name: "name", type: "String" }],
+        } as never,
+      };
+    };
+    const scope = createSessionScope({
+      sessionId: "vector-tools",
+      allowedOutputDir: path.join(dir, "exports"),
+      sessionTempDir: path.join(dir, "temp"),
+      activeInputs: [toHandle("L1", "points"), toHandle("L2", "polygons"), toHandle("L3", "lines")],
+    });
+    const ctx: GisToolRuntime = {
+      scope,
+      guard: new ScopeGuard(scope),
+      gdal,
+      analysis: new SpatialAnalysisService({ gdal, tempRoot: scope.sessionTempDir }),
+    };
+    const registry = createGisToolRegistry();
+
+    const triangles = await registry.execute("gis_delaunay_triangulation", { sourceHandle: "L1" }, ctx);
+    expect(triangles.outputHandle).toBe("T1");
+    expect(triangles.data.featureCount).toBe(3);
+
+    const boundaries = await registry.execute("gis_polygons_to_lines", { sourceHandle: "L2" }, ctx);
+    expect(boundaries.outputHandle).toBe("T2");
+    expect(boundaries.data.featureCount).toBe(1);
+    expect((boundaries.data.fields as Array<{ name: string }>).map((field) => field.name)).toContain("_ring_index");
+
+    const closed = await registry.execute("gis_lines_to_polygons", { sourceHandle: "L3" }, ctx);
+    expect(closed.outputHandle).toBe("T3");
+    expect(closed.data.featureCount).toBe(2);
+
+    const boxes = await registry.execute("gis_minimum_bounding_box", { sourceHandle: "L2" }, ctx);
+    expect(boxes.outputHandle).toBe("T4");
+    expect(boxes.data.featureCount).toBe(1);
+    expect((boxes.data.fields as Array<{ name: string }>).map((field) => field.name)).toEqual(
+      expect.arrayContaining(["mb_width", "mb_height", "mb_area"]),
+    );
+  }, 180_000);
 });

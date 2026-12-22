@@ -207,6 +207,25 @@ export declare function buildSplitPolygonByLineSql(options: {
     lineLayer: string;
     lineGeometry: string;
 }): BuiltSql;
+export declare function buildDelaunayTriangulationSql(options: {
+    layer: string;
+    geometry: string;
+}): BuiltSql;
+export declare function buildPolygonsToLinesSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+}): BuiltSql;
+export declare function buildLinesToPolygonsSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+}): BuiltSql;
+export declare function buildMinimumBoundingBoxSql(options: {
+    layer: string;
+    geometry: string;
+    fields: string[];
+}): BuiltSql;
 export declare function buildPostgisClipSql(options: {
     schema: string;
     table: string;

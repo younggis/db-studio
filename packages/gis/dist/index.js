@@ -18,6 +18,8 @@ export { detectGisEncoding, findInvalidDbfUtf8Field } from "./encoding.js";
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
 export { formatGdalCommand, sanitizeGdalArgs, sanitizeGdalLogText, } from "./logging.js";
 export { clearGdalCapabilityCache, probeGdalSpatialCapabilities, resolveGdalRuntimeEnvironment, } from "./runtime.js";
+import { getGisNativeStatus, loadGisNativeAddon, pickGdalEnvMap, resetGisNativeCache, resolveGisEngineMode, resolveNativeGdalBin, } from "./native.js";
+export { getGisNativeStatus, loadGisNativeAddon, resetGisNativeCache, resolveGisEngineMode, };
 export * from "./analysis/index.js";
 const WKT_DIMENSION_GEOMETRY_TYPES = "(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION|CIRCULARSTRING|COMPOUNDCURVE|CURVEPOLYGON|MULTICURVE|MULTISURFACE|TRIANGLE|TIN|POLYHEDRALSURFACE)";
 const WKT_DIMENSION_MARKER = new RegExp(`^\\s*${WKT_DIMENSION_GEOMETRY_TYPES}\\s+(ZM|Z|M)\\b`, "i");
@@ -168,6 +170,9 @@ export class GdalService {
         }
         catch { /* Logging callbacks must never break GIS operations. */ }
     }
+    getRuntimeEnv() {
+        return this.env;
+    }
     async inspect(filePath, options = {}) {
         this.assertInputFile(filePath);
         const executable = this.requireExecutable("ogrinfo");
@@ -177,13 +182,33 @@ export class GdalService {
         const companionWarnings = await inspectCompanionWarnings(filePath);
         let warnings = [...companionWarnings, ...encoding.warnings, ...(prepared.warnings ?? [])];
         try {
-            const { stdout } = await executeFile(executable, ["-json", "-ro", "-so", "-al", ...openOptionArguments(prepared), prepared.path], prepared.env);
+            const native = loadGisNativeAddon(this.env);
+            const nativeGdalBin = native?.gdalInspectAsync ? resolveNativeGdalBin(prepared.env) : null;
             let raw;
-            try {
-                raw = JSON.parse(stdout);
+            if (native?.gdalInspectAsync && nativeGdalBin) {
+                try {
+                    const jsonStr = await native.gdalInspectAsync(JSON.stringify({
+                        path: prepared.path,
+                        openOptions: prepared.openOptions ?? [],
+                        gdalBin: nativeGdalBin,
+                        env: pickGdalEnvMap(prepared.env),
+                    }));
+                    raw = JSON.parse(jsonStr);
+                }
+                catch (nativeError) {
+                    if (resolveGisEngineMode(this.env) === "rust")
+                        throw nativeError;
+                    // Graceful fallback to ogrinfo CLI in auto mode.
+                }
             }
-            catch {
-                throw new Error("OGR returned invalid JSON while inspecting the GIS file.");
+            if (!raw) {
+                const { stdout } = await executeFile(executable, ["-json", "-ro", "-so", "-al", ...openOptionArguments(prepared), prepared.path], prepared.env);
+                try {
+                    raw = JSON.parse(stdout);
+                }
+                catch {
+                    throw new Error("OGR returned invalid JSON while inspecting the GIS file.");
+                }
             }
             const driver = asString(raw.driverShortName) || "Unknown";
             encoding = encodingForGisDriver(driver, encoding);
@@ -214,11 +239,38 @@ export class GdalService {
     }
     async inspectRaster(filePath) {
         this.assertInputFile(filePath);
+        const resolved = path.resolve(filePath);
+        const native = loadGisNativeAddon(this.env);
+        const nativeGdalBin = native?.gdalInspectRasterAsync ? resolveNativeGdalBin(this.env) : null;
+        if (native?.gdalInspectRasterAsync && nativeGdalBin) {
+            try {
+                const parsed = JSON.parse(await native.gdalInspectRasterAsync(JSON.stringify({
+                    path: resolved,
+                    gdalBin: nativeGdalBin,
+                    env: pickGdalEnvMap(this.env),
+                })));
+                return {
+                    path: resolved,
+                    driver: parsed.driverShortName || "Unknown",
+                    format: formatLabel(parsed.driverShortName || "Unknown", parsed.driverLongName || null),
+                    width: parsed.width,
+                    height: parsed.height,
+                    bandCount: parsed.bandCount,
+                    bands: parsed.bands,
+                    crs: parsed.crs ? compactCrsDefinition(parsed.crs) : null,
+                    extent: parsed.extent,
+                    pixelSize: parsed.pixelSize,
+                };
+            }
+            catch (nativeError) {
+                if (resolveGisEngineMode(this.env) === "rust")
+                    throw nativeError;
+            }
+        }
         const executable = this.resolveRasterExecutable("gdalinfo");
         if (!executable) {
             throw new Error("未找到 gdalinfo，无法读取栅格文件。请确认随包 GDAL 完整或安装 GDAL/QGIS。");
         }
-        const resolved = path.resolve(filePath);
         const { stdout } = await executeFile(executable, ["-json", resolved], this.env, undefined, 16 * 1024 * 1024);
         let raw;
         try {
@@ -332,6 +384,39 @@ export class GdalService {
         }
         const prepared = await prepareGisInput(filePath, selectedEncoding, this.env, options.zipFilenameEncoding);
         try {
+            const native = loadGisNativeAddon(this.env);
+            const nativeGdalBin = native?.gdalPreviewAttributesAsync ? resolveNativeGdalBin(prepared.env) : null;
+            if (native?.gdalPreviewAttributesAsync && nativeGdalBin) {
+                try {
+                    const rawPreview = JSON.parse(await native.gdalPreviewAttributesAsync(JSON.stringify({
+                        path: prepared.path,
+                        layerName: layer.name,
+                        limit,
+                        maxBytes: 48 * 1024 * 1024,
+                        openOptions: prepared.openOptions ?? [],
+                        gdalBin: nativeGdalBin,
+                        env: pickGdalEnvMap(prepared.env),
+                    })));
+                    if (rawPreview.truncatedByBytes) {
+                        warnings.push(`图层原始几何体积较大，已按原始几何预览前 ${rawPreview.rows.length.toLocaleString()} 个要素（导入全量数据不受影响）。`);
+                    }
+                    return {
+                        layer: layer.name,
+                        fields: layer.fields,
+                        rows: rawPreview.rows,
+                        features: rawPreview.geometries.map((geometry) => ({ geometry: geometry ?? null })),
+                        featureCount: layer.featureCount,
+                        encoding: dataset.encoding,
+                        requiresUserChoice: false,
+                        warnings,
+                        geometrySimplified: false,
+                    };
+                }
+                catch (nativeError) {
+                    if (resolveGisEngineMode(this.env) === "rust")
+                        throw nativeError;
+                }
+            }
             const executable = this.requireExecutable("ogr2ogr");
             const args = [
                 "-f", "GeoJSON", "/vsistdout/", "-limit", String(limit),
@@ -684,7 +769,45 @@ export class GdalService {
             }
             temporary = await createTemporaryOutput(resolvedOutput);
             args[2] = temporary.output;
-            await this.runOgr2Ogr(args, operationOptions, prepared.env);
+            const native = loadGisNativeAddon(this.env);
+            const nativeGdalBin = native?.gdalConvertVectorAsync ? resolveNativeGdalBin(prepared.env) : null;
+            let translatedInProcess = false;
+            if (native?.gdalConvertVectorAsync && nativeGdalBin && !operationOptions.signal?.aborted && !this.onLog) {
+                try {
+                    const translateArgs = [];
+                    for (let i = 0; i < args.length; i += 1) {
+                        const token = args[i];
+                        if (token === "-progress")
+                            continue;
+                        if (token === "-oo") {
+                            i += 1;
+                            continue;
+                        }
+                        if (i === 2 && token === temporary.output)
+                            continue;
+                        if (token === prepared.path)
+                            continue;
+                        translateArgs.push(token);
+                    }
+                    await native.gdalConvertVectorAsync(JSON.stringify({
+                        inputPath: prepared.path,
+                        outputPath: temporary.output,
+                        args: translateArgs,
+                        openOptions: prepared.openOptions ?? [],
+                        gdalBin: nativeGdalBin,
+                        env: pickGdalEnvMap(prepared.env),
+                    }));
+                    operationOptions.onProgress?.(100);
+                    translatedInProcess = true;
+                }
+                catch (nativeError) {
+                    if (resolveGisEngineMode(this.env) === "rust")
+                        throw nativeError;
+                }
+            }
+            if (!translatedInProcess) {
+                await this.runOgr2Ogr(args, operationOptions, prepared.env);
+            }
             await normalizeCsvGeometryHeader(temporary.output);
             const info = await this.inspect(temporary.output);
             await commitTemporaryOutput(temporary.directory, resolvedOutput);
@@ -974,6 +1097,34 @@ export class GdalService {
     }
     async scanFeatureDimensions(prepared, sourceLayer, spatialFilter, operationOptions) {
         /* dimensionEarlyStop */
+        const native = loadGisNativeAddon(this.env);
+        const nativeGdalBin = native?.gdalScanDimensionsAsync ? resolveNativeGdalBin(prepared.env) : null;
+        if (native?.gdalScanDimensionsAsync && nativeGdalBin && !operationOptions.signal?.aborted) {
+            try {
+                const parsed = JSON.parse(await native.gdalScanDimensionsAsync(JSON.stringify({
+                    path: prepared.path,
+                    layerName: sourceLayer,
+                    openOptions: prepared.openOptions ?? [],
+                    spatialFilter: spatialFilter ? [spatialFilter.minX, spatialFilter.minY, spatialFilter.maxX, spatialFilter.maxY] : null,
+                    gdalBin: nativeGdalBin,
+                    env: pickGdalEnvMap(prepared.env),
+                })));
+                operationOptions.onProgress?.(20);
+                return {
+                    signatures: new Set(parsed.signatures),
+                    hasZ: parsed.hasZ,
+                    hasM: parsed.hasM,
+                    mixed: parsed.mixed,
+                    hasMissingZ: parsed.hasMissingZ,
+                    hasMissingM: parsed.hasMissingM,
+                    targetSuffix: parsed.targetSuffix,
+                };
+            }
+            catch (nativeError) {
+                if (resolveGisEngineMode(this.env) === "rust")
+                    throw nativeError;
+            }
+        }
         const scanController = new AbortController();
         const signatures = new Set();
         let hasZ = false;

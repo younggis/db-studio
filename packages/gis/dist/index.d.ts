@@ -8,6 +8,8 @@ export { detectGisEncoding, findInvalidDbfUtf8Field, type InvalidDbfUtf8Field } 
 export { gisPreviewFeatureLimit, gisPreviewSimplifyTolerance } from "./preview.js";
 export { formatGdalCommand, sanitizeGdalArgs, sanitizeGdalLogText, type GdalLogLevel, type GdalStructuredLog, } from "./logging.js";
 export { clearGdalCapabilityCache, probeGdalSpatialCapabilities, resolveGdalRuntimeEnvironment, type GdalSpatialCapabilities, } from "./runtime.js";
+import { getGisNativeStatus, loadGisNativeAddon, resetGisNativeCache, resolveGisEngineMode, type GisEngineMode, type GisNativeAddon, type GisNativeEngineInfo, type GisNativeStatus } from "./native.js";
+export { getGisNativeStatus, loadGisNativeAddon, resetGisNativeCache, resolveGisEngineMode, type GisEngineMode, type GisNativeAddon, type GisNativeEngineInfo, type GisNativeStatus, };
 export * from "./analysis/index.js";
 export interface GisFieldInfo {
     name: string;
@@ -221,6 +223,7 @@ export declare class GdalService {
     /** Returns the probed SQLite/SpatiaLite/GEOS capabilities for this runtime. */
     spatialCapabilities(): GdalSpatialCapabilities;
     private emitLog;
+    getRuntimeEnv(): NodeJS.ProcessEnv;
     inspect(filePath: string, options?: GisInputOptions): Promise<GisDatasetInfo>;
     inspectRaster(filePath: string): Promise<GisRasterInfo>;
     renderRasterPreview(filePath: string, options?: {

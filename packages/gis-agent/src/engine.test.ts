@@ -174,12 +174,14 @@ describe("controlled GIS tool registry", () => {
       "gis_points_along_lines", "gis_create_grid", "gis_find_duplicates", "gis_delete_duplicates",
       "gis_topology_check", "gis_identity", "gis_sym_difference", "gis_split_line_at_point",
       "gis_split_polygon_by_line",
+      "gis_delaunay_triangulation", "gis_polygons_to_lines", "gis_lines_to_polygons", "gis_minimum_bounding_box",
       "gis_raster_terrain", "gis_raster_contour", "gis_vector_to_raster", "gis_raster_resample",
       "gis_raster_mosaic", "gis_raster_reclassify", "gis_raster_to_polygon", "gis_zonal_statistics",
       "gis_extract_raster_values", "gis_interpolate_raster",
     ]) {
       expect(names).toContain(required);
     }
+    expect(names).toHaveLength(58);
     for (const forbidden of ["shell", "exec", "fs_read", "fs_write", "bash", "terminal"]) {
       expect(names).not.toContain(forbidden);
     }

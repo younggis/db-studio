@@ -97,8 +97,23 @@ const nsisBundleDir = path.join(root, "src-tauri", "target", "release", "bundle"
 if (!portableOnly) {
   // Clear prior NSIS outputs so modern/legacy never pick up a stale installer from the other channel.
   fs.rmSync(nsisBundleDir, { recursive: true, force: true });
+  // The Tauri build copies `apps/tauri-sidecar/dist/bundle` into this staging
+  // directory without deleting files from the previous channel. Remove it so
+  // the legacy `node.exe`/`better-sqlite3` bundle never leaks into modern (or
+  // the modern bundle into legacy).
+  fs.rmSync(path.join(release, "sidecar"), { recursive: true, force: true });
   console.log(`package: building the ${channel} channel`);
   run(process.execPath, [pnpm, "exec", "tauri", "build", "--config", configs[channel]]);
+  const stagedSidecar = path.join(release, "sidecar");
+  if (channel === "modern") {
+    if (fs.existsSync(path.join(stagedSidecar, "node.exe"))
+      || fs.existsSync(path.join(stagedSidecar, "node_modules", "better-sqlite3"))) {
+      throw new Error("Modern sidecar staging contains legacy runtime files.");
+    }
+  } else if (!fs.existsSync(path.join(stagedSidecar, "node.exe"))
+    || !fs.existsSync(path.join(stagedSidecar, "node_modules", "better-sqlite3"))) {
+    throw new Error("Legacy sidecar staging is missing the bundled Node 18 runtime.");
+  }
 }
 
 const files = ["db-studio-desktop.exe"];

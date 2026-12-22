@@ -1,5 +1,6 @@
 import { createReadStream, createWriteStream } from "node:fs";
 import { createInterface } from "node:readline";
+import { loadGisNativeAddon, resolveGisEngineMode } from "./native.js";
 const PI = Math.PI;
 const X_PI = (PI * 3000.0) / 180.0;
 const KRASOVSKY_A = 6378245.0;
@@ -242,6 +243,25 @@ export function transformGeoJsonFeature(feature, from, to) {
 export async function transformGeoJsonSeqFile(inputPath, outputPath, from, to, signal) {
     if (signal?.aborted)
         throw new Error("GIS operation cancelled.");
+    const native = loadGisNativeAddon();
+    if (native?.transformGeoJsonSeqFileAsync) {
+        try {
+            await native.transformGeoJsonSeqFileAsync(JSON.stringify({
+                inputPath,
+                outputPath,
+                from,
+                to,
+            }));
+            if (signal?.aborted)
+                throw new Error("GIS operation cancelled.");
+            return;
+        }
+        catch (error) {
+            if (signal?.aborted || resolveGisEngineMode() === "rust")
+                throw error;
+            // Graceful fallback to JS streaming path in auto mode.
+        }
+    }
     const readStream = createReadStream(inputPath, { encoding: "utf8" });
     const writeStream = createWriteStream(outputPath, { encoding: "utf8" });
     const rl = createInterface({ input: readStream, crlfDelay: Infinity });

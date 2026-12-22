@@ -323,6 +323,66 @@ export function appendVectorAdvancedTools(tools) {
             return outcomeFromTemp("面被线分割", output, result);
         },
     });
+    tools.push({
+        name: "gis_delaunay_triangulation",
+        description: "Delaunay 三角剖分：对源要素质心构建三角网，输出每个三角形作为面要素的临时图层（L2）。",
+        risk: "L2",
+        inputSchema: schema({ sourceHandle: handleSchema }, ["sourceHandle"]),
+        async execute(args, ctx) {
+            const source = resolveLocalHandle(ctx, requireString(args, "sourceHandle"));
+            const { handle: output, result } = await createTempLayer(ctx, "gis_delaunay_triangulation", (outputPath) => ctx.analysis.delaunayTriangulation(source.filePath, outputPath, {
+                sourceLayer: source.handle.layerName,
+                signal: ctx.signal,
+                onProgress: (percent) => ctx.onProgress?.(percent),
+            }));
+            return outcomeFromTemp("Delaunay 三角剖分", output, result);
+        },
+    });
+    tools.push({
+        name: "gis_polygons_to_lines",
+        description: "面转线：提取面要素外环与内环边界，逐环输出线要素并追加 _ring_index 的临时图层（L2）。",
+        risk: "L2",
+        inputSchema: schema({ sourceHandle: handleSchema }, ["sourceHandle"]),
+        async execute(args, ctx) {
+            const source = resolveLocalHandle(ctx, requireString(args, "sourceHandle"));
+            const { handle: output, result } = await createTempLayer(ctx, "gis_polygons_to_lines", (outputPath) => ctx.analysis.polygonsToLines(source.filePath, outputPath, {
+                sourceLayer: source.handle.layerName,
+                signal: ctx.signal,
+                onProgress: (percent) => ctx.onProgress?.(percent),
+            }));
+            return outcomeFromTemp("面转线", output, result);
+        },
+    });
+    tools.push({
+        name: "gis_lines_to_polygons",
+        description: "线转面：将首尾闭合或可闭合的线要素连接成面要素，输出临时面图层（L2）。",
+        risk: "L2",
+        inputSchema: schema({ sourceHandle: handleSchema }, ["sourceHandle"]),
+        async execute(args, ctx) {
+            const source = resolveLocalHandle(ctx, requireString(args, "sourceHandle"));
+            const { handle: output, result } = await createTempLayer(ctx, "gis_lines_to_polygons", (outputPath) => ctx.analysis.linesToPolygons(source.filePath, outputPath, {
+                sourceLayer: source.handle.layerName,
+                signal: ctx.signal,
+                onProgress: (percent) => ctx.onProgress?.(percent),
+            }));
+            return outcomeFromTemp("线转面", output, result);
+        },
+    });
+    tools.push({
+        name: "gis_minimum_bounding_box",
+        description: "最小外接矩形：为每个要素生成轴对齐最小外接矩形，并追加 mb_width / mb_height / mb_area 字段，输出临时面图层（L2）。",
+        risk: "L2",
+        inputSchema: schema({ sourceHandle: handleSchema }, ["sourceHandle"]),
+        async execute(args, ctx) {
+            const source = resolveLocalHandle(ctx, requireString(args, "sourceHandle"));
+            const { handle: output, result } = await createTempLayer(ctx, "gis_minimum_bounding_box", (outputPath) => ctx.analysis.minimumBoundingBox(source.filePath, outputPath, {
+                sourceLayer: source.handle.layerName,
+                signal: ctx.signal,
+                onProgress: (percent) => ctx.onProgress?.(percent),
+            }));
+            return outcomeFromTemp("最小外接矩形", output, result);
+        },
+    });
     // Local raster terrain analysis, conversion and interpolation (no PostGIS required).
 }
 //# sourceMappingURL=descriptors-vector-advanced.js.map

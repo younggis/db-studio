@@ -27,9 +27,44 @@ const pending = new Map();
 const dialogs = [];
 let requestId = 0;
 const send = (message) => child.stdin.write(JSON.stringify(message) + "\n");
+
+function runWindowsDpapi(kind, data) {
+  const operation = kind === "dpapi-protect" ? "Protect" : "Unprotect";
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    "Add-Type -AssemblyName System.Security",
+    "$bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())",
+    `$result = [Security.Cryptography.ProtectedData]::${operation}($bytes, $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)`,
+    "[Console]::Out.Write([Convert]::ToBase64String($result))",
+  ].join("; ");
+  const encoded = Buffer.from(script, "utf16le").toString("base64");
+  const powershell = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  return new Promise((resolve, reject) => {
+    const worker = spawn(powershell, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], {
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "ignore"],
+    });
+    const output = [];
+    worker.stdout.on("data", (chunk) => output.push(chunk));
+    worker.once("error", reject);
+    worker.once("close", (code) => {
+      if (code !== 0) reject(new Error("Windows DPAPI helper failed with exit code " + code));
+      else resolve(Buffer.concat(output).toString("ascii").trim());
+    });
+    worker.stdin.end(data, "utf8");
+  });
+}
+
 createInterface({ input: child.stdout }).on("line", (line) => {
   const frame = JSON.parse(line);
   if (frame.hostRequest !== undefined) {
+    if (frame.kind === "dpapi-protect" || frame.kind === "dpapi-unprotect") {
+      void runWindowsDpapi(frame.kind, frame.data).then(
+        (data) => send({ hostReply: frame.hostRequest, data }),
+        (error) => send({ hostReply: frame.hostRequest, error: error instanceof Error ? error.message : String(error) }),
+      );
+      return;
+    }
     dialogs.push(frame);
     return;
   }

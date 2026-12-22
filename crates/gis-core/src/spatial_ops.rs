@@ -5,13 +5,14 @@
 //! `simplify`, `fix_geometry`, `check_geometry`, `spatial_filter`).
 
 use std::collections::BTreeMap;
-use std::ffi::{c_char, c_void, CString};
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
 
 use serde::{Deserialize, Serialize};
 
 use crate::gdal_ffi::{
-    gdal, GdalLibrary, OGREnvelope, OGRGeometryH, GDAL_OF_READONLY, GDAL_OF_VECTOR,
+    create_output_layer, gdal, GdalLibrary, OGREnvelope, OGRGeometryH, GDAL_OF_READONLY,
+    GDAL_OF_VECTOR,
 };
 use crate::geos_ffi::{geos, GeosCtx};
 use crate::parallel::par_try_map;
@@ -234,18 +235,21 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
             .map(|c| c.as_ptr())
             .unwrap_or_else(|| (gdal_lib.OGR_L_GetName)(src_layer));
         let src_srs = (gdal_lib.OGR_L_GetSpatialRef)(src_layer);
+        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
         // Use wkbUnknown (0) when geometry type can change (e.g. buffer/centroid/convex_hull/make_valid).
         let out_gtype: u32 = match op {
             "centroid" => 1,      // wkbPoint
             "buffer" => 6,        // wkbMultiPolygon / Polygon compatible via 0
             _ => 0,               // wkbUnknown
         };
-        let dst_layer = (gdal_lib.GDALDatasetCreateLayer)(
+        let dst_layer = create_output_layer(
+            gdal_lib,
             dst_ds,
             layer_name_ptr,
             src_srs,
             if out_gtype == 6 { 0 } else { out_gtype },
-            ptr::null(),
+            req.driver_name.as_deref().unwrap_or("GPKG"),
+            src_defn,
         );
         if dst_layer.is_null() {
             (gdal_lib.GDALClose)(dst_ds);
@@ -253,7 +257,6 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
             return Err(GisCoreError::GdalError("Unable to create output layer".into()));
         }
 
-        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
         let field_count = (gdal_lib.OGR_FD_GetFieldCount)(src_defn);
         for fi in 0..field_count {
             let fd = (gdal_lib.OGR_FD_GetFieldDefn)(src_defn, fi);
@@ -265,6 +268,7 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
         (gdal_lib.OGR_L_ResetReading)(src_layer);
 
         let mut written = 0usize;
+        let mut write_error: Option<String> = None;
         for maybe_out_wkb in &transformed_wkbs {
             let src_feat = (gdal_lib.OGR_L_GetNextFeature)(src_layer);
             if src_feat.is_null() {
@@ -278,14 +282,28 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
                     (gdal_lib.OGR_G_DestroyGeometry)(ogr_g);
                 }
             }
-            let _ = (gdal_lib.OGR_L_CreateFeature)(dst_layer, dst_feat);
+            let err = (gdal_lib.OGR_L_CreateFeature)(dst_layer, dst_feat);
             (gdal_lib.OGR_F_Destroy)(dst_feat);
             (gdal_lib.OGR_F_Destroy)(src_feat);
-            written += 1;
+            if err == 0 {
+                written += 1;
+            } else {
+                let message = CStr::from_ptr((gdal_lib.CPLGetLastErrorMsg)())
+                    .to_string_lossy()
+                    .into_owned();
+                if write_error.is_none() {
+                    write_error = Some(message);
+                }
+            }
         }
         let _ = (gdal_lib.OGR_L_CommitTransaction)(dst_layer);
         (gdal_lib.GDALClose)(dst_ds);
         (gdal_lib.GDALClose)(src_ds);
+        if let Some(message) = write_error {
+            return Err(GisCoreError::GdalError(format!(
+                "Unable to write output feature: {message}"
+            )));
+        }
 
         Ok(GeosSingleLayerOpResult {
             feature_count: written,
@@ -455,14 +473,21 @@ pub fn geos_spatial_filter(req: &GeosSpatialFilterRequest) -> Result<usize> {
             .as_ref()
             .map(|c| c.as_ptr())
             .unwrap_or_else(|| (gdal_lib.OGR_L_GetName)(src_layer));
-        let dst_layer = (gdal_lib.GDALDatasetCreateLayer)(
+        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
+        let dst_layer = create_output_layer(
+            gdal_lib,
             dst_ds,
             layer_name_ptr,
             (gdal_lib.OGR_L_GetSpatialRef)(src_layer),
             (gdal_lib.OGR_L_GetGeomType)(src_layer),
-            ptr::null(),
+            req.driver_name.as_deref().unwrap_or("GPKG"),
+            src_defn,
         );
-        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
+        if dst_layer.is_null() {
+            (gdal_lib.GDALClose)(dst_ds);
+            (gdal_lib.GDALClose)(src_ds);
+            return Err(GisCoreError::GdalError("Unable to create filter output layer".into()));
+        }
         let fc = (gdal_lib.OGR_FD_GetFieldCount)(src_defn);
         for fi in 0..fc {
             let _ = (gdal_lib.OGR_L_CreateField)(
@@ -475,6 +500,7 @@ pub fn geos_spatial_filter(req: &GeosSpatialFilterRequest) -> Result<usize> {
         let _ = (gdal_lib.OGR_L_StartTransaction)(dst_layer);
         (gdal_lib.OGR_L_ResetReading)(src_layer);
 
+        let mut write_error: Option<String> = None;
         for &keep in &matches {
             let src_feat = (gdal_lib.OGR_L_GetNextFeature)(src_layer);
             if src_feat.is_null() {
@@ -483,15 +509,28 @@ pub fn geos_spatial_filter(req: &GeosSpatialFilterRequest) -> Result<usize> {
             if keep {
                 let dst_feat = (gdal_lib.OGR_F_Create)(dst_defn);
                 let _ = (gdal_lib.OGR_F_SetFrom)(dst_feat, src_feat, 1);
-                let _ = (gdal_lib.OGR_L_CreateFeature)(dst_layer, dst_feat);
+                let err = (gdal_lib.OGR_L_CreateFeature)(dst_layer, dst_feat);
                 (gdal_lib.OGR_F_Destroy)(dst_feat);
-                written += 1;
+                if err == 0 {
+                    written += 1;
+                } else if write_error.is_none() {
+                    write_error = Some(
+                        CStr::from_ptr((gdal_lib.CPLGetLastErrorMsg)())
+                            .to_string_lossy()
+                            .into_owned(),
+                    );
+                }
             }
             (gdal_lib.OGR_F_Destroy)(src_feat);
         }
         let _ = (gdal_lib.OGR_L_CommitTransaction)(dst_layer);
         (gdal_lib.GDALClose)(dst_ds);
         (gdal_lib.GDALClose)(src_ds);
+        if let Some(message) = write_error {
+            return Err(GisCoreError::GdalError(format!(
+                "Unable to write filter feature: {message}"
+            )));
+        }
     }
 
     Ok(written)
@@ -593,13 +632,21 @@ pub fn geos_clip_layers(req: &GeosClipRequest) -> Result<usize> {
         let layer_name_ptr: *const c_char = out_layer_c.as_ref().map(|c| c.as_ptr())
             .unwrap_or_else(|| (gdal_lib.OGR_L_GetName)(src_layer));
         let src_srs = (gdal_lib.OGR_L_GetSpatialRef)(src_layer);
-        let dst_layer = (gdal_lib.GDALDatasetCreateLayer)(dst_ds, layer_name_ptr, src_srs, 0, ptr::null());
+        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
+        let dst_layer = create_output_layer(
+            gdal_lib,
+            dst_ds,
+            layer_name_ptr,
+            src_srs,
+            0,
+            req.driver_name.as_deref().unwrap_or("GPKG"),
+            src_defn,
+        );
         if dst_layer.is_null() {
             (gdal_lib.GDALClose)(dst_ds);
             (gdal_lib.GDALClose)(src_ds);
             return Err(GisCoreError::GdalError("Unable to create clip output layer".into()));
         }
-        let src_defn = (gdal_lib.OGR_L_GetLayerDefn)(src_layer);
         let field_count = (gdal_lib.OGR_FD_GetFieldCount)(src_defn);
         for fi in 0..field_count {
             let fd = (gdal_lib.OGR_FD_GetFieldDefn)(src_defn, fi);

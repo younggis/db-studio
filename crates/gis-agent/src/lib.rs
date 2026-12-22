@@ -1118,7 +1118,20 @@ impl AgentSession {
         if self.run_id.is_none() {
             self.run_id = Some(format!("run-{}", Uuid::new_v4().simple()));
         }
-        let out = if matches!(tool_name, "gis_buffer" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_fix_geometry" | "gis_attribute_filter" | "gis_clip" | "gis_spatial_filter" | "gis_calc_geometry" | "gis_reproject" | "gis_define_projection" | "gis_multipart_to_singlepart" | "gis_merge_layers" | "gis_dissolve" | "gis_xy_to_points" | "gis_raster_terrain" | "gis_raster_contour" | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic" | "gis_raster_to_polygon" | "gis_interpolate_raster" | "gis_create_grid" | "gis_delete_duplicates") {
+        let out = if matches!(tool_name,
+            "gis_buffer" | "gis_simplify" | "gis_centroid" | "gis_convex_hull" | "gis_fix_geometry"
+            | "gis_attribute_filter" | "gis_clip" | "gis_spatial_filter" | "gis_calc_geometry"
+            | "gis_reproject" | "gis_define_projection" | "gis_multipart_to_singlepart"
+            | "gis_merge_layers" | "gis_dissolve" | "gis_xy_to_points" | "gis_create_grid"
+            | "gis_delete_duplicates" | "gis_intersect" | "gis_identity" | "gis_difference"
+            | "gis_union" | "gis_sym_difference" | "gis_spatial_join" | "gis_nearest_neighbor"
+            | "gis_join_attribute" | "gis_calculate_field" | "gis_split_lines" | "gis_points_along_lines"
+            | "gis_split_line_at_point" | "gis_split_polygon_by_line" | "gis_voronoi"
+            | "gis_delaunay_triangulation" | "gis_polygons_to_lines" | "gis_lines_to_polygons"
+            | "gis_minimum_bounding_box" | "gis_raster_terrain" | "gis_raster_contour"
+            | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic"
+            | "gis_raster_to_polygon" | "gis_interpolate_raster" | "gis_raster_reclassify"
+        ) {
             Some(self.reserve_temp_id())
         } else { None };
         let args = Self::map_args(vec![("sourceHandle", json!(handle_id)), ("distanceMeters", json!(500.0))]);

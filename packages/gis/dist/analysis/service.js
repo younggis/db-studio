@@ -2,9 +2,10 @@ import { existsSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { GdalService, formatGdalCommand, geoPackageFidColumnName, geoPackageGeometryColumnName, } from "../index.js";
+import { GdalService, formatGdalCommand, geoPackageFidColumnName, geoPackageGeometryColumnName, loadGisNativeAddon, resolveGisEngineMode, } from "../index.js";
+import { pickGdalEnvMap, resolveNativeGdalBin } from "../native.js";
 import { crsCodesEqual, crsEpsgCode, crsUnitOf, normalizeCrsCode } from "./crs.js";
-import { SqlSafetyError, buildAttributeJoinSql, buildBufferSql, buildCalcGeometrySql, buildCalculateFieldSql, buildCreateGridSql, buildDeleteDuplicatesSql, buildDissolveSql, buildFindDuplicatesSql, buildGroupStatsSql, buildIdentitySql, buildNearestNeighborSql, buildPointsAlongLinesSql, buildSpatialFilterSql, buildSpatialJoinSql, buildSplitLineAtPointSql, buildSplitLinesSql, buildSplitPolygonByLineSql, buildSymDifferenceSql, buildXyToPointsSql, quoteSqlIdentifier, spatialPredicateSql, validateWhereClause, } from "./sql.js";
+import { SqlSafetyError, buildAttributeJoinSql, buildBufferSql, buildCalcGeometrySql, buildCalculateFieldSql, buildCreateGridSql, buildDelaunayTriangulationSql, buildDeleteDuplicatesSql, buildDissolveSql, buildFindDuplicatesSql, buildGroupStatsSql, buildIdentitySql, buildLinesToPolygonsSql, buildMinimumBoundingBoxSql, buildNearestNeighborSql, buildPointsAlongLinesSql, buildPolygonsToLinesSql, buildSpatialFilterSql, buildSpatialJoinSql, buildSplitLineAtPointSql, buildSplitLinesSql, buildSplitPolygonByLineSql, buildSymDifferenceSql, buildXyToPointsSql, quoteSqlIdentifier, spatialPredicateSql, validateWhereClause, } from "./sql.js";
 import { TempGpkgWorkspace } from "./workspace.js";
 import { compilePostgisOperation } from "./postgis-compiler.js";
 import { PostgisPushdownError, } from "./postgis-executor.js";
@@ -376,6 +377,31 @@ export class SpatialAnalysisService {
         const resolved = await this.prepareOutput(outputPath);
         const layerName = sanitizeLayerName(options.outputLayerName, source.layer.name);
         const startedAt = Date.now();
+        const runtimeEnv = this.gdal.getRuntimeEnv();
+        const native = loadGisNativeAddon(runtimeEnv);
+        const nativeGdalBin = native?.geosSingleLayerOpAsync ? resolveNativeGdalBin(runtimeEnv) : null;
+        if (native?.geosSingleLayerOpAsync && nativeGdalBin && !options.signal?.aborted && !this.externalLog) {
+            try {
+                await native.geosSingleLayerOpAsync(JSON.stringify({
+                    operation: "fix_geometry",
+                    inputPath: path.resolve(sourcePath),
+                    outputPath: resolved,
+                    driverName: driverForPath(resolved),
+                    layerName: source.layer.name,
+                    outputLayerName: layerName,
+                    gdalBin: nativeGdalBin,
+                    env: pickGdalEnvMap(runtimeEnv),
+                }));
+                options.onProgress?.(100);
+                return this.inspectOutput(resolved, layerName, startedAt);
+            }
+            catch (nativeError) {
+                if (resolveGisEngineMode(runtimeEnv) === "rust")
+                    throw nativeError;
+                if (existsSync(resolved))
+                    await rm(resolved, { force: true }).catch(() => undefined);
+            }
+        }
         const args = [
             "-f", driverForPath(resolved), resolved, sourcePath,
             ...(options.sourceLayer ? [options.sourceLayer] : []),
@@ -1204,6 +1230,97 @@ export class SpatialAnalysisService {
             return this.runSqlToOutput(workspace, sql, outputPath, layerName, options, options.groupByField ? [options.groupByField] : []);
         });
     }
+    async delaunayTriangulation(sourcePath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const geom = quoteSqlIdentifier(source.geometryColumn);
+            const layer = quoteSqlIdentifier(source.alias);
+            const countRows = await this.queryRows(workspace, `WITH __uniq AS (
+          SELECT DISTINCT ST_AsBinary(ST_Centroid(${geom})) AS __wkb
+          FROM ${layer} WHERE ${geom} IS NOT NULL AND NOT ST_IsEmpty(${geom})
+        ),
+        __tri AS (
+          SELECT ST_DelaunayTriangulation(ST_Collect(ST_GeomFromWKB(__wkb))) AS __geom FROM __uniq
+        )
+        SELECT COALESCE(ST_NumGeometries(__geom), 0) AS n FROM __tri`, options.signal);
+            if (Number(countRows[0]?.n ?? 0) < 1) {
+                throw new AnalysisError("Delaunay triangulation requires at least 3 non-collinear points.", "INVALID_ARGUMENT");
+            }
+            const built = buildDelaunayTriangulationSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "delaunay");
+            try {
+                return await this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+            }
+            catch (error) {
+                const message = error instanceof Error ? error.message : String(error);
+                if (/no such function:\s*ST_DelaunayTriangulation/i.test(message)) {
+                    throw new AnalysisUnsupportedError("ST_DelaunayTriangulation is not available in the current GDAL/SpatiaLite runtime. Upgrade GEOS to 3.12+.");
+                }
+                throw error;
+            }
+        });
+    }
+    async polygonsToLines(sourcePath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const fields = source.fieldNames.filter((field) => field !== "_ring_index");
+            const built = buildPolygonsToLinesSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "boundary_lines");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async linesToPolygons(sourcePath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const built = buildLinesToPolygonsSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields: source.fieldNames,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "closed_polygons");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
+    async minimumBoundingBox(sourcePath, outputPath, options = {}) {
+        return this.withWorkspace(async (workspace) => {
+            const source = await workspace.importLayer(sourcePath, {
+                ...toSourceLayerOption(options.sourceLayer),
+                alias: "src",
+                signal: options.signal,
+                onProgress: options.onProgress,
+            });
+            const fields = source.fieldNames.filter((field) => !["mb_width", "mb_height", "mb_area"].includes(field));
+            const built = buildMinimumBoundingBoxSql({
+                layer: source.alias,
+                geometry: source.geometryColumn,
+                fields,
+            });
+            const layerName = sanitizeLayerName(options.outputLayerName, "bounding_box");
+            return this.runSqlToOutput(workspace, built.sql, outputPath, layerName, options, built.outputColumns);
+        });
+    }
     async voronoi(sourcePath, outputPath, options = {}) {
         return this.withWorkspace(async (workspace) => {
             const source = await workspace.importLayer(sourcePath, {
@@ -1241,6 +1358,47 @@ export class SpatialAnalysisService {
         const predicate = options.predicate;
         if (predicate === "dwithin" && (options.distanceMeters === undefined || !Number.isFinite(options.distanceMeters) || options.distanceMeters < 0)) {
             throw new AnalysisError("dwithin spatial filter requires a non-negative distanceMeters.", "INVALID_ARGUMENT");
+        }
+        // Batch 1 fast-path: in-memory STR-tree + multi-core GEOS when both layers share
+        // the same CRS and no custom SQL logging is required.
+        const runtimeEnv = this.gdal.getRuntimeEnv();
+        const native = loadGisNativeAddon(runtimeEnv);
+        const nativeGdalBin = native?.geosSpatialFilterAsync ? resolveNativeGdalBin(runtimeEnv) : null;
+        if (native?.geosSpatialFilterAsync && nativeGdalBin && !options.signal?.aborted && !this.externalLog) {
+            try {
+                const targetInfo = await this.selectLayer(targetPath, options.sourceLayer);
+                const predInfo = await this.selectLayer(predicatePath, options.predicateLayer);
+                if (crsCodesEqual(targetInfo.layer.crs, predInfo.layer.crs)) {
+                    const resolved = await this.prepareOutput(outputPath);
+                    const layerName = sanitizeLayerName(options.outputLayerName, targetInfo.layer.name);
+                    const startedAt = Date.now();
+                    try {
+                        await native.geosSpatialFilterAsync(JSON.stringify({
+                            targetPath: path.resolve(targetPath),
+                            targetLayer: targetInfo.layer.name,
+                            predicatePath: path.resolve(predicatePath),
+                            predicateLayer: predInfo.layer.name,
+                            predicate,
+                            distance: options.distanceMeters,
+                            outputPath: resolved,
+                            driverName: driverForPath(resolved),
+                            outputLayerName: layerName,
+                            gdalBin: nativeGdalBin,
+                        }));
+                        options.onProgress?.(100);
+                        return this.inspectOutput(resolved, layerName, startedAt);
+                    }
+                    catch (innerError) {
+                        if (existsSync(resolved))
+                            await rm(resolved, { force: true }).catch(() => undefined);
+                        throw innerError;
+                    }
+                }
+            }
+            catch (nativeError) {
+                if (resolveGisEngineMode(runtimeEnv) === "rust")
+                    throw nativeError;
+            }
         }
         return this.withWorkspace(async (workspace) => {
             const target = await workspace.importLayer(targetPath, {

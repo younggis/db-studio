@@ -533,18 +533,18 @@ fn ogr_geom_type_name(wkb_type: u32) -> Option<(String, bool, bool, u8, String)>
     let base_name = match base_code {
         0 => return None, // Unknown
         1 => "Point",
-        2 => "Line String",
+        2 => "LineString",
         3 => "Polygon",
-        4 => "Multi Point",
-        5 => "Multi Line String",
-        6 => "Multi Polygon",
-        7 => "Geometry Collection",
-        8 => "Circular String",
-        9 => "Compound Curve",
-        10 => "Curve Polygon",
-        11 => "Multi Curve",
-        12 => "Multi Surface",
-        15 => "Polyhedral Surface",
+        4 => "MultiPoint",
+        5 => "MultiLineString",
+        6 => "MultiPolygon",
+        7 => "GeometryCollection",
+        8 => "CircularString",
+        9 => "CompoundCurve",
+        10 => "CurvePolygon",
+        11 => "MultiCurve",
+        12 => "MultiSurface",
+        15 => "PolyhedralSurface",
         16 => "TIN",
         17 => "Triangle",
         100 => return None, // wkbNone
@@ -558,19 +558,80 @@ fn ogr_geom_type_name(wkb_type: u32) -> Option<(String, bool, bool, u8, String)>
         (false, false) => base_name.to_string(),
     };
     let dim = 2 + u8::from(has_z) + u8::from(has_m);
-    let normalized_base = match base_code {
-        1 => "Point",
-        2 => "LineString",
-        3 => "Polygon",
-        4 => "MultiPoint",
-        5 => "MultiLineString",
-        6 => "MultiPolygon",
-        7 => "GeometryCollection",
-        _ => base_name,
-    }
-    .to_string();
+    let normalized_base = base_name.to_string();
 
     Some((full_name, has_z, has_m, dim, normalized_base))
+}
+
+/// Build GeoPackage-safe layer creation options (`FID` / `GEOMETRY_NAME`) when
+/// source attribute names collide with GeoPackage's reserved default columns.
+/// Matches the TypeScript `geoPackageFidColumnName` / `geoPackageGeometryColumnName`
+/// helpers so native and CLI paths produce the same schema.
+pub(crate) unsafe fn gpkg_layer_creation_options(
+    lib: &GdalLibrary,
+    src_defn: OGRFeatureDefnH,
+    driver_name: &str,
+) -> Vec<CString> {
+    let mut options = Vec::new();
+    if !driver_name.eq_ignore_ascii_case("GPKG") || src_defn.is_null() {
+        return options;
+    }
+    let mut field_names = BTreeSet::new();
+    let fc = (lib.OGR_FD_GetFieldCount)(src_defn);
+    for fi in 0..fc {
+        let fd = (lib.OGR_FD_GetFieldDefn)(src_defn, fi);
+        if fd.is_null() {
+            continue;
+        }
+        let name = cstr_to_string((lib.OGR_Fld_GetNameRef)(fd)).to_ascii_lowercase();
+        field_names.insert(name);
+    }
+    if field_names.contains("fid") {
+        let mut suffix = 2usize;
+        loop {
+            let candidate = format!("fid_{suffix}");
+            if !field_names.contains(&candidate) {
+                if let Ok(opt) = CString::new(format!("FID={candidate}")) {
+                    options.push(opt);
+                }
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    if field_names.contains("geom") {
+        let mut suffix = 1usize;
+        loop {
+            let candidate = if suffix == 1 {
+                "geometry".to_string()
+            } else {
+                format!("geometry_{suffix}")
+            };
+            if !field_names.contains(&candidate) {
+                if let Ok(opt) = CString::new(format!("GEOMETRY_NAME={candidate}")) {
+                    options.push(opt);
+                }
+                break;
+            }
+            suffix += 1;
+        }
+    }
+    options
+}
+
+pub(crate) unsafe fn create_output_layer(
+    lib: &GdalLibrary,
+    dst_ds: GDALDatasetH,
+    layer_name: *const c_char,
+    srs: OGRSpatialReferenceH,
+    geom_type: u32,
+    driver_name: &str,
+    src_defn: OGRFeatureDefnH,
+) -> OGRLayerH {
+    let owned = gpkg_layer_creation_options(lib, src_defn, driver_name);
+    let mut ptrs: Vec<*const c_char> = owned.iter().map(|option| option.as_ptr()).collect();
+    ptrs.push(ptr::null());
+    (lib.GDALDatasetCreateLayer)(dst_ds, layer_name, srs, geom_type, ptrs.as_ptr())
 }
 
 fn ogr_field_type_name(ft: c_int) -> &'static str {
@@ -1874,8 +1935,16 @@ pub fn gdal_china_crs_direct_shift(req: &ChinaCrsDirectShiftRequest) -> Result<u
         let src_name = (lib.OGR_L_GetName)(src_layer);
         let src_srs = (lib.OGR_L_GetSpatialRef)(src_layer);
         let src_gtype = (lib.OGR_L_GetGeomType)(src_layer);
-        let dst_layer =
-            (lib.GDALDatasetCreateLayer)(dst_ds, src_name, src_srs, src_gtype, ptr::null());
+        let src_defn = (lib.OGR_L_GetLayerDefn)(src_layer);
+        let dst_layer = crate::gdal_ffi::create_output_layer(
+            lib,
+            dst_ds,
+            src_name,
+            src_srs,
+            src_gtype,
+            &req.driver_name,
+            src_defn,
+        );
         if dst_layer.is_null() {
             (lib.GDALClose)(dst_ds);
             (lib.GDALClose)(src_ds);
@@ -1883,8 +1952,6 @@ pub fn gdal_china_crs_direct_shift(req: &ChinaCrsDirectShiftRequest) -> Result<u
                 (lib.CPLGetLastErrorMsg)(),
             )));
         }
-
-        let src_defn = (lib.OGR_L_GetLayerDefn)(src_layer);
         let field_count = (lib.OGR_FD_GetFieldCount)(src_defn);
         for fi in 0..field_count {
             let fd = (lib.OGR_FD_GetFieldDefn)(src_defn, fi);
