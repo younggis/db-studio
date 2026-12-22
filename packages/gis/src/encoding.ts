@@ -1486,3 +1486,5 @@ async function readHeaderBytes(filePath: string, length: number): Promise<Buffer
 function mapInfoCharsetForEncoding(encoding: string): string | undefined {
   return MAPINFO_CHARSETS[encoding];
 }
+
+export * from "./mojibake.js";

@@ -1,0 +1,220 @@
+{
+  "cases": [
+    {
+      "name": "utf8-bytes-as-gbk",
+      "input": "鍚堝苟杈撳嚭",
+      "status": "repaired",
+      "expected": "合并输出"
+    },
+    {
+      "name": "utf8-bytes-as-cp1252",
+      "input": "å\u0090ˆå¹¶è¾“å‡º",
+      "status": "repaired",
+      "expected": "合并输出"
+    },
+    {
+      "name": "utf8-bytes-as-latin1",
+      "input": "å\u0090\u0088å¹¶è¾\u0093å\u0087º",
+      "status": "repaired",
+      "expected": "合并输出"
+    },
+    {
+      "name": "gbk-bytes-as-latin1",
+      "input": "ºÏ²¢Êä³ö",
+      "status": "repaired",
+      "expected": "合并输出"
+    },
+    {
+      "name": "cp1252-short-latin",
+      "input": "Ã©",
+      "status": "repaired",
+      "expected": "é"
+    },
+    {
+      "name": "utf8-traditional-as-latin1",
+      "input": "è\u0087ºå\u008c\u0097å¸\u0082",
+      "status": "repaired",
+      "expected": "臺北市"
+    },
+    {
+      "name": "big5-bytes-as-latin1",
+      "input": "»O¥_¥«",
+      "status": "repaired",
+      "expected": "臺北市"
+    },
+    {
+      "name": "shift-jis-bytes-as-latin1",
+      "input": "\u0093\u008c\u008b\u009e\u0093s",
+      "status": "repaired",
+      "expected": "東京都"
+    },
+    {
+      "name": "utf8-korean-as-gbk",
+      "input": "靹滌毟",
+      "status": "repaired",
+      "expected": "서울"
+    },
+    {
+      "name": "double-utf8-gbk-latin1",
+      "input": "é\u008d\u009aå \u009dè\u008b\u009fæ\u009d\u0088æ\u0092³å\u009a­",
+      "status": "repaired",
+      "expected": "合并输出"
+    },
+    {
+      "name": "double-utf8-latin1-latin1",
+      "input": "Ã¥Â\u0090Â\u0088Ã¥Â¹Â¶Ã¨Â¾Â\u0093Ã¥Â\u0087Âº",
+      "status": "repaired",
+      "expected": "合并输出"
+    },
+    {
+      "name": "clean-road-code",
+      "input": "沪聂线",
+      "status": "clean",
+      "expected": "沪聂线"
+    },
+    {
+      "name": "clean-single-char",
+      "input": "否",
+      "status": "clean",
+      "expected": "否"
+    },
+    {
+      "name": "clean-prefecture",
+      "input": "甘孜藏族自治州",
+      "status": "clean",
+      "expected": "甘孜藏族自治州"
+    },
+    {
+      "name": "clean-simplified",
+      "input": "合并输出",
+      "status": "clean",
+      "expected": "合并输出"
+    },
+    {
+      "name": "clean-area",
+      "input": "面积",
+      "status": "clean",
+      "expected": "面积"
+    },
+    {
+      "name": "clean-traditional-taipei",
+      "input": "臺北市",
+      "status": "clean",
+      "expected": "臺北市"
+    },
+    {
+      "name": "clean-japanese",
+      "input": "東京都",
+      "status": "clean",
+      "expected": "東京都"
+    },
+    {
+      "name": "clean-korean",
+      "input": "서울",
+      "status": "clean",
+      "expected": "서울"
+    },
+    {
+      "name": "clean-mixed-english",
+      "input": "Hello 世界",
+      "status": "clean",
+      "expected": "Hello 世界"
+    },
+    {
+      "name": "clean-emoji",
+      "input": "😀道路",
+      "status": "clean",
+      "expected": "😀道路"
+    },
+    {
+      "name": "clean-city-urumqi",
+      "input": "乌鲁木齐",
+      "status": "clean",
+      "expected": "乌鲁木齐"
+    },
+    {
+      "name": "clean-hong-kong",
+      "input": "香港特别行政区",
+      "status": "clean",
+      "expected": "香港特别行政区"
+    },
+    {
+      "name": "clean-person-name",
+      "input": "王小明",
+      "status": "clean",
+      "expected": "王小明"
+    },
+    {
+      "name": "clean-french-word",
+      "input": "résumé",
+      "status": "clean",
+      "expected": "résumé"
+    },
+    {
+      "name": "clean-german-name",
+      "input": "Müller",
+      "status": "clean",
+      "expected": "Müller"
+    },
+    {
+      "name": "clean-portuguese-name",
+      "input": "São Paulo",
+      "status": "clean",
+      "expected": "São Paulo"
+    },
+    {
+      "name": "clean-japanese-city",
+      "input": "大阪府",
+      "status": "clean",
+      "expected": "大阪府"
+    },
+    {
+      "name": "clean-korean-city",
+      "input": "부산광역시",
+      "status": "clean",
+      "expected": "부산광역시"
+    },
+    {
+      "name": "clean-url",
+      "input": "https://example.com/path?q=1&x=2",
+      "status": "clean",
+      "expected": "https://example.com/path?q=1&x=2"
+    },
+    {
+      "name": "clean-number-code",
+      "input": "2026-12-22",
+      "status": "clean",
+      "expected": "2026-12-22"
+    },
+    {
+      "name": "clean-empty",
+      "input": "",
+      "status": "clean",
+      "expected": ""
+    },
+    {
+      "name": "clean-ascii",
+      "input": "G318",
+      "status": "clean",
+      "expected": "G318"
+    },
+    {
+      "name": "irrecoverable-replacement-run",
+      "input": "������",
+      "status": "irrecoverable",
+      "expected": "������"
+    },
+    {
+      "name": "irrecoverable-gbk-artifact",
+      "input": "锟斤拷",
+      "status": "irrecoverable",
+      "expected": "锟斤拷"
+    },
+    {
+      "name": "irrecoverable-latin1-artifact",
+      "input": "ï¿½",
+      "status": "irrecoverable",
+      "expected": "ï¿½"
+    }
+  ]
+}
