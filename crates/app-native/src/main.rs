@@ -843,6 +843,21 @@ fn cleanup_prepared_copy(
     }
 }
 
+/// Resets per-file GIS encoding UI state when a new input file is inspected or
+/// loaded. Clearing `accept_garbled_text` is essential: an explicit confirmation
+/// for file A must never auto-accept garbled text in file B.
+fn reset_gis_encoding_for_new_input(
+    warnings: &mut Vec<String>,
+    issue: &mut Option<gis_core::encoding::EncodingIssue>,
+    summary: &mut String,
+    accept_garbled_text: &mut bool,
+) {
+    warnings.clear();
+    *issue = None;
+    summary.clear();
+    *accept_garbled_text = false;
+}
+
 /// Result of the import/convert prepare + translate step (produced in a
 /// blocking thread and consumed on the UI side).
 enum ImportEncodingOutcome {
@@ -1761,10 +1776,12 @@ impl DbStudioNextApp {
                     self.gis_transfer_busy = false;
                     self.gis_encoding_warnings = warnings;
                     self.gis_encoding_issue = Some(issue.clone());
+                    // Re-arm the explicit confirmation whenever a block surfaces.
+                    self.gis_accept_garbled_text = false;
                     self.status_text = "已阻止导入/转换：检测到乱码".into();
                     self.push_toast(
                         ToastKind::Warning,
-                        format!("检测到乱码：{} 勾选「按原样继续」后重试可强制导入。", issue.message),
+                        format!("检测到乱码：{} 勾选「按原样继续导入/转换」后重试可强制导入/转换。", issue.message),
                     );
                 },
                 BgEvent::GisGeometryCheckDone { layer, result } => match result {
@@ -2894,6 +2911,37 @@ impl DbStudioNextApp {
         });
     }
 
+    /// Shared encoding warnings / irreversible-issue alert and explicit
+    /// "accept garbled text" checkbox, rendered in both Import and Convert panels.
+    fn render_gis_encoding_controls(&mut self, ui: &mut egui::Ui, dark: bool) {
+        let enc_warnings = self.gis_encoding_warnings.clone();
+        let enc_issue = self.gis_encoding_issue.clone();
+        if enc_warnings.is_empty() && enc_issue.is_none() {
+            return;
+        }
+        ui.add_space(8.0);
+        for warning in &enc_warnings {
+            antd_alert(ui, AlertKind::Warning, warning, dark);
+            ui.add_space(4.0);
+        }
+        if let Some(issue) = &enc_issue {
+            let kind = if issue.status == "irrecoverable" {
+                AlertKind::Danger
+            } else {
+                AlertKind::Warning
+            };
+            antd_alert(ui, kind, &issue.message, dark);
+            ui.add_space(6.0);
+            antd_checkbox(
+                ui,
+                &mut self.gis_accept_garbled_text,
+                "按原样继续导入/转换（忽略乱码风险，不可自动恢复）",
+                dark,
+            );
+            ui.add_space(4.0);
+        }
+    }
+
     /// Inspect a vector file: detect + prepare a staged, encoding-repaired copy
     /// (`report_only` so it never blocks), run GDAL metadata inspection against
     /// it, then surface the encoding summary/warnings/issue into UI state.
@@ -2908,9 +2956,12 @@ impl DbStudioNextApp {
         self.gis_geometry_report = None;
         self.map_layers.clear();
         self.map_state.selected_feature = None;
-        self.gis_encoding_warnings.clear();
-        self.gis_encoding_issue = None;
-        self.gis_encoding_summary.clear();
+        reset_gis_encoding_for_new_input(
+            &mut self.gis_encoding_warnings,
+            &mut self.gis_encoding_issue,
+            &mut self.gis_encoding_summary,
+            &mut self.gis_accept_garbled_text,
+        );
         let encoding_override = self.gis_encoding.clone();
         let accept = self.gis_accept_garbled_text;
         let tx = self.tx.clone();
@@ -7444,31 +7495,7 @@ impl DbStudioNextApp {
                                 });
                             });
                             // Encoding warnings / irreversible-block confirmation (shared across import & convert).
-                            let enc_warnings = self.gis_encoding_warnings.clone();
-                            let enc_issue = self.gis_encoding_issue.clone();
-                            if !enc_warnings.is_empty() || enc_issue.is_some() {
-                                ui.add_space(8.0);
-                                for warning in &enc_warnings {
-                                    antd_alert(ui, AlertKind::Warning, warning, dark);
-                                    ui.add_space(4.0);
-                                }
-                                if let Some(issue) = &enc_issue {
-                                    let kind = if issue.status == "irrecoverable" {
-                                        AlertKind::Danger
-                                    } else {
-                                        AlertKind::Warning
-                                    };
-                                    antd_alert(ui, kind, &issue.message, dark);
-                                    ui.add_space(6.0);
-                                    antd_checkbox(
-                                        ui,
-                                        &mut self.gis_accept_garbled_text,
-                                        "按原样继续（忽略乱码风险，强制导入/转换）",
-                                        dark,
-                                    );
-                                    ui.add_space(4.0);
-                                }
-                            }
+                            self.render_gis_encoding_controls(ui, dark);
                             ui.add_space(8.0);
                             ui.horizontal(|ui| {
                                 ui.vertical(|ui| {
@@ -8569,7 +8596,12 @@ impl DbStudioNextApp {
                             antd_field_label(ui, "源文件路径", false, dark);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
+                                let path_before_edit = self.gis_input_path.clone();
                                 framed_text_input(ui, &mut self.gis_input_path, "选择待转换的矢量文件或 .gdb 目录", (inner_w - 208.0).max(160.0), dark);
+                                if self.gis_input_path != path_before_edit {
+                                    // Editing to a different file must re-arm explicit confirmation.
+                                    self.gis_accept_garbled_text = false;
+                                }
                                 if antd_button(ui, "选择文件", Some(Icon::FolderOpen), BtnKind::Default, dark).clicked() {
                                     if let Some(p) = rfd::FileDialog::new()
                                         .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab"])
@@ -8609,6 +8641,9 @@ impl DbStudioNextApp {
                                     framed_text_input(ui, &mut self.gis_encoding, "自动识别；例如 UTF-8、CP936", half_w, dark);
                                 });
                             });
+                            // Same shared warnings/issue + explicit accept control as Import,
+                            // so irreversible encoding blocks in Convert are actionable.
+                            self.render_gis_encoding_controls(ui, dark);
                         });
 
                     ui.add_space(12.0);
@@ -20012,6 +20047,46 @@ mod encoding_integration_tests {
             .any(|w| w.to_lowercase().contains("irreversible")));
         assert_eq!(std::fs::read(&csv).unwrap(), original);
         accepted.prepared.cleanup();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn new_input_resets_garbled_accept_confirmation_and_encoding_state() {
+        let issue = gis_core::encoding::EncodingIssue {
+            code: "garbled-text-blocked".into(),
+            layer: None,
+            status: "irrecoverable".into(),
+            fields: vec!["name".into()],
+            samples: Vec::new(),
+            message: "检测到不可逆乱码".into(),
+        };
+        let mut warnings = vec!["warn".to_string()];
+        let mut stored_issue = Some(issue);
+        let mut summary = "GB18030".to_string();
+        let mut accept = true;
+
+        reset_gis_encoding_for_new_input(
+            &mut warnings,
+            &mut stored_issue,
+            &mut summary,
+            &mut accept,
+        );
+
+        assert!(warnings.is_empty());
+        assert!(stored_issue.is_none());
+        assert!(summary.is_empty());
+        assert!(!accept, "explicit garbled-text acceptance must reset for a new file");
+
+        // A fresh prepare for another irreversible file must block again when accept was reset.
+        let dir = test_dir("reset-accept");
+        let csv = dir.join("bad-b.csv");
+        let original = "name,city\r\n\"锟斤拷\",\"ï¿½\"\r\n".as_bytes().to_vec();
+        std::fs::write(&csv, &original).unwrap();
+        match prepare_gis_encoding(csv.to_str().unwrap(), "", Vec::new(), accept, false) {
+            Err(GisEncodingError::Blocked { .. }) => {}
+            other => panic!("expected Blocked for new file after reset, got {other:?}"),
+        }
+        assert_eq!(std::fs::read(&csv).unwrap(), original);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
