@@ -635,7 +635,12 @@ export async function stageRepairedMapInfoTab(filePath, outputDirectory, encodin
     headerAndDescriptors.writeUInt16LE(newRecordWidth, 10);
     for (let index = 0; index < fieldCount; index += 1) {
         if (newWidths[index] !== oldWidths[index]) {
-            headerAndDescriptors.writeUInt32LE(newWidths[index], 32 + index * 32 + 16);
+            // MapInfo DAT field descriptor byte 16 holds the 1-byte stored width and
+            // byte 17 the decimal scale (0 for Char); bytes 18-19 are reserved. Write
+            // only the width byte and zero the scale, preserving the reserved bytes.
+            const widthOffset = 32 + index * 32 + 16;
+            headerAndDescriptors[widthOffset] = newWidths[index];
+            headerAndDescriptors[widthOffset + 1] = 0;
         }
     }
     const records = [];

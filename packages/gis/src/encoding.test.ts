@@ -1885,7 +1885,8 @@ describe("GIS source encoding", () => {
       expect(stagedTab).toContain("name Char (12) ;");
       expect(stagedTab).not.toMatch(/Neutral|WindowsLatin1/);
       const stagedDat = await readFile(path.join(stagedDirectory, "roads.dat"));
-      expect(stagedDat.readUInt32LE(32 + 16)).toBe(12);
+      expect(stagedDat[32 + 16]).toBe(12);
+      expect(stagedDat[32 + 17]).toBe(0);
       expect(stagedDat.readUInt16LE(8)).toBe(32 + 32 + 1);
       expect(stagedDat.readUInt16LE(10)).toBe(1 + 12);
       expect(decodeMapInfoDatRows(stagedDat, [12], "utf-8")).toEqual([["合并输出"]]);
@@ -1895,6 +1896,36 @@ describe("GIS source encoding", () => {
       expect(prepared.warnings?.some((warning) => /repaired/i.test(warning))).toBe(true);
       expect(await readFile(path.join(stagedDirectory, "roads.map"))).toEqual(originalMap);
       expect(await readFile(path.join(stagedDirectory, "roads.id"))).toEqual(originalId);
+      expect(await readFile(tab)).toEqual(originalTab);
+      expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
+    } finally {
+      await prepared.cleanup();
+    }
+  });
+
+  it("writes MapInfo DAT width as byte 16 and zeroes decimal scale while preserving reserved bytes 18-19", async () => {
+    const directory = await makeDirectory();
+    const tab = path.join(directory, "roads.tab");
+    const fields = [{ name: "name", type: "Char" as const, width: 8 }];
+    const originalTab = makeMapInfoTab(fields, { charset: "WindowsLatin1", version: 900 });
+    const mojibake = "ºÏ²¢Êä³ö";
+    // Patch the reserved descriptor bytes 18-19 with a sentinel so we can prove
+    // the staging rewrite no longer overwrites them with a 4-byte width write.
+    const originalDat = makeMapInfoDat(fields, [{ values: [Buffer.from(mojibake, "latin1")] }]);
+    originalDat[32 + 18] = 0xab;
+    originalDat[32 + 19] = 0xcd;
+    await writeFile(tab, originalTab);
+    await writeFile(path.join(directory, "roads.dat"), originalDat);
+
+    const prepared = await prepareGisInput(tab, "CP1252", process.env);
+    const stagedDirectory = path.dirname(prepared.path);
+    try {
+      expect(prepared.path).not.toBe(tab);
+      const stagedDat = await readFile(path.join(stagedDirectory, "roads.dat"));
+      expect(stagedDat[32 + 16]).toBe(12);
+      expect(stagedDat[32 + 17]).toBe(0);
+      expect(stagedDat[32 + 18]).toBe(0xab);
+      expect(stagedDat[32 + 19]).toBe(0xcd);
       expect(await readFile(tab)).toEqual(originalTab);
       expect(await readFile(path.join(directory, "roads.dat"))).toEqual(originalDat);
     } finally {
