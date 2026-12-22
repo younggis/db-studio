@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { applyPostgisSpatialMetadata, createEmbedding, emptySchemaIndex, exploreSchemaWithTools, filterWideTableColumns, findSchemaIndexTableCoverageDifferences, findStaleSchemaIndexTableKeys, isSchemaIndexSnapshot, loadPostgisSchemaMetadata, loadSchemaCandidateMetadata, rankSchemaCandidatesByRerank, replaceSchemaIndexChunks, rerank, runMongoAssistant, runSqlAssistant, schemaIndexScope, schemaModelFingerprint, schemaTableDocument, schemaTableDocumentChunks, searchSchemaIndex, selectRelevantTables, testChatModel, testEmbeddingModel, testRerankModel } from "@db-studio/ai";
 import { schemaTableKey } from "@db-studio/shared/schema-table-key";
 import { CoreService, GisOperationError, MongoDocumentService, OperationRegistry, buildDesignerSql, diffSchemaSnapshots } from "@db-studio/core";
+import { GisEncodingBlockedError } from "@db-studio/gis";
 import { PostgresAdapter, SshTunnelManager, validateSshTunnelConfig } from "@db-studio/database";
 import { createChartAccumulator, parseExcelWorkbook, parseTabularData, queryResultToCsv, queryResultToXlsx } from "@db-studio/shared";
 import { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, removeQueryFavorite, setQueryHistoryRetention, upsertQueryFavorite, } from "@db-studio/shared";
@@ -2994,6 +2995,8 @@ function registerHandlers() {
             return { ok: true, dataset };
         }
         catch (error) {
+            if (error instanceof GisEncodingBlockedError)
+                return { ok: false, error: error.message, encodingIssue: error.issue };
             if (error instanceof GisOperationError)
                 return { ok: false, error: error.message, report: error.report };
             throw error;

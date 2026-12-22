@@ -11,7 +11,7 @@ import {
   Eye, EyeOff, Layers3, Play, RefreshCw, Repeat,
 } from "lucide-react";
 import type {
-  GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisLayerInfo, GisOperationReport,
+  EncodingIssue, GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisLayerInfo, GisOperationReport,
   GisSpatialExtent,
 } from "@db-studio/gis";
 import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
@@ -331,6 +331,7 @@ export default function GisExchangePage() {
   const [convertTargetEncoding, setConvertTargetEncoding] = useState("");
   const [convertMakeValid, setConvertMakeValid] = useState(false);
   const [convertReport, setConvertReport] = useState<GisOperationReport>();
+  const [convertBlockedIssue, setConvertBlockedIssue] = useState<EncodingIssue>();
 
   // cross-database migration state
   const [migrateSourceConn, setMigrateSourceConn] = useState<string>();
@@ -598,6 +599,7 @@ export default function GisExchangePage() {
   async function inspectConvertFile(path: string, encodingOverride?: string) {
     setConvertInputPath(path);
     setConvertInfo(undefined);
+    setConvertBlockedIssue(undefined);
     setAcceptGarbledText(false);
     setConvertSourceLayer("");
     setConvertReport(undefined);
@@ -647,16 +649,26 @@ export default function GisExchangePage() {
       }, op);
       if (result?.ok) {
         setProgress(100);
+        setConvertBlockedIssue(undefined);
         const count = result.dataset?.layers?.[0]?.featureCount ?? null;
         setConvertSuccess({ path: normalizedOutputPath, featureCount: count });
         message.success({ content: `矢量文件转换完成 · ${count ?? "未知"} 个要素`, duration: 8 });
       } else {
         if (result?.report) setConvertReport(result.report);
+        if (result?.encodingIssue) {
+          setConvertBlockedIssue(result.encodingIssue);
+          setAcceptGarbledText(false);
+        }
         const err = result?.error ?? "矢量文件转换失败。";
         setConvertErrorText(err);
         message.error({ content: err, duration: 8 });
       }
     } catch (error) {
+      const issue = (error as { encodingIssue?: EncodingIssue } | null)?.encodingIssue;
+      if (issue) {
+        setConvertBlockedIssue(issue);
+        setAcceptGarbledText(false);
+      }
       const err = errorText(error, "矢量文件转换失败。");
       setConvertErrorText(err);
       message.error({ content: err, duration: 8 });
@@ -814,7 +826,7 @@ export default function GisExchangePage() {
   const crsOptions = useMemo(() => CRS_OPTIONS.map((o) => ({ value: o.value, label: <span className="gx-crs-option">{o.label}<small>{o.desc}</small></span> })), []);
   const layer = info?.layers.find((l) => l.name === layerName);
   const previewEncodingIssue = preview?.encodingIssue;
-  const convertEncodingIssue = convertInfo?.encoding?.issue;
+  const convertEncodingIssue = convertBlockedIssue ?? convertInfo?.encoding?.issue;
   const importEncodingConfirmed = Boolean(previewEncodingIssue && acceptGarbledText);
   const importBlocked = Boolean(preview && preview.requiresUserChoice && !importEncodingConfirmed);
   const convertEncodingConfirmed = Boolean(convertEncodingIssue && acceptGarbledText);
@@ -852,7 +864,14 @@ export default function GisExchangePage() {
             <Segmented
               className="gx-mode-tabs"
               value={mode}
-              onChange={(v) => { setMode(v as Mode); setReport(undefined); setExportReport(undefined); setConvertReport(undefined); }}
+              onChange={(v) => {
+                setMode(v as Mode);
+                setConvertBlockedIssue(undefined);
+                setAcceptGarbledText(false);
+                setReport(undefined);
+                setExportReport(undefined);
+                setConvertReport(undefined);
+              }}
               options={[
                 { value: "import", label: <span className="gx-mode-tab-label"><ArrowDownToLine size={14} /><span>导入矢量数据</span></span> },
                 { value: "export", label: <span className="gx-mode-tab-label"><ArrowUpFromLine size={14} /><span>从数据库导出</span></span> },
@@ -1453,7 +1472,7 @@ export default function GisExchangePage() {
             <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源矢量文件</span></div>
             <div className="gx-field"><label>源文件路径</label>
               <Space.Compact style={{ width: "100%" }}>
-                <Input value={convertInputPath} onChange={(e) => setConvertInputPath(e.target.value)} placeholder="选择待转换的矢量文件或 .gdb 目录" />
+                <Input value={convertInputPath} onChange={(e) => { setConvertInputPath(e.target.value); setConvertBlockedIssue(undefined); setAcceptGarbledText(false); }} placeholder="选择待转换的矢量文件或 .gdb 目录" />
                 <Button icon={<FileUp size={13} />} onClick={async () => {
                   try {
                     const p = await window.dbStudio.files.openVector();
@@ -1482,7 +1501,7 @@ export default function GisExchangePage() {
               <div className="gx-field"><label>源图层</label>
                 <Select
                   value={convertSourceLayer || undefined}
-                  onChange={(value) => { setConvertSourceLayer(value); setAcceptGarbledText(false); }}
+                  onChange={(value) => { setConvertSourceLayer(value); setConvertBlockedIssue(undefined); setAcceptGarbledText(false); }}
                   disabled={!convertInfo?.layers?.length}
                   placeholder="读取文件后自动填充"
                   options={(convertInfo?.layers ?? []).map((l) => ({ value: l.name, label: `${l.name} · ${l.featureCount ?? "?"} 要素` }))}
@@ -1494,6 +1513,8 @@ export default function GisExchangePage() {
                   onChange={(value) => {
                     const next = value ?? "";
                     setConvertSourceEncoding(next);
+                    setConvertBlockedIssue(undefined);
+                    setAcceptGarbledText(false);
                     if (convertInputPath && (next === "" || ENCODING_OPTIONS.some((o) => o.value === next))) {
                       void inspectConvertFile(convertInputPath, next);
                     }

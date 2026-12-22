@@ -1,4 +1,4 @@
-import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisRasterInfo, GisSpatialExtent } from "@db-studio/gis";
+import type { EncodingIssue, GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisInputOptions, GisLayerInfo, GisOperationReport, GisRasterInfo, GisSpatialExtent } from "@db-studio/gis";
 import type {
   AgentRunEvent,
   CheckpointDecision,
@@ -290,7 +290,7 @@ export interface DbStudioApi {
     inspectTable(id: string, table: string): Promise<GisLayerInfo>;
     import(id: string, file: string, table: string, options: GisInputOptions & { mode?: "create" | "append" | "overwrite"; sourceLayer?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; replaceIncompleteUtf8Tails?: boolean; geometryColumn?: string; createSpatialIndex?: boolean; initializeSpatialite?: boolean; spatialColumnType?: "geometry" | "geography" }, operationId: string): Promise<{ ok: true; report: GisOperationReport } | { ok: false; error: string; report: GisOperationReport }>;
     export(id: string, table: string, output: string, options: { targetLayerName?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report: GisOperationReport }>;
-    convert(input: string, output: string, options: GisInputOptions & { sourceLayer?: string; targetLayerName?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report: GisOperationReport }>;
+    convert(input: string, output: string, options: GisInputOptions & { sourceLayer?: string; targetLayerName?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report?: GisOperationReport; encodingIssue?: EncodingIssue }>;
     cancel(operationId: string): void;
     onProgress(listener: (event: { operationId: string; percent: number }) => void): () => void;
   };

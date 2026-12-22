@@ -127,6 +127,31 @@ try {
   const canceled = await folder;
   check("the caller receives null when a picker is canceled", canceled.ok && canceled.value === null);
 
+  const garbledInput = path.join(stage, "garbled-convert.geojson");
+  const garbledOutput = path.join(stage, "garbled-convert.gpkg");
+  fs.writeFileSync(garbledInput, JSON.stringify({
+    type: "FeatureCollection",
+    features: [{
+      type: "Feature",
+      properties: { name: "锟斤拷" },
+      geometry: { type: "Point", coordinates: [116, 39] },
+    }],
+  }), "utf8");
+  const blockedConvert = await call("gis:convert", [
+    garbledInput, garbledOutput, { sourceEncoding: "UTF-8" }, "smoke-convert-blocked",
+  ]);
+  check("GIS convert returns structured encodingIssue for irrecoverable garbled text",
+    blockedConvert.ok && blockedConvert.value?.ok === false
+      && blockedConvert.value?.encodingIssue?.code === "garbled-text-blocked"
+      && blockedConvert.value?.encodingIssue?.status === "irrecoverable"
+      && blockedConvert.value?.encodingIssue?.fields?.includes("name")
+      && !fs.existsSync(garbledOutput));
+  const acceptedConvert = await call("gis:convert", [
+    garbledInput, garbledOutput, { sourceEncoding: "UTF-8", acceptGarbledText: true }, "smoke-convert-accepted",
+  ]);
+  check("GIS convert accepts retry with acceptGarbledText after confirmation",
+    acceptedConvert.ok && acceptedConvert.value?.ok === true && fs.existsSync(garbledOutput));
+
   if (process.platform === "win32") {
     const sqlite = { id: "sqlite-smoke", name: "SQLite Smoke", engine: "sqlite", path: ":memory:" };
     check("SQLite profile is saved", (await call("connections:save", [sqlite])).ok);

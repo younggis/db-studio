@@ -137,6 +137,7 @@ export function appendCoreTools(tools: GisToolDescriptor[]): void {
     inputSchema: schema({
       handle: handleSchema,
       sampleLimit: { type: "integer", minimum: 1, maximum: 20 },
+      acceptGarbledText: { type: "boolean" },
     }, ["handle"]),
     async execute(args, ctx) {
       const handleId = requireString(args, "handle");
@@ -145,6 +146,7 @@ export function appendCoreTools(tools: GisToolDescriptor[]): void {
       const report = await ctx.gdal.checkGeometry(filePath, {
         sourceLayer: handle.layerName,
         sourceEncoding: handle.metadata.encoding,
+        acceptGarbledText: optionalBoolean(args, "acceptGarbledText"),
         sampleLimit,
       });
       return {

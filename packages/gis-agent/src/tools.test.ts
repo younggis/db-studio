@@ -252,6 +252,15 @@ describe("encoding confirmation tool parameters", () => {
       encodingIssue,
       warnings: [],
     }));
+    const checkGeometry = vi.fn(async () => ({
+      layer: "roads",
+      featureCount: 1,
+      geometryCounts: [],
+      issueCount: 0,
+      issues: [],
+      issuesTruncated: false,
+      warnings: [],
+    }));
     const importToPostgres = vi.fn(async () => report);
     const importToSqlite = vi.fn(async () => report);
     const importToDatabase = vi.fn(async (input: { schema?: string; tableName: string }) => ({
@@ -266,7 +275,7 @@ describe("encoding confirmation tool parameters", () => {
     const ctx: GisToolRuntime = {
       scope,
       guard: new ScopeGuard(scope),
-      gdal: { convert, previewAttributes, importToPostgres, importToSqlite } as unknown as GdalService,
+      gdal: { convert, previewAttributes, checkGeometry, importToPostgres, importToSqlite } as unknown as GdalService,
       analysis: {} as never,
       resolveConnection: async () => ({
         host: "db.internal", port: 5432, database: "gis", user: "u", password: "p",
@@ -274,10 +283,17 @@ describe("encoding confirmation tool parameters", () => {
       databaseTransfer: { importToDatabase, exportFromDatabase: vi.fn() } as never,
     };
     const registry = createGisToolRegistry();
-    for (const name of ["gis_preview", "gis_convert", "gis_import_postgis", "gis_import_database", "gis_import_sqlite"]) {
+    for (const name of ["gis_preview", "gis_check_geometry", "gis_convert", "gis_import_postgis", "gis_import_database", "gis_import_sqlite"]) {
       const properties = (registry.get(name)!.inputSchema as { properties: Record<string, unknown> }).properties;
       expect(properties.acceptGarbledText).toEqual({ type: "boolean" });
     }
+
+    const geometry = await registry.execute("gis_check_geometry", { handle: "L1", acceptGarbledText: true }, ctx);
+    expect(checkGeometry).toHaveBeenCalledWith(
+      handle.resolvedPath,
+      expect.objectContaining({ acceptGarbledText: true, sampleLimit: 5, sourceLayer: "roads" }),
+    );
+    expect(geometry.data.issueCount).toBe(0);
 
     const preview = await registry.execute("gis_preview", { handle: "L1", acceptGarbledText: true }, ctx);
     expect(previewAttributes).toHaveBeenCalledWith(
