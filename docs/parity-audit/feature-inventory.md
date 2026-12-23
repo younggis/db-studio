@@ -262,5 +262,6 @@
 | L12 | 三个工作区侧栏宽度与 Header 高度统一 | ✅ | ✅ | `[web+rust]` `app-native` 移除 `gis_sidebar_width` 覆盖与多余留白 |
 | L13 | GIS AI 助手产出「复制路径 / 导出 / 导入数据库」与当前指令常驻 | ✅ | ✅ | `[web+rust]` `web` 补齐「导入数据库」并打通 `GisExchangePage`；`rust` 补齐「导出」「导入数据库」与大文件后台异步 |
 | L14 | GIS AI 助手 GPU 画布隔离 / 拖动边界 / 最大化左右双栏 / 58 工具全量实现 | ✅ | ✅ | `58 工具 [web+rust]` `web` 与 `rust` 均补齐 Delaunay 三角剖分、面转线、线转面、最小外接矩形；`GPU 画布隔离/拖动边界等 [rust-only]` `gpu_map.rs` 按 `(canvas_id, slot)` 隔离及精确几何相交判定 |
+| L15 | RecodeX 风格三层编码诊断与 `U+FFFD` 物理损坏护栏 | ✅ | ✅ | `[shared]` `crates/gis-core/src/encoding_diag.rs` 与 `packages/shared/src/encoding-diag.ts` 对齐；已接入 `gis_detect_encoding` 与 `app-native` 导入提示条 |
 
 

@@ -2991,6 +2991,19 @@ impl DbStudioNextApp {
             &mut self.gis_encoding_summary,
             &mut self.gis_accept_garbled_text,
         );
+        // RecodeX-style instant byte-level diagnosis (Neutral TAB / U+FFFD loss detection)
+        let byte_diag = gis_core::encoding_diag::diagnose_vector_file_encoding(std::path::Path::new(&path));
+        if byte_diag.grade != gis_core::encoding_diag::RecoveryGrade::Clean {
+            for w in byte_diag.warnings {
+                if !self.gis_encoding_warnings.iter().any(|existing| existing == &w) {
+                    self.gis_encoding_warnings.push(w);
+                }
+            }
+            let note = format!("字节诊断（{}）：{}", byte_diag.grade.label_zh(), byte_diag.recommendation);
+            if self.gis_encoding_summary.is_empty() {
+                self.gis_encoding_summary = note;
+            }
+        }
         let encoding_override = self.gis_encoding.clone();
         let accept = self.gis_accept_garbled_text;
         let tx = self.tx.clone();

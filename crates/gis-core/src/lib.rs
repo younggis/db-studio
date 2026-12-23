@@ -11,6 +11,7 @@
 
 pub mod china_crs;
 pub mod encoding;
+pub mod encoding_diag;
 pub mod export;
 pub mod gdal_ffi;
 pub mod geos_ffi;

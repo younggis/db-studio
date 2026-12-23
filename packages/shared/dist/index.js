@@ -4,6 +4,7 @@ export { databaseEngines };
 export { getEngineCapabilities, getEngineDefaultPort, getEngineDisplayName, } from "./engine-capabilities.js";
 export { getCommercialCapabilities, } from "./commercial-capabilities.js";
 export { BUILTIN_SNIPPETS, getSnippetsForEngine } from "./snippets.js";
+export { REPLACEMENT_MOJIBAKE_MARKER, countUtf8FffdBytes, diagnoseTextEncoding, recoveryGradeLabelZh, } from "./encoding-diag.js";
 export { cronMatchesLocal, describeSchedule, isCronTaskDue } from "./cron.js";
 export { exportMarkdown, exportNdjson, exportSqlInserts } from "./result-export.js";
 export { buildGrantRevokeSql } from "./rbac.js";

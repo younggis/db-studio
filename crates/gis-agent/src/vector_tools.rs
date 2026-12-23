@@ -149,6 +149,13 @@ pub fn run_detect_encoding(input: Option<&LayerHandle>) -> Result<(String, Vec<S
         Ok(None) => {}
         Err(e) => warnings.push(format!("乱码分析不可用：{e}")),
     }
+    let diag = gis_core::encoding_diag::diagnose_vector_file_encoding(&p);
+    let summary = format!("{summary} | 恢复分级：{} | {}", diag.grade.label_zh(), diag.recommendation);
+    for w in diag.warnings {
+        if !warnings.iter().any(|existing| existing == &w) {
+            warnings.push(w);
+        }
+    }
     Ok((summary, warnings))
 }
 

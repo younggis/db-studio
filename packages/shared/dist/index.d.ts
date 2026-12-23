@@ -4,6 +4,7 @@ export { databaseEngines };
 export { getEngineCapabilities, getEngineDefaultPort, getEngineDisplayName, type EngineCapabilities, type RowCountMode, } from "./engine-capabilities.js";
 export { getCommercialCapabilities, type CommercialCapabilities, type EnvironmentTag, type ExplainMode, type RbacSupportLevel, type SupportedObjectFlags, } from "./commercial-capabilities.js";
 export { BUILTIN_SNIPPETS, getSnippetsForEngine, type SqlSnippet } from "./snippets.js";
+export { REPLACEMENT_MOJIBAKE_MARKER, countUtf8FffdBytes, diagnoseTextEncoding, recoveryGradeLabelZh, type RecoveryGrade, type TextRecoveryDiagnosis, } from "./encoding-diag.js";
 export { cronMatchesLocal, describeSchedule, isCronTaskDue } from "./cron.js";
 export { exportMarkdown, exportNdjson, exportSqlInserts } from "./result-export.js";
 export { buildGrantRevokeSql, type PrivilegeDiff } from "./rbac.js";
