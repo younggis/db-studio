@@ -16,6 +16,22 @@ const SQL_KEYWORDS: &[&str] = &[
     "ST_INTERSECTS", "ST_AREA", "ST_LENGTH", "ST_SRID", "POSTGIS_VERSION",
 ];
 
+const REDIS_COMMANDS: &[&str] = &[
+    "PING", "ECHO", "AUTH", "SELECT", "INFO", "DBSIZE", "TYPE", "TTL", "PTTL", "EXISTS",
+    "GET", "MGET", "SET", "SETEX", "PSETEX", "MSET", "SETNX", "APPEND", "STRLEN", "GETRANGE",
+    "INCR", "INCRBY", "DECR", "DECRBY",
+    "HGET", "HMGET", "HGETALL", "HKEYS", "HVALS", "HLEN", "HEXISTS", "HSET", "HMSET", "HSETNX",
+    "HINCRBY", "HDEL", "HSCAN",
+    "LRANGE", "LLEN", "LINDEX", "LPUSH", "RPUSH", "LPOP", "RPOP", "LSET", "LTRIM", "LREM",
+    "SMEMBERS", "SCARD", "SISMEMBER", "SADD", "SREM", "SPOP", "SSCAN",
+    "ZRANGE", "ZREVRANGE", "ZRANGEBYSCORE", "ZSCORE", "ZCARD", "ZRANK", "ZADD", "ZREM", "ZINCRBY", "ZSCAN",
+    "XLEN", "XRANGE", "XREVRANGE", "XINFO", "XADD", "XDEL", "XTRIM",
+    "SCAN", "KEYS", "EXPIRE", "PEXPIRE", "EXPIREAT", "PERSIST", "RENAME", "RENAMENX", "COPY",
+    "DEL", "UNLINK", "FLUSHDB", "FLUSHALL", "SWAPDB", "PUBLISH",
+    "CLIENT", "CONFIG", "ACL", "OBJECT", "TIME", "COMMAND", "SHUTDOWN", "SCRIPT", "BGSAVE", "SAVE",
+    "MATCH", "COUNT", "WITHSCORES", "LIST", "KILL", "ID", "GET", "SET", "ENCODING",
+];
+
 #[derive(Debug, Clone, Copy)]
 struct Palette {
     default: Color32,
@@ -128,6 +144,135 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
     job
 }
 
+pub fn highlight_redis_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
+    let pal = Palette::for_theme(dark);
+    let mut job = LayoutJob::default();
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+
+    while i < len {
+        let at_line_start = i == 0 || bytes[i - 1] == b'\n';
+        if at_line_start {
+            let mut ws = i;
+            while ws < len && (bytes[ws] == b' ' || bytes[ws] == b'\t' || bytes[ws] == b'\r') {
+                ws += 1;
+            }
+            let is_comment = ws < len
+                && (bytes[ws] == b'#'
+                    || (ws + 1 < len && bytes[ws] == b'-' && bytes[ws + 1] == b'-')
+                    || (ws + 1 < len && bytes[ws] == b'/' && bytes[ws + 1] == b'/'));
+            if is_comment {
+                let start = i;
+                while i < len && bytes[i] != b'\n' {
+                    i += 1;
+                }
+                job.append(
+                    &text[start..i],
+                    0.0,
+                    TextFormat {
+                        font_id: font_id.clone(),
+                        color: pal.comment,
+                        italics: true,
+                        line_height: Some(20.0),
+                        valign: egui::Align::Center,
+                        ..Default::default()
+                    },
+                );
+                continue;
+            }
+        }
+        // Single-quoted or double-quoted string literal
+        if bytes[i] == b'\'' || bytes[i] == b'"' {
+            let quote = bytes[i];
+            let start = i;
+            i += 1;
+            while i < len {
+                if bytes[i] == b'\\' && quote == b'"' && i + 1 < len {
+                    i += 2;
+                    continue;
+                }
+                if bytes[i] == quote {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            job.append(
+                &text[start..i],
+                0.0,
+                TextFormat {
+                    font_id: font_id.clone(),
+                    color: pal.string,
+                    line_height: Some(20.0),
+                    valign: egui::Align::Center,
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
+        // Number literal (standalone or prefixed with '-' when not flag)
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            job.append(
+                &text[start..i],
+                0.0,
+                TextFormat {
+                    font_id: font_id.clone(),
+                    color: pal.number,
+                    line_height: Some(20.0),
+                    valign: egui::Align::Center,
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
+        // Command or key token
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let start = i;
+            while i < len && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b':') {
+                i += 1;
+            }
+            let word = &text[start..i];
+            let color = if !word.contains(':') && REDIS_COMMANDS.contains(&word.to_ascii_uppercase().as_str()) {
+                pal.keyword
+            } else {
+                pal.default
+            };
+            job.append(
+                word,
+                0.0,
+                TextFormat {
+                    font_id: font_id.clone(),
+                    color,
+                    line_height: Some(20.0),
+                    valign: egui::Align::Center,
+                    ..Default::default()
+                },
+            );
+            continue;
+        }
+        let ch = text[i..].chars().next().unwrap();
+        let next = i + ch.len_utf8();
+        job.append(
+            &text[i..next],
+            0.0,
+            TextFormat {
+                font_id: font_id.clone(),
+                color: pal.default,
+                line_height: Some(20.0),
+                valign: egui::Align::Center,
+                ..Default::default()
+            },
+        );
+        i = next;
+    }
+    job
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +283,13 @@ mod tests {
         let job = highlight_sql_job(sql, FontId::monospace(12.0), false);
         assert_eq!(job.text, sql);
         assert!(job.sections.len() >= 8);
+    }
+
+    #[test]
+    fn highlights_redis_commands_comments_and_quoted_keys() {
+        let script = "# Redis inspect\nSELECT 1\nHSCAN \"user:1\" 0 COUNT 50";
+        let job = highlight_redis_job(script, FontId::monospace(12.0), true);
+        assert_eq!(job.text, script);
+        assert!(job.sections.len() >= 6);
     }
 }

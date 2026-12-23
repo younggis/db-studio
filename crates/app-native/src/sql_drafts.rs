@@ -41,6 +41,49 @@ pub fn build_preview_sql(engine: DatabaseEngine, schema: &str, table: &str, limi
     }
 }
 
+pub fn quote_redis_key(key: &str) -> String {
+    let needs_quotes = key.is_empty()
+        || key.chars().any(|c| {
+            c.is_whitespace() || c == '"' || c == '\'' || c == '\\' || c.is_control()
+        });
+    if !needs_quotes {
+        return key.to_string();
+    }
+    let mut out = String::with_capacity(key.len() + 2);
+    out.push('"');
+    for ch in key.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c.is_control() => {
+                for b in c.to_string().as_bytes() {
+                    out.push_str(&format!("\\x{:02x}", b));
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+pub fn build_redis_preview_command(key: &str, key_type: &str, limit: usize) -> String {
+    let qk = quote_redis_key(key);
+    let cap = limit.max(1);
+    match key_type.trim().to_ascii_lowercase().as_str() {
+        "string" => format!("GET {qk}"),
+        "hash" => format!("HSCAN {qk} 0 COUNT {cap}"),
+        "list" => format!("LRANGE {qk} 0 {}", cap.saturating_sub(1)),
+        "set" => format!("SSCAN {qk} 0 COUNT {cap}"),
+        "zset" => format!("ZRANGE {qk} 0 {} WITHSCORES", cap.saturating_sub(1)),
+        "stream" => format!("XRANGE {qk} - + COUNT {cap}"),
+        _ => format!("TYPE {qk}"),
+    }
+}
+
 pub fn build_rename_table_sql(
     engine: DatabaseEngine,
     schema: &str,
@@ -145,7 +188,9 @@ pub fn build_maintenance_drafts(
         DatabaseEngine::Mongodb
         | DatabaseEngine::Elasticsearch
         | DatabaseEngine::Trino
-        | DatabaseEngine::Hive => Vec::new(),
+        | DatabaseEngine::Hive
+        | DatabaseEngine::Redis
+        | DatabaseEngine::Duckdb => Vec::new(),
     }
 }
 
@@ -246,7 +291,10 @@ pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &st
         DatabaseEngine::Trino | DatabaseEngine::Hive => {
             format!("SHOW CREATE VIEW {};", quote_qualified(engine, schema, view))
         }
-        DatabaseEngine::Mongodb | DatabaseEngine::Elasticsearch => String::new(),
+        DatabaseEngine::Mongodb
+        | DatabaseEngine::Elasticsearch
+        | DatabaseEngine::Redis
+        | DatabaseEngine::Duckdb => String::new(),
     }
 }
 
@@ -281,7 +329,9 @@ pub fn build_spatial_index_diagnostic_sql(
         | DatabaseEngine::Trino
         | DatabaseEngine::Hive
         | DatabaseEngine::Mongodb
-        | DatabaseEngine::Elasticsearch => String::new(),
+        | DatabaseEngine::Elasticsearch
+        | DatabaseEngine::Redis
+        | DatabaseEngine::Duckdb => String::new(),
     }
 }
 
@@ -2400,6 +2450,31 @@ mod tests {
         assert!(multi_h.starts_with("id\tname\tcity\n"), "multi_h={multi_h}");
         assert!(format_selection_tsv_multi(&qr, &filtered, &[], true).is_empty());
         assert!(format_selection_tsv_multi(&qr, &filtered, &[(99, 99, 0, 0)], true).is_empty());
+    }
+
+    #[test]
+    fn redis_preview_commands_and_key_quoting() {
+        assert_eq!(build_redis_preview_command("user:1001", "string", 100), "GET user:1001");
+        assert_eq!(build_redis_preview_command("user:1001", "hash", 100), "HSCAN user:1001 0 COUNT 100");
+        assert_eq!(build_redis_preview_command("queue:jobs", "list", 100), "LRANGE queue:jobs 0 99");
+        assert_eq!(build_redis_preview_command("tags:active", "set", 100), "SSCAN tags:active 0 COUNT 100");
+        assert_eq!(build_redis_preview_command("board:top", "zset", 100), "ZRANGE board:top 0 99 WITHSCORES");
+        assert_eq!(build_redis_preview_command("events:main", "stream", 100), "XRANGE events:main - + COUNT 100");
+        assert_eq!(build_redis_preview_command("unknown:key", "none", 100), "TYPE unknown:key");
+        assert_eq!(build_redis_preview_command("unknown:key", "", 100), "TYPE unknown:key");
+
+        // Keys with spaces, quotes, backslashes, or empty key are cleanly quoted.
+        assert_eq!(
+            build_redis_preview_command("my \"spaced\"\\key", "string", 100),
+            "GET \"my \\\"spaced\\\"\\\\key\""
+        );
+        assert_eq!(quote_redis_key(""), "\"\"");
+        assert_eq!(quote_redis_key("simple:key_1"), "simple:key_1");
+
+        // Relational draft helpers return empty for Redis.
+        assert!(build_maintenance_drafts(DatabaseEngine::Redis, "db0", "k").is_empty());
+        assert!(build_view_definition_sql(DatabaseEngine::Redis, "db0", "v").is_empty());
+        assert!(build_spatial_index_diagnostic_sql(DatabaseEngine::Redis, "db0", "k").is_empty());
     }
 
 }

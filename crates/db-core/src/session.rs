@@ -276,6 +276,8 @@ mod tests {
         assert!(mgr.begin("tab-ch", &p).is_err());
         p.engine = DatabaseEngine::Elasticsearch;
         assert!(mgr.begin("tab-es", &p).is_err());
+        p.engine = DatabaseEngine::Redis;
+        assert!(matches!(mgr.begin("tab-redis", &p), Err(DbError::Unsupported(_))));
     }
 }
 

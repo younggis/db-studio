@@ -114,8 +114,36 @@
 
 .map-print-grid-2 {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 10px 12px;
+  align-items: end;
+}
+
+.map-print-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px 10px;
+  align-items: end;
+}
+
+.map-print-modal .ant-slider {
+  margin: 6px 2px 4px;
+}
+
+.map-print-modal .ant-slider-rail {
+  height: 5px;
+  background-color: var(--wb-border, #dce2ea) !important;
+  border-radius: 3px;
+}
+
+.map-print-modal .ant-slider-track {
+  height: 5px;
+  background-color: #1677ff !important;
+  border-radius: 3px;
+}
+
+.map-print-modal .ant-slider-handle::after {
+  box-shadow: 0 0 0 2px #1677ff !important;
 }
 
 .map-print-grid-3 {

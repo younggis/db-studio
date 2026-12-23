@@ -147,6 +147,7 @@ struct PendingDangerousSql {
     profile: ConnectionProfile,
     tab_id: String,
     stmts: Vec<String>,
+    raw_script: Option<String>,
     is_selection: bool,
     is_prod: bool,
     reasons: Vec<String>,
@@ -1097,6 +1098,8 @@ impl DbStudioNextApp {
                     tr
                 },
                 preset("openGauss 5.0", DatabaseEngine::Opengauss, "127.0.0.1", env_or("OPENGAUSS_PORT", "25434").parse().unwrap_or(25434), "postgres", "dbstudio", env_or("OPENGAUSS_PASSWORD", "OpenGauss@2026")),
+                preset("Redis 7", DatabaseEngine::Redis, "127.0.0.1", env_or("REDIS_PORT", "26379").parse().unwrap_or(26379), "0", "", env_or("REDIS_PASSWORD", "")),
+                ConnectionProfile::new_duckdb("DuckDB (本地文件)", ":memory:"),
             ];
         }
         let active_conn_id = connections.first().map(|c| c.id.clone());
@@ -1545,7 +1548,7 @@ impl DbStudioNextApp {
 
     fn default_schema(profile: &ConnectionProfile) -> String {
         match profile.engine {
-            DatabaseEngine::Sqlite => "main".into(),
+            DatabaseEngine::Sqlite | DatabaseEngine::Duckdb => "main".into(),
             DatabaseEngine::Postgres | DatabaseEngine::Kingbase => "public".into(),
             DatabaseEngine::Opengauss => {
                 profile.user.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "public".into())
@@ -1576,6 +1579,23 @@ impl DbStudioNextApp {
             DatabaseEngine::Oracle | DatabaseEngine::Dm8 => {
                 profile.user.clone().unwrap_or_else(|| "SYSTEM".into()).to_ascii_uppercase()
             }
+            DatabaseEngine::Redis => {
+                normalize_redis_db_label(profile.database.as_deref().unwrap_or("0"))
+            }
+        }
+    }
+
+    fn preview_command_for_table(&self, engine: DatabaseEngine, schema: &str, table: &str) -> String {
+        if engine == DatabaseEngine::Redis {
+            let key_type = self
+                .tables
+                .iter()
+                .find(|tbl| tbl.name == table)
+                .map(|tbl| tbl.table_type.as_str())
+                .unwrap_or("");
+            sql_drafts::build_redis_preview_command(table, key_type, 100)
+        } else {
+            sql_drafts::build_preview_sql(engine, schema, table, 100)
         }
     }
 
@@ -2635,6 +2655,81 @@ impl DbStudioNextApp {
         } else {
             (tab.sql.clone(), false)
         };
+        let tab_id = tab.id.clone();
+
+        if profile.engine == DatabaseEngine::Redis {
+            let commands = match db_core::redis::split_redis_commands(&sql_source) {
+                Ok(cmds) => cmds,
+                Err(e) => {
+                    let msg = e.to_string();
+                    tab.error = Some(msg.clone());
+                    self.status_text = format!("Redis 命令解析失败：{msg}");
+                    self.push_toast(ToastKind::Error, msg);
+                    return;
+                }
+            };
+            if commands.is_empty() {
+                let msg = "请输入要执行的 Redis 命令";
+                self.status_text = msg.into();
+                self.push_toast(ToastKind::Warning, msg);
+                return;
+            }
+            let mut has_non_readonly = false;
+            let mut has_destructive = false;
+            let mut cmd_labels = Vec::with_capacity(commands.len());
+            for tokens in &commands {
+                let cmd = tokens.first().map(String::as_str).unwrap_or("");
+                let arg_refs: Vec<&str> = tokens.iter().skip(1).map(String::as_str).collect();
+                match db_core::redis::classify_redis_command_risk(cmd, &arg_refs) {
+                    db_core::redis::RedisCommandRisk::ReadOnly => {}
+                    db_core::redis::RedisCommandRisk::Write => {
+                        has_non_readonly = true;
+                    }
+                    db_core::redis::RedisCommandRisk::Destructive => {
+                        has_non_readonly = true;
+                        has_destructive = true;
+                    }
+                }
+                cmd_labels.push(tokens.join(" "));
+            }
+            if self.sql_read_only && has_non_readonly {
+                let msg = "当前连接已开启「只读保护锁」，禁止执行写入或高危 Redis 命令。";
+                tab.error = Some(msg.into());
+                self.status_text = "已拦截写入/高危 Redis 命令".into();
+                self.push_toast(ToastKind::Warning, msg);
+                return;
+            }
+            let is_prod = self.sql_exec_mode == "生产";
+            if has_destructive || (is_prod && has_non_readonly) {
+                let mut reasons = Vec::new();
+                if is_prod {
+                    reasons.push("当前处于「生产」执行环境，写入或变更操作需要二次确认。".to_string());
+                }
+                if has_destructive {
+                    reasons.push("包含高危 Redis 命令（如 DEL / UNLINK / FLUSHDB / FLUSHALL / SWAPDB / CONFIG SET / ACL / SHUTDOWN 等）。".to_string());
+                }
+                let preview_sql = if sql_source.chars().count() > 260 {
+                    format!("{}…", sql_source.chars().take(260).collect::<String>())
+                } else {
+                    sql_source.clone()
+                };
+                self.pending_dangerous_sql = Some(PendingDangerousSql {
+                    profile,
+                    tab_id,
+                    stmts: cmd_labels,
+                    raw_script: Some(sql_source),
+                    is_selection,
+                    is_prod,
+                    reasons,
+                    preview_sql,
+                });
+                self.modal = ActiveModal::ConfirmDangerousSql;
+                return;
+            }
+            self.execute_redis_batch_now(profile, tab_id, sql_source, commands.len(), is_selection);
+            return;
+        }
+
         let stmts = sql_drafts::split_sql_statements(&sql_source);
         if stmts.is_empty() {
             let msg = "请输入要执行的 SQL 语句";
@@ -2652,7 +2747,6 @@ impl DbStudioNextApp {
         }
         let has_destructive = stmts.iter().any(|s| ai_core::classify_sql_risk(s) == ai_core::SqlRisk::Destructive);
         let is_prod = self.sql_exec_mode == "生产";
-        let tab_id = tab.id.clone();
         if has_destructive || (is_prod && has_non_readonly) {
             let mut reasons = Vec::new();
             if is_prod {
@@ -2670,6 +2764,7 @@ impl DbStudioNextApp {
                 profile,
                 tab_id,
                 stmts,
+                raw_script: None,
                 is_selection,
                 is_prod,
                 reasons,
@@ -2679,6 +2774,52 @@ impl DbStudioNextApp {
             return;
         }
         self.execute_sql_statements_now(profile, tab_id, stmts, is_selection);
+    }
+
+    fn execute_redis_batch_now(
+        &mut self,
+        profile: ConnectionProfile,
+        tab_id: String,
+        script: String,
+        cmd_count: usize,
+        is_selection: bool,
+    ) {
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
+            tab.running = true;
+            tab.error = None;
+        }
+        let max_rows = self.query_limit;
+        let tx = self.tx.clone();
+        self.status_text = if is_selection {
+            format!("正在单连接执行选中 Redis 命令（{cmd_count} 条）...")
+        } else if cmd_count > 1 {
+            format!("正在单连接依次执行 {cmd_count} 条 Redis 命令...")
+        } else {
+            "正在执行 Redis 命令...".into()
+        };
+        let tab_id_key = tab_id.clone();
+        let handle = self.rt.spawn(async move {
+            let started = std::time::Instant::now();
+            let results = match db_core::redis::execute_batch(&profile, &script, max_rows).await {
+                Ok(items) => items
+                    .into_iter()
+                    .map(|item| StatementResult {
+                        sql: item.command,
+                        result: item.result,
+                        duration_ms: item.duration_ms,
+                    })
+                    .collect(),
+                Err(e) => vec![StatementResult {
+                    sql: script,
+                    result: Err(e.to_string()),
+                    duration_ms: started.elapsed().as_millis() as u64,
+                }],
+            };
+            let _ = tx.send(BgEvent::QueryDone { tab_id, results });
+        });
+        if let Some(prev) = self.running_query_aborts.insert(tab_id_key, handle.abort_handle()) {
+            prev.abort();
+        }
     }
 
     fn execute_sql_statements_now(
@@ -2741,12 +2882,19 @@ impl DbStudioNextApp {
 
     fn refresh_databases(&mut self) {
         let Some(profile) = self.active_profile().cloned() else { return };
-        let Some(sql) = sql_drafts::build_list_databases_sql(profile.engine) else {
-            self.databases.clear();
-            return;
-        };
         let tx = self.tx.clone();
         let conn_id = profile.id.clone();
+        let Some(sql) = sql_drafts::build_list_databases_sql(profile.engine) else {
+            if profile.engine == DatabaseEngine::Redis {
+                self.rt.spawn(async move {
+                    let res = db_core::list_schemas(&profile).await.map_err(|e| e.to_string());
+                    let _ = tx.send(BgEvent::DatabasesLoaded { conn_id, databases: res });
+                });
+            } else {
+                self.databases.clear();
+            }
+            return;
+        };
         self.rt.spawn(async move {
             let res = db_core::execute_query(&profile, &sql, 200)
                 .await
@@ -3796,8 +3944,13 @@ impl DbStudioNextApp {
                     }
                 });
                 ui.menu_button(RichText::new("Edit").size(13.0), |ui| {
+                    let is_redis_active = self.active_profile().is_some_and(|p| p.engine == DatabaseEngine::Redis);
                     if ui.button("格式化 SQL").clicked() {
-                        if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                        if is_redis_active {
+                            let msg = "Redis 命令区分键名大小写，已跳过 SQL 格式化";
+                            self.status_text = msg.into();
+                            self.push_toast(ToastKind::Info, msg);
+                        } else if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
                             tab.sql = sql_format::format_sql(&tab.sql);
                         }
                         ui.close_menu();
@@ -4365,7 +4518,7 @@ impl DbStudioNextApp {
             self.new_conn_path = c.path.unwrap_or_default();
             self.new_conn_uri = c.uri.clone().unwrap_or_default();
             self.new_conn_encrypt = c.encrypt.unwrap_or(false);
-            self.new_conn_trust_cert = c.trust_server_certificate.unwrap_or(true);
+            self.new_conn_trust_cert = c.trust_server_certificate.unwrap_or(c.engine != DatabaseEngine::Redis);
             self.new_conn_tls_ca_pem = c.tls_ca_pem.clone().unwrap_or_default();
             self.new_conn_tls_client_cert = c.tls_client_cert_pem.clone().unwrap_or_default();
             self.new_conn_tls_client_key = c.tls_client_key_pem.clone().unwrap_or_default();
@@ -4508,7 +4661,7 @@ impl DbStudioNextApp {
                     self.new_conn_path = c.path.unwrap_or_default();
                     self.new_conn_uri = c.uri.clone().unwrap_or_default();
                     self.new_conn_encrypt = c.encrypt.unwrap_or(false);
-                    self.new_conn_trust_cert = c.trust_server_certificate.unwrap_or(true);
+                    self.new_conn_trust_cert = c.trust_server_certificate.unwrap_or(c.engine != DatabaseEngine::Redis);
                     self.new_conn_tls_ca_pem = c.tls_ca_pem.clone().unwrap_or_default();
                     self.new_conn_tls_client_cert = c.tls_client_cert_pem.clone().unwrap_or_default();
                     self.new_conn_tls_client_key = c.tls_client_key_pem.clone().unwrap_or_default();
@@ -4519,7 +4672,14 @@ impl DbStudioNextApp {
             }
         }
 
-        let db_label = self.effective_profile().and_then(|p| p.database).unwrap_or_else(|| "main".into());
+        let raw_db_label = self.effective_profile().and_then(|p| p.database).unwrap_or_else(|| "main".into());
+        let db_label = if active_engine == DatabaseEngine::Redis {
+            normalize_redis_db_label(&raw_db_label)
+        } else {
+            raw_db_label
+        };
+        let is_redis = active_engine == DatabaseEngine::Redis;
+        let engine_caps = active_engine.capabilities();
         let schema_label = self.current_schema();
         let all_schemas: Vec<String> = if self.schemas.is_empty() {
             vec![schema_label.clone()]
@@ -4622,15 +4782,17 @@ impl DbStudioNextApp {
                         let has_db_override = self.active_db_override.is_some();
                         db_resp.context_menu(|ui| {
                     antd_context_menu_style(ui, dark);
-                    if antd_menu_item(ui, None, "新建 SQL 查询", None, false, dark).clicked() { actions.push(TreeAction::OpenNewQuery); ui.close_menu(); }
-                    if antd_menu_item(ui, None, "搜索数据库对象…", None, false, dark).clicked() { actions.push(TreeAction::OpenObjectSearch); ui.close_menu(); }
+                    if antd_menu_item(ui, None, if is_redis { "新建 Redis 命令" } else { "新建 SQL 查询" }, None, false, dark).clicked() { actions.push(TreeAction::OpenNewQuery); ui.close_menu(); }
+                    if antd_menu_item(ui, None, if is_redis { "搜索键…" } else { "搜索数据库对象…" }, None, false, dark).clicked() { actions.push(TreeAction::OpenObjectSearch); ui.close_menu(); }
                     if has_db_override && antd_menu_item(ui, None, "返回默认数据库", None, false, dark).clicked() {
                         actions.push(TreeAction::SwitchDatabase(None));
                         ui.close_menu();
                     }
-                    antd_menu_divider(ui, dark);
-                    if antd_menu_item(ui, None, "备份 / 恢复…", None, false, dark).clicked() { actions.push(TreeAction::OpenBackup); ui.close_menu(); }
-                    if antd_menu_item(ui, None, "结构同步…", None, false, dark).clicked() { actions.push(TreeAction::OpenSchemaSync); ui.close_menu(); }
+                    if engine_caps.supports_backup_sql || engine_caps.supports_schema_sync {
+                        antd_menu_divider(ui, dark);
+                    }
+                    if engine_caps.supports_backup_sql && antd_menu_item(ui, None, "备份 / 恢复…", None, false, dark).clicked() { actions.push(TreeAction::OpenBackup); ui.close_menu(); }
+                    if engine_caps.supports_schema_sync && antd_menu_item(ui, None, "结构同步…", None, false, dark).clicked() { actions.push(TreeAction::OpenSchemaSync); ui.close_menu(); }
                     if is_pg {
                         antd_menu_divider(ui, dark);
                         if antd_menu_item(ui, None, "查看已安装扩展 (pg_extension)", None, false, dark).clicked() {
@@ -4679,8 +4841,8 @@ impl DbStudioNextApp {
                         let sc_c = sc.clone();
                         sc_resp.context_menu(|ui| {
                             antd_context_menu_style(ui, dark);
-                            if antd_menu_item(ui, None, "新建 SQL 查询", None, false, dark).clicked() { actions.push(TreeAction::OpenNewQuery); ui.close_menu(); }
-                            if antd_menu_item(ui, None, "新建表…", None, false, dark).clicked() { actions.push(TreeAction::DesignTable(String::new())); ui.close_menu(); }
+                            if antd_menu_item(ui, None, if is_redis { "新建 Redis 命令" } else { "新建 SQL 查询" }, None, false, dark).clicked() { actions.push(TreeAction::OpenNewQuery); ui.close_menu(); }
+                            if engine_caps.supports_ddl_designer && antd_menu_item(ui, None, "新建表…", None, false, dark).clicked() { actions.push(TreeAction::DesignTable(String::new())); ui.close_menu(); }
                             if is_pg && antd_menu_item(ui, None, "新建空间表草稿 (PostGIS)…", None, false, dark).clicked() {
                                 actions.push(TreeAction::OpenNamedDraft {
                                     kind: "postgis_table",
@@ -4702,32 +4864,43 @@ impl DbStudioNextApp {
                                 }
                             }
                             antd_menu_divider(ui, dark);
-                            if antd_menu_item(ui, None, "复制 Schema 名", None, false, dark).clicked() { actions.push(TreeAction::CopyText(sc_c.clone(), "Schema 名".into())); ui.close_menu(); }
+                            if antd_menu_item(ui, None, if is_redis { "复制数据库名" } else { "复制 Schema 名" }, None, false, dark).clicked() { actions.push(TreeAction::CopyText(sc_c.clone(), if is_redis { "数据库名".into() } else { "Schema 名".into() })); ui.close_menu(); }
                             if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                         });
 
                         if is_active_sc && self.show_schema_group {
-                            // Level 3: Tables group + context menu
-                            let tbl_grp_resp = draw_tree_folder(ui, 28.0, self.show_tables_group, &format!("Tables ({})", table_indices.len()), true);
+                            // Level 3: Tables / Keys group + context menu
+                            let grp_title = if is_redis {
+                                format!("Keys ({})", table_indices.len())
+                            } else {
+                                format!("Tables ({})", table_indices.len())
+                            };
+                            let tbl_grp_resp = draw_tree_folder(ui, 28.0, self.show_tables_group, &grp_title, true);
                             if tbl_grp_resp.clicked() {
                                 self.show_tables_group = !self.show_tables_group;
                             }
                             tbl_grp_resp.context_menu(|ui| {
                                 antd_context_menu_style(ui, dark);
-                                if antd_menu_item(ui, None, "新建表…", None, false, dark).clicked() { actions.push(TreeAction::DesignTable(String::new())); ui.close_menu(); }
-                                if is_pg && antd_menu_item(ui, None, "新建空间表草稿 (PostGIS)…", None, false, dark).clicked() {
-                                    actions.push(TreeAction::OpenNamedDraft {
-                                        kind: "postgis_table",
-                                        title: "新建 PostGIS 空间表草稿".into(),
-                                        prompt: "输入新空间表名：".into(),
-                                        default_val: "spatial_layer".into(),
-                                        target: schema_label.clone(),
-                                    });
-                                    ui.close_menu();
+                                if is_redis {
+                                    if antd_menu_item(ui, None, "新建 Redis 命令", None, false, dark).clicked() { actions.push(TreeAction::OpenNewQuery); ui.close_menu(); }
+                                    antd_menu_divider(ui, dark);
+                                    if antd_menu_item(ui, None, "刷新键列表", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
+                                } else {
+                                    if engine_caps.supports_ddl_designer && antd_menu_item(ui, None, "新建表…", None, false, dark).clicked() { actions.push(TreeAction::DesignTable(String::new())); ui.close_menu(); }
+                                    if is_pg && antd_menu_item(ui, None, "新建空间表草稿 (PostGIS)…", None, false, dark).clicked() {
+                                        actions.push(TreeAction::OpenNamedDraft {
+                                            kind: "postgis_table",
+                                            title: "新建 PostGIS 空间表草稿".into(),
+                                            prompt: "输入新空间表名：".into(),
+                                            default_val: "spatial_layer".into(),
+                                            target: schema_label.clone(),
+                                        });
+                                        ui.close_menu();
+                                    }
+                                    if engine_caps.supports_gis_import && antd_menu_item(ui, None, "导入数据…", None, false, dark).clicked() { actions.push(TreeAction::ImportTable(String::new())); ui.close_menu(); }
+                                    antd_menu_divider(ui, dark);
+                                    if antd_menu_item(ui, None, "刷新表列表", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                                 }
-                                if antd_menu_item(ui, None, "导入数据…", None, false, dark).clicked() { actions.push(TreeAction::ImportTable(String::new())); ui.close_menu(); }
-                                antd_menu_divider(ui, dark);
-                                if antd_menu_item(ui, None, "刷新表列表", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                             });
 
                             if self.show_tables_group {
@@ -4743,7 +4916,12 @@ impl DbStudioNextApp {
                                     }
                                     let cr = egui::Rect::from_min_size(egui::pos2(rect.left() + 40.0, rect.center().y - 4.5), Vec2::new(9.0, 9.0));
                                     paint_icon(ui.painter(), cr, if is_exp { Icon::ChevronDown } else { Icon::ChevronRight }, muted);
-                                    let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(egui::pos2(cr.right() + 5.0, rect.top()), rect.max));
+                                    let type_badge = if is_redis { Some(tbl.table_type.as_str()) } else { None };
+                                    let badge_w = type_badge.map(|t| t.len() as f32 * 5.8 + 14.0).unwrap_or(0.0);
+                                    let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
+                                        egui::pos2(cr.right() + 5.0, rect.top()),
+                                        egui::pos2((rect.right() - badge_w).max(cr.right() + 20.0), rect.bottom()),
+                                    ));
                                     clip.text(
                                         egui::pos2(cr.right() + 5.0, rect.center().y),
                                         egui::Align2::LEFT_CENTER,
@@ -4751,6 +4929,15 @@ impl DbStudioNextApp {
                                         FontId::proportional(11.0),
                                         if selected { accent } else { ui.visuals().text_color() },
                                     );
+                                    if let Some(bt) = type_badge {
+                                        ui.painter().text(
+                                            egui::pos2(rect.right() - 6.0, rect.center().y),
+                                            egui::Align2::RIGHT_CENTER,
+                                            format!("[{bt}]"),
+                                            FontId::monospace(9.5),
+                                            muted,
+                                        );
+                                    }
                                     if resp.clicked() {
                                         actions.push(TreeAction::ClickTable(tbl.name.clone()));
                                         if is_exp {
@@ -4768,6 +4955,30 @@ impl DbStudioNextApp {
                                         antd_context_menu_style(ui, dark);
                                         let tbl_caps = active_engine.capabilities();
                                         let tbl_comm = active_engine.commercial_capabilities();
+                                        if is_redis {
+                                            let qk = sql_drafts::quote_redis_key(&tname);
+                                            if antd_menu_item(ui, None, "预览键值", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
+                                            if antd_menu_item(ui, None, "查看属性", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
+                                            if tbl_caps.supports_gis_export && antd_menu_item(ui, None, "导出表…", None, false, dark).clicked() {
+                                                actions.push(TreeAction::ExportTable(tname.clone()));
+                                                ui.close_menu();
+                                            }
+                                            antd_menu_divider(ui, dark);
+                                            if antd_menu_item(ui, None, "复制键名", None, false, dark).clicked() { actions.push(TreeAction::CopyText(tname.clone(), "键名".into())); ui.close_menu(); }
+                                            if antd_menu_item(ui, None, "在新窗口生成预览命令", None, false, dark).clicked() { actions.push(TreeAction::OpenInNewTabSelect(tname.clone())); ui.close_menu(); }
+                                            antd_menu_divider(ui, dark);
+                                            if antd_menu_item(ui, None, "设置过期时间 (EXPIRE) 草稿", None, false, dark).clicked() {
+                                                actions.push(TreeAction::OpenSqlDraft(format!("EXPIRE {tname}"), format!("EXPIRE {qk} 60")));
+                                                ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, "删除键 (DEL) 草稿", None, true, dark).clicked() {
+                                                actions.push(TreeAction::OpenSqlDraft(format!("DEL {tname}"), format!("DEL {qk}")));
+                                                ui.close_menu();
+                                            }
+                                            antd_menu_divider(ui, dark);
+                                            if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
+                                            return;
+                                        }
                                         let can_mutate_ddl = tbl_caps.supports_ddl_designer || tbl_caps.supports_row_edit;
                                         if antd_menu_item(ui, None, "查询前 100 条", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
                                         if antd_menu_item(ui, None, "查看字段", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
@@ -4850,7 +5061,7 @@ impl DbStudioNextApp {
                                                 ui.close_menu();
                                             }
                                         }
-                                        if antd_menu_item(ui, None, "导出表…", None, false, dark).clicked() { actions.push(TreeAction::ExportTable(tname.clone())); ui.close_menu(); }
+                                        if tbl_caps.supports_gis_export && antd_menu_item(ui, None, "导出表…", None, false, dark).clicked() { actions.push(TreeAction::ExportTable(tname.clone())); ui.close_menu(); }
                                         antd_menu_divider(ui, dark);
                                         antd_submenu(ui, "复制", dark, |ui| {
                                             let qualified = sql_drafts::quote_qualified(active_engine, &sc_for_tbl, &tname);
@@ -4931,12 +5142,17 @@ impl DbStudioNextApp {
                                         let fk_key = format!("{}:fks", tbl.name);
                                         let part_key = format!("{}:partitions", tbl.name);
 
-                                        for (kind, label_base, sub_key) in [
-                                            ("fields", "字段", &fields_key),
-                                            ("indexes", "索引", &idx_key),
-                                            ("fks", "外键", &fk_key),
-                                            ("partitions", "分区", &part_key),
-                                        ] {
+                                        let sub_items: &[(&str, &str, &String)] = if is_redis {
+                                            &[("fields", "字段 / 属性", &fields_key)]
+                                        } else {
+                                            &[
+                                                ("fields", "字段", &fields_key),
+                                                ("indexes", "索引", &idx_key),
+                                                ("fks", "外键", &fk_key),
+                                                ("partitions", "分区", &part_key),
+                                            ]
+                                        };
+                                        for &(kind, label_base, sub_key) in sub_items {
                                             let sub_exp = self.expanded_table_subs.contains(sub_key);
                                             let (sr, sresp) = ui.allocate_exact_size(Vec2::new(row_w, 19.0), egui::Sense::click());
                                             if sresp.hovered() {
@@ -5034,9 +5250,12 @@ impl DbStudioNextApp {
                                                 let sc_c = schema_label.clone();
                                                 fresp.context_menu(|ui| {
                                                     antd_context_menu_style(ui, dark);
-                                                    if antd_menu_item(ui, None, "复制字段名", None, false, dark).clicked() {
-                                                        actions.push(TreeAction::CopyText(cname.clone(), "字段名".into()));
+                                                    if antd_menu_item(ui, None, if is_redis { "复制属性名" } else { "复制字段名" }, None, false, dark).clicked() {
+                                                        actions.push(TreeAction::CopyText(cname.clone(), if is_redis { "属性名".into() } else { "字段名".into() }));
                                                         ui.close_menu();
+                                                    }
+                                                    if is_redis {
+                                                        return;
                                                     }
                                                     if antd_menu_item(ui, None, "复制限定字段名", None, false, dark).clicked() {
                                                         let qc = format!("{}.{}", sql_drafts::quote_ident(active_engine, &tname_c), sql_drafts::quote_ident(active_engine, &cname));
@@ -5067,6 +5286,7 @@ impl DbStudioNextApp {
                                 }
                             }
 
+                            if !is_redis {
                             // Level 3: Views group
                             if draw_tree_folder(ui, 28.0, self.show_views_group, &format!("Views ({})", view_indices.len()), true).clicked() {
                                 self.show_views_group = !self.show_views_group;
@@ -5117,6 +5337,7 @@ impl DbStudioNextApp {
                             if draw_tree_folder(ui, 28.0, self.show_functions_group, "Functions (0)", true).clicked() {
                                 self.show_functions_group = !self.show_functions_group;
                             }
+                            }
                         }
                     }
                         }
@@ -5147,7 +5368,7 @@ impl DbStudioNextApp {
             match act {
                 TreeAction::ClickTable(t) => self.load_columns(t),
                 TreeAction::PreviewTable(t) => {
-                    let sql = sql_drafts::build_preview_sql(active_engine, &schema_label, &t, 100);
+                    let sql = self.preview_command_for_table(active_engine, &schema_label, &t);
                     if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
                         tab.sql = sql;
                         tab.title = t;
@@ -5157,8 +5378,13 @@ impl DbStudioNextApp {
                     self.run_active_query();
                 }
                 TreeAction::OpenInNewTabSelect(t) => {
-                    let sql = sql_drafts::build_preview_sql(active_engine, &schema_label, &t, 100);
-                    self.open_sql_tab_with(format!("SELECT {t}"), sql, false);
+                    let sql = self.preview_command_for_table(active_engine, &schema_label, &t);
+                    let tab_title = if active_engine == DatabaseEngine::Redis {
+                        format!("预览 {t}")
+                    } else {
+                        format!("SELECT {t}")
+                    };
+                    self.open_sql_tab_with(tab_title, sql, false);
                 }
                 TreeAction::ViewStructure(t) => {
                     self.struct_modal_table = t.clone();
@@ -5243,15 +5469,42 @@ impl DbStudioNextApp {
                     self.table_indexes_cache.clear();
                     self.table_fks_cache.clear();
                     self.table_partitions_cache.clear();
+                    self.selected_table = None;
+                    self.selected_columns.clear();
+                    let preferred_schema = if active_engine == DatabaseEngine::Redis {
+                        let target = db_opt
+                            .as_deref()
+                            .map(normalize_redis_db_label)
+                            .unwrap_or_else(|| self.active_profile().map(Self::default_schema).unwrap_or_else(|| "db0".into()));
+                        self.active_schema = target.clone();
+                        Some(target)
+                    } else {
+                        None
+                    };
                     self.status_text = match db_opt {
                         Some(d) => format!("已切换至数据库：{d}"),
                         None => "已返回默认数据库".into(),
                     };
-                    self.refresh_schemas_and_tables();
+                    self.refresh_schemas_and_tables_with_schema(preferred_schema);
                     self.capture_active_tab_context();
                 }
                 TreeAction::SwitchSchema(sc) => {
-                    self.active_schema = sc;
+                    let target_sc = if active_engine == DatabaseEngine::Redis {
+                        let norm = normalize_redis_db_label(&sc);
+                        let default_norm = self
+                            .active_profile()
+                            .map(Self::default_schema)
+                            .unwrap_or_else(|| "db0".into());
+                        self.active_db_override = if norm == default_norm { None } else { Some(norm.clone()) };
+                        self.expanded_tables.clear();
+                        self.expanded_table_subs.clear();
+                        self.selected_table = None;
+                        self.selected_columns.clear();
+                        norm
+                    } else {
+                        sc
+                    };
+                    self.active_schema = target_sc;
                     self.show_schema_group = true;
                     self.show_tables_group = true;
                     self.refresh_tables();
@@ -5365,10 +5618,18 @@ impl DbStudioNextApp {
             .map(|p| format!("{} · {}", p.name, engine_slug(p.engine)))
             .unwrap_or_else(|| "选择连接".into());
         let active_engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
-        let active_db = self
+        let is_redis_engine = active_engine == DatabaseEngine::Redis;
+        let can_sql = active_engine.capabilities().supports_sql;
+        let can_sql_insert = active_engine.commercial_capabilities().supports_sql_insert_export;
+        let raw_active_db = self
             .effective_profile()
             .and_then(|p| p.database)
             .unwrap_or_else(|| "main".into());
+        let active_db = if is_redis_engine {
+            normalize_redis_db_label(&raw_active_db)
+        } else {
+            raw_active_db
+        };
         let mut db_options = self.databases.clone();
         if !db_options.iter().any(|d| d == &active_db) {
             db_options.push(active_db.clone());
@@ -5477,7 +5738,7 @@ impl DbStudioNextApp {
                     {
                         export_clicked = true;
                     }
-                    if tool_btn(ui, Icon::Braces, Some("查询构建器"), fg, app.modal == ActiveModal::QueryBuilder)
+                    if can_sql && tool_btn(ui, Icon::Braces, Some("查询构建器"), fg, app.modal == ActiveModal::QueryBuilder)
                         .on_hover_text("按表、字段和过滤条件生成 SELECT 草稿")
                         .clicked()
                     {
@@ -5573,13 +5834,19 @@ impl DbStudioNextApp {
             }
         }
         if let Some(db) = selected_db_change {
-            let current_db = self
-                .effective_profile()
-                .and_then(|p| p.database)
-                .unwrap_or_default();
+            let current_db = if is_redis_engine {
+                normalize_redis_db_label(
+                    &self.effective_profile().and_then(|p| p.database).unwrap_or_default(),
+                )
+            } else {
+                self.effective_profile().and_then(|p| p.database).unwrap_or_default()
+            };
             if current_db != db {
                 let default_db = self.active_profile().and_then(|p| p.database.clone());
-                self.active_db_override = if default_db.as_deref() == Some(db.as_str()) {
+                let norm_default = default_db.as_deref().map(normalize_redis_db_label);
+                self.active_db_override = if is_redis_engine {
+                    if norm_default.as_deref() == Some(db.as_str()) { None } else { Some(db.clone()) }
+                } else if default_db.as_deref() == Some(db.as_str()) {
                     None
                 } else {
                     Some(db.clone())
@@ -5594,25 +5861,47 @@ impl DbStudioNextApp {
                 self.table_partitions_cache.clear();
                 self.selected_table = None;
                 self.selected_columns.clear();
+                let preferred_schema = if is_redis_engine { Some(db.clone()) } else { None };
                 if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
                     tab.db_override = self.active_db_override.clone();
-                    tab.schema.clear();
+                    tab.schema = preferred_schema.clone().unwrap_or_default();
                     tab.result = None;
                     tab.results.clear();
                     tab.active_result_idx = 0;
                     tab.error = None;
                 }
-                self.refresh_schemas_and_tables();
+                self.refresh_schemas_and_tables_with_schema(preferred_schema);
                 self.capture_active_tab_context();
                 self.status_text = format!("已切换数据库：{db}");
             }
         }
         if let Some(sc) = selected_schema_change {
-            self.active_schema = sc.clone();
-            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-                tab.schema = sc;
+            if is_redis_engine {
+                let norm = normalize_redis_db_label(&sc);
+                let norm_default = self
+                    .active_profile()
+                    .map(Self::default_schema)
+                    .unwrap_or_else(|| "db0".into());
+                self.active_db_override = if norm == norm_default { None } else { Some(norm.clone()) };
+                self.active_schema = norm.clone();
+                self.expanded_tables.clear();
+                self.expanded_table_subs.clear();
+                self.selected_table = None;
+                self.selected_columns.clear();
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.db_override = self.active_db_override.clone();
+                    tab.schema = norm.clone();
+                }
+                self.refresh_tables();
+                self.capture_active_tab_context();
+                self.status_text = format!("已切换数据库：{norm}");
+            } else {
+                self.active_schema = sc.clone();
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.schema = sc;
+                }
+                self.refresh_tables();
             }
-            self.refresh_tables();
         }
         if new_tab_clicked {
             self.new_sql_tab();
@@ -5655,7 +5944,11 @@ impl DbStudioNextApp {
         }
 
         if format_clicked {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+            if is_redis_engine {
+                let msg = "Redis 命令区分键名大小写，已跳过 SQL 格式化";
+                self.status_text = msg.into();
+                self.push_toast(ToastKind::Info, msg);
+            } else if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
                 if let Some((a, b)) = self.sql_selection_range {
                     if a != b {
                         let (bs, be) = sql_drafts::char_range_to_byte_range(&tab.sql, a, b);
@@ -5735,6 +6028,7 @@ impl DbStudioNextApp {
 
         let mut editor_run_deferred = false;
         let mut editor_open_find = false;
+        let mut editor_skip_format_toast = false;
 
         // ---- SQL Editor Card ----
         let editor_inner_w = (card_outer_w - 2.0).max(200.0);
@@ -6082,7 +6376,9 @@ impl DbStudioNextApp {
                 }
 
                 // P3-1: Smart SQL Autocomplete popup context (Ctrl+Space or ST_*)
-                let ac_context: Option<(usize, usize, String, Vec<(&'static str, String, &'static str)>)> = {
+                let ac_context: Option<(usize, usize, String, Vec<(&'static str, String, &'static str)>)> = if is_redis_engine {
+                    None
+                } else {
                     let (tok_s, tok_e, tok) = self
                         .tabs
                         .get(self.active_tab_idx)
@@ -6145,9 +6441,18 @@ impl DbStudioNextApp {
                                 ui.painter().line_segment([gdiv.left_top(), gdiv.left_bottom()], Stroke::new(1.0_f32, border_col));
 
                                 let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
-                                    let mut job = sql_highlight::highlight_sql_job(string, editor_mono_font(12.0), dark);
+                                    let mut job = if is_redis_engine {
+                                        sql_highlight::highlight_redis_job(string, editor_mono_font(12.0), dark)
+                                    } else {
+                                        sql_highlight::highlight_sql_job(string, editor_mono_font(12.0), dark)
+                                    };
                                     job.wrap.max_width = wrap_width;
                                     ui.fonts(|f| f.layout_job(job))
+                                };
+                                let editor_hint = if is_redis_engine {
+                                    "输入 Redis 命令（每行一条，支持引号与 # 注释，Ctrl+Enter 执行）"
+                                } else {
+                                    "输入 SQL 查询...（Ctrl+Space 智能补全，选中片段可单独运行/格式化）"
                                 };
                                 let edit_out = egui::TextEdit::multiline(&mut tab.sql)
                                     .id(egui::Id::new(("sql_code_editor", &tab.id)))
@@ -6155,7 +6460,7 @@ impl DbStudioNextApp {
                                     .margin(Margin { left: 10, right: 6, top: 4, bottom: 4 })
                                     .desired_rows(gutter_rows)
                                     .desired_width(code_w)
-                                    .hint_text("输入 SQL 查询...（Ctrl+Space 智能补全，选中片段可单独运行/格式化）")
+                                    .hint_text(editor_hint)
                                     .layouter(&mut layouter)
                                     .show(ui);
                                 if let Some(cr) = edit_out.cursor_range {
@@ -6234,7 +6539,11 @@ impl DbStudioNextApp {
                                     }
                                     antd_menu_divider(ui, dark);
                                     if antd_menu_item(ui, Some(Icon::Format), "美化 / 格式化 SQL", Some("Ctrl+Shift+F"), false, dark).clicked() {
-                                        tab.sql = sql_format::format_sql(&tab.sql);
+                                        if is_redis_engine {
+                                            editor_skip_format_toast = true;
+                                        } else {
+                                            tab.sql = sql_format::format_sql(&tab.sql);
+                                        }
                                         ui.close_menu();
                                     }
                                     if antd_menu_item(ui, Some(Icon::Code), "注释 / 取消注释", Some("Ctrl+/"), false, dark).clicked() {
@@ -6286,6 +6595,11 @@ impl DbStudioNextApp {
 
         if editor_open_find {
             self.sql_find_open = true;
+        }
+        if editor_skip_format_toast {
+            let msg = "Redis 命令区分键名大小写，已跳过 SQL 格式化";
+            self.status_text = msg.into();
+            self.push_toast(ToastKind::Info, msg);
         }
         if editor_run_deferred {
             self.run_active_query();
@@ -6878,7 +7192,7 @@ impl DbStudioNextApp {
                                                 copy_status = Some((sql_drafts::format_row_tsv(qr, r_idx), format!("已复制第 {} 行", r_idx + 1)));
                                                 ui.close_menu();
                                             }
-                                            if antd_menu_item(ui, None, "复制当前行为 INSERT 语句", None, false, dark).clicked() {
+                                            if can_sql_insert && antd_menu_item(ui, None, "复制当前行为 INSERT 语句", None, false, dark).clicked() {
                                                 let ins = sql_drafts::format_result_insert(qr, active_engine, &active_schema, &selected_tbl_for_insert, Some(r_idx));
                                                 copy_status = Some((ins, format!("已复制第 {} 行为 INSERT SQL", r_idx + 1)));
                                                 ui.close_menu();
@@ -7013,7 +7327,7 @@ impl DbStudioNextApp {
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (JSON)")));
                                                     ui.close_menu();
                                                 }
-                                                if antd_menu_item(ui, None, "复制为 INSERT 语句", None, false, dark).clicked() {
+                                                if can_sql_insert && antd_menu_item(ui, None, "复制为 INSERT 语句", None, false, dark).clicked() {
                                                     let ins = sql_drafts::format_selection_insert(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, r0, r1, c0, c1);
                                                     copy_status = Some((ins, format!("已复制 {rc} 行为 INSERT 语句")));
                                                     ui.close_menu();
@@ -7892,7 +8206,7 @@ impl DbStudioNextApp {
                                                             let schema = schema_opt.unwrap_or_else(|| match target_profile.engine {
                                                                 DatabaseEngine::Postgres => "public".into(),
                                                                 DatabaseEngine::Mysql | DatabaseEngine::Mariadb => target_profile.database.clone().unwrap_or_default(),
-                                                                DatabaseEngine::Sqlite => "main".into(),
+                                                                DatabaseEngine::Sqlite | DatabaseEngine::Duckdb => "main".into(),
                                                                 _ => String::new(),
                                                             });
                                                             let mut msg = format!("导入完成：{input_path_msg} -> {target_table}");
@@ -8604,7 +8918,7 @@ impl DbStudioNextApp {
                                         let default_schema = match profile.engine {
                                             DatabaseEngine::Postgres => self.current_schema(),
                                             DatabaseEngine::Mysql | DatabaseEngine::Mariadb => profile.database.clone().unwrap_or_default(),
-                                            DatabaseEngine::Sqlite => "main".into(),
+                                            DatabaseEngine::Sqlite | DatabaseEngine::Duckdb => "main".into(),
                                             _ => String::new(),
                                         };
                                         let schema = schema_opt.unwrap_or(default_schema);
@@ -10164,6 +10478,8 @@ impl DbStudioNextApp {
         let active_schema = self.current_schema();
         let engine = effective_profile.as_ref().map(|p| p.engine);
         let is_mongo = engine == Some(DatabaseEngine::Mongodb);
+        let supports_sql = engine.map(|e| e.capabilities().supports_sql).unwrap_or(true);
+        let is_redis_ai = !supports_sql && !is_mongo;
 
         // Reset panel scope state when the active connection / schema changes
         let scope_key = format!("{}|{}", active_conn_id.clone().unwrap_or_default(), active_schema);
@@ -10258,15 +10574,27 @@ impl DbStudioNextApp {
         let rerank_enabled = self.ai_settings.rerank_enabled;
         let emb_dims = self.ai_settings.emb_dimensions.max(64);
 
-        let task_defs: [(&str, &str, &str); 7] = [
-            ("generate", "生成 SQL", "01"),
-            ("ask", "自由问答", "02"),
-            ("repair", "修复失败 SQL", "03"),
-            ("explain", "解释 SQL", "04"),
-            ("explain-plan", "解释执行计划", "07"),
-            ("optimize", "优化建议", "05"),
-            ("gis", "空间 SQL", "06"),
-        ];
+        let task_defs: [(&str, &str, &str); 7] = if is_redis_ai {
+            [
+                ("generate", "生成命令", "01"),
+                ("ask", "自由问答", "02"),
+                ("repair", "修复失败命令", "03"),
+                ("explain", "解释命令", "04"),
+                ("explain-plan", "解释慢日志", "07"),
+                ("optimize", "优化建议", "05"),
+                ("gis", "空间命令", "06"),
+            ]
+        } else {
+            [
+                ("generate", "生成 SQL", "01"),
+                ("ask", "自由问答", "02"),
+                ("repair", "修复失败 SQL", "03"),
+                ("explain", "解释 SQL", "04"),
+                ("explain-plan", "解释执行计划", "07"),
+                ("optimize", "优化建议", "05"),
+                ("gis", "空间 SQL", "06"),
+            ]
+        };
         let cur_task = if task_defs.iter().any(|t| t.0 == self.ai_task) {
             self.ai_task.clone()
         } else {
@@ -10276,9 +10604,9 @@ impl DbStudioNextApp {
             .iter()
             .find(|t| t.0 == cur_task)
             .map(|t| t.1)
-            .unwrap_or("生成 SQL");
+            .unwrap_or(if is_redis_ai { "生成命令" } else { "生成 SQL" });
         let needs_sql = matches!(cur_task.as_str(), "repair" | "explain" | "explain-plan" | "optimize");
-        let requires_schema = matches!(cur_task.as_str(), "generate" | "repair" | "gis");
+        let requires_schema = supports_sql && matches!(cur_task.as_str(), "generate" | "repair" | "gis");
         let needs_prompt = matches!(cur_task.as_str(), "generate" | "gis" | "ask");
 
         let tab_snapshot = self.tabs.get(self.active_tab_idx).cloned();
@@ -10295,14 +10623,22 @@ impl DbStudioNextApp {
         } else if selected_model.is_none() {
             Some("请先在「模型设置」中启用一个 Chat 模型。".into())
         } else if cur_task == "repair" && !has_failure {
-            Some("需要先在当前连接执行失败的 SQL。".into())
+            Some(if is_redis_ai {
+                "需要先在当前连接执行失败的 Redis 命令。".into()
+            } else {
+                "需要先在当前连接执行失败的 SQL。".into()
+            })
         } else if needs_sql && effective_sql.is_empty() {
-            Some("请先在 SQL 编辑器中输入或选中 SQL。".into())
+            Some(if is_redis_ai {
+                "请先在命令编辑器中输入或选中 Redis 命令。".into()
+            } else {
+                "请先在 SQL 编辑器中输入或选中 SQL。".into()
+            })
         } else if cur_task == "explain-plan" && self.ai_execution_plan.trim().is_empty() {
             Some("请先粘贴 EXPLAIN 执行计划。".into())
         } else if requires_schema && !self.ai_include_schema {
             Some("请勾选「发送表结构给模型」，或切换到「自由问答」。".into())
-        } else if self.ai_include_schema && self.ai_selected_schemas.is_empty() {
+        } else if self.ai_include_schema && supports_sql && self.ai_selected_schemas.is_empty() {
             Some("请至少选择一个 Schema。".into())
         } else if cur_task == "gis" && engine != Some(DatabaseEngine::Postgres) {
             Some("PostGIS 空间 SQL 仅支持 PostgreSQL 连接。".into())
@@ -10311,7 +10647,9 @@ impl DbStudioNextApp {
         } else if cur_task == "gis" && self.ai_selected_tables.is_empty() {
             Some("请在下方「指定相关表」中选择至少一张空间表。".into())
         } else if needs_prompt && self.ai_input.trim().is_empty() {
-            Some(if cur_task == "ask" {
+            Some(if is_redis_ai {
+                "请输入需要生成或咨询的 Redis 操作需求。".into()
+            } else if cur_task == "ask" {
                 "请输入你想咨询的问题或要生成的 SQL / 函数。".into()
             } else {
                 "请输入要完成的 SQL 需求。".into()
@@ -10652,17 +10990,34 @@ impl DbStudioNextApp {
         }
 
         // ---- Prompt ----
-        let prompt_label = match cur_task.as_str() {
-            "ask" => "你想咨询什么或生成什么 SQL / 函数？",
-            "generate" | "gis" => "你想查询什么？",
-            "repair" => "希望修复时保留什么意图？（可选）",
-            _ => "补充说明（可选）",
+        let prompt_label = if is_redis_ai {
+            match cur_task.as_str() {
+                "ask" => "你想咨询什么或生成什么 Redis 命令？",
+                "generate" | "gis" => "你想完成什么 Redis 操作？",
+                "repair" => "希望修复时保留什么意图？（可选）",
+                _ => "补充说明（可选）",
+            }
+        } else {
+            match cur_task.as_str() {
+                "ask" => "你想咨询什么或生成什么 SQL / 函数？",
+                "generate" | "gis" => "你想查询什么？",
+                "repair" => "希望修复时保留什么意图？（可选）",
+                _ => "补充说明（可选）",
+            }
         };
-        let prompt_placeholder = match cur_task.as_str() {
-            "ask" => "例如：帮我写一个 PostgreSQL 函数计算两个日期之间的工作日天数；或咨询窗口函数 / 索引原理（无需依赖当前表结构）",
-            "gis" => "例如：查询距指定点 5 公里内的建筑物",
-            "generate" => "例如：统计最近 30 天各城市新增用户数，按数量降序取前 10 条",
-            _ => "说明业务口径、期望结果或需要重点检查的部分",
+        let prompt_placeholder = if is_redis_ai {
+            match cur_task.as_str() {
+                "ask" => "例如：如何使用 SCAN + HSCAN 安全遍历百万级 Hash 键而不阻塞服务端？",
+                "generate" => "例如：用 HSCAN 分页扫描 user:profile，或用 ZRANGE 查询排行榜前 20 名（带分值）",
+                _ => "说明键类型、数据结构或需要重点检查的命令",
+            }
+        } else {
+            match cur_task.as_str() {
+                "ask" => "例如：帮我写一个 PostgreSQL 函数计算两个日期之间的工作日天数；或咨询窗口函数 / 索引原理（无需依赖当前表结构）",
+                "gis" => "例如：查询距指定点 5 公里内的建筑物",
+                "generate" => "例如：统计最近 30 天各城市新增用户数，按数量降序取前 10 条",
+                _ => "说明业务口径、期望结果或需要重点检查的部分",
+            }
         };
         ui.label(RichText::new(prompt_label).size(10.0).strong().color(body_text));
         ui.add_space(gap - 8.0);
@@ -11255,7 +11610,23 @@ impl DbStudioNextApp {
             self.ai_result = None;
         }
         if let Some(db) = switch_db {
-            self.active_db_override = Some(db.clone());
+            let norm_default = active_profile
+                .as_ref()
+                .map(Self::default_schema)
+                .unwrap_or_else(|| "db0".into());
+            let preferred_schema = if is_redis_ai {
+                let norm = normalize_redis_db_label(&db);
+                self.active_db_override = if norm == norm_default { None } else { Some(norm.clone()) };
+                self.active_schema = norm.clone();
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.db_override = self.active_db_override.clone();
+                    tab.schema = norm.clone();
+                }
+                Some(norm)
+            } else {
+                self.active_db_override = Some(db.clone());
+                None
+            };
             self.schemas.clear();
             self.tables.clear();
             self.tables_error = None;
@@ -11264,7 +11635,7 @@ impl DbStudioNextApp {
             self.table_indexes_cache.clear();
             self.table_fks_cache.clear();
             self.table_partitions_cache.clear();
-            self.refresh_schemas_and_tables();
+            self.refresh_schemas_and_tables_with_schema(preferred_schema);
             self.capture_active_tab_context();
             self.ai_result = None;
             self.status_text = format!("已切换数据库：{db}");
@@ -11409,16 +11780,31 @@ impl DbStudioNextApp {
                     })
                     .collect::<Vec<_>>()
                     .join("; ");
-                let mut sys = String::from("你是 DB Studio 的 AI SQL 助手。只生成草稿或解释，不会自动执行 SQL。");
-                match task_now.as_str() {
-                    "generate" => sys.push_str(" 任务：根据需求和提供的表结构生成 SQL。请先简要说明思路，最后输出一个 ```sql 代码块。"),
-                    "ask" => sys.push_str(" 任务：自由问答，回答 SQL / 数据库 / GIS 相关问题，无需依赖表结构。"),
-                    "repair" => sys.push_str(" 任务：修复最近一次失败的 SQL，保留业务意图并说明修复点，最后输出修复后的 ```sql 代码块。"),
-                    "explain" => sys.push_str(" 任务：解释提供的 SQL 的作用、逻辑与潜在风险。"),
-                    "optimize" => sys.push_str(" 任务：分析提供的 SQL 并给出优化建议；如有改写请输出 ```sql 代码块。"),
-                    "gis" => sys.push_str(" 任务：生成 PostGIS 空间 SQL（使用所选空间表），先说明思路，再输出 ```sql 代码块。"),
-                    "explain-plan" => sys.push_str(" 任务：解释用户提供的数据库执行计划，指出瓶颈与改进建议。"),
-                    _ => {}
+                let mut sys = if is_redis_ai {
+                    String::from("你是 DB Studio 的 Redis 命令助手。只生成安全的 Redis 命令草稿或解释（默认优先使用 SCAN/HSCAN/SSCAN/XRANGE 等非阻塞有界命令，避免 KEYS *），不会自动执行。")
+                } else {
+                    String::from("你是 DB Studio 的 AI SQL 助手。只生成草稿或解释，不会自动执行 SQL。")
+                };
+                if is_redis_ai {
+                    match task_now.as_str() {
+                        "generate" => sys.push_str(" 任务：根据需求生成 Redis 命令序列（每行一条）。请先简要说明思路，最后输出一个 ```redis 或 ```text 代码块。"),
+                        "ask" => sys.push_str(" 任务：回答 Redis 数据结构、命令用法、TTL/内存/安全运维相关问题。"),
+                        "repair" => sys.push_str(" 任务：修复最近一次失败的 Redis 命令，保留业务意图并说明修复点，最后输出修复后的代码块。"),
+                        "explain" => sys.push_str(" 任务：解释提供的 Redis 命令的作用、复杂度与潜在阻塞/写入风险。"),
+                        "optimize" => sys.push_str(" 任务：分析提供的 Redis 命令并给出非阻塞/批量优化建议；如有改写请输出代码块。"),
+                        _ => {}
+                    }
+                } else {
+                    match task_now.as_str() {
+                        "generate" => sys.push_str(" 任务：根据需求和提供的表结构生成 SQL。请先简要说明思路，最后输出一个 ```sql 代码块。"),
+                        "ask" => sys.push_str(" 任务：自由问答，回答 SQL / 数据库 / GIS 相关问题，无需依赖表结构。"),
+                        "repair" => sys.push_str(" 任务：修复最近一次失败的 SQL，保留业务意图并说明修复点，最后输出修复后的 ```sql 代码块。"),
+                        "explain" => sys.push_str(" 任务：解释提供的 SQL 的作用、逻辑与潜在风险。"),
+                        "optimize" => sys.push_str(" 任务：分析提供的 SQL 并给出优化建议；如有改写请输出 ```sql 代码块。"),
+                        "gis" => sys.push_str(" 任务：生成 PostGIS 空间 SQL（使用所选空间表），先说明思路，再输出 ```sql 代码块。"),
+                        "explain-plan" => sys.push_str(" 任务：解释用户提供的数据库执行计划，指出瓶颈与改进建议。"),
+                        _ => {}
+                    }
                 }
                 if include_schema && !ctx_str.is_empty() {
                     sys.push_str(&format!(" 可用 Schema/表结构上下文（仅元数据）：{ctx_str}"));
@@ -15886,7 +16272,7 @@ impl DbStudioNextApp {
                     500.0,
                     Some(Icon::Database),
                     if is_edit { "编辑数据库连接" } else { "新建数据库连接" },
-                    Some("PostgreSQL · MySQL · MariaDB · SQLite · SQL Server · MongoDB"),
+                    Some("PostgreSQL · MySQL · MariaDB · SQLite · SQL Server · MongoDB · Redis"),
                     dark,
                     |ui| {
                         let full_w = 460.0_f32;
@@ -15910,10 +16296,31 @@ impl DbStudioNextApp {
                             if let Some(port) = self.new_conn_engine.default_port() {
                                 self.new_conn_port = port.to_string();
                             }
-                            if self.new_conn_engine == DatabaseEngine::Oracle {
+                            if self.new_conn_engine == DatabaseEngine::Redis {
+                                self.new_conn_user.clear();
+                                self.new_conn_db = "0".into();
+                                self.new_conn_uri.clear();
+                                self.new_conn_trust_cert = false;
+                            } else if prev_engine == DatabaseEngine::Redis {
+                                self.new_conn_uri.clear();
+                                if self.new_conn_db == "0" {
+                                    self.new_conn_db = match self.new_conn_engine {
+                                        DatabaseEngine::Postgres => "postgres".into(),
+                                        DatabaseEngine::Oracle => "FREEPDB1".into(),
+                                        _ => String::new(),
+                                    };
+                                }
+                                if self.new_conn_user.is_empty() {
+                                    self.new_conn_user = match self.new_conn_engine {
+                                        DatabaseEngine::Postgres => "postgres".into(),
+                                        DatabaseEngine::Oracle => "SYSTEM".into(),
+                                        _ => String::new(),
+                                    };
+                                }
+                            } else if self.new_conn_engine == DatabaseEngine::Oracle {
                                 self.new_conn_db = "FREEPDB1".into();
                             }
-                            if matches!(self.new_conn_engine, DatabaseEngine::Sqlite | DatabaseEngine::Mongodb) {
+                            if matches!(self.new_conn_engine, DatabaseEngine::Sqlite | DatabaseEngine::Duckdb | DatabaseEngine::Mongodb) {
                                 self.new_conn_ssh_enabled = false;
                             }
                         }
@@ -15941,9 +16348,14 @@ impl DbStudioNextApp {
                         } else if self.new_conn_engine == DatabaseEngine::Sqlite {
                             antd_field_label(ui, "数据库文件", true, dark);
                             antd_input(ui, &mut self.new_conn_path, "C:\\data\\sample.sqlite", full_w, false, dark);
+                        } else if self.new_conn_engine == DatabaseEngine::Duckdb {
+                            antd_field_label(ui, "数据库文件（留空使用 :memory:）", false, dark);
+                            antd_input(ui, &mut self.new_conn_path, "C:\\data\\analytics.duckdb", full_w, false, dark);
+                            antd_alert(ui, AlertKind::Info, "内置嵌入式 DuckDB 引擎，无需安装第三方 CLI；:memory: 内存库在当前会话内持久化。", dark);
                         } else {
                             let is_pg = self.new_conn_engine == DatabaseEngine::Postgres;
                             let is_ora = self.new_conn_engine == DatabaseEngine::Oracle;
+                            let is_redis = self.new_conn_engine == DatabaseEngine::Redis;
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.vertical(|ui| {
@@ -15952,22 +16364,50 @@ impl DbStudioNextApp {
                                 });
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "端口", true, dark);
-                                    antd_input(ui, &mut self.new_conn_port, "5432", half_w, false, dark);
+                                    antd_input(ui, &mut self.new_conn_port, if is_redis { "6379" } else { "5432" }, half_w, false, dark);
                                 });
                             });
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.vertical(|ui| {
-                                    antd_field_label(ui, if is_ora { "服务名" } else { "默认数据库" }, is_pg || is_ora, dark);
-                                    let db_hint = if is_ora { "FREEPDB1" } else if is_pg { "postgres" } else { "留空以选择数据库" };
+                                    let db_label_txt = if is_ora {
+                                        "服务名"
+                                    } else if is_redis {
+                                        "数据库索引 (0–15)"
+                                    } else {
+                                        "默认数据库"
+                                    };
+                                    antd_field_label(ui, db_label_txt, is_pg || is_ora, dark);
+                                    let db_hint = if is_ora {
+                                        "FREEPDB1"
+                                    } else if is_pg {
+                                        "postgres"
+                                    } else if is_redis {
+                                        "0（可选，0–15）"
+                                    } else {
+                                        "留空以选择数据库"
+                                    };
                                     antd_input(ui, &mut self.new_conn_db, db_hint, half_w, false, dark);
                                 });
                                 ui.vertical(|ui| {
-                                    antd_field_label(ui, "用户名", true, dark);
-                                    let user_hint = if is_pg { "postgres" } else if is_ora { "SYSTEM 或普通用户" } else { "数据库用户" };
+                                    let user_label = if is_redis { "用户名（可选，ACL）" } else { "用户名" };
+                                    antd_field_label(ui, user_label, !is_redis, dark);
+                                    let user_hint = if is_pg {
+                                        "postgres"
+                                    } else if is_ora {
+                                        "SYSTEM 或普通用户"
+                                    } else if is_redis {
+                                        "留空使用默认密码认证 (AUTH)"
+                                    } else {
+                                        "数据库用户"
+                                    };
                                     antd_input(ui, &mut self.new_conn_user, user_hint, half_w, false, dark);
                                 });
                             });
+                            if is_redis {
+                                antd_field_label(ui, "连接 URI（可选，redis:// 或 rediss://）", false, dark);
+                                antd_input(ui, &mut self.new_conn_uri, "redis://:password@127.0.0.1:6379/0", full_w, false, dark);
+                            }
                             antd_field_label(ui, "密码 · 留空保留现有密码", false, dark);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -15993,6 +16433,7 @@ impl DbStudioNextApp {
                                     | DatabaseEngine::Clickhouse
                                     | DatabaseEngine::Trino
                                     | DatabaseEngine::Elasticsearch
+                                    | DatabaseEngine::Redis
                             );
                             if supports_tls {
                                 antd_field_label(ui, "TLS 模式", false, dark);
@@ -16050,11 +16491,20 @@ impl DbStudioNextApp {
                                     | DatabaseEngine::Clickhouse
                                     | DatabaseEngine::Trino
                                     | DatabaseEngine::Elasticsearch
-                            ) {
+                            ) || (self.new_conn_engine == DatabaseEngine::Redis
+                                && parse_tls_mode(&tls_mode).1 == storage_core::TlsMode::Require)
+                            {
                                 if self.new_conn_engine == DatabaseEngine::Sqlserver {
                                     antd_checkbox(ui, &mut self.new_conn_encrypt, "加密连接", dark);
                                 }
                                 antd_checkbox(ui, &mut self.new_conn_trust_cert, "信任服务器证书（适用于本地测试/自签证书）", dark);
+                            } else if self.new_conn_engine == DatabaseEngine::Redis
+                                && matches!(
+                                    parse_tls_mode(&tls_mode).1,
+                                    storage_core::TlsMode::VerifyCa | storage_core::TlsMode::VerifyFull
+                                )
+                            {
+                                self.new_conn_trust_cert = false;
                             }
                             if self.new_conn_engine != DatabaseEngine::Mongodb {
                                 antd_checkbox(ui, &mut self.new_conn_ssh_enabled, "通过 SSH 隧道连接", dark);
@@ -16171,6 +16621,12 @@ impl DbStudioNextApp {
                     } else {
                         Some(self.new_conn_uri.trim().to_string())
                     }
+                } else if self.new_conn_engine == DatabaseEngine::Redis {
+                    if self.new_conn_uri.trim().is_empty() {
+                        None
+                    } else {
+                        Some(self.new_conn_uri.trim().to_string())
+                    }
                 } else {
                     None
                 };
@@ -16268,6 +16724,8 @@ impl DbStudioNextApp {
                 if do_test {
                     let temp = if self.new_conn_engine == DatabaseEngine::Sqlite {
                         ConnectionProfile::new_sqlite("测试连接", if self.new_conn_path.is_empty() { ":memory:" } else { self.new_conn_path.trim() })
+                    } else if self.new_conn_engine == DatabaseEngine::Duckdb {
+                        ConnectionProfile::new_duckdb("测试连接", if self.new_conn_path.is_empty() { ":memory:" } else { self.new_conn_path.trim() })
                     } else {
                         let now = Utc::now();
                         ConnectionProfile {
@@ -16282,17 +16740,11 @@ impl DbStudioNextApp {
                             path: None,
                             uri: effective_uri.clone(),
                             encrypt: if self.new_conn_engine == DatabaseEngine::Sqlserver { Some(self.new_conn_encrypt) } else { None },
-                            trust_server_certificate: if matches!(
+                            trust_server_certificate: resolve_form_trust_server_certificate(
                                 self.new_conn_engine,
-                                DatabaseEngine::Sqlserver
-                                    | DatabaseEngine::Clickhouse
-                                    | DatabaseEngine::Trino
-                                    | DatabaseEngine::Elasticsearch
-                            ) {
-                                Some(self.new_conn_trust_cert)
-                            } else {
-                                None
-                            },
+                                parsed_tls,
+                                self.new_conn_trust_cert,
+                            ),
                             ssl: parsed_ssl,
                             tls_mode: parsed_tls,
                             tls_ca_pem: tls_ca_pem.clone(),
@@ -16328,6 +16780,8 @@ impl DbStudioNextApp {
                     };
                     let profile = if self.new_conn_engine == DatabaseEngine::Sqlite {
                         ConnectionProfile::new_sqlite(name, if self.new_conn_path.is_empty() { ":memory:" } else { self.new_conn_path.trim() })
+                    } else if self.new_conn_engine == DatabaseEngine::Duckdb {
+                        ConnectionProfile::new_duckdb(name, if self.new_conn_path.is_empty() { ":memory:" } else { self.new_conn_path.trim() })
                     } else {
                         let now = Utc::now();
                         ConnectionProfile {
@@ -16342,17 +16796,11 @@ impl DbStudioNextApp {
                             path: None,
                             uri: effective_uri,
                             encrypt: if self.new_conn_engine == DatabaseEngine::Sqlserver { Some(self.new_conn_encrypt) } else { None },
-                            trust_server_certificate: if matches!(
+                            trust_server_certificate: resolve_form_trust_server_certificate(
                                 self.new_conn_engine,
-                                DatabaseEngine::Sqlserver
-                                    | DatabaseEngine::Clickhouse
-                                    | DatabaseEngine::Trino
-                                    | DatabaseEngine::Elasticsearch
-                            ) {
-                                Some(self.new_conn_trust_cert)
-                            } else {
-                                None
-                            },
+                                parsed_tls,
+                                self.new_conn_trust_cert,
+                            ),
                             ssl: parsed_ssl,
                             tls_mode: parsed_tls,
                             tls_ca_pem,
@@ -16894,10 +17342,17 @@ impl DbStudioNextApp {
                             antd_empty_state(ui, "未匹配到表或视图", 140.0, dark);
                         } else {
                             ScrollArea::vertical().id_salt("obj_search_scroll").max_height(280.0).show(ui, |ui| {
+                                let is_redis_search = self.active_profile().is_some_and(|p| p.engine == DatabaseEngine::Redis);
                                 for tbl in matches {
                                     let is_view = tbl.table_type.to_uppercase().contains("VIEW");
                                     ui.horizontal(|ui| {
-                                        let kind_lbl = if is_view { "VIEW" } else { "TABLE" };
+                                        let kind_lbl = if is_redis_search {
+                                            tbl.table_type.as_str()
+                                        } else if is_view {
+                                            "VIEW"
+                                        } else {
+                                            "TABLE"
+                                        };
                                         let resp = ui.selectable_label(false, format!("[{kind_lbl}] {}", tbl.name));
                                         if resp.clicked() {
                                             picked_table = Some(tbl.name.clone());
@@ -16919,7 +17374,7 @@ impl DbStudioNextApp {
                 if let Some(t) = picked_table {
                     let eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
                     let sc = self.current_schema();
-                    let sql = sql_drafts::build_preview_sql(eng, &sc, &t, 100);
+                    let sql = self.preview_command_for_table(eng, &sc, &t);
                     self.selected_table = Some(t.clone());
                     self.load_columns(t.clone());
                     self.open_sql_tab_with(format!("预览 {t}"), sql, true);
@@ -16934,18 +17389,31 @@ impl DbStudioNextApp {
                 let mut open_designer = false;
                 let tname = self.struct_modal_table.clone();
                 let sname = self.struct_modal_schema.clone();
+                let struct_eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
+                let struct_is_redis = struct_eng == DatabaseEngine::Redis;
+                let struct_can_ddl = struct_eng.capabilities().supports_ddl_designer;
+                let struct_title = if struct_is_redis {
+                    format!("键属性 — {sname}.{tname}")
+                } else {
+                    format!("表字段结构 — {sname}.{tname}")
+                };
+                let struct_subtitle = if struct_is_redis {
+                    "查看 Redis 键类型、TTL、长度、编码及 Hash 示例字段"
+                } else {
+                    "查看列类型、可空性与主键标识；可一键生成建表 DDL 或进入表设计器"
+                };
                 let closed = antd_modal_show(
                     ctx,
                     "table_structure_modal",
                     680.0,
                     Some(Icon::Table),
-                    &format!("表字段结构 — {sname}.{tname}"),
-                    Some("查看列类型、可空性与主键标识；可一键生成建表 DDL 或进入表设计器"),
+                    &struct_title,
+                    Some(struct_subtitle),
                     dark,
                     |ui| {
                         let pal = AntPalette::for_theme(dark);
                         if self.selected_columns.is_empty() {
-                            antd_empty_state(ui, "正在加载字段或当前表无列信息", 180.0, dark);
+                            antd_empty_state(ui, if struct_is_redis { "正在加载键属性或无可用信息" } else { "正在加载字段或当前表无列信息" }, 180.0, dark);
                         } else {
                             ScrollArea::vertical().id_salt("tbl_struct_scroll").max_height(320.0).show(ui, |ui| {
                                 egui::Grid::new("tbl_struct_grid")
@@ -16953,8 +17421,8 @@ impl DbStudioNextApp {
                                     .min_col_width(110.0)
                                     .spacing([14.0, 5.0])
                                     .show(ui, |ui| {
-                                        ui.label(RichText::new("字段名").strong().size(11.5));
-                                        ui.label(RichText::new("数据类型").strong().size(11.5));
+                                        ui.label(RichText::new(if struct_is_redis { "属性 / 字段" } else { "字段名" }).strong().size(11.5));
+                                        ui.label(RichText::new(if struct_is_redis { "值 / 类型" } else { "数据类型" }).strong().size(11.5));
                                         ui.label(RichText::new("可空").strong().size(11.5));
                                         ui.label(RichText::new("主键").strong().size(11.5));
                                         ui.end_row();
@@ -16970,14 +17438,16 @@ impl DbStudioNextApp {
                         }
                     },
                     Some(|ui: &mut egui::Ui| {
-                        if antd_button(ui, "导出建表 DDL 草稿", Some(Icon::Code), BtnKind::Default, dark).clicked() {
-                            open_ddl = true;
+                        if struct_can_ddl {
+                            if antd_button(ui, "导出建表 DDL 草稿", Some(Icon::Code), BtnKind::Default, dark).clicked() {
+                                open_ddl = true;
+                            }
+                            ui.add_space(6.0);
+                            if antd_button(ui, "在表设计器中打开", Some(Icon::TableDesign), BtnKind::Primary, dark).clicked() {
+                                open_designer = true;
+                            }
+                            ui.add_space(6.0);
                         }
-                        ui.add_space(6.0);
-                        if antd_button(ui, "在表设计器中打开", Some(Icon::TableDesign), BtnKind::Primary, dark).clicked() {
-                            open_designer = true;
-                        }
-                        ui.add_space(6.0);
                         if antd_button(ui, "关闭", None, BtnKind::Default, dark).clicked() {
                             close_now = true;
                         }
@@ -17613,7 +18083,11 @@ impl DbStudioNextApp {
                     );
                     if do_confirm {
                         if let Some(p) = self.pending_dangerous_sql.take() {
-                            self.execute_sql_statements_now(p.profile, p.tab_id, p.stmts, p.is_selection);
+                            if let Some(script) = p.raw_script {
+                                self.execute_redis_batch_now(p.profile, p.tab_id, script, p.stmts.len(), p.is_selection);
+                            } else {
+                                self.execute_sql_statements_now(p.profile, p.tab_id, p.stmts, p.is_selection);
+                            }
                         }
                         close_now = true;
                     } else if closed || close_now {
@@ -17693,6 +18167,30 @@ fn parse_tls_mode(label: &str) -> (bool, storage_core::TlsMode) {
         (true, storage_core::TlsMode::Require)
     } else {
         (false, storage_core::TlsMode::Disable)
+    }
+}
+
+fn resolve_form_trust_server_certificate(
+    engine: DatabaseEngine,
+    tls_mode: storage_core::TlsMode,
+    trust_cert: bool,
+) -> Option<bool> {
+    if engine == DatabaseEngine::Redis {
+        if tls_mode == storage_core::TlsMode::Require {
+            Some(trust_cert)
+        } else {
+            None
+        }
+    } else if matches!(
+        engine,
+        DatabaseEngine::Sqlserver
+            | DatabaseEngine::Clickhouse
+            | DatabaseEngine::Trino
+            | DatabaseEngine::Elasticsearch
+    ) {
+        Some(trust_cert)
+    } else {
+        None
     }
 }
 
@@ -18134,7 +18632,25 @@ fn engine_slug(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Kingbase => "kingbase",
         DatabaseEngine::Opengauss => "opengauss",
         DatabaseEngine::Dm8 => "dm8",
+        DatabaseEngine::Redis => "redis",
+        DatabaseEngine::Duckdb => "duckdb",
     }
+}
+
+fn normalize_redis_db_label(raw: &str) -> String {
+    let t = raw.trim();
+    if t.is_empty() {
+        return "db0".into();
+    }
+    if let Some(rest) = t.strip_prefix("db").or_else(|| t.strip_prefix("DB")) {
+        if let Ok(idx) = rest.parse::<u32>() {
+            return format!("db{idx}");
+        }
+    }
+    if let Ok(idx) = t.parse::<u32>() {
+        return format!("db{idx}");
+    }
+    t.to_string()
 }
 
 fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
@@ -18156,6 +18672,8 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Kingbase => "人大金仓 (KingbaseES)",
         DatabaseEngine::Opengauss => "GaussDB / openGauss",
         DatabaseEngine::Dm8 => "达梦 (DM8)",
+        DatabaseEngine::Redis => "Redis",
+        DatabaseEngine::Duckdb => "DuckDB",
     }
 }
 
@@ -18344,7 +18862,7 @@ impl eframe::App for DbStudioNextApp {
         if self.show_sessions_modal {
             let mut open = self.show_sessions_modal;
             let mut do_refresh = false;
-            let mut kill_id: Option<String> = None;
+            let mut kill_req: Option<(String, bool)> = None;
             egui::Window::new("实时会话监控")
                 .open(&mut open)
                 .default_size(egui::vec2(760.0, 420.0))
@@ -18370,8 +18888,11 @@ impl eframe::App for DbStudioNextApp {
                                     if let Some(ms) = s.duration_ms {
                                         ui.label(format!("{ms} ms"));
                                     }
-                                    if s.can_cancel && ui.small_button("取消").clicked() {
-                                        kill_id = Some(s.id.clone());
+                                    if s.can_cancel && ui.small_button("取消查询").clicked() {
+                                        kill_req = Some((s.id.clone(), false));
+                                    }
+                                    if s.can_terminate && ui.small_button("终止会话").clicked() {
+                                        kill_req = Some((s.id.clone(), true));
                                     }
                                     ui.label(s.query_text.chars().take(80).collect::<String>());
                                 });
@@ -18392,14 +18913,17 @@ impl eframe::App for DbStudioNextApp {
                     });
                 }
             }
-            if let Some(sid) = kill_id {
+            if let Some((sid, force)) = kill_req {
                 if let Some(profile) = self.active_profile().cloned() {
                     let tx = self.tx.clone();
+                    self.sessions_loading = true;
                     self.rt.spawn(async move {
-                        let _ = db_core::monitor::kill_session(&profile, &sid, false).await;
-                        let res = db_core::monitor::list_active_sessions(&profile)
-                            .await
-                            .map_err(|e| e.to_string());
+                        let res = match db_core::monitor::kill_session(&profile, &sid, force).await {
+                            Ok(()) => db_core::monitor::list_active_sessions(&profile)
+                                .await
+                                .map_err(|e| e.to_string()),
+                            Err(e) => Err(e.to_string()),
+                        };
                         let _ = tx.send(BgEvent::SessionsLoaded(res));
                     });
                 }
@@ -20298,5 +20822,105 @@ mod encoding_integration_tests {
         assert!(prep.summary.contains("UTF-8"), "summary={}", prep.summary);
         prep.prepared.cleanup();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod redis_ui_helpers_tests {
+    use super::*;
+
+    #[test]
+    fn redis_db_label_and_engine_metadata() {
+        assert_eq!(normalize_redis_db_label(""), "db0");
+        assert_eq!(normalize_redis_db_label("0"), "db0");
+        assert_eq!(normalize_redis_db_label("5"), "db5");
+        assert_eq!(normalize_redis_db_label("db3"), "db3");
+        assert_eq!(normalize_redis_db_label("DB12"), "db12");
+        assert_eq!(engine_slug(DatabaseEngine::Redis), "redis");
+        assert_eq!(connection_engine_label(DatabaseEngine::Redis), "Redis");
+
+        let now = Utc::now();
+        let profile = ConnectionProfile {
+            id: "r1".into(),
+            name: "Redis".into(),
+            engine: DatabaseEngine::Redis,
+            host: Some("127.0.0.1".into()),
+            port: Some(6379),
+            database: Some("2".into()),
+            user: None,
+            password: None,
+            path: None,
+            uri: None,
+            encrypt: None,
+            trust_server_certificate: Some(true),
+            ssl: false,
+            tls_mode: storage_core::TlsMode::Disable,
+            tls_ca_pem: None,
+            tls_client_cert_pem: None,
+            tls_client_key_pem: None,
+            tls_client_key_passphrase: None,
+            read_only: false,
+            ssh: None,
+            service_name: None,
+            created_at: now,
+            updated_at: now,
+        };
+        assert_eq!(DbStudioNextApp::default_schema(&profile), "db2");
+    }
+
+    #[test]
+    fn redis_batch_risk_classification_covers_every_command() {
+        let script = "# comment\nSELECT 1\nGET user:1\nSET user:2 \"a;b\"\nDEL user:3";
+        let cmds = db_core::redis::split_redis_commands(script).unwrap();
+        assert_eq!(cmds.len(), 4);
+        let risks: Vec<_> = cmds
+            .iter()
+            .map(|tokens| {
+                let args: Vec<&str> = tokens.iter().skip(1).map(String::as_str).collect();
+                db_core::redis::classify_redis_command_risk(&tokens[0], &args)
+            })
+            .collect();
+        assert_eq!(
+            risks,
+            vec![
+                db_core::redis::RedisCommandRisk::ReadOnly,
+                db_core::redis::RedisCommandRisk::ReadOnly,
+                db_core::redis::RedisCommandRisk::Write,
+                db_core::redis::RedisCommandRisk::Destructive,
+            ]
+        );
+    }
+
+    #[test]
+    fn redis_trust_server_certificate_persists_only_for_require_mode() {
+        use storage_core::TlsMode;
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Redis, TlsMode::Disable, true),
+            None
+        );
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Redis, TlsMode::Require, false),
+            Some(false)
+        );
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Redis, TlsMode::Require, true),
+            Some(true)
+        );
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Redis, TlsMode::VerifyCa, true),
+            None
+        );
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Redis, TlsMode::VerifyFull, true),
+            None
+        );
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Postgres, TlsMode::VerifyFull, true),
+            None
+        );
+        assert_eq!(
+            resolve_form_trust_server_certificate(DatabaseEngine::Sqlserver, TlsMode::Disable, true),
+            Some(true)
+        );
     }
 }

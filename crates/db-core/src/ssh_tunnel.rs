@@ -178,7 +178,7 @@ fn write_private_key(work_dir: &Path, key_text: &str) -> Result<PathBuf> {
 }
 
 pub async fn open_if_configured(profile: &ConnectionProfile) -> Result<SshTunnelSession> {
-    if profile.engine == DatabaseEngine::Sqlite {
+    if matches!(profile.engine, DatabaseEngine::Sqlite | DatabaseEngine::Duckdb) {
         return Ok(SshTunnelSession {
             effective_profile: profile.clone(),
             child: None,

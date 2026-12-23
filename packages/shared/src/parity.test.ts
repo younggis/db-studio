@@ -21,6 +21,40 @@ describe("dual-edition commercial parity utilities", () => {
     expect(getCommercialCapabilities("elasticsearch").supportsSqlInsertExport).toBe(false);
     expect(getCommercialCapabilities("dm8").rbacLevel).toBe("full-sql-rbac");
     expect(getCommercialCapabilities("clickhouse").rbacLevel).toBe("read-only-or-limited");
+    expect(getCommercialCapabilities("redis")).toEqual({
+      explainMode: "none",
+      supportsManualTx: false,
+      supportsSessionMonitor: true,
+      supportsKillQuery: true,
+      supportsSqlInsertExport: false,
+      supportsForeignKeys: false,
+      rbacLevel: "read-only-or-limited",
+      supportedObjects: {
+        materializedViews: false,
+        sequences: false,
+        triggers: false,
+        procedures: false,
+        functions: false,
+        packages: false,
+      },
+    });
+    expect(getCommercialCapabilities("duckdb")).toEqual({
+      explainMode: "text-only",
+      supportsManualTx: false,
+      supportsSessionMonitor: false,
+      supportsKillQuery: false,
+      supportsSqlInsertExport: true,
+      supportsForeignKeys: false,
+      rbacLevel: "none",
+      supportedObjects: {
+        materializedViews: false,
+        sequences: false,
+        triggers: false,
+        procedures: false,
+        functions: false,
+        packages: false,
+      },
+    });
   });
 
   it("filters built-in snippets by engine", () => {
@@ -28,6 +62,12 @@ describe("dual-edition commercial parity utilities", () => {
     expect(getSnippetsForEngine("clickhouse").some((s) => s.trigger === "chparts")).toBe(true);
     expect(getSnippetsForEngine("elasticsearch").some((s) => s.trigger === "esbbox")).toBe(true);
     expect(getSnippetsForEngine("sqlite").some((s) => s.trigger === "chparts")).toBe(false);
+    const redisTriggers = getSnippetsForEngine("redis").map((s) => s.trigger);
+    expect(redisTriggers).toEqual(expect.arrayContaining(["rdinfo", "rdscan", "rdclients", "rdbsize"]));
+    expect(getSnippetsForEngine("sqlite").some((s) => s.trigger === "rdinfo")).toBe(false);
+    const duckdbTriggers = getSnippetsForEngine("duckdb").map((s) => s.trigger);
+    expect(duckdbTriggers).toEqual(expect.arrayContaining(["ddtables", "ddsum", "ddpq"]));
+    expect(getSnippetsForEngine("sqlite").some((s) => s.trigger === "ddtables")).toBe(false);
   });
 
   it("evaluates 5-field local cron expressions and duplicate-minute suppression", () => {
@@ -64,6 +104,7 @@ describe("dual-edition commercial parity utilities", () => {
 
     expect(() => exportSqlInserts("mongodb", "", "c", qr)).toThrow();
     expect(() => exportSqlInserts("elasticsearch", "", "i", qr)).toThrow();
+    expect(() => exportSqlInserts("redis", "db0", "k", qr)).toThrow();
     expect(exportNdjson(qr).trim().split("\n")).toHaveLength(2);
     expect(exportMarkdown(qr)).toContain("| 2 | NULL | false |");
   });
@@ -82,6 +123,7 @@ describe("dual-edition commercial parity utilities", () => {
     expect(buildGrantRevokeSql("mysql", diff)).toContain("`public`.`roads`");
     expect(() => buildGrantRevokeSql("sqlite", diff)).toThrow();
     expect(() => buildGrantRevokeSql("clickhouse", diff)).toThrow();
+    expect(() => buildGrantRevokeSql("redis", diff)).toThrow();
   });
 
   it("parses PG and MySQL explain JSON with full-scan warnings", () => {

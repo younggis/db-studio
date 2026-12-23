@@ -70,6 +70,62 @@ pub fn builtin_snippets() -> Vec<SqlSnippet> {
             body: "SELECT ID, USER, HOST, DB, COMMAND, TIME, STATE, INFO\nFROM information_schema.PROCESSLIST\nWHERE COMMAND <> 'Sleep'\nORDER BY TIME DESC\nLIMIT 50;".into(),
             builtin: true,
         },
+        SqlSnippet {
+            id: "builtin-redis-info".into(),
+            title: "Redis 键空间与内存概览".into(),
+            trigger: "rdinfo".into(),
+            engine_tags: vec!["redis".into()],
+            body: "INFO keyspace".into(),
+            builtin: true,
+        },
+        SqlSnippet {
+            id: "builtin-redis-scan".into(),
+            title: "Redis 非阻塞键扫描".into(),
+            trigger: "rdscan".into(),
+            engine_tags: vec!["redis".into()],
+            body: "SCAN 0 MATCH * COUNT 50".into(),
+            builtin: true,
+        },
+        SqlSnippet {
+            id: "builtin-redis-clients".into(),
+            title: "Redis 活跃客户端列表".into(),
+            trigger: "rdclients".into(),
+            engine_tags: vec!["redis".into()],
+            body: "CLIENT LIST".into(),
+            builtin: true,
+        },
+        SqlSnippet {
+            id: "builtin-redis-dbsize".into(),
+            title: "Redis 当前库键数量".into(),
+            trigger: "rdbsize".into(),
+            engine_tags: vec!["redis".into()],
+            body: "DBSIZE".into(),
+            builtin: true,
+        },
+        SqlSnippet {
+            id: "builtin-duckdb-tables".into(),
+            title: "DuckDB 表与列概览".into(),
+            trigger: "ddtables".into(),
+            engine_tags: vec!["duckdb".into()],
+            body: "SHOW ALL TABLES;".into(),
+            builtin: true,
+        },
+        SqlSnippet {
+            id: "builtin-duckdb-summarize".into(),
+            title: "DuckDB 表统计摘要".into(),
+            trigger: "ddsum".into(),
+            engine_tags: vec!["duckdb".into()],
+            body: "SUMMARIZE SELECT * FROM ${1:table_name} LIMIT 10000;".into(),
+            builtin: true,
+        },
+        SqlSnippet {
+            id: "builtin-duckdb-parquet".into(),
+            title: "DuckDB 查询 Parquet 文件".into(),
+            trigger: "ddpq".into(),
+            engine_tags: vec!["duckdb".into()],
+            body: "SELECT * FROM read_parquet('${1:path/to/file.parquet}') LIMIT 100;".into(),
+            builtin: true,
+        },
     ]
 }
 
@@ -85,5 +141,13 @@ mod tests {
         assert!(all.iter().any(|s| s.matches_engine(DatabaseEngine::Clickhouse) && s.trigger == "chparts"));
         assert!(all.iter().any(|s| s.matches_engine(DatabaseEngine::Elasticsearch) && s.trigger == "esbbox"));
         assert!(!all.iter().any(|s| s.matches_engine(DatabaseEngine::Sqlite) && s.trigger == "chparts"));
+        for trigger in ["rdinfo", "rdscan", "rdclients", "rdbsize"] {
+            assert!(all.iter().any(|s| s.matches_engine(DatabaseEngine::Redis) && s.trigger == trigger));
+            assert!(!all.iter().any(|s| s.matches_engine(DatabaseEngine::Sqlite) && s.trigger == trigger));
+        }
+        for trigger in ["ddtables", "ddsum", "ddpq"] {
+            assert!(all.iter().any(|s| s.matches_engine(DatabaseEngine::Duckdb) && s.trigger == trigger));
+            assert!(!all.iter().any(|s| s.matches_engine(DatabaseEngine::Sqlite) && s.trigger == trigger));
+        }
     }
 }

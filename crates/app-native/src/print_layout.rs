@@ -3870,10 +3870,7 @@ impl PrintLayoutState {
                             false,
                             dark,
                         );
-                        ui.add(
-                            egui::Slider::new(&mut self.basemap_opacity, 0.0..=1.0)
-                                .show_value(false),
-                        );
+                        antd_slider_f32(ui, &mut self.basemap_opacity, 0.0..=1.0, half, dark);
                     });
                 });
 
@@ -4375,9 +4372,7 @@ impl PrintLayoutState {
                         false,
                         dark,
                     );
-                    ui.add(
-                        egui::Slider::new(&mut entry.spec.opacity, 0.0..=1.0).show_value(false),
-                    );
+                    antd_slider_f32(ui, &mut entry.spec.opacity, 0.0..=1.0, half, dark);
                 });
             });
 
@@ -4976,61 +4971,66 @@ impl PrintLayoutState {
             .default_open(false)
             .show(ui, |ui| {
                 ui.add_space(4.0);
-                let col_w = ((cw - 24.0) * 0.5).max(110.0);
+                let col_w = ((cw - 24.0) * 0.5).max(120.0);
+                let row_gap = 12.0;
+
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
+                    ui.allocate_ui_with_layout(vec2(col_w, 46.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("主标题字号 ({:.0} pt)", self.layout.title_font_size_pt), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.title_font_size_pt, 8.0..=48.0).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.title_font_size_pt, 8.0..=48.0, col_w, dark);
                     });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
+                    ui.add_space(row_gap);
+                    ui.allocate_ui_with_layout(vec2(col_w, 46.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, "主标题颜色", false, dark);
-                        antd_input(ui, &mut self.layout.title_color, "#111827", col_w, false, dark);
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
-                        antd_field_label(ui, &format!("副标题字号 ({:.0} pt)", self.layout.subtitle_font_size_pt), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.subtitle_font_size_pt, 6.0..=28.0).show_value(false));
-                    });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
-                        antd_field_label(ui, "副标题颜色", false, dark);
-                        antd_input(ui, &mut self.layout.subtitle_color, "#4b5563", col_w, false, dark);
+                        color_chip_and_hex(ui, "mp_title_color", &mut self.layout.title_color, dark);
                     });
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
+                    ui.allocate_ui_with_layout(vec2(col_w, 46.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        antd_field_label(ui, &format!("副标题字号 ({:.0} pt)", self.layout.subtitle_font_size_pt), false, dark);
+                        antd_slider_f32(ui, &mut self.layout.subtitle_font_size_pt, 6.0..=28.0, col_w, dark);
+                    });
+                    ui.add_space(row_gap);
+                    ui.allocate_ui_with_layout(vec2(col_w, 46.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        antd_field_label(ui, "副标题颜色", false, dark);
+                        color_chip_and_hex(ui, "mp_subtitle_color", &mut self.layout.subtitle_color, dark);
+                    });
+                });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("图例大小 ({:.1}×)", self.layout.legend_scale), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.legend_scale, 0.5..=2.5).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.legend_scale, 0.5..=2.5, col_w, dark);
                     });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
+                    ui.add_space(row_gap);
+                    ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("图例距边框 ({:.1} mm)", self.layout.legend_offset_mm), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.legend_offset_mm, 0.0..=40.0).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.legend_offset_mm, 0.0..=40.0, col_w, dark);
                     });
                 });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
+                    ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("比例尺大小 ({:.1}×)", self.layout.scale_bar_scale), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.scale_bar_scale, 0.5..=2.5).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.scale_bar_scale, 0.5..=2.5, col_w, dark);
                     });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
+                    ui.add_space(row_gap);
+                    ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("比例尺距边框 ({:.1} mm)", self.layout.scale_bar_offset_mm), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.scale_bar_offset_mm, 0.0..=40.0).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.scale_bar_offset_mm, 0.0..=40.0, col_w, dark);
                     });
                 });
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
-                    ui.vertical(|ui| {
+                    ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("指北针大小 ({:.1}×)", self.layout.north_arrow_scale), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.north_arrow_scale, 0.5..=2.5).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.north_arrow_scale, 0.5..=2.5, col_w, dark);
                     });
-                    ui.add_space(10.0);
-                    ui.vertical(|ui| {
+                    ui.add_space(row_gap);
+                    ui.allocate_ui_with_layout(vec2(col_w, 44.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                         antd_field_label(ui, &format!("指北针距边框 ({:.1} mm)", self.layout.north_arrow_offset_mm), false, dark);
-                        ui.add(egui::Slider::new(&mut self.layout.north_arrow_offset_mm, 0.0..=40.0).show_value(false));
+                        antd_slider_f32(ui, &mut self.layout.north_arrow_offset_mm, 0.0..=40.0, col_w, dark);
                     });
                 });
             });
@@ -5075,16 +5075,14 @@ impl PrintLayoutState {
             ui.add_space(4.0);
             match self.output_format {
                 OutputFormat::Jpeg | OutputFormat::Pdf => {
-                    ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
                         antd_field_label(
                             ui,
                             &format!("JPEG 压缩质量 ({})", self.jpeg_quality),
                             false,
                             dark,
                         );
-                        ui.add(
-                            egui::Slider::new(&mut self.jpeg_quality, 1..=100).show_value(false),
-                        );
+                        antd_slider_u8(ui, &mut self.jpeg_quality, 1..=100, cw.min(280.0), dark);
                     });
                 }
                 OutputFormat::GeoTiff => {
@@ -6215,7 +6213,21 @@ impl PrintLayoutState {
                 });
             });
 
-            ui.add(egui::ProgressBar::new(ev.progress.clamp(0.0, 1.0)).animate(self.job_running));
+            let prev_extreme = ui.visuals().extreme_bg_color;
+            ui.visuals_mut().extreme_bg_color = if dark {
+                Color32::from_rgb(0x33, 0x3A, 0x47)
+            } else {
+                Color32::from_rgb(0xE2, 0xE8, 0xF0)
+            };
+            let bar_col = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
+            ui.add(
+                egui::ProgressBar::new(ev.progress.clamp(0.0, 1.0))
+                    .desired_height(10.0)
+                    .corner_radius(CornerRadius::same(5))
+                    .fill(bar_col)
+                    .animate(self.job_running),
+            );
+            ui.visuals_mut().extreme_bg_color = prev_extreme;
 
             if ev.tiles_total > 0 || ev.bands_total > 0 {
                 ui.label(
@@ -6328,6 +6340,84 @@ fn corner_label(pos: CornerPosition) -> &'static str {
         CornerPosition::BottomLeft => "左下 (bottom-left)",
         CornerPosition::BottomRight => "右下 (bottom-right)",
     }
+}
+
+fn antd_slider_f32(
+    ui: &mut Ui,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    width: f32,
+    dark: bool,
+) -> egui::Response {
+    let min = *range.start();
+    let max = *range.end();
+    let span = (max - min).max(1e-6);
+    let desired_h = 22.0_f32;
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(width.max(80.0), desired_h), Sense::click_and_drag());
+    let track_pad = 7.0_f32;
+    let track_x0 = rect.left() + track_pad;
+    let track_x1 = rect.right() - track_pad;
+    let track_w = (track_x1 - track_x0).max(1.0);
+    let track_y = rect.center().y;
+
+    if (resp.clicked() || resp.dragged()) && rect.width() > 0.0 {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            let t = ((pos.x - track_x0) / track_w).clamp(0.0, 1.0);
+            *value = min + t * span;
+            resp.mark_changed();
+        }
+    }
+
+    let t = ((*value - min) / span).clamp(0.0, 1.0);
+    let thumb_x = track_x0 + t * track_w;
+
+    let rail_col = if dark {
+        Color32::from_rgb(0x3F, 0x46, 0x54)
+    } else {
+        Color32::from_rgb(0xDC, 0xE2, 0xEA)
+    };
+    let active_col = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
+    let rail_h = 5.0_f32;
+
+    let rail_rect = Rect::from_min_max(
+        pos2(track_x0, track_y - rail_h * 0.5),
+        pos2(track_x1, track_y + rail_h * 0.5),
+    );
+    ui.painter().rect_filled(rail_rect, CornerRadius::same(3), rail_col);
+
+    let fill_rect = Rect::from_min_max(
+        pos2(track_x0, track_y - rail_h * 0.5),
+        pos2(thumb_x.max(track_x0), track_y + rail_h * 0.5),
+    );
+    ui.painter().rect_filled(fill_rect, CornerRadius::same(3), active_col);
+
+    let thumb_r = if resp.hovered() || resp.dragged() { 7.0 } else { 6.0 };
+    if resp.hovered() || resp.dragged() {
+        ui.painter().circle_filled(
+            pos2(thumb_x, track_y),
+            thumb_r + 3.0,
+            Color32::from_rgba_unmultiplied(active_col.r(), active_col.g(), active_col.b(), 40),
+        );
+    }
+    ui.painter().circle_filled(pos2(thumb_x, track_y), thumb_r, Color32::WHITE);
+    ui.painter().circle_stroke(pos2(thumb_x, track_y), thumb_r, Stroke::new(2.0_f32, active_col));
+
+    resp
+}
+
+fn antd_slider_u8(
+    ui: &mut Ui,
+    value: &mut u8,
+    range: std::ops::RangeInclusive<u8>,
+    width: f32,
+    dark: bool,
+) -> egui::Response {
+    let mut f = *value as f32;
+    let resp = antd_slider_f32(ui, &mut f, (*range.start() as f32)..=(*range.end() as f32), width, dark);
+    if resp.changed() {
+        *value = f.round().clamp(*range.start() as f32, *range.end() as f32) as u8;
+    }
+    resp
 }
 
 fn color_chip_and_hex(
@@ -6591,7 +6681,7 @@ fn render_symbol_editor(
                         false,
                         dark,
                     );
-                    ui.add(egui::Slider::new(fill_opacity, 0.0..=1.0).show_value(false));
+                    antd_slider_f32(ui, fill_opacity, 0.0..=1.0, 150.0, dark);
                 });
             });
             ui.horizontal(|ui| {

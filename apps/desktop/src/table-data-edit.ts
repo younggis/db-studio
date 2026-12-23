@@ -52,6 +52,8 @@ export function buildRenameTableSql(
   table: string,
   newName: string,
 ): string {
+  if (engine === "redis") throw new Error("Redis keys cannot be renamed via SQL ALTER TABLE.");
+  if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support SQL ALTER TABLE rename in this editor.");
   const source = quoteQualifiedTable(engine, schema, table);
   if (engine === "sqlserver") {
     return `EXEC sys.sp_rename @objname = N'${source.replaceAll("'", "''")}', @newname = N'${newName.replaceAll("'", "''")}', @objtype = 'OBJECT';`;
@@ -69,6 +71,8 @@ export function buildRenameColumnSql(
   column: string,
   newName: string,
 ): string {
+  if (engine === "redis") throw new Error("Redis keys do not support SQL column renaming.");
+  if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support SQL column renaming in this editor.");
   if (!column.trim() || !newName.trim()) throw new Error("字段名称不能为空。");
   const source = quoteQualifiedTable(engine, schema, table);
   if (engine === "sqlserver") {
@@ -84,6 +88,8 @@ export function buildDuplicateTableSql(
   sourceName: string,
   targetName: string,
 ): string {
+  if (engine === "redis") throw new Error("Redis keys cannot be duplicated via SQL CREATE TABLE.");
+  if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support table duplication in this editor.");
   const source = quoteQualifiedTable(engine, schema, sourceName);
   const target = quoteQualifiedTable(engine, schema, targetName);
   switch (engine) {
@@ -116,6 +122,8 @@ export function buildTableGrantSql(
   table: string,
   role: string,
 ): string {
+  if (engine === "redis") throw new Error("Redis does not support SQL table GRANT statements.");
+  if (engine === "duckdb") throw new Error("DuckDB does not support SQL table GRANT statements.");
   const target = quoteQualifiedTable(engine, schema, table);
   const privileges = "SELECT, INSERT, UPDATE, DELETE";
   if (engine === "mysql" || engine === "mariadb") {
@@ -191,6 +199,8 @@ export function buildTableMaintenanceDrafts(
     case "trino":
     case "hive":
     case "elasticsearch":
+    case "redis":
+    case "duckdb":
       return [];
   }
 }

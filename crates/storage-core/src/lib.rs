@@ -158,6 +158,8 @@ pub enum DatabaseEngine {
     Kingbase,
     Opengauss,
     Dm8,
+    Redis,
+    Duckdb,
 }
 
 impl DatabaseEngine {
@@ -179,6 +181,8 @@ impl DatabaseEngine {
         Self::Kingbase,
         Self::Opengauss,
         Self::Dm8,
+        Self::Redis,
+        Self::Duckdb,
     ];
 
     pub fn display_name(self) -> &'static str {
@@ -200,6 +204,8 @@ impl DatabaseEngine {
             Self::Kingbase => "人大金仓 (KingbaseES)",
             Self::Opengauss => "GaussDB / openGauss",
             Self::Dm8 => "达梦 (DM8)",
+            Self::Redis => "Redis",
+            Self::Duckdb => "DuckDB",
         }
     }
 
@@ -220,6 +226,8 @@ impl DatabaseEngine {
             Self::Kingbase => Some(54321),
             Self::Opengauss => Some(5432),
             Self::Dm8 => Some(5236),
+            Self::Redis => Some(6379),
+            Self::Duckdb => None,
         }
     }
 
@@ -376,6 +384,34 @@ impl DatabaseEngine {
                 supports_ddl_designer: false,
                 supports_gis_import: true,
                 supports_gis_export: true,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Redis => EngineCapabilities {
+                supports_sql: false,
+                supports_dsl: true,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Duckdb => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
                 supports_spatial_index: false,
                 supports_backup_sql: false,
                 supports_schema_sync: false,
@@ -540,6 +576,26 @@ impl DatabaseEngine {
                 rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
                 supported_objects: SupportedObjectFlags::default(),
             },
+            Self::Redis => CommercialCapabilities {
+                explain_mode: ExplainMode::None,
+                supports_manual_tx: false,
+                supports_session_monitor: true,
+                supports_kill_query: true,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Duckdb => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: false,
+                supports_session_monitor: false,
+                supports_kill_query: false,
+                supports_sql_insert_export: true,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::None,
+                supported_objects: SupportedObjectFlags::default(),
+            },
         }
     }
 }
@@ -659,9 +715,17 @@ impl ConnectionProfile {
         }
     }
 
+    pub fn new_duckdb(name: impl Into<String>, path: impl Into<String>) -> Self {
+        let mut p = Self::new_sqlite(name, path);
+        p.engine = DatabaseEngine::Duckdb;
+        p
+    }
+
     pub fn endpoint_label(&self) -> String {
         match self.engine {
-            DatabaseEngine::Sqlite => self.path.clone().unwrap_or_else(|| ":memory:".into()),
+            DatabaseEngine::Sqlite | DatabaseEngine::Duckdb => {
+                self.path.clone().unwrap_or_else(|| ":memory:".into())
+            }
             _ => {
                 let host = self.host.as_deref().unwrap_or("localhost");
                 let port = self.port.or_else(|| self.engine.default_port()).unwrap_or(0);
@@ -1345,7 +1409,7 @@ mod tests {
 
     #[test]
     fn engine_capabilities_and_ports_are_consistent() {
-        assert_eq!(DatabaseEngine::ALL.len(), 17);
+        assert_eq!(DatabaseEngine::ALL.len(), 19);
         assert_eq!(DatabaseEngine::Doris.default_port(), Some(9030));
         assert_eq!(DatabaseEngine::Starrocks.default_port(), Some(9030));
         assert_eq!(DatabaseEngine::Tidb.default_port(), Some(4000));
@@ -1355,6 +1419,10 @@ mod tests {
         assert_eq!(DatabaseEngine::Kingbase.default_port(), Some(54321));
         assert_eq!(DatabaseEngine::Opengauss.default_port(), Some(5432));
         assert_eq!(DatabaseEngine::Dm8.default_port(), Some(5236));
+        assert_eq!(DatabaseEngine::Redis.default_port(), Some(6379));
+        assert_eq!(DatabaseEngine::Redis.display_name(), "Redis");
+        assert_eq!(DatabaseEngine::Duckdb.default_port(), None);
+        assert_eq!(DatabaseEngine::Duckdb.display_name(), "DuckDB");
 
         for eng in [
             DatabaseEngine::Doris,
@@ -1375,6 +1443,52 @@ mod tests {
         assert!(es_caps.supports_gis_import);
         assert!(es_caps.supports_gis_export);
         assert_eq!(es_caps.row_count_mode, RowCountMode::HasMoreOnly);
+
+        let redis_caps = DatabaseEngine::Redis.capabilities();
+        assert!(!redis_caps.supports_sql);
+        assert!(redis_caps.supports_dsl);
+        assert!(!redis_caps.supports_row_edit);
+        assert!(!redis_caps.supports_ddl_designer);
+        assert!(!redis_caps.supports_gis_import);
+        assert!(!redis_caps.supports_gis_export);
+        assert!(!redis_caps.supports_spatial_index);
+        assert!(!redis_caps.supports_backup_sql);
+        assert!(!redis_caps.supports_schema_sync);
+        assert!(!redis_caps.supports_data_sync);
+        assert!(!redis_caps.supports_server_cancel);
+        assert_eq!(redis_caps.row_count_mode, RowCountMode::HasMoreOnly);
+
+        let redis_comm = DatabaseEngine::Redis.commercial_capabilities();
+        assert_eq!(redis_comm.explain_mode, ExplainMode::None);
+        assert!(!redis_comm.supports_manual_tx);
+        assert!(redis_comm.supports_session_monitor);
+        assert!(redis_comm.supports_kill_query);
+        assert!(!redis_comm.supports_sql_insert_export);
+        assert!(!redis_comm.supports_foreign_keys);
+        assert_eq!(redis_comm.rbac_level, RbacSupportLevel::ReadOnlyOrLimited);
+        assert_eq!(redis_comm.supported_objects, SupportedObjectFlags::default());
+
+        let mut redis_profile = ConnectionProfile::new_sqlite("Redis Test", "");
+        redis_profile.engine = DatabaseEngine::Redis;
+        redis_profile.path = None;
+        redis_profile.host = Some("127.0.0.1".into());
+        assert_eq!(redis_profile.endpoint_label(), "127.0.0.1:6379");
+        redis_profile.database = Some("0".into());
+        assert_eq!(redis_profile.endpoint_label(), "127.0.0.1:6379/0");
+
+        let duckdb_caps = DatabaseEngine::Duckdb.capabilities();
+        assert!(duckdb_caps.supports_sql);
+        assert!(!duckdb_caps.supports_dsl);
+        assert!(!duckdb_caps.supports_row_edit);
+        assert_eq!(duckdb_caps.row_count_mode, RowCountMode::HasMoreOnly);
+        let duckdb_comm = DatabaseEngine::Duckdb.commercial_capabilities();
+        assert_eq!(duckdb_comm.explain_mode, ExplainMode::TextOnly);
+        assert!(duckdb_comm.supports_sql_insert_export);
+        assert!(!duckdb_comm.supports_session_monitor);
+        assert_eq!(duckdb_comm.rbac_level, RbacSupportLevel::None);
+        let duckdb_profile = ConnectionProfile::new_duckdb("DuckDB Test", "analytics.duckdb");
+        assert_eq!(duckdb_profile.engine, DatabaseEngine::Duckdb);
+        assert_eq!(duckdb_profile.endpoint_label(), "analytics.duckdb");
 
         assert!(DatabaseEngine::Clickhouse.capabilities().supports_server_cancel);
         assert!(DatabaseEngine::Trino.capabilities().supports_server_cancel);

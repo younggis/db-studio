@@ -52,7 +52,7 @@ const workspace = {
 // loader has to find on disk, so they are copied next to the bundle and
 // left as external imports. `ssh2` is here for the same reason: it loads
 // `cpu-features`, which is a native module.
-const nativeDrivers = ["oracledb", "ssh2"];
+const nativeDrivers = ["oracledb", "ssh2", "@duckdb/node-api"];
 
 const result = await build({
   entryPoints: [path.join(here, "src", "index.ts")],
@@ -120,7 +120,7 @@ function copyPackage(name) {
       const relative = path.relative(source, entry);
       const top = relative.split(path.sep)[0];
       if (top === ".github" || top === "examples" || top === "test") return false;
-      if (legacy && name === "oracledb" && top === "build") {
+      if (name === "oracledb" && top === "build") {
         const binary = path.basename(relative);
         if (/oracledb-.*\.node(?:-buildinfo\.txt)?$/.test(binary)) return binary.includes("-win32-x64.node");
       }
@@ -129,6 +129,9 @@ function copyPackage(name) {
   });
 
   for (const dependency of Object.keys(readPackageDependencies(source))) {
+    if (name === "@duckdb/node-bindings" && dependency.startsWith("@duckdb/node-bindings-") && dependency !== "@duckdb/node-bindings-win32-x64") {
+      continue;
+    }
     copyPackage(dependency);
   }
 }
@@ -136,7 +139,10 @@ function copyPackage(name) {
 function readPackageDependencies(directory) {
   try {
     const manifest = JSON.parse(fs.readFileSync(path.join(directory, "package.json"), "utf8"));
-    return { ...(manifest.dependencies ?? {}) };
+    return {
+      ...(manifest.dependencies ?? {}),
+      ...(manifest.optionalDependencies ?? {}),
+    };
   } catch {
     return {};
   }

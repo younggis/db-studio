@@ -247,6 +247,8 @@ export async function environmentForConnection(
     case "hive":
     case "elasticsearch":
     case "dm8":
+    case "redis":
+    case "duckdb":
       throw new Error(`Engine '${profile.engine}' is not yet supported by the CLI web edition; use DB Studio Next (rust edition) or register support in @db-studio/database.`);
   }
 }

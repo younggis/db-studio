@@ -15,6 +15,8 @@ import {
   SqliteAdapter,
   SqlServerAdapter,
   OracleAdapter,
+  RedisAdapter,
+  DuckDbAdapter,
   mariaDbConfigFromEnvironment,
   mysqlConfigFromEnvironment,
   postgresConfigFromEnvironment,
@@ -22,6 +24,8 @@ import {
   oracleConfigFromEnvironment,
   oracleTransferFetchTypeHandler,
   sqliteConfigFromEnvironment,
+  redisConfigFromEnvironment,
+  duckdbConfigFromEnvironment,
   type DatabaseAdapter,
   type QueryExecutionOptions,
   type ImportColumnType,
@@ -37,6 +41,8 @@ import {
   type SqliteConnectionConfig,
   type SqlServerConnectionConfig,
   type OracleConnectionConfig,
+  type RedisConnectionConfig,
+  type DuckDbConnectionConfig,
   type MongoConnectionConfig,
   type MongoDocument,
   type MongoFindOptions,
@@ -296,11 +302,17 @@ export class CoreService {
 
   static fromEnvironment(env: NodeJS.ProcessEnv = process.env): CoreService {
     const databaseType = env.DBSTUDIO_DATABASE_TYPE?.trim().toLowerCase();
-    if (databaseType && !["postgres", "postgresql", "sqlite", "mysql", "mysql2", "mariadb", "sqlserver", "mssql", "oracle"].includes(databaseType)) {
+    if (databaseType && !["postgres", "postgresql", "sqlite", "mysql", "mysql2", "mariadb", "sqlserver", "mssql", "oracle", "redis", "duckdb"].includes(databaseType)) {
       if (databaseType === "mongodb") {
         throw new Error("MongoDB is a document database; use MongoDocumentService and the mongo CLI commands.");
       }
       throw new Error(`Database type '${databaseType}' is not implemented yet.`);
+    }
+    if (databaseType === "duckdb") {
+      return new CoreService(() => new DuckDbAdapter(duckdbConfigFromEnvironment(env)), env, false, "duckdb");
+    }
+    if (databaseType === "redis") {
+      return new CoreService(() => new RedisAdapter(redisConfigFromEnvironment(env)), env, false, "redis");
     }
     if (databaseType === "sqlite") {
       const config = sqliteConfigFromEnvironment(env);
@@ -361,6 +373,14 @@ export class CoreService {
 
   static fromOracleConfig(config: OracleConnectionConfig): CoreService {
     return new CoreService(() => new OracleAdapter(config), gisRuntimeEnvironment(), false, "oracle");
+  }
+
+  static fromRedisConfig(config: RedisConnectionConfig): CoreService {
+    return new CoreService(() => new RedisAdapter(config), gisRuntimeEnvironment(), false, "redis");
+  }
+
+  static fromDuckDbConfig(config: DuckDbConnectionConfig): CoreService {
+    return new CoreService(() => new DuckDbAdapter(config), gisRuntimeEnvironment(), false, "duckdb");
   }
 
   static gdalRuntimeStatus(env: NodeJS.ProcessEnv = process.env): GdalRuntimeStatus {
@@ -587,8 +607,10 @@ export class CoreService {
   }
 
   async createBackup(schema: string, options: { includeData?: boolean } = {}): Promise<{ sql: string; tableCount: number; rowCount: number }> {
-    if (!schema.trim()) throw new Error("备份 Schema 不能为空。");
     const engine = this.engine;
+    if (engine === "redis") throw new Error("Redis does not support SQL logical backup.");
+    if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support SQL logical backup.");
+    if (!schema?.trim()) throw new Error("备份 Schema 不能为空。");
     if (!engine || engine === "mongodb") throw new Error("MongoDB 请使用集合导出工具。");
     return this.withDatabase(async (adapter) => {
       // A backup must cover every table: a truncated listing would silently
@@ -637,8 +659,10 @@ export class CoreService {
   }
 
   async readSchemaSnapshot(schema: string): Promise<SchemaSnapshot> {
-    if (!schema.trim()) throw new Error("Schema 不能为空。");
     const engine = this.engine;
+    if (engine === "redis") throw new Error("Redis does not support relational schema snapshot.");
+    if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support relational schema snapshot.");
+    if (!schema?.trim()) throw new Error("Schema 不能为空。");
     if (!engine || engine === "mongodb") throw new Error("MongoDB 不支持结构同步。");
     return this.withDatabase(async (adapter) => {
       // A structure snapshot must cover every table: a truncated listing would

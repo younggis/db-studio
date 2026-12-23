@@ -1074,4 +1074,49 @@ mod tests {
             let _ = db_core::execute_query(&my, "DROP TABLE IF EXISTS gis_live_import_mysql", 1).await;
         });
     }
+
+    #[test]
+    fn redis_is_rejected_by_gis_exchange() {
+        let redis_profile = profile(DatabaseEngine::Redis);
+        let import_err = build_import_request(&ImportSpec {
+            profile: redis_profile.clone(),
+            input_path: "sample.geojson".into(),
+            layer_name: "sample".into(),
+            source_fields: vec!["name".into()],
+            source_string_fields: vec!["name".into()],
+            target_table: "db0.sample".into(),
+            import_mode: "create".into(),
+            geom_col: "geom".into(),
+            encoding: String::new(),
+            src_crs: String::new(),
+            dst_crs: String::new(),
+            field_map: String::new(),
+            field_mappings: Vec::new(),
+            gdal_options: String::new(),
+            extra_args: String::new(),
+            make_valid: false,
+        })
+        .unwrap_err();
+        assert!(import_err.contains("Redis"));
+
+        let export_err = build_export_request(&ExportSpec {
+            profile: redis_profile,
+            schema: "db0".into(),
+            table: "my_key".into(),
+            attributes: vec!["value".into()],
+            geometry_column: None,
+            output_path: "out.geojson".into(),
+            format_ext: ".geojson".into(),
+            out_layer: "my_key".into(),
+            src_crs: String::new(),
+            dst_crs: String::new(),
+            encoding: String::new(),
+            field_map: String::new(),
+            gdal_options: String::new(),
+            extra_args: String::new(),
+        })
+        .unwrap_err();
+        assert!(export_err.contains("Redis"));
+        assert!(spatial_index_sql(DatabaseEngine::Redis, "db0", "my_key", "geom").is_none());
+    }
 }

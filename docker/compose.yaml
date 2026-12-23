@@ -139,6 +139,24 @@ services:
       start_period: 5m
     restart: "no"
 
+  redis:
+    image: redis:7-alpine
+    profiles: [redis]
+    container_name: db-studio-redis-test
+    environment:
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-dbstudio_redis_test}
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD:-dbstudio_redis_test}", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-26379}:6379"
+    volumes:
+      - redis-test-data:/data
+    healthcheck:
+      test: [CMD-SHELL, "redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: "no"
+
 volumes:
   postgres-test-data:
     name: db-studio-postgres-test-data
@@ -154,3 +172,5 @@ volumes:
     name: db-studio-sqlserver-test-data
   oracle-test-data:
     name: db-studio-oracle-test-data
+  redis-test-data:
+    name: db-studio-redis-test-data

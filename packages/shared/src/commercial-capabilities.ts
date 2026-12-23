@@ -213,6 +213,26 @@ const COMMERCIAL_CAPABILITIES: Record<DatabaseEngine, CommercialCapabilities> = 
     rbacLevel: "read-only-or-limited",
     supportedObjects: NO_OBJECTS,
   },
+  redis: {
+    explainMode: "none",
+    supportsManualTx: false,
+    supportsSessionMonitor: true,
+    supportsKillQuery: true,
+    supportsSqlInsertExport: false,
+    supportsForeignKeys: false,
+    rbacLevel: "read-only-or-limited",
+    supportedObjects: NO_OBJECTS,
+  },
+  duckdb: {
+    explainMode: "text-only",
+    supportsManualTx: false,
+    supportsSessionMonitor: false,
+    supportsKillQuery: false,
+    supportsSqlInsertExport: true,
+    supportsForeignKeys: false,
+    rbacLevel: "none",
+    supportedObjects: NO_OBJECTS,
+  },
 };
 
 export function getCommercialCapabilities(engine: DatabaseEngine): CommercialCapabilities {

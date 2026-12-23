@@ -59,6 +59,7 @@
     "test:integration:postgis-cancel": "node tests/integration/postgis-gis-cancel.mjs",
     "test:integration:postgis-pushdown": "node tests/integration/postgis-pushdown-smoke.mjs",
     "test:integration:mongodb": "node tests/integration/mongodb-smoke.mjs",
+    "test:integration:redis": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && node tests/integration/redis-smoke.mjs",
     "test:integration:mongodb-ai": "pnpm --filter @db-studio/ai build && pnpm --filter @db-studio/database build && node tests/integration/mongodb-ai-assistant-smoke.mjs",
     "test:integration:sqlserver": "node tests/integration/sqlserver-smoke.mjs",
     "test:integration:sqlserver-gis-export": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/gis build && pnpm --filter @db-studio/core build && pnpm --filter @db-studio/cli build && node tests/integration/sqlserver-gis-export-smoke.mjs",

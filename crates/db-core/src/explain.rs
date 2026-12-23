@@ -457,6 +457,34 @@ pub async fn explain_query(
                 raw_text: raw,
             })
         }
+        DatabaseEngine::Redis => Err(DbError::Unsupported(
+            "Redis 不支持执行计划 (EXPLAIN)".into(),
+        )),
+        DatabaseEngine::Duckdb => {
+            let explain_sql = format!("EXPLAIN {sql}");
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            let res = tokio::task::spawn_blocking(move || crate::duckdb::execute_query(&path, &explain_sql, 500))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))??;
+            let raw_text = res
+                .rows
+                .iter()
+                .map(|r| {
+                    r.values()
+                        .filter_map(serde_json::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" | ")
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            Ok(ExplainPlan {
+                mode: ExplainMode::TextOnly,
+                summary: "DuckDB 文本执行计划".into(),
+                root_nodes: Vec::new(),
+                warnings: Vec::new(),
+                raw_text,
+            })
+        }
         other => Err(DbError::Unsupported(format!(
             "{} 执行计划暂未接入",
             other.display_name()
@@ -480,5 +508,13 @@ mod tests {
         let my = parse_mysql_explain_json(my_json).unwrap();
         assert_eq!(my.root_nodes.len(), 1);
         assert_eq!(my.warnings.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn rejects_explain_for_redis() {
+        let mut p = ConnectionProfile::new_sqlite("redis", ":memory:");
+        p.engine = DatabaseEngine::Redis;
+        let err = explain_query(&p, "GET k", false).await.expect_err("redis explain must fail");
+        assert!(matches!(err, DbError::Unsupported(_)));
     }
 }

@@ -187,6 +187,34 @@ const ENGINE_CAPABILITIES = {
         supportsServerCancel: false,
         rowCountMode: "has-more-only",
     },
+    redis: {
+        supportsSql: false,
+        supportsDsl: true,
+        supportsRowEdit: false,
+        supportsDdlDesigner: false,
+        supportsGisImport: false,
+        supportsGisExport: false,
+        supportsSpatialIndex: false,
+        supportsBackupSql: false,
+        supportsSchemaSync: false,
+        supportsDataSync: false,
+        supportsServerCancel: false,
+        rowCountMode: "has-more-only",
+    },
+    duckdb: {
+        supportsSql: true,
+        supportsDsl: false,
+        supportsRowEdit: false,
+        supportsDdlDesigner: false,
+        supportsGisImport: false,
+        supportsGisExport: false,
+        supportsSpatialIndex: false,
+        supportsBackupSql: false,
+        supportsSchemaSync: false,
+        supportsDataSync: false,
+        supportsServerCancel: false,
+        rowCountMode: "has-more-only",
+    },
 };
 const ENGINE_DISPLAY_NAMES = {
     postgres: "PostgreSQL / PostGIS",
@@ -206,6 +234,8 @@ const ENGINE_DISPLAY_NAMES = {
     kingbase: "人大金仓 (KingbaseES)",
     opengauss: "GaussDB / openGauss",
     dm8: "达梦 (DM8)",
+    redis: "Redis",
+    duckdb: "DuckDB",
 };
 const ENGINE_DEFAULT_PORTS = {
     postgres: 5432,
@@ -225,6 +255,8 @@ const ENGINE_DEFAULT_PORTS = {
     kingbase: 54321,
     opengauss: 5432,
     dm8: 5236,
+    redis: 6379,
+    duckdb: null,
 };
 export function getEngineCapabilities(engine) {
     return ENGINE_CAPABILITIES[engine];

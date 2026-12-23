@@ -6,6 +6,7 @@ export declare const connectionProfileSchema: z.ZodObject<{
         clickhouse: "clickhouse";
         dm8: "dm8";
         doris: "doris";
+        duckdb: "duckdb";
         elasticsearch: "elasticsearch";
         hive: "hive";
         kingbase: "kingbase";
@@ -15,6 +16,7 @@ export declare const connectionProfileSchema: z.ZodObject<{
         opengauss: "opengauss";
         oracle: "oracle";
         postgres: "postgres";
+        redis: "redis";
         sqlite: "sqlite";
         sqlserver: "sqlserver";
         starrocks: "starrocks";
@@ -77,6 +79,7 @@ export declare const ipcArgSchemas: {
             clickhouse: "clickhouse";
             dm8: "dm8";
             doris: "doris";
+            duckdb: "duckdb";
             elasticsearch: "elasticsearch";
             hive: "hive";
             kingbase: "kingbase";
@@ -86,6 +89,7 @@ export declare const ipcArgSchemas: {
             opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
+            redis: "redis";
             sqlite: "sqlite";
             sqlserver: "sqlserver";
             starrocks: "starrocks";
@@ -140,6 +144,7 @@ export declare const ipcArgSchemas: {
             clickhouse: "clickhouse";
             dm8: "dm8";
             doris: "doris";
+            duckdb: "duckdb";
             elasticsearch: "elasticsearch";
             hive: "hive";
             kingbase: "kingbase";
@@ -149,6 +154,7 @@ export declare const ipcArgSchemas: {
             opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
+            redis: "redis";
             sqlite: "sqlite";
             sqlserver: "sqlserver";
             starrocks: "starrocks";

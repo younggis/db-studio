@@ -316,6 +316,7 @@ pub async fn list_active_sessions(profile: &ConnectionProfile) -> Result<Vec<Act
             }
             Ok(out)
         }
+        DatabaseEngine::Redis => crate::redis::list_clients(profile).await,
         other => Err(DbError::Unsupported(format!(
             "{} 暂未接入实时会话监控列表",
             other.display_name()
@@ -398,6 +399,7 @@ pub async fn kill_session(profile: &ConnectionProfile, session_id: &str, force: 
             let _ = crate::mongodb::run_command(profile, &cmd, 1).await?;
             Ok(())
         }
+        DatabaseEngine::Redis => crate::redis::kill_client(profile, sid).await,
         other => Err(DbError::Unsupported(format!(
             "{} 暂不支持终止会话",
             other.display_name()

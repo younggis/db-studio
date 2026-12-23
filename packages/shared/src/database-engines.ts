@@ -16,4 +16,6 @@ export const databaseEngines = [
   "kingbase",
   "opengauss",
   "dm8",
+  "redis",
+  "duckdb",
 ] as const;

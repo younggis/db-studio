@@ -7,8 +7,8 @@ import {
 } from "./index.js";
 
 describe("engine-capabilities (dual-edition parity with storage-core)", () => {
-  it("lists all 17 engines with display names and expected default ports", () => {
-    expect(databaseEngines).toHaveLength(17);
+  it("lists all 19 engines with display names and expected default ports", () => {
+    expect(databaseEngines).toHaveLength(19);
     expect(getEngineDefaultPort("doris")).toBe(9030);
     expect(getEngineDefaultPort("starrocks")).toBe(9030);
     expect(getEngineDefaultPort("tidb")).toBe(4000);
@@ -18,6 +18,10 @@ describe("engine-capabilities (dual-edition parity with storage-core)", () => {
     expect(getEngineDefaultPort("kingbase")).toBe(54321);
     expect(getEngineDefaultPort("opengauss")).toBe(5432);
     expect(getEngineDefaultPort("dm8")).toBe(5236);
+    expect(getEngineDefaultPort("redis")).toBe(6379);
+    expect(getEngineDisplayName("redis")).toBe("Redis");
+    expect(getEngineDefaultPort("duckdb")).toBeNull();
+    expect(getEngineDisplayName("duckdb")).toBe("DuckDB");
     expect(getEngineDefaultPort("sqlite")).toBeNull();
     for (const engine of databaseEngines) {
       expect(getEngineDisplayName(engine).length).toBeGreaterThan(0);
@@ -40,6 +44,42 @@ describe("engine-capabilities (dual-edition parity with storage-core)", () => {
     expect(caps.supportsGisImport).toBe(true);
     expect(caps.supportsGisExport).toBe(true);
     expect(caps.rowCountMode).toBe("has-more-only");
+  });
+
+  it("configures Redis as non-SQL DSL command console with has-more-only", () => {
+    const caps = getEngineCapabilities("redis");
+    expect(caps).toEqual({
+      supportsSql: false,
+      supportsDsl: true,
+      supportsRowEdit: false,
+      supportsDdlDesigner: false,
+      supportsGisImport: false,
+      supportsGisExport: false,
+      supportsSpatialIndex: false,
+      supportsBackupSql: false,
+      supportsSchemaSync: false,
+      supportsDataSync: false,
+      supportsServerCancel: false,
+      rowCountMode: "has-more-only",
+    });
+  });
+
+  it("configures DuckDB as embedded SQL OLAP with has-more-only", () => {
+    const caps = getEngineCapabilities("duckdb");
+    expect(caps).toEqual({
+      supportsSql: true,
+      supportsDsl: false,
+      supportsRowEdit: false,
+      supportsDdlDesigner: false,
+      supportsGisImport: false,
+      supportsGisExport: false,
+      supportsSpatialIndex: false,
+      supportsBackupSql: false,
+      supportsSchemaSync: false,
+      supportsDataSync: false,
+      supportsServerCancel: false,
+      rowCountMode: "has-more-only",
+    });
   });
 
   it("enables server-side cancel on ClickHouse, Trino, and Hive", () => {

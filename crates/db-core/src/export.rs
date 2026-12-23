@@ -176,6 +176,10 @@ mod tests {
 
         assert!(export_sql_inserts(DatabaseEngine::Mongodb, "", "c", &qr, 10).is_err());
         assert!(export_sql_inserts(DatabaseEngine::Elasticsearch, "", "i", &qr, 10).is_err());
+        assert!(matches!(
+            export_sql_inserts(DatabaseEngine::Redis, "db0", "k", &qr, 10),
+            Err(DbError::Unsupported(_))
+        ));
 
         let nd = export_ndjson(&qr).unwrap();
         assert_eq!(nd.lines().count(), 2);

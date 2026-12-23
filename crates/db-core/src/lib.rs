@@ -17,6 +17,7 @@
 pub mod backup;
 pub mod clickhouse;
 pub mod dm8;
+pub mod duckdb;
 pub mod elasticsearch;
 pub mod er_model;
 pub mod explain;
@@ -30,6 +31,7 @@ pub mod oracle;
 pub mod postgres;
 pub mod query_builder;
 pub mod rbac;
+pub mod redis;
 pub mod schema_diff;
 pub mod session;
 pub mod sqlite;
@@ -252,6 +254,8 @@ pub struct ConnectionTestResult {
 /// Tests connectivity for any supported database profile.
 pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTestResult> {
     let started = Instant::now();
+    let original_host = profile.host.clone();
+    let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     match profile.engine {
@@ -266,6 +270,19 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 version,
                 latency_ms: started.elapsed().as_millis() as u64,
                 message: "SQLite connection succeeded".into(),
+            })
+        }
+        DatabaseEngine::Duckdb => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            let version = tokio::task::spawn_blocking(move || duckdb::duckdb_version(&path))
+                .await
+                .map_err(|e| DbError::Connection(e.to_string()))??;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: DatabaseEngine::Duckdb,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "DuckDB connection succeeded (embedded)".into(),
             })
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
@@ -365,15 +382,33 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "Oracle connection succeeded (pure Rust thin mode)".into(),
             })
         }
+        DatabaseEngine::Redis => {
+            let version = redis::redis_version_with_sni(profile, original_host.as_deref(), tunneled).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: DatabaseEngine::Redis,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "Redis connection succeeded".into(),
+            })
+        }
     }
 }
 
 /// Lists schemas for a connection profile.
 pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
+    let original_host = profile.host.clone();
+    let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     match profile.engine {
         DatabaseEngine::Sqlite => Ok(vec!["main".into()]),
+        DatabaseEngine::Duckdb => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            tokio::task::spawn_blocking(move || duckdb::list_schemas(&path))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))?
+        }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
             postgres::list_schemas(profile).await
         }
@@ -390,6 +425,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Sqlserver => sqlserver::list_schemas(profile).await,
         DatabaseEngine::Mongodb => mongodb::list_databases(profile).await,
         DatabaseEngine::Oracle => oracle::list_schemas(profile).await,
+        DatabaseEngine::Redis => redis::list_schemas_with_sni(profile, original_host.as_deref(), tunneled).await,
     }
 }
 
@@ -399,6 +435,8 @@ pub async fn list_tables(
     schema: &str,
     limit: usize,
 ) -> Result<Vec<TableInfo>> {
+    let original_host = profile.host.clone();
+    let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     let schema = schema.to_string();
@@ -406,6 +444,12 @@ pub async fn list_tables(
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
             tokio::task::spawn_blocking(move || sqlite::list_tables(&path, &schema, limit))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))?
+        }
+        DatabaseEngine::Duckdb => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            tokio::task::spawn_blocking(move || duckdb::list_tables(&path, &schema, limit))
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
@@ -425,6 +469,9 @@ pub async fn list_tables(
         DatabaseEngine::Sqlserver => sqlserver::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Mongodb => mongodb::list_collections(profile, &schema, limit).await,
         DatabaseEngine::Oracle => oracle::list_tables(profile, &schema, limit).await,
+        DatabaseEngine::Redis => {
+            redis::list_tables_with_sni(profile, original_host.as_deref(), tunneled, &schema, limit).await
+        }
     }
 }
 
@@ -434,6 +481,8 @@ pub async fn list_columns(
     schema: &str,
     table: &str,
 ) -> Result<Vec<ColumnInfo>> {
+    let original_host = profile.host.clone();
+    let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     let schema = schema.to_string();
@@ -442,6 +491,12 @@ pub async fn list_columns(
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
             tokio::task::spawn_blocking(move || sqlite::list_columns(&path, &table))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))?
+        }
+        DatabaseEngine::Duckdb => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            tokio::task::spawn_blocking(move || duckdb::list_columns(&path, &schema, &table))
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
@@ -461,6 +516,9 @@ pub async fn list_columns(
         DatabaseEngine::Sqlserver => sqlserver::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Mongodb => mongodb::list_sample_fields(profile, &schema, &table).await,
         DatabaseEngine::Oracle => oracle::list_columns(profile, &schema, &table).await,
+        DatabaseEngine::Redis => {
+            redis::list_columns_with_sni(profile, original_host.as_deref(), tunneled, &schema, &table).await
+        }
     }
 }
 
@@ -477,6 +535,9 @@ pub async fn migrate_table(
 ) -> Result<usize> {
     if source.engine == DatabaseEngine::Mongodb || target.engine == DatabaseEngine::Mongodb {
         return Err(DbError::Unsupported("MongoDB 表迁移请使用 Mongo 文档工作台的导入/导出功能".into()));
+    }
+    if source.engine == DatabaseEngine::Redis || target.engine == DatabaseEngine::Redis {
+        return Err(DbError::Unsupported("Redis 为键值数据库，不支持关系型跨库表迁移".into()));
     }
     let batch_size = batch_size.clamp(1, 5000);
     let columns = list_columns(source, source_schema, source_table).await?;
@@ -607,6 +668,9 @@ pub async fn sync_table_with(
     if source.engine == DatabaseEngine::Mongodb || target.engine == DatabaseEngine::Mongodb {
         return Err(DbError::Unsupported("MongoDB 数据同步请使用 Mongo 文档工作台导入导出".into()));
     }
+    if source.engine == DatabaseEngine::Redis || target.engine == DatabaseEngine::Redis {
+        return Err(DbError::Unsupported("Redis 为键值数据库，不支持关系型跨库数据同步".into()));
+    }
     let batch_size = batch_size.clamp(1, 5000);
     let columns = list_columns(source, source_schema, source_table).await?;
     if columns.is_empty() {
@@ -716,13 +780,14 @@ fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
     };
     match engine {
         DatabaseEngine::Sqlite => ["INTEGER", "INTEGER", "REAL", "BLOB", "TEXT"][kind].into(),
+        DatabaseEngine::Duckdb => ["BIGINT", "BOOLEAN", "DOUBLE", "BLOB", "VARCHAR"][kind].into(),
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => ["BIGINT", "BOOLEAN", "DOUBLE PRECISION", "BYTEA", "TEXT"][kind].into(),
         DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => ["BIGINT", "TINYINT(1)", "DOUBLE", "LONGBLOB", "LONGTEXT"][kind].into(),
         DatabaseEngine::Doris | DatabaseEngine::Starrocks => ["BIGINT", "BOOLEAN", "DOUBLE", "STRING", "STRING"][kind].into(),
         DatabaseEngine::Clickhouse => ["Int64", "Bool", "Float64", "String", "String"][kind].into(),
         DatabaseEngine::Sqlserver => ["BIGINT", "BIT", "FLOAT", "VARBINARY(MAX)", "NVARCHAR(MAX)"][kind].into(),
         DatabaseEngine::Oracle | DatabaseEngine::Dm8 => ["NUMBER", "NUMBER(1)", "BINARY_DOUBLE", "BLOB", "CLOB"][kind].into(),
-        DatabaseEngine::Mongodb | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive => "TEXT".into(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
     }
 }
 
@@ -743,6 +808,8 @@ fn sql_literal(engine: DatabaseEngine, value: &Value) -> String {
 /// Executes a read query without the interactive preview row/byte limits.
 /// Used by "执行并导出" to stream the complete result set to disk.
 pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Result<QueryResult> {
+    let original_host = profile.host.clone();
+    let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     let sql = sql.to_string();
@@ -750,6 +817,12 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
             tokio::task::spawn_blocking(move || sqlite::execute_query_full(&path, &sql))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))?
+        }
+        DatabaseEngine::Duckdb => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            tokio::task::spawn_blocking(move || duckdb::execute_query_full(&path, &sql))
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
@@ -769,6 +842,9 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Sqlserver => sqlserver::execute_query_full(profile, &sql).await,
         DatabaseEngine::Mongodb => mongodb::run_command(profile, &sql, usize::MAX / 4).await,
         DatabaseEngine::Oracle => oracle::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Redis => {
+            redis::execute_query_full_with_sni(profile, original_host.as_deref(), tunneled, &sql).await
+        }
     }
 }
 
@@ -778,6 +854,8 @@ pub async fn execute_query(
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResult> {
+    let original_host = profile.host.clone();
+    let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     let sql = sql.to_string();
@@ -785,6 +863,12 @@ pub async fn execute_query(
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
             tokio::task::spawn_blocking(move || sqlite::execute_query(&path, &sql, max_rows))
+                .await
+                .map_err(|e| DbError::Query(e.to_string()))?
+        }
+        DatabaseEngine::Duckdb => {
+            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+            tokio::task::spawn_blocking(move || duckdb::execute_query(&path, &sql, max_rows))
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
@@ -804,6 +888,9 @@ pub async fn execute_query(
         DatabaseEngine::Sqlserver => sqlserver::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Mongodb => mongodb::run_command(profile, &sql, max_rows).await,
         DatabaseEngine::Oracle => oracle::execute_query(profile, &sql, max_rows).await,
+        DatabaseEngine::Redis => {
+            redis::execute_query_with_sni(profile, original_host.as_deref(), tunneled, &sql, max_rows).await
+        }
     }
 }
 

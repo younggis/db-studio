@@ -31,6 +31,30 @@ export { TrinoAdapter } from "./trino.js";
 export type { TrinoConnectionConfig } from "./trino.js";
 export { ElasticsearchAdapter } from "./elasticsearch.js";
 export type { ElasticsearchConnectionConfig } from "./elasticsearch.js";
+export {
+  RedisAdapter,
+  buildRedisPreviewCommand,
+  classifyRedisCommandRisk,
+  encodeRespCommand,
+  normalizeRedisReply,
+  parseRedisDatabaseIndex,
+  redisConfigFromEnvironment,
+  resolveRedisConfig,
+  RespIncrementalDecoder,
+  splitRedisCommands,
+} from "./redis.js";
+export type {
+  RedisClientCertificate,
+  RedisCommandRisk,
+  RedisConnectionConfig,
+  RespValue,
+} from "./redis.js";
+export {
+  DuckDbAdapter,
+  duckdbConfigFromEnvironment,
+  interpolateDuckDbParameters,
+} from "./duckdb.js";
+export type { DuckDbConnectionConfig } from "./duckdb.js";
 export { buildTableTransferPageQuery, buildTableUpdateStatements, quoteIdentifier } from "./adapter.js";
 export {
   buildBackupSql,

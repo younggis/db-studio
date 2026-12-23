@@ -217,6 +217,34 @@ const ENGINE_CAPABILITIES: Record<DatabaseEngine, EngineCapabilities> = {
     supportsServerCancel: false,
     rowCountMode: "has-more-only",
   },
+  redis: {
+    supportsSql: false,
+    supportsDsl: true,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
+  duckdb: {
+    supportsSql: true,
+    supportsDsl: false,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
 };
 
 const ENGINE_DISPLAY_NAMES: Record<DatabaseEngine, string> = {
@@ -237,6 +265,8 @@ const ENGINE_DISPLAY_NAMES: Record<DatabaseEngine, string> = {
   kingbase: "人大金仓 (KingbaseES)",
   opengauss: "GaussDB / openGauss",
   dm8: "达梦 (DM8)",
+  redis: "Redis",
+  duckdb: "DuckDB",
 };
 
 const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
@@ -257,6 +287,8 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
   kingbase: 54321,
   opengauss: 5432,
   dm8: 5236,
+  redis: 6379,
+  duckdb: null,
 };
 
 export function getEngineCapabilities(engine: DatabaseEngine): EngineCapabilities {

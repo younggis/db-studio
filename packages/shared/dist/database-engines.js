@@ -16,5 +16,7 @@ export const databaseEngines = [
     "kingbase",
     "opengauss",
     "dm8",
+    "redis",
+    "duckdb",
 ];
 //# sourceMappingURL=database-engines.js.map

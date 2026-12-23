@@ -202,6 +202,8 @@ export function buildCreateTableStatement(
   schema: string,
 ): string {
   if (engine === "mongodb") throw new Error("MongoDB collections cannot be created through the relational table importer.");
+  if (engine === "redis") throw new Error("Redis keys cannot be created through the relational table importer.");
+  if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support the relational table importer.");
   if (!table.trim() || !schema.trim() || columns.length === 0) {
     throw new Error("A schema, table name, and at least one column are required.");
   }
@@ -309,6 +311,8 @@ export function buildTableTransferPageQuery(
     throw new Error(`Spatial WKB projection is not supported for ${engine}.`);
   }
   if (engine === "mongodb") throw new Error("MongoDB does not support relational table transfer queries.");
+  if (engine === "redis") throw new Error("Redis does not support relational table transfer queries.");
+  if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support relational table transfer queries.");
 
   const quote = (identifier: string) => quoteIdentifier(engine, identifier);
   const parameters: unknown[] = [];
@@ -425,6 +429,8 @@ export function buildTableUpdateStatements(
   changes: TableRowChange[],
 ): ParameterizedSqlStatement[] {
   if (engine === "mongodb") throw new Error("MongoDB documents cannot be edited as SQL table rows.");
+  if (engine === "redis") throw new Error("Redis keys cannot be edited as SQL table rows.");
+  if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support row-level SQL editing.");
   if (!schema.trim() || !table.trim() || schema.length > 400 || table.length > 400) {
     throw new Error("A valid schema and table are required for row updates.");
   }

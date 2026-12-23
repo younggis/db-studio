@@ -7,6 +7,8 @@ export { OracleAdapter, normalizeWkbForOracleSdo, oracleConfigFromEnvironment, o
 export { ClickHouseAdapter } from "./clickhouse.js";
 export { TrinoAdapter } from "./trino.js";
 export { ElasticsearchAdapter } from "./elasticsearch.js";
+export { RedisAdapter, buildRedisPreviewCommand, classifyRedisCommandRisk, encodeRespCommand, normalizeRedisReply, parseRedisDatabaseIndex, redisConfigFromEnvironment, resolveRedisConfig, RespIncrementalDecoder, splitRedisCommands, } from "./redis.js";
+export { DuckDbAdapter, duckdbConfigFromEnvironment, interpolateDuckDbParameters, } from "./duckdb.js";
 export { buildTableTransferPageQuery, buildTableUpdateStatements, quoteIdentifier } from "./adapter.js";
 export { buildBackupSql, buildCreateTableSql, buildInsertSql, splitSqlStatements, sqlLiteral, } from "./logical-backup.js";
 export { SshTunnelManager, fingerprintFromSsh2HostHash, normalizeSshFingerprint, validateSshTunnelConfig, } from "./ssh-tunnel.js";
