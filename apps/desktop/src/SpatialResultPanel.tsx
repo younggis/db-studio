@@ -3,7 +3,7 @@
 // geometry-aware row sampling and a hard vertex budget for responsive rendering.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Drawer, Input, Modal, Select, Spin, Tag, message } from "antd";
-import { Crosshair, Download, Maximize2, Minimize2, Ruler, Scan, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
+import { Crosshair, Download, Maximize2, Minimize2, Printer, Ruler, Scan, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import {
   extractTileZxyFromSql,
   isMvtPreviewValue,
@@ -39,6 +39,15 @@ import {
   geodesicPolygonAreaSqMeters,
   geodesicPolylineMeters,
 } from "./geodesic-measure";
+import { splitSqlStatements } from "./sql-statements";
+import type { MapPrintLaunchContext, PrintExtentSpec } from "./map-print-types";
+import {
+  basemapConfigToPrintSpec,
+  createDefaultLayerSpec,
+  extractViewfinderSamplesFromGeoJson,
+  WEB_INLINE_MAX_BYTES,
+  WEB_INLINE_MAX_FEATURES,
+} from "./map-print-utils";
 
 type Feature = {
   geometry: GeoJSONGeometry;
@@ -381,11 +390,14 @@ function drawGeometry(
 }
 
 function SpatialResultPanel({
-  open, result, sql, onClose, canSaveLayer = false, onSaveLayer,
+  open, result, sql, connectionId, executedSql, executedParameters, onClose, canSaveLayer = false, onSaveLayer,
 }: {
   open: boolean;
   result?: QueryResult;
   sql?: string;
+  connectionId?: string;
+  executedSql?: string;
+  executedParameters?: unknown[];
   onClose: () => void;
   canSaveLayer?: boolean;
   onSaveLayer?: (name: string) => void;
@@ -1043,6 +1055,166 @@ function SpatialResultPanel({
     message.success(`已发送 ${features.length} 个空间要素到 GIS AI 助手`);
   }
 
+  async function launchMapPrint() {
+    if (features.length === 0) return;
+    const sanitizeProps = (props: Record<string, unknown>) => {
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(props)) {
+        if (typeof v === "bigint") out[k] = v.toString();
+        else if (v instanceof Uint8Array) out[k] = `<binary ${v.length} bytes>`;
+        else if (isSpatialPreviewValue(v)) out[k] = v.wktExcerpt;
+        else if (v !== undefined) out[k] = v;
+      }
+      return out;
+    };
+    const toGeoJsonGeometry = (geometry: GeoJSONGeometry): Record<string, unknown> => {
+      if (geometry.type === "GeometryCollection") {
+        const extra = geometry as unknown as { geometries?: GeoJSONGeometry[] };
+        const children = extra.geometries ?? (geometry.coordinates as unknown as GeoJSONGeometry[]) ?? [];
+        return { type: "GeometryCollection", geometries: children.map(toGeoJsonGeometry) };
+      }
+      return { type: geometry.type, coordinates: geometry.coordinates };
+    };
+    const fc: Record<string, unknown> = {
+      type: "FeatureCollection",
+      features: features.map((f) => ({
+        type: "Feature",
+        id: f.rowIndex,
+        geometry: toGeoJsonGeometry(f.geometry),
+        properties: sanitizeProps(f.properties),
+      })),
+    };
+    const extracted = extractViewfinderSamplesFromGeoJson(fc);
+    const geomKind: "point" | "line" | "polygon" =
+      geometryClass === "line" ? "line" : geometryClass === "polygon" ? "polygon" : "point";
+
+    let initialExtent: Partial<PrintExtentSpec> | undefined;
+    if (bounds && (crsKind === "4326" || crsKind === "3857")) {
+      initialExtent = {
+        mode: "bbox",
+        crs: crsKind === "3857" ? "EPSG:3857" : "EPSG:4326",
+        minX: bounds.minX,
+        minY: bounds.minY,
+        maxX: bounds.maxX,
+        maxY: bounds.maxY,
+      };
+    }
+
+    const buildLaunchContext = (
+      source: { kind: "inlineGeojson"; featureCollection: Record<string, unknown>; sourceCrs?: string | null }
+        | { kind: "geojsonFile"; path: string; sourceCrs?: string | null },
+      isSessionTemp: boolean,
+      extraWarnings: string[] = [],
+    ): MapPrintLaunchContext => {
+      const layer = createDefaultLayerSpec(source, column || "SQL 空间结果", geomKind);
+      if ((renderer === "categorized" || renderer === "graduated") && styleField) {
+        layer.style.kind = renderer;
+        layer.style.field = styleField;
+        if (renderer === "graduated") layer.style.classificationMethod = "quantile";
+      }
+      return {
+        sourceLabel: "SQL 空间结果",
+        title: column ? `SQL 空间出图 · ${column}` : "SQL 空间出图",
+        extent: initialExtent,
+        basemap: activeBasemap ? basemapConfigToPrintSpec(activeBasemap) : undefined,
+        layers: [{
+          layer,
+          isSessionTemp,
+          sampleFeatures: extracted.samples,
+          bounds: crsKind === "4326" && bounds ? [bounds.minX, bounds.minY, bounds.maxX, bounds.maxY] : extracted.bounds,
+        }],
+        warnings: extraWarnings,
+      };
+    };
+
+    const launchWithPreviewSamples = async (warnings: string[] = []) => {
+      const serialized = JSON.stringify(fc);
+      const byteLength = new TextEncoder().encode(serialized).byteLength;
+      const sourceCrs = sampleSrid && Number.isFinite(sampleSrid) ? `EPSG:${sampleSrid}` : null;
+      if (features.length <= WEB_INLINE_MAX_FEATURES && byteLength <= WEB_INLINE_MAX_BYTES) {
+        window.dispatchEvent(new CustomEvent("db-studio:open-map-print", {
+          detail: buildLaunchContext({ kind: "inlineGeojson", featureCollection: fc, sourceCrs }, false, warnings),
+        }));
+        return;
+      }
+      const stagedPath = await window.dbStudio.mapPrint.stageTempGeojson(serialized);
+      window.dispatchEvent(new CustomEvent("db-studio:open-map-print", {
+        detail: buildLaunchContext({ kind: "geojsonFile", path: stagedPath, sourceCrs }, true, warnings),
+      }));
+    };
+
+    const isTruncated = Boolean(
+      effectiveResult?.preview?.hasMore
+      || (effectiveResult?.preview?.omittedRows ?? 0) > 0
+      || sourceRows > previewLimit,
+    );
+    const rawTargetSql = (executedSql ?? sql ?? "").trim();
+    const statements = rawTargetSql ? splitSqlStatements(rawTargetSql) : [];
+    const targetSql = statements[0] ?? rawTargetSql.replace(/;+\s*$/, "");
+
+    if (isTruncated && connectionId && targetSql) {
+      Modal.confirm({
+        title: "选择出图数据源",
+        className: "wb-surface",
+        width: 520,
+        content: (
+          <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div>
+              当前 SQL 空间结果在前端仅预览了抽样/截断子集（{features.length.toLocaleString()} 个要素）。
+            </div>
+            <div>
+              推荐由后台流式导出完整 SQL 结果为临时 GeoJSONL 文件供高清出图使用，确保大图不缺漏任何要素。
+            </div>
+          </div>
+        ),
+        okText: "导出完整 SQL 结果用于出图（推荐）",
+        cancelText: "仅使用当前预览样本",
+        onOk: async () => {
+          try {
+            const opId = globalThis.crypto?.randomUUID?.() ?? `mp-sql-${Date.now()}`;
+            const exported = await window.dbStudio.database.exportQueryGeoJsonTemp(
+              connectionId,
+              targetSql,
+              executedParameters ?? [],
+              column || undefined,
+              opId,
+            );
+            if (exported.rowCount === 0) {
+              if (exported.path) {
+                void window.dbStudio.mapPrint.cleanupTemp([exported.path]).catch(() => undefined);
+              }
+              message.warning("完整 SQL 查询未返回可导出的有效空间几何，请改用预览样本或检查 SQL 条件。");
+              return;
+            }
+            const sourceCrs = sampleSrid && Number.isFinite(sampleSrid) ? `EPSG:${sampleSrid}` : null;
+            const warns = exported.skippedRows > 0
+              ? [`后台流式导出完成（${exported.rowCount.toLocaleString()} 个要素），已跳过 ${exported.skippedRows.toLocaleString()} 行空/无效几何。`]
+              : [];
+            window.dispatchEvent(new CustomEvent("db-studio:open-map-print", {
+              detail: buildLaunchContext({ kind: "geojsonFile", path: exported.path, sourceCrs }, true, warns),
+            }));
+          } catch (err) {
+            const errMsg = err instanceof Error ? err.message : String(err);
+            message.error(`导出完整 SQL 空间结果失败：${errMsg}`);
+            throw err;
+          }
+        },
+        onCancel: () => {
+          void launchWithPreviewSamples(["当前出图仅使用前端预览样本，部分行未包含在内。"]).catch((err) => {
+            message.error(err instanceof Error ? err.message : "准备预览样本失败。");
+          });
+        },
+      });
+      return;
+    }
+
+    try {
+      await launchWithPreviewSamples();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : "打开高清出图失败。");
+    }
+  }
+
   async function exportGeoJson() {
     if (features.length === 0) return;
     try {
@@ -1208,6 +1380,7 @@ function SpatialResultPanel({
           )}
           {!isMvtColumn && sourceRows > previewLimit && <Tag color="warning">按{PREVIEW_CLASS_LABEL[geometryClass]}上限显示 {previewLimit.toLocaleString()} 行</Tag>}
           <Button size="small" icon={<Download size={12} />} disabled={features.length === 0} onClick={() => void exportGeoJson()}>导出 GeoJSON</Button>
+          <Button size="small" icon={<Printer size={12} />} disabled={features.length === 0} onClick={() => void launchMapPrint()}>高清出图</Button>
           <Button size="small" icon={<Sparkles size={12} />} disabled={features.length === 0} onClick={sendToGisAgent}>发送到 GIS AI 助手</Button>
           {canSaveLayer && <Button size="small" disabled={!result || !onSaveLayer} onClick={saveAsLayer}>保存为命名图层…</Button>}
           {geometryTruncated && <Tag color="warning">部分超大几何已被源端截断</Tag>}

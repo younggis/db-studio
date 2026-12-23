@@ -426,7 +426,7 @@ fn point_in_tri_strict(p: Pos2, a: Pos2, b: Pos2, c: Pos2) -> bool {
 /// 2. Uniform 2D spatial grid indexing active vertices when `n > 64` + ear AABB
 ///    fast-rejection, dropping large GIS rings from O(n^3) to near-linear time
 ///    with 100% exact original vertices.
-fn triangulate_ear_clip(pts: &[Pos2]) -> Vec<[u32; 3]> {
+pub(crate) fn triangulate_ear_clip(pts: &[Pos2]) -> Vec<[u32; 3]> {
     let n = pts.len();
     if n < 3 {
         return Vec::new();

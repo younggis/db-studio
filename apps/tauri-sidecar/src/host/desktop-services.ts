@@ -2,15 +2,18 @@
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { createWriteStream, existsSync } from "node:fs";
+import os from "node:os";
+import { once } from "node:events";
+import { finished } from "node:stream/promises";
 import { applyPostgisSpatialMetadata, createEmbedding, emptySchemaIndex, exploreSchemaWithTools, filterWideTableColumns, findSchemaIndexTableCoverageDifferences, findStaleSchemaIndexTableKeys, isSchemaIndexSnapshot, loadPostgisSchemaMetadata, loadSchemaCandidateMetadata, rankSchemaCandidatesByRerank, replaceSchemaIndexChunks, rerank, runMongoAssistant, runSqlAssistant, schemaIndexScope, schemaModelFingerprint, schemaTableDocument, schemaTableDocumentChunks, searchSchemaIndex, selectRelevantTables, testChatModel, testEmbeddingModel, testRerankModel } from "@db-studio/ai";
 import { schemaTableKey } from "@db-studio/shared/schema-table-key";
 import { CoreService, GisOperationError, MongoDocumentService, OperationRegistry, buildDesignerSql, diffSchemaSnapshots } from "@db-studio/core";
 import { GisEncodingBlockedError } from "@db-studio/gis";
 import { PostgresAdapter, SshTunnelManager, validateSshTunnelConfig } from "@db-studio/database";
-import { createChartAccumulator, parseExcelWorkbook, parseTabularData, queryResultToCsv, queryResultToXlsx } from "@db-studio/shared";
+import { createChartAccumulator, decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, isQueryStreamCell, isSpatiaLiteGeometryBlob, isSpatialPreviewValue, parseExcelWorkbook, parseTabularData, parseWkbToGeojson, parseWktGeometry, queryResultToCsv, queryResultToXlsx } from "@db-studio/shared";
 import { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, removeQueryFavorite, setQueryHistoryRetention, upsertQueryFavorite, } from "@db-studio/shared";
-import { copyFile, mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { createAsyncSerialQueue } from "./async-serial-queue.js";
 import { loadWidgets, saveWidgets, validateWidget, type BiWidget } from "./bi-store.js";
@@ -2351,6 +2354,193 @@ function registerHandlers() {
             return { path: result.filePath, rowCount };
         });
     });
+    ipcMain.handle("database:query:export-geojson-temp", async (event, id, sql, parameters = [], geometryColumn, operationId) => {
+        if (typeof sql !== "string" || !sql.trim())
+            throw new Error("SQL 不能为空。");
+        const tempDir = path.join(os.tmpdir(), "dbstudio-map-print");
+        await mkdir(tempDir, { recursive: true });
+        const finalPath = path.join(tempDir, `sql_${randomUUID()}.geojsonl`);
+        const tmpPath = `${finalPath}.tmp`;
+        const GEOJSON_TYPES = new Set(["Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon", "GeometryCollection"]);
+
+        async function drainCellValue(value: unknown, signal?: AbortSignal): Promise<unknown> {
+            if (!isQueryStreamCell(value)) return value;
+            try {
+                if (value.encoding === "utf8") {
+                    const decoder = new TextDecoder("utf-8");
+                    let out = "";
+                    for await (const chunk of value.stream) {
+                        if (signal?.aborted) throw new Error("Query streaming was cancelled.");
+                        out += typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
+                    }
+                    out += decoder.decode();
+                    return out;
+                }
+                const chunks: Buffer[] = [];
+                for await (const chunk of value.stream) {
+                    if (signal?.aborted) throw new Error("Query streaming was cancelled.");
+                    chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk));
+                }
+                return Buffer.concat(chunks);
+            } finally {
+                value.destroy();
+            }
+        }
+
+        function normalizeGeometry(geom: any): any {
+            if (!geom || typeof geom !== "object" || !GEOJSON_TYPES.has(geom.type)) return null;
+            if (geom.type === "GeometryCollection") {
+                const rawChildren = Array.isArray(geom.geometries) ? geom.geometries : (Array.isArray(geom.coordinates) ? geom.coordinates : null);
+                if (!rawChildren) return null;
+                const geometries = rawChildren.map(normalizeGeometry).filter(Boolean);
+                return geometries.length > 0 ? { type: "GeometryCollection", geometries } : null;
+            }
+            if (!Array.isArray(geom.coordinates)) return null;
+            return { type: geom.type, coordinates: geom.coordinates };
+        }
+
+        function decodeBufferGeometry(buf: Buffer): any {
+            if (buf.length < 5) return null;
+            try {
+                if (buf.length >= 13 && buf[0] === 0x47 && buf[1] === 0x50) {
+                    const gpkg = decodeGeoPackageGeometry(buf);
+                    if (gpkg?.wkb) return normalizeGeometry(parseWkbToGeojson(Buffer.from(gpkg.wkb)).geometry);
+                }
+            } catch { /* fall through */ }
+            try {
+                if (isSpatiaLiteGeometryBlob(buf)) {
+                    const sp = decodeSpatiaLiteGeometry(buf);
+                    if (sp?.wkb) return normalizeGeometry(parseWkbToGeojson(Buffer.from(sp.wkb)).geometry);
+                }
+            } catch { /* fall through */ }
+            try {
+                return normalizeGeometry(parseWkbToGeojson(buf).geometry);
+            } catch { /* fall through */ }
+            // MySQL ST_GeomFromText / geometry columns return 4-byte LE SRID + WKB
+            if (buf.length >= 9 && (buf[4] === 0 || buf[4] === 1)) {
+                try {
+                    return normalizeGeometry(parseWkbToGeojson(buf.subarray(4)).geometry);
+                } catch { /* fall through */ }
+            }
+            return null;
+        }
+
+        function decodeSpatialValue(raw: unknown): any {
+            if (raw === null || raw === undefined) return null;
+            if (isSpatialPreviewValue(raw)) return normalizeGeometry(raw.geometry);
+            if (typeof raw === "object") {
+                const obj = raw as Record<string, unknown>;
+                if (obj.kind === "db-studio-spatial-wkb" && obj.wkb instanceof Uint8Array) {
+                    return decodeBufferGeometry(Buffer.from(obj.wkb.buffer, obj.wkb.byteOffset, obj.wkb.byteLength));
+                }
+                if (obj.type === "Buffer" && Array.isArray(obj.data)) {
+                    return decodeBufferGeometry(Buffer.from(obj.data));
+                }
+                if (Buffer.isBuffer(raw)) return decodeBufferGeometry(raw);
+                if (raw instanceof Uint8Array) return decodeBufferGeometry(Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength));
+                if (obj.type === "Feature" && obj.geometry) return normalizeGeometry(obj.geometry);
+                return normalizeGeometry(obj);
+            }
+            if (typeof raw === "string") {
+                const trimmed = raw.trim();
+                if (!trimmed) return null;
+                if (trimmed.startsWith("{")) {
+                    try {
+                        const parsed = JSON.parse(trimmed);
+                        if (parsed && typeof parsed === "object") {
+                            if (parsed.type === "Feature" && parsed.geometry) return normalizeGeometry(parsed.geometry);
+                            const g = normalizeGeometry(parsed);
+                            if (g) return g;
+                        }
+                    } catch { /* fall through */ }
+                }
+                const hex = trimmed.startsWith("0x") || trimmed.startsWith("0X") ? trimmed.slice(2) : trimmed;
+                if (hex.length >= 18 && hex.length % 2 === 0 && /^[0-9a-fA-F]+$/.test(hex)) {
+                    const g = decodeBufferGeometry(Buffer.from(hex, "hex"));
+                    if (g) return g;
+                }
+                const wkt = parseWktGeometry(trimmed);
+                if (wkt) return normalizeGeometry(wkt.geometry);
+            }
+            return null;
+        }
+
+        function sanitizeProp(val: unknown): unknown {
+            if (val === undefined || typeof val === "function" || typeof val === "symbol") return undefined;
+            if (val === null || typeof val === "string" || typeof val === "number" || typeof val === "boolean") return val;
+            if (typeof val === "bigint") return val.toString();
+            if (val instanceof Date) return Number.isFinite(val.getTime()) ? val.toISOString() : null;
+            if (Buffer.isBuffer(val) || val instanceof Uint8Array) return `<binary ${val.byteLength} bytes>`;
+            return val;
+        }
+
+        return withDatabaseQuery(event, id, operationId, async (signal) => {
+            const core = coreFor(await connectionFor(id));
+            const output = createWriteStream(tmpPath, { flags: "w", encoding: "utf8" });
+            const flushed = finished(output);
+            void flushed.catch(() => undefined);
+            let rowCount = 0;
+            let skippedRows = 0;
+            let activeGeomCol = typeof geometryColumn === "string" && geometryColumn.trim() ? geometryColumn.trim() : "";
+
+            try {
+                await once(output, "open");
+                signal?.throwIfAborted();
+                for await (const batch of core.queryStream(sql, Array.isArray(parameters) ? parameters : [], {
+                    batchSize: 100,
+                    allowBufferedFallback: true,
+                    signal,
+                })) {
+                    for (const row of batch.rows) {
+                        signal?.throwIfAborted();
+                        const drainedEntries = await Promise.all(
+                            Object.entries(row).map(async ([k, v]) => [k, await drainCellValue(v, signal)] as const),
+                        );
+                        let geom: any = null;
+                        if (activeGeomCol) {
+                            const match = drainedEntries.find(([k]) => k === activeGeomCol);
+                            if (match) geom = decodeSpatialValue(match[1]);
+                        } else {
+                            for (const [k, v] of drainedEntries) {
+                                const decoded = decodeSpatialValue(v);
+                                if (decoded) {
+                                    activeGeomCol = k;
+                                    geom = decoded;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!geom) {
+                            skippedRows += 1;
+                            continue;
+                        }
+                        const properties: Record<string, unknown> = {};
+                        for (const [k, v] of drainedEntries) {
+                            if (k === activeGeomCol) continue;
+                            const clean = sanitizeProp(v);
+                            if (clean !== undefined) properties[k] = clean;
+                        }
+                        const line = JSON.stringify({ type: "Feature", geometry: geom, properties }) + "\n";
+                        if (!output.write(line)) {
+                            await once(output, "drain");
+                        }
+                        rowCount += 1;
+                    }
+                }
+                output.end();
+                await flushed;
+                signal?.throwIfAborted();
+                await rename(tmpPath, finalPath);
+                return { path: finalPath, rowCount, skippedRows };
+            } catch (err) {
+                output.destroy();
+                await flushed.catch(() => undefined);
+                await unlink(tmpPath).catch(() => undefined);
+                await unlink(finalPath).catch(() => undefined);
+                throw err;
+            }
+        });
+    });
     ipcMain.handle("database:update-rows", async (_event, id, input) => {
         const isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value)
             && Object.getPrototypeOf(value) === Object.prototype);
@@ -3127,6 +3317,22 @@ function registerHandlers() {
             await initBi();
             await initAutomation();
             await loadFileDialogState(dataDirectory);
+            // Sweep expired (> 24h) orphan map-print temp files in the background.
+            void (async () => {
+                const mapTempDir = path.join(os.tmpdir(), "dbstudio-map-print");
+                try {
+                    const entries = await readdir(mapTempDir, { withFileTypes: true });
+                    const cutoff = Date.now() - 24 * 60 * 60 * 1000;
+                    for (const entry of entries) {
+                        if (!entry.isFile()) continue;
+                        const filePath = path.join(mapTempDir, entry.name);
+                        const info = await stat(filePath).catch(() => null);
+                        if (info && info.mtimeMs <= cutoff) {
+                            await unlink(filePath).catch(() => undefined);
+                        }
+                    }
+                } catch { /* ignore if dir does not exist */ }
+            })();
             // Warm DPAPI-encrypted stores in the background so opening History
             // or AI Assistant responds from memory instead of blocking on a
             // PowerShell DPAPI subprocess.

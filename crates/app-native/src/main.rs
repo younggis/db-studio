@@ -15,6 +15,7 @@ mod gis_exchange;
 mod gpu_map;
 mod icons;
 mod map_view;
+mod print_layout;
 mod settings_modals;
 mod spatial_preview;
 mod mvt;
@@ -86,6 +87,7 @@ enum ActiveModal {
     QueryBuilder,
     AiSettings,
     BasemapSettings,
+    PrintLayout,
     AuditDiagnostics,
     ObjectSearch,
     TableStructure,
@@ -547,6 +549,7 @@ struct DbStudioNextApp {
     map_state: MapCanvasState,
     map_layers: Vec<MapLayer>,
     tile_cache: TileCache,
+    print_layout: print_layout::PrintLayoutState,
     running_query_aborts: BTreeMap<String, tokio::task::AbortHandle>,
     ai_schema_index: Vec<ai_core::SchemaDoc>,
     ai_diff_sql: Option<String>,
@@ -1040,6 +1043,7 @@ impl DbStudioNextApp {
         }
 
         let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+        print_layout::cleanup_orphan_temp_files();
         let (tx, rx) = channel();
         let store = LocalStore::open(LocalStore::default_dir()).expect("local store");
         let ui_layout = store.load_ui_layout().unwrap_or_default();
@@ -1308,6 +1312,7 @@ impl DbStudioNextApp {
             map_state: MapCanvasState::default(),
             map_layers: Vec::new(),
             tile_cache: TileCache::default(),
+            print_layout: print_layout::PrintLayoutState::new(),
             running_query_aborts: BTreeMap::new(),
             ai_schema_index: Vec::new(),
             ai_diff_sql: None,
@@ -3922,6 +3927,31 @@ impl DbStudioNextApp {
                 {
                     self.audit_entries = self.store.load_audit_log().unwrap_or_default();
                     self.modal = ActiveModal::AuditDiagnostics;
+                }
+                if tool_btn(ui, Icon::MapPin, Some("高清出图"), fg, self.modal == ActiveModal::PrintLayout)
+                    .on_hover_text("超大幅面高清地图配图与后台出图（支持 10,000 × 10,000 px）")
+                    .clicked()
+                {
+                    let bm_name = self.spatial_preview_basemap.clone();
+                    let mut sql_layers = Vec::new();
+                    for tab in &self.tabs {
+                        if let Some(qr) = tab.result.as_ref() {
+                            let geom_cols = sql_drafts::find_geometry_columns(qr);
+                            for gcol in geom_cols {
+                                sql_layers.push(print_layout::AvailableSqlLayer {
+                                    label: format!("{} · {}", tab.title, gcol),
+                                    geom_col: gcol,
+                                    query_result: qr.clone(),
+                                });
+                            }
+                        }
+                    }
+                    self.print_layout.open_global_with_sql(
+                        &self.basemaps,
+                        Some(&bm_name),
+                        sql_layers,
+                    );
+                    self.modal = ActiveModal::PrintLayout;
                 }
                 if tool_btn(ui, Icon::Map, Some("地图配置"), fg, self.modal == ActiveModal::BasemapSettings)
                     .on_hover_text("配置 Web 墨卡托（Google XYZ 切片）底图")
@@ -7942,6 +7972,37 @@ impl DbStudioNextApp {
                                     }
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                         ui.spacing_mut().item_spacing.x = 4.0;
+                                        if antd_button(ui, "高清出图", Some(Icon::MapPin), BtnKind::Default, dark)
+                                            .on_hover_text("带入当前矢量文件与预览范围进入高清地图配图")
+                                            .clicked()
+                                        {
+                                            let path = self.gis_input_path.trim().to_string();
+                                            let layer_name = if self.gis_selected_layer.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(self.gis_selected_layer.clone())
+                                            };
+                                            let src_crs = if self.gis_src_crs.trim().is_empty() {
+                                                sel_layer.as_ref().and_then(|l| l.crs.clone())
+                                            } else {
+                                                Some(self.gis_src_crs.trim().to_string())
+                                            };
+                                            let enc = if self.gis_encoding.trim().is_empty() {
+                                                None
+                                            } else {
+                                                Some(self.gis_encoding.trim().to_string())
+                                            };
+                                            self.print_layout.open_from_gis_exchange(
+                                                &path,
+                                                layer_name.as_deref(),
+                                                src_crs.as_deref(),
+                                                enc.as_deref(),
+                                                &self.map_layers,
+                                                &self.basemaps,
+                                                &self.spatial_preview_basemap,
+                                            );
+                                            self.modal = ActiveModal::PrintLayout;
+                                        }
                                         if tool_btn(ui, Icon::Maximize, None, fg, false).on_hover_text("缩放至全图").clicked() && !self.map_layers.is_empty() {
                                             self.map_state.fit_layers(&self.map_layers, Vec2::new(inner_w, 280.0));
                                         }
@@ -12564,6 +12625,7 @@ impl DbStudioNextApp {
         let mut repick_layer_health = false;
         let mut rebuild_spatial = false;
         let mut open_gis_agent_from_spatial = false;
+        let mut open_print_layout_from_spatial = false;
         let mut open_named_spatial_layer = false;
         let mut send_sql_to_editor: Option<(String, String)> = None;
         let active_conn_name = self.active_profile().map(|p| p.name.clone()).unwrap_or_else(|| "未选择连接".into());
@@ -13970,6 +14032,12 @@ impl DbStudioNextApp {
                                     if antd_button(ui, "发送到 GIS AI 助手", Some(Icon::Sparkles), BtnKind::Default, dark).clicked() {
                                         open_gis_agent_from_spatial = true;
                                     }
+                                    if antd_button(ui, "高清出图", Some(Icon::MapPin), BtnKind::Default, dark)
+                                        .on_hover_text("带入当前空间结果、底图与渲染风格进入高清出图")
+                                        .clicked()
+                                    {
+                                        open_print_layout_from_spatial = true;
+                                    }
                                     if active_engine == DatabaseEngine::Postgres {
                                         let save_layer = ui.add_enabled_ui(feat_count > 0, |ui| {
                                             antd_button(ui, "保存为命名图层…", None, BtnKind::Default, dark)
@@ -14619,6 +14687,59 @@ impl DbStudioNextApp {
         }
         if open_gis_agent_from_spatial {
             self.drawer = RightDrawer::GisAgent;
+        }
+        if open_print_layout_from_spatial {
+            let layer_ref = self
+                .spatial_preview_layer
+                .as_ref()
+                .or_else(|| self.map_layers.first());
+            let active_tab = self.tabs.get(self.active_tab_idx);
+            let full_qr = active_tab.and_then(|t| t.result.as_ref());
+            let (omitted_rows, total_rows, has_more) = full_qr
+                .map(|qr| {
+                    let omitted = qr
+                        .preview
+                        .as_ref()
+                        .map(|p| p.omitted_rows)
+                        .unwrap_or_else(|| qr.row_count.saturating_sub(qr.rows.len()));
+                    let more = qr.preview.as_ref().is_some_and(|p| p.has_more);
+                    (omitted, qr.rows.len() + omitted, more)
+                })
+                .unwrap_or((0, 0, false));
+            let executed_sql = active_tab.and_then(|tab| {
+                tab.results
+                    .get(tab.active_result_idx)
+                    .map(|r| r.sql.clone())
+                    .filter(|s| !s.trim().is_empty())
+                    .or_else(|| {
+                        if tab.sql.trim().is_empty() {
+                            None
+                        } else {
+                            Some(tab.sql.clone())
+                        }
+                    })
+            });
+            let profile = self.effective_profile();
+            let geom_col = self.spatial_preview_col.clone();
+            let renderer = self.spatial_preview_renderer.clone();
+            let theme_col = self.spatial_preview_theme_col.clone();
+            let bm_name = self.spatial_preview_basemap.clone();
+            self.print_layout.open_from_spatial_preview(
+                layer_ref,
+                &geom_col,
+                &renderer,
+                &theme_col,
+                &self.basemaps,
+                &bm_name,
+                None,
+                omitted_rows,
+                total_rows,
+                has_more,
+                if self.mvt_is_active { None } else { full_qr },
+                profile,
+                executed_sql,
+            );
+            self.modal = ActiveModal::PrintLayout;
         }
         if open_named_spatial_layer {
             self.open_spatial_query_layer_draft();
@@ -16541,6 +16662,19 @@ impl DbStudioNextApp {
                     }
                     settings_modals::BasemapModalAction::Close => close_now = true,
                     settings_modals::BasemapModalAction::None => {}
+                }
+            }
+            ActiveModal::PrintLayout => {
+                match self.print_layout.show_modal(ctx, &self.basemaps, &self.rt, self.dark_mode) {
+                    print_layout::PrintLayoutModalAction::Closed => close_now = true,
+                    print_layout::PrintLayoutModalAction::Toast { is_error, message } => {
+                        self.status_text = message.clone();
+                        self.push_toast(
+                            if is_error { ToastKind::Error } else { ToastKind::Success },
+                            message,
+                        );
+                    }
+                    print_layout::PrintLayoutModalAction::None => {}
                 }
             }
             ActiveModal::AuditDiagnostics => {

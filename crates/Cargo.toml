@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "gis-core",
     "gis-node",
+    "map-export",
     "storage-core",
     "db-core",
     "ai-core",

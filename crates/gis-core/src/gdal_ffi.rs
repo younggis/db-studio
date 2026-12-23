@@ -30,6 +30,7 @@ pub type OGRGeomFieldDefnH = *mut c_void;
 pub type OGRFeatureH = *mut c_void;
 pub type OGRGeometryH = *mut c_void;
 pub type OGRSpatialReferenceH = *mut c_void;
+pub type OGRCoordinateTransformationH = *mut c_void;
 
 pub const GDAL_OF_READONLY: c_uint = 0x00;
 pub const GDAL_OF_RASTER: c_uint = 0x02;
@@ -37,8 +38,10 @@ pub const GDAL_OF_VECTOR: c_uint = 0x04;
 
 pub const GF_READ: c_int = 0;
 pub const GF_WRITE: c_int = 1;
+pub const GDT_BYTE: c_int = 1;
 pub const GDT_FLOAT32: c_int = 6;
 pub const GDT_FLOAT64: c_int = 7;
+pub const OAMS_TRADITIONAL_GIS_ORDER: c_int = 0;
 
 #[repr(C)]
 #[derive(Debug, Default, Clone, Copy)]
@@ -127,13 +130,28 @@ pub struct GdalLibrary {
     pub OGR_G_SetPoint_2D: unsafe extern "C" fn(OGRGeometryH, c_int, f64, f64),
     pub OGR_G_SetPoint: unsafe extern "C" fn(OGRGeometryH, c_int, f64, f64, f64),
     pub OGR_G_GetEnvelope: unsafe extern "C" fn(OGRGeometryH, *mut OGREnvelope),
-    // SRS
+    // SRS & Coordinate Transformation
+    pub OSRNewSpatialReference: unsafe extern "C" fn(*const c_char) -> OGRSpatialReferenceH,
+    pub OSRDestroySpatialReference: unsafe extern "C" fn(OGRSpatialReferenceH),
+    pub OSRImportFromEPSG: unsafe extern "C" fn(OGRSpatialReferenceH, c_int) -> c_int,
+    pub OSRSetFromUserInput: unsafe extern "C" fn(OGRSpatialReferenceH, *const c_char) -> c_int,
+    pub OSRSetAxisMappingStrategy: unsafe extern "C" fn(OGRSpatialReferenceH, c_int),
     pub OSRAutoIdentifyEPSG: unsafe extern "C" fn(OGRSpatialReferenceH) -> c_int,
     pub OSRGetAuthorityName:
         unsafe extern "C" fn(OGRSpatialReferenceH, *const c_char) -> *const c_char,
     pub OSRGetAuthorityCode:
         unsafe extern "C" fn(OGRSpatialReferenceH, *const c_char) -> *const c_char,
     pub OSRExportToWkt: unsafe extern "C" fn(OGRSpatialReferenceH, *mut *mut c_char) -> c_int,
+    pub OCTNewCoordinateTransformation:
+        unsafe extern "C" fn(OGRSpatialReferenceH, OGRSpatialReferenceH) -> OGRCoordinateTransformationH,
+    pub OCTDestroyCoordinateTransformation: unsafe extern "C" fn(OGRCoordinateTransformationH),
+    pub OCTTransform: unsafe extern "C" fn(
+        OGRCoordinateTransformationH,
+        c_int,
+        *mut f64,
+        *mut f64,
+        *mut f64,
+    ) -> c_int,
     // Vector Translate (in-process ogr2ogr)
     pub GDALVectorTranslateOptionsNew:
         unsafe extern "C" fn(*mut *mut c_char, *mut c_void) -> *mut c_void,
@@ -185,6 +203,7 @@ pub struct GdalLibrary {
     ) -> GDALDatasetH,
     pub GDALSetGeoTransform: unsafe extern "C" fn(GDALDatasetH, *mut f64) -> c_int,
     pub GDALSetProjection: unsafe extern "C" fn(GDALDatasetH, *const c_char) -> c_int,
+    pub GDALFlushCache: unsafe extern "C" fn(GDALDatasetH) -> c_int,
     // Write support for direct OGR creation
     pub GDALDatasetCreateLayer: unsafe extern "C" fn(
         GDALDatasetH,
@@ -400,10 +419,18 @@ pub fn gdal(gdal_bin: Option<&str>) -> Result<&'static GdalLibrary> {
                 OGR_G_SetPoint_2D: sym!(lib, "OGR_G_SetPoint_2D"),
                 OGR_G_SetPoint: sym!(lib, "OGR_G_SetPoint"),
                 OGR_G_GetEnvelope: sym!(lib, "OGR_G_GetEnvelope"),
+                OSRNewSpatialReference: sym!(lib, "OSRNewSpatialReference"),
+                OSRDestroySpatialReference: sym!(lib, "OSRDestroySpatialReference"),
+                OSRImportFromEPSG: sym!(lib, "OSRImportFromEPSG"),
+                OSRSetFromUserInput: sym!(lib, "OSRSetFromUserInput"),
+                OSRSetAxisMappingStrategy: sym!(lib, "OSRSetAxisMappingStrategy"),
                 OSRAutoIdentifyEPSG: sym!(lib, "OSRAutoIdentifyEPSG"),
                 OSRGetAuthorityName: sym!(lib, "OSRGetAuthorityName"),
                 OSRGetAuthorityCode: sym!(lib, "OSRGetAuthorityCode"),
                 OSRExportToWkt: sym!(lib, "OSRExportToWkt"),
+                OCTNewCoordinateTransformation: sym!(lib, "OCTNewCoordinateTransformation"),
+                OCTDestroyCoordinateTransformation: sym!(lib, "OCTDestroyCoordinateTransformation"),
+                OCTTransform: sym!(lib, "OCTTransform"),
                 GDALVectorTranslateOptionsNew: sym!(lib, "GDALVectorTranslateOptionsNew"),
                 GDALVectorTranslateOptionsFree: sym!(lib, "GDALVectorTranslateOptionsFree"),
                 GDALVectorTranslate: sym!(lib, "GDALVectorTranslate"),
@@ -424,6 +451,7 @@ pub fn gdal(gdal_bin: Option<&str>) -> Result<&'static GdalLibrary> {
                 GDALCreate: sym!(lib, "GDALCreate"),
                 GDALSetGeoTransform: sym!(lib, "GDALSetGeoTransform"),
                 GDALSetProjection: sym!(lib, "GDALSetProjection"),
+                GDALFlushCache: sym!(lib, "GDALFlushCache"),
                 GDALDatasetCreateLayer: sym!(lib, "GDALDatasetCreateLayer"),
                 OGR_L_CreateField: sym!(lib, "OGR_L_CreateField"),
                 OGR_L_CreateFeature: sym!(lib, "OGR_L_CreateFeature"),
@@ -2321,4 +2349,277 @@ pub fn gdal_read_raster_band(path: &str, band_no: i32, max_pixels: u64) -> Resul
         })
     };
     outcome
+}
+
+/// Transforms parallel `xs` / `ys` coordinate slices in-place from `source_crs`
+/// (any OSR user input such as `"EPSG:32650"`, WKT, or PROJ string) to `target_epsg`
+/// using `OAMS_TRADITIONAL_GIS_ORDER` (lon/x first, lat/y second).
+pub fn gdal_transform_coords_to_epsg(
+    source_crs: &str,
+    target_epsg: i32,
+    xs: &mut [f64],
+    ys: &mut [f64],
+    gdal_bin: Option<&str>,
+) -> Result<()> {
+    if xs.len() != ys.len() {
+        return Err(GisCoreError::InvalidArgument(
+            "Coordinate slice lengths do not match".into(),
+        ));
+    }
+    if xs.is_empty() {
+        return Ok(());
+    }
+    let lib = gdal(gdal_bin)?;
+    let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
+    let c_src = CString::new(source_crs.trim())
+        .map_err(|_| GisCoreError::InvalidArgument("CRS string contains NUL".into()))?;
+
+    unsafe {
+        let src_srs = (lib.OSRNewSpatialReference)(ptr::null());
+        let dst_srs = (lib.OSRNewSpatialReference)(ptr::null());
+        if src_srs.is_null() || dst_srs.is_null() {
+            if !src_srs.is_null() {
+                (lib.OSRDestroySpatialReference)(src_srs);
+            }
+            if !dst_srs.is_null() {
+                (lib.OSRDestroySpatialReference)(dst_srs);
+            }
+            return Err(GisCoreError::GdalError(
+                "Failed to allocate OGRSpatialReference".into(),
+            ));
+        }
+
+        let src_ok = (lib.OSRSetFromUserInput)(src_srs, c_src.as_ptr()) == 0;
+        let dst_ok = (lib.OSRImportFromEPSG)(dst_srs, target_epsg) == 0;
+        if !src_ok || !dst_ok {
+            let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
+            (lib.OSRDestroySpatialReference)(src_srs);
+            (lib.OSRDestroySpatialReference)(dst_srs);
+            return Err(GisCoreError::GdalError(if err.is_empty() {
+                format!("Failed to parse CRS '{source_crs}' or target EPSG:{target_epsg}")
+            } else {
+                err
+            }));
+        }
+
+        (lib.OSRSetAxisMappingStrategy)(src_srs, OAMS_TRADITIONAL_GIS_ORDER);
+        (lib.OSRSetAxisMappingStrategy)(dst_srs, OAMS_TRADITIONAL_GIS_ORDER);
+
+        let ct = (lib.OCTNewCoordinateTransformation)(src_srs, dst_srs);
+        if ct.is_null() {
+            let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
+            (lib.OSRDestroySpatialReference)(src_srs);
+            (lib.OSRDestroySpatialReference)(dst_srs);
+            return Err(GisCoreError::GdalError(if err.is_empty() {
+                format!("Failed to create coordinate transformation from '{source_crs}' to EPSG:{target_epsg}")
+            } else {
+                err
+            }));
+        }
+
+        let count = c_int::try_from(xs.len()).map_err(|_| {
+            (lib.OCTDestroyCoordinateTransformation)(ct);
+            (lib.OSRDestroySpatialReference)(src_srs);
+            (lib.OSRDestroySpatialReference)(dst_srs);
+            GisCoreError::InvalidArgument("Too many coordinates in single transform batch".into())
+        })?;
+
+        let ok = (lib.OCTTransform)(ct, count, xs.as_mut_ptr(), ys.as_mut_ptr(), ptr::null_mut());
+        (lib.OCTDestroyCoordinateTransformation)(ct);
+        (lib.OSRDestroySpatialReference)(src_srs);
+        (lib.OSRDestroySpatialReference)(dst_srs);
+
+        if ok == 0 {
+            let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
+            return Err(GisCoreError::GdalError(if err.is_empty() {
+                format!("OCTTransform failed from '{source_crs}' to EPSG:{target_epsg}")
+            } else {
+                err
+            }));
+        }
+    }
+
+    Ok(())
+}
+
+/// Streaming GeoTIFF writer backed by GDAL `GTiff` driver with `GDAL_CACHEMAX=64`,
+/// `TILED=YES`, `512x512` blocks, `BIGTIFF=IF_SAFER`, and per-band `GDALFlushCache`.
+pub struct GdalGeoTiffWriter {
+    lib: &'static GdalLibrary,
+    ds: GDALDatasetH,
+    width: i32,
+    height: i32,
+    bands: i32,
+}
+
+unsafe impl Send for GdalGeoTiffWriter {}
+
+impl GdalGeoTiffWriter {
+    pub fn create(
+        path: &str,
+        width: i32,
+        height: i32,
+        bands: i32,
+        compression: &str,
+        mut geotransform: [f64; 6],
+        epsg: i32,
+        gdal_bin: Option<&str>,
+    ) -> Result<Self> {
+        if width <= 0 || height <= 0 || (bands != 3 && bands != 4) {
+            return Err(GisCoreError::InvalidArgument(
+                "Invalid GeoTIFF dimensions or band count".into(),
+            ));
+        }
+        let lib = gdal(gdal_bin)?;
+        let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
+
+        let c_cache_key = CString::new("GDAL_CACHEMAX").unwrap();
+        let c_cache_val = CString::new("64").unwrap();
+        unsafe { (lib.CPLSetThreadLocalConfigOption)(c_cache_key.as_ptr(), c_cache_val.as_ptr()) };
+
+        let c_drv = CString::new("GTiff").unwrap();
+        let c_path = CString::new(path)
+            .map_err(|_| GisCoreError::InvalidArgument("Output path contains NUL".into()))?;
+
+        let mut opts = vec![
+            CString::new("TILED=YES").unwrap(),
+            CString::new("BLOCKXSIZE=512").unwrap(),
+            CString::new("BLOCKYSIZE=512").unwrap(),
+            CString::new(format!("COMPRESS={compression}")).unwrap(),
+            CString::new("BIGTIFF=IF_SAFER").unwrap(),
+        ];
+        if bands == 4 {
+            opts.push(CString::new("ALPHA=YES").unwrap());
+        }
+        let mut opt_ptrs: Vec<*const c_char> = opts.iter().map(|s| s.as_ptr()).collect();
+        opt_ptrs.push(ptr::null());
+
+        unsafe {
+            let drv = (lib.GDALGetDriverByName)(c_drv.as_ptr());
+            if drv.is_null() {
+                return Err(GisCoreError::GdalError(
+                    "GDAL GTiff driver is not available".into(),
+                ));
+            }
+            let ds = (lib.GDALCreate)(
+                drv,
+                c_path.as_ptr(),
+                width,
+                height,
+                bands,
+                GDT_BYTE,
+                opt_ptrs.as_ptr(),
+            );
+            if ds.is_null() {
+                let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
+                return Err(GisCoreError::GdalError(if err.is_empty() {
+                    format!("GDALCreate(GTiff) failed for {path}")
+                } else {
+                    err
+                }));
+            }
+
+            if (lib.GDALSetGeoTransform)(ds, geotransform.as_mut_ptr()) != 0 {
+                let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
+                (lib.GDALClose)(ds);
+                return Err(GisCoreError::GdalError(format!(
+                    "GDALSetGeoTransform failed: {err}"
+                )));
+            }
+
+            let srs = (lib.OSRNewSpatialReference)(ptr::null());
+            if !srs.is_null() {
+                if (lib.OSRImportFromEPSG)(srs, epsg) == 0 {
+                    let mut wkt_ptr: *mut c_char = ptr::null_mut();
+                    if (lib.OSRExportToWkt)(srs, &mut wkt_ptr) == 0 && !wkt_ptr.is_null() {
+                        let _ = (lib.GDALSetProjection)(ds, wkt_ptr);
+                        (lib.VSIFree)(wkt_ptr as *mut c_void);
+                    }
+                }
+                (lib.OSRDestroySpatialReference)(srs);
+            }
+
+            Ok(Self {
+                lib,
+                ds,
+                width,
+                height,
+                bands,
+            })
+        }
+    }
+
+    pub fn write_band(&mut self, y_offset: i32, band_rows: i32, interleaved_bytes: &[u8]) -> Result<()> {
+        if self.ds.is_null() {
+            return Err(GisCoreError::GdalError("GeoTIFF dataset already closed".into()));
+        }
+        let expected = (self.width as usize) * (band_rows as usize) * (self.bands as usize);
+        if interleaved_bytes.len() < expected || y_offset < 0 || y_offset + band_rows > self.height {
+            return Err(GisCoreError::InvalidArgument(
+                "Invalid GeoTIFF band slice or y_offset".into(),
+            ));
+        }
+
+        let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
+        let c_cache_key = CString::new("GDAL_CACHEMAX").unwrap();
+        let c_cache_val = CString::new("64").unwrap();
+        unsafe {
+            (self.lib.CPLSetThreadLocalConfigOption)(c_cache_key.as_ptr(), c_cache_val.as_ptr());
+            let pixel_space = self.bands;
+            let line_space = self.width * self.bands;
+            for b in 0..self.bands {
+                let band_h = (self.lib.GDALGetRasterBand)(self.ds, b + 1);
+                if band_h.is_null() {
+                    return Err(GisCoreError::GdalError("Null GDAL raster band".into()));
+                }
+                let ptr = interleaved_bytes.as_ptr().add(b as usize) as *mut c_void;
+                let rc = (self.lib.GDALRasterIO)(
+                    band_h,
+                    GF_WRITE,
+                    0,
+                    y_offset,
+                    self.width,
+                    band_rows,
+                    ptr,
+                    self.width,
+                    band_rows,
+                    GDT_BYTE,
+                    pixel_space,
+                    line_space,
+                );
+                if rc != 0 {
+                    let err = cstr_to_string((self.lib.CPLGetLastErrorMsg)());
+                    return Err(GisCoreError::GdalError(format!(
+                        "GDALRasterIO(GF_WRITE) failed: {err}"
+                    )));
+                }
+            }
+            let _ = (self.lib.GDALFlushCache)(self.ds);
+        }
+        Ok(())
+    }
+
+    pub fn finish(mut self) -> Result<()> {
+        if !self.ds.is_null() {
+            let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
+            unsafe {
+                let _ = (self.lib.GDALFlushCache)(self.ds);
+                (self.lib.GDALClose)(self.ds);
+            }
+            self.ds = ptr::null_mut();
+        }
+        Ok(())
+    }
+}
+
+impl Drop for GdalGeoTiffWriter {
+    fn drop(&mut self) {
+        if !self.ds.is_null() {
+            let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
+            unsafe {
+                (self.lib.GDALClose)(self.ds);
+            }
+            self.ds = ptr::null_mut();
+        }
+    }
 }

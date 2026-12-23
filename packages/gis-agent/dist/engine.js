@@ -5,7 +5,7 @@ import { GdalService, SpatialAnalysisService, isRasterFilePath, } from "@db-stud
 import { editableSchemaForTool, mergeModifiedToolArgs } from "./args.js";
 import { defaultAgentSystemPrompt } from "./prompt.js";
 import { ApprovalGate } from "./approval.js";
-import { buildScopeContext, sanitizeValueForModel, trimToolHistory, } from "./context.js";
+import { buildScopeContext, sanitizeValueForModel, serializeToolError, trimToolHistory, } from "./context.js";
 import { TOPOLOGY_GUARDED_TOOLS, evaluateGuardrails, previewFormatGuardrailWarnings, substituteHandles, toolInputHandles, topologyCheckpointOptions, } from "./guardrails.js";
 import { ScopeGuard, buildScopeSummary, datasetHandleFromInfo, isRasterHandle, statSignature } from "./scope.js";
 import { defaultTemplateInputMapping, instantiateTemplateStepArgs, validatePipelineTemplate, validateTemplateMapping, } from "./templates.js";
@@ -684,7 +684,7 @@ export class BuiltinTsAgentEngine {
                 run.messages.push({
                     role: "tool",
                     tool_call_id: call.id,
-                    content: JSON.stringify({ error: message }),
+                    content: serializeToolError(error, message),
                 });
                 return step;
             }
@@ -752,7 +752,7 @@ export class BuiltinTsAgentEngine {
             run.messages.push({
                 role: "tool",
                 tool_call_id: call.id,
-                content: JSON.stringify({ error: message }),
+                content: serializeToolError(error, message),
             });
             return step;
         }

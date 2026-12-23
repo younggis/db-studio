@@ -263,5 +263,6 @@
 | L13 | GIS AI 助手产出「复制路径 / 导出 / 导入数据库」与当前指令常驻 | ✅ | ✅ | `[web+rust]` `web` 补齐「导入数据库」并打通 `GisExchangePage`；`rust` 补齐「导出」「导入数据库」与大文件后台异步 |
 | L14 | GIS AI 助手 GPU 画布隔离 / 拖动边界 / 最大化左右双栏 / 58 工具全量实现 | ✅ | ✅ | `58 工具 [web+rust]` `web` 与 `rust` 均补齐 Delaunay 三角剖分、面转线、线转面、最小外接矩形；`GPU 画布隔离/拖动边界等 [rust-only]` `gpu_map.rs` 按 `(canvas_id, slot)` 隔离及精确几何相交判定 |
 | L15 | RecodeX 风格三层编码诊断与 `U+FFFD` 物理损坏护栏 | ✅ | ✅ | `[shared]` `crates/gis-core/src/encoding_diag.rs` 与 `packages/shared/src/encoding-diag.ts` 对齐；已接入 `gis_detect_encoding` 与 `app-native` 导入提示条 |
+| L16 | 超大幅面高清地图配图与后台出图（PNG / JPEG / GeoTIFF / PDF） | ✅ | ✅ | `[shared]` + `[web+rust]` 共享内核 `crates/map-export`（512px 条带流式渲染、XYZ 瓦片缓存、PNG/SVG 图标、分类/分级、中文 Halo 与内置开源字体兜底、6 项整饰）；`web` 版通过 `src-tauri/src/print_commands.rs` + `MapPrintModal.tsx`（固定轻量 SVG 取景，严禁浏览器大图渲染；`inlineGeojson ≤ 2,000 / 4 MiB`，大 SQL 走临时 `.geojsonl`；软告警 `>15k`）；`rust` 版通过 `print_layout.rs`（`inlineGeojson ≤ 20,000 / 32 MiB`，软告警 `>20k`） |
 
 

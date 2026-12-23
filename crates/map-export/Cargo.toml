@@ -1,0 +1,26 @@
+[package]
+name = "map-export"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+description = "Shared large-format map composition and streaming background export engine for DB Studio"
+license = "MIT"
+
+[dependencies]
+ab_glyph = "0.2"
+flate2 = "1.1"
+gis-core = { path = "../gis-core" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+png = "0.18"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+resvg = { version = "0.45", default-features = false, features = ["raster-images", "text", "memmap-fonts"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2"
+tiff = "0.11"
+tiny-skia = "0.11"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+ttf-parser = "0.25"
+
+[dev-dependencies]
+uuid = { version = "1", features = ["v4"] }

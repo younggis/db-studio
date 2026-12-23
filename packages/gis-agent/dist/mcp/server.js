@@ -2,7 +2,7 @@ import { createInterface } from "node:readline";
 import { GdalService, SpatialAnalysisService, } from "@db-studio/gis";
 import { ApprovalGate } from "../approval.js";
 import { ScopeGuard } from "../scope.js";
-import { sanitizeValueForModel } from "../context.js";
+import { sanitizeValueForModel, serializeToolError } from "../context.js";
 import { evaluateGuardrails, previewFormatGuardrailWarnings, substituteHandles, toolInputHandles, topologyCheckpointOptions, TOPOLOGY_GUARDED_TOOLS, } from "../guardrails.js";
 import { GisToolRegistry, datasetHandleFromAnalysisResult, } from "../tools.js";
 export const MCP_PROTOCOL_VERSION = "2025-03-26";
@@ -327,7 +327,7 @@ export class LocalGisMcpServer {
         }
         catch (error) {
             const message = error instanceof Error ? error.message : String(error);
-            return { isError: true, content: [{ type: "text", text: JSON.stringify({ error: message }) }] };
+            return { isError: true, content: [{ type: "text", text: serializeToolError(error, message) }] };
         }
     }
     async handleRequest(request) {

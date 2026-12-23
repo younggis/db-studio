@@ -659,10 +659,12 @@ export function createProgram() {
         .description("Read vector file metadata without loading features into memory")
         .requiredOption("--file <path>", "GIS file path")
         .option("--source-encoding <encoding>", "Override the source text encoding")
+        .option("--accept-garbled-text", "Continue with garbled text unchanged when text cannot be auto-repaired (not reversible)")
         .option("--zip-filename-encoding <encoding>", "Encoding of names stored inside a ZIP archive, such as UTF-8 or CP936")
         .action(async (options) => {
         writeJson(await CoreService.fromEnvironment().inspectGisFile(options.file, {
             sourceEncoding: options.sourceEncoding,
+            acceptGarbledText: options.acceptGarbledText,
             zipFilenameEncoding: options.zipFilenameEncoding,
         }));
     });
@@ -672,12 +674,14 @@ export function createProgram() {
         .requiredOption("--file <path>", "GIS file path")
         .option("--layer <name>", "Select a source layer in a multi-layer dataset")
         .option("--source-encoding <encoding>", "Override the source text encoding")
+        .option("--accept-garbled-text", "Continue with garbled text unchanged when text cannot be auto-repaired (not reversible)")
         .option("--zip-filename-encoding <encoding>", "Encoding of names stored inside a ZIP archive, such as UTF-8 or CP936")
         .option("--limit <count>", "Maximum preview feature count", "20")
         .action(async (options) => {
         writeJson(await CoreService.fromEnvironment().previewGisAttributes(options.file, {
             sourceLayer: options.layer,
             sourceEncoding: options.sourceEncoding,
+            acceptGarbledText: options.acceptGarbledText,
             zipFilenameEncoding: options.zipFilenameEncoding,
             limit: Number(options.limit),
         }));
@@ -693,6 +697,7 @@ export function createProgram() {
         .option("--target-crs <crs>", "Transform coordinates to this CRS")
         .option("--coordinate-operation <pipeline>", "Apply an explicit PROJ pipeline (requires --target-crs)")
         .option("--source-encoding <encoding>", "Override the source text encoding")
+        .option("--accept-garbled-text", "Continue with garbled text unchanged when text cannot be auto-repaired (not reversible)")
         .option("--zip-filename-encoding <encoding>", "Encoding of names stored inside a ZIP archive, such as UTF-8 or CP936")
         .option("--target-encoding <encoding>", "Encoding for Shapefile or MapInfo output (default UTF-8)")
         .option("--dataset-option <name=value>", "GDAL dataset creation option (repeatable)", (value, previous) => [...previous, value], [])
@@ -705,6 +710,7 @@ export function createProgram() {
             targetCrs: options.targetCrs,
             coordinateOperation: options.coordinateOperation,
             sourceEncoding: options.sourceEncoding,
+            acceptGarbledText: options.acceptGarbledText,
             zipFilenameEncoding: options.zipFilenameEncoding,
             targetEncoding: options.targetEncoding,
             datasetCreationOptions: options.datasetOption,
@@ -718,12 +724,14 @@ export function createProgram() {
         .requiredOption("--file <path>", "Input vector file")
         .option("--layer <name>", "Select a source layer in a multi-layer dataset")
         .option("--source-encoding <encoding>", "Override the source text encoding")
+        .option("--accept-garbled-text", "Continue with garbled text unchanged when text cannot be auto-repaired (not reversible)")
         .option("--zip-filename-encoding <encoding>", "Encoding of names stored inside a ZIP archive, such as UTF-8 or CP936")
         .option("--sample-limit <count>", "Maximum error locations to include", parsePositiveInteger, 20)
         .action(async (options) => {
         const report = await CoreService.fromEnvironment().checkGisGeometry(options.file, {
             sourceLayer: options.layer,
             sourceEncoding: options.sourceEncoding,
+            acceptGarbledText: options.acceptGarbledText,
             zipFilenameEncoding: options.zipFilenameEncoding,
             sampleLimit: options.sampleLimit,
         });
@@ -742,6 +750,7 @@ export function createProgram() {
         .option("--target-crs <crs>", "Transform coordinates to this CRS")
         .option("--coordinate-operation <pipeline>", "Apply an explicit PROJ pipeline (requires --target-crs)")
         .option("--source-encoding <encoding>", "Override the source text encoding")
+        .option("--accept-garbled-text", "Continue with garbled text unchanged when text cannot be auto-repaired (not reversible)")
         .option("--zip-filename-encoding <encoding>", "Encoding of names stored inside a ZIP archive, such as UTF-8 or CP936")
         .option("--replace-incomplete-utf8-tails", "Replace only incomplete terminal UTF-8 code points in Shapefile text fields with '?' in a temporary copy")
         .option("--make-valid", "Repair invalid geometries before importing (may change geometry type)")
@@ -779,6 +788,7 @@ export function createProgram() {
                 spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                 createSpatialIndex: options.createSpatialIndex,
@@ -800,6 +810,7 @@ export function createProgram() {
                 spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                 createSpatialIndex: options.createSpatialIndex,
@@ -822,6 +833,7 @@ export function createProgram() {
                 spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                 spatialColumnType: options.spatialColumnType,
@@ -843,6 +855,7 @@ export function createProgram() {
                 spatialFilter,
                 makeValid: options.makeValid,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                 createSpatialIndex: options.createSpatialIndex,
@@ -856,6 +869,7 @@ export function createProgram() {
                 targetCrs: options.targetCrs,
                 coordinateOperation: options.coordinateOperation,
                 sourceEncoding: options.sourceEncoding,
+                acceptGarbledText: options.acceptGarbledText,
                 zipFilenameEncoding: options.zipFilenameEncoding,
                 replaceIncompleteUtf8Tails: options.replaceIncompleteUtf8Tails,
                 makeValid: options.makeValid,
@@ -1364,6 +1378,32 @@ export function configureCliLogger(verbose) {
 function writeJson(value) {
     process.stdout.write(JSON.stringify(value, null, 2) + "\n");
 }
+function findGisEncodingIssue(error) {
+    let cursor = error;
+    for (let depth = 0; cursor && typeof cursor === "object" && depth < 5; depth += 1) {
+        const record = cursor;
+        const issue = record.encodingIssue ?? record.issue;
+        if (issue
+            && typeof issue === "object"
+            && (record.code === "garbled-text-blocked"
+                || issue.code === "garbled-text-blocked")) {
+            return issue;
+        }
+        cursor = record.cause;
+    }
+    return undefined;
+}
+function gisEncodingBlockedGuidance(issue) {
+    const details = [
+        issue.layer ? `layer=${issue.layer}` : undefined,
+        issue.status ? `status=${issue.status}` : undefined,
+        issue.fields?.length ? `fields=${issue.fields.join(",")}` : undefined,
+        issue.samples?.length
+            ? `samples=${issue.samples.slice(0, 4).map((sample) => `${sample.field ? `${sample.field}:` : ""}${sample.before ?? ""}`).join(" | ")}`
+            : undefined,
+    ].filter(Boolean).join("; ");
+    return `Garbled text was blocked by default${details ? ` (${details})` : ""}. Fix the source encoding, or pass --accept-garbled-text to continue with the original garbled values unchanged (no automatic repair).`;
+}
 export async function main(argv = process.argv) {
     const verbose = argv.includes("--verbose");
     configureCliLogger(verbose);
@@ -1373,17 +1413,27 @@ export async function main(argv = process.argv) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
     main().catch((error) => {
         const message = error instanceof Error ? error.message : "Unexpected error";
+        const encodingIssue = findGisEncodingIssue(error);
+        const displayMessage = encodingIssue ? `${message}\n${gisEncodingBlockedGuidance(encodingIssue)}` : message;
         if (error instanceof GisOperationError) {
             cliLogger.error("cli:operation:failed", {
-                detail: message,
-                data: { status: error.report.status, operation: error.report.operation },
+                detail: displayMessage,
+                data: {
+                    status: error.report.status,
+                    operation: error.report.operation,
+                    ...(encodingIssue ? { encodingIssue: encodingIssue.code ?? "garbled-text-blocked" } : {}),
+                },
             });
-            process.stderr.write(JSON.stringify({ error: message, report: error.report }, null, 2) + "\n");
+            process.stderr.write(JSON.stringify({
+                error: displayMessage,
+                ...(encodingIssue ? { encodingIssue } : {}),
+                report: error.report,
+            }, null, 2) + "\n");
             process.exitCode = error.report.status === "cancelled" ? 130 : 1;
         }
         else {
-            cliLogger.error("cli:error", { detail: message });
-            process.stderr.write(message + "\n");
+            cliLogger.error("cli:error", { detail: displayMessage });
+            process.stderr.write(displayMessage + "\n");
             process.exitCode = 1;
         }
     });

@@ -16,6 +16,7 @@
 pub mod commands;
 pub mod gis_commands;
 pub mod menu;
+pub mod print_commands;
 pub mod sidecar;
 mod desktop_dialog;
 mod dpapi;
@@ -132,6 +133,7 @@ pub fn run() {
                 std::process::exit(1);
             }
             app.manage(sidecar);
+            app.manage(print_commands::MapPrintManager::new());
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -205,6 +207,18 @@ pub fn run() {
             gis_commands::gis_native_engine_info,
             gis_commands::gis_native_inspect,
             gis_commands::gis_native_preview,
+            print_commands::map_print_estimate,
+            print_commands::map_print_start,
+            print_commands::map_print_cancel,
+            print_commands::map_print_open_output,
+            print_commands::map_print_pick_output_path,
+            print_commands::map_print_pick_icon,
+            print_commands::map_print_load_template,
+            print_commands::map_print_save_template,
+            print_commands::map_print_inspect_fields,
+            print_commands::map_print_classify_layer,
+            print_commands::map_print_stage_temp_geojson,
+            print_commands::map_print_cleanup_temp,
             menu::window_menu_popup,
             sidecar::invoke_ipc,
         ])

@@ -10,6 +10,18 @@ import type {
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange, TlsCaCertificate, TlsMode } from "@db-studio/shared";
 import type { QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
+import type {
+  GraduatedMethod,
+  LayerFieldSummary,
+  OutputFormat,
+  PrintEstimateResult,
+  PrintJobProgressEvent,
+  PrintJobSpec,
+  PrintLayerSource,
+  PrintStyleRule,
+  PrintSymbolSpec,
+  StyleKind,
+} from "./map-print-types";
 
 export interface ConnectionProfile {
   id: string;
@@ -177,6 +189,13 @@ export interface DbStudioApi {
     getCachedResult(resultId: string): Promise<QueryResult | null>;
     getCachedCell(resultId: string, rowIndex: number, column: string): Promise<unknown>;
     exportQuery(id: string, sql: string, parameters: unknown[], operationId: string): Promise<{ path: string; rowCount: number } | null>;
+    exportQueryGeoJsonTemp(
+      id: string,
+      sql: string,
+      parameters: unknown[],
+      geometryColumn?: string,
+      operationId?: string,
+    ): Promise<{ path: string; rowCount: number; skippedRows: number }>;
     cancelQuery(operationId: string): Promise<boolean>;
     updateRows(id: string, input: { schema: string; table: string; changes: TableRowChange[] }): Promise<QueryResult[]>;
     exportTable(
@@ -339,6 +358,28 @@ export interface DbStudioApi {
     openGisFiles(): Promise<string[] | null>;
     openVectorDirectory(): Promise<string | null>;
     saveVector(): Promise<string | null>;
+  };
+  mapPrint: {
+    estimate(spec: PrintJobSpec): Promise<PrintEstimateResult>;
+    start(spec: PrintJobSpec): Promise<{ jobId: string }>;
+    cancel(jobId: string): Promise<boolean>;
+    openOutput(path: string, revealInFolder?: boolean): Promise<void>;
+    pickOutputPath(format: OutputFormat, defaultName?: string): Promise<string | null>;
+    pickIcon(): Promise<string | null>;
+    loadTemplate(): Promise<string | null>;
+    saveTemplate(content: string, defaultName?: string): Promise<string | null>;
+    inspectFields(source: PrintLayerSource): Promise<LayerFieldSummary[]>;
+    classifyLayer(
+      source: PrintLayerSource,
+      field: string,
+      kind: StyleKind,
+      method: GraduatedMethod,
+      classCount: number,
+      baseSymbol: PrintSymbolSpec,
+    ): Promise<PrintStyleRule[]>;
+    stageTempGeojson(content: string): Promise<string>;
+    cleanupTemp(paths: string[]): Promise<number>;
+    onProgress(listener: (event: PrintJobProgressEvent) => void): () => void;
   };
 }
 

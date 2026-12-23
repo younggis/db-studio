@@ -10,6 +10,8 @@ export interface ModelSanitizeOptions {
 export declare function sanitizeValueForModel(value: unknown, options?: ModelSanitizeOptions, depth?: number): unknown;
 /** Keeps only a small attribute sample and strips geometry payloads for model context. */
 export declare function sanitizePreviewForModel(preview: Record<string, unknown>, maxRows?: number): Record<string, unknown>;
+/** Preserves the structured garbled-text issue for model-driven confirmation retries. */
+export declare function serializeToolError(error: unknown, message: string): string;
 /**
  * After `maxRounds` tool rounds, older tool outputs are folded into compact
  * summaries that retain handle IDs, CRS and warnings while preserving the

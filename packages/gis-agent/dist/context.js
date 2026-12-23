@@ -109,7 +109,30 @@ export function sanitizePreviewForModel(preview, maxRows = 10) {
             : [],
         warnings: sanitizeValueForModel(warnings),
         encodingUncertain: preview.requiresUserChoice === true,
+        ...(preview.encodingIssue !== undefined
+            ? { encodingIssue: sanitizeValueForModel(preview.encodingIssue) }
+            : {}),
     };
+}
+function encodingIssueFromError(error) {
+    let cursor = error;
+    for (let depth = 0; cursor && typeof cursor === "object" && depth < 5; depth += 1) {
+        const record = cursor;
+        const issue = record.encodingIssue ?? record.issue;
+        if (issue
+            && typeof issue === "object"
+            && (record.code === "garbled-text-blocked"
+                || issue.code === "garbled-text-blocked")) {
+            return issue;
+        }
+        cursor = record.cause;
+    }
+    return undefined;
+}
+/** Preserves the structured garbled-text issue for model-driven confirmation retries. */
+export function serializeToolError(error, message) {
+    const encodingIssue = encodingIssueFromError(error);
+    return JSON.stringify(encodingIssue ? { error: message, encodingIssue } : { error: message });
 }
 function extractCompactFields(text) {
     let parsed;

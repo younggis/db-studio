@@ -285,6 +285,7 @@
       getCachedResult: "database:query:cached-result",
       getCachedCell: "database:query:cached-cell",
       exportQuery: "database:query:export",
+      exportQueryGeoJsonTemp: "database:query:export-geojson-temp",
       cancelQuery: "database:query:cancel",
       updateRows: "database:update-rows",
       exportTable: "database:export-table",
@@ -405,6 +406,54 @@
       }),
       pathForFile: function (file) { return typeof file?.path === "string" ? file.path : ""; },
       onDrop: function (listener) { return subscribe("tauri://drag-drop", listener); },
+    },
+    mapPrint: {
+      estimate: function (spec) {
+        return tauriInvoke("map_print_estimate", { spec: spec });
+      },
+      start: function (spec) {
+        return tauriInvoke("map_print_start", { spec: spec });
+      },
+      cancel: function (jobId) {
+        return tauriInvoke("map_print_cancel", { jobId: jobId });
+      },
+      openOutput: function (path, revealInFolder) {
+        return tauriInvoke("map_print_open_output", { path: path, revealInFolder: Boolean(revealInFolder) });
+      },
+      pickOutputPath: function (format, defaultName) {
+        return tauriInvoke("map_print_pick_output_path", { format: format, defaultName: defaultName || null });
+      },
+      pickIcon: function () {
+        return tauriInvoke("map_print_pick_icon", {});
+      },
+      loadTemplate: function () {
+        return tauriInvoke("map_print_load_template", {});
+      },
+      saveTemplate: function (content, defaultName) {
+        return tauriInvoke("map_print_save_template", { content: content, defaultName: defaultName || null });
+      },
+      inspectFields: function (source) {
+        return tauriInvoke("map_print_inspect_fields", { source: source });
+      },
+      classifyLayer: function (source, field, kind, method, classCount, baseSymbol) {
+        return tauriInvoke("map_print_classify_layer", {
+          source: source,
+          field: field,
+          kind: kind,
+          method: method,
+          classCount: classCount,
+          baseSymbol: baseSymbol,
+        });
+      },
+      stageTempGeojson: function (content) {
+        return tauriInvoke("map_print_stage_temp_geojson", { content: content });
+      },
+      cleanupTemp: function (paths) {
+        return tauriInvoke("map_print_cleanup_temp", { paths: paths || [] });
+      },
+      onProgress: function (listener) {
+        return subscribe("map-print://progress", listener);
+      },
     },
   };
 

@@ -588,6 +588,7 @@ export class GisAgentSessionManager {
         const preview = await this.inspector.previewAttributes(resolvedPath, {
             sourceLayer: handle.layerName,
             sourceEncoding: options.sourceEncoding ?? handle.metadata.encoding,
+            acceptGarbledText: options.acceptGarbledText,
             limit,
         });
         return {
@@ -600,6 +601,7 @@ export class GisAgentSessionManager {
                 featureCount: preview.featureCount,
                 encoding: preview.encoding,
                 requiresUserChoice: preview.requiresUserChoice,
+                ...(preview.encodingIssue ? { encodingIssue: preview.encodingIssue } : {}),
                 warnings: preview.warnings,
                 geometrySimplified: preview.geometrySimplified ?? false,
             },

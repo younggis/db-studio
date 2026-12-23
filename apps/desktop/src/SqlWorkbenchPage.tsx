@@ -193,6 +193,8 @@ type QueryTab = {
   filePath?: string;
   dirty?: boolean;
   sql: string;
+  executedSql?: string;
+  executedParameters?: unknown[];
   connectionId: string;
   databaseScope?: { id: string; name: string };
   schema: string;
@@ -981,7 +983,7 @@ export default function SqlWorkbenchPage() {
           outcome = "success";
           rowCount = data.rowCount;
           command = data.command;
-          finish({ result: data, results: undefined, activeResultIndex: 0 });
+          finish({ result: data, results: undefined, activeResultIndex: 0, executedSql: singleSql, executedParameters: [] });
         } else {
           const collected: StatementQueryResult[] = [];
           let totalRows = 0;
@@ -1222,7 +1224,7 @@ export default function SqlWorkbenchPage() {
       canCancel: QUERY_CANCELLABLE_ENGINES.has(detail.engine as DatabaseEngine),
     });
     void window.dbStudio.database.query(detail.connectionId, detail.sql, [], operationId, { preview: true }).then((data) => {
-      patchQuery(queryId, { result: data, results: undefined, activeResultIndex: 0, busy: false, operationId: undefined, canCancel: false });
+      patchQuery(queryId, { result: data, results: undefined, activeResultIndex: 0, executedSql: detail.sql, executedParameters: [], busy: false, operationId: undefined, canCancel: false });
       message.success(`已读取 ${detail.table} · ${data.rowCount} 行。`);
     }).catch((cause) => {
       patchQuery(queryId, {
@@ -3327,6 +3329,9 @@ export default function SqlWorkbenchPage() {
           open={spatialOpen}
           result={result}
           sql={sql}
+          connectionId={connectionId}
+          executedSql={activeStatementResult?.sql ?? activeQuery?.executedSql ?? sql}
+          executedParameters={activeStatementResult ? [] : (activeQuery?.executedParameters ?? [])}
           onClose={() => setSpatialOpen(false)}
           canSaveLayer={activeConnection?.engine === "postgres"}
           onSaveLayer={saveSpatialQueryLayer}

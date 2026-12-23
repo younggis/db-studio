@@ -8,7 +8,7 @@ import {
 } from "antd";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, ChevronDown, Database, FileUp, FolderOpen,
-  Eye, EyeOff, Layers3, Play, RefreshCw, Repeat,
+  Eye, EyeOff, Layers3, Play, Printer, RefreshCw, Repeat,
 } from "lucide-react";
 import type {
   EncodingIssue, GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisLayerInfo, GisOperationReport,
@@ -20,6 +20,9 @@ import GisPreviewMap from "./GisPreviewMap";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 import { selectGis, useWorkbenchPage } from "./dom-watch-react";
+import { detectMapCrsKind, loadActiveBasemapId, loadBasemaps } from "./basemap-store";
+import type { MapPrintLaunchContext, PreviewSampleFeature } from "./map-print-types";
+import { basemapConfigToPrintSpec, createDefaultLayerSpec, extractSamplesFromGeometry } from "./map-print-utils";
 
 const { Text, Title } = Typography;
 
@@ -1199,7 +1202,82 @@ export default function GisExchangePage() {
 
           {layer && preview && (
             <section className="gx-card">
-              <div className="gx-step-head"><span className="gx-step-num">✓</span><span className="gx-step-title">数据与字段预览</span></div>
+              <div className="gx-step-head" style={{ justifyContent: "space-between" }}>
+                <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+                  <span className="gx-step-num">✓</span>
+                  <span className="gx-step-title">数据与字段预览</span>
+                </span>
+                <Button
+                  size="small"
+                  icon={<Printer size={13} />}
+                  onClick={() => {
+                    const effectiveCrs = sourceCrs || layer.crs || undefined;
+                    const geomType = layer.geometryType || "";
+                    const geomKind: "point" | "line" | "polygon" = /line/i.test(geomType)
+                      ? "line"
+                      : /poly/i.test(geomType)
+                        ? "polygon"
+                        : "point";
+                    const samples: PreviewSampleFeature[] = [];
+                    const budget = { remaining: 200 };
+                    const boundsAcc = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity };
+                    const step = preview.features.length > 200 ? preview.features.length / 200 : 1;
+                    for (let i = 0; i < preview.features.length && budget.remaining > 0; i += step) {
+                      const feat = preview.features[Math.floor(i)];
+                      if (feat?.geometry) extractSamplesFromGeometry(feat.geometry, samples, budget, boundsAcc);
+                    }
+                    const previewBounds: [number, number, number, number] | undefined = Number.isFinite(boundsAcc.minX)
+                      ? [boundsAcc.minX, boundsAcc.minY, boundsAcc.maxX, boundsAcc.maxY]
+                      : undefined;
+                    const activeBounds = spatialFilter
+                      ? [spatialFilter.minX, spatialFilter.minY, spatialFilter.maxX, spatialFilter.maxY] as [number, number, number, number]
+                      : previewBounds;
+                    const crsKind = detectMapCrsKind({
+                      crsText: effectiveCrs,
+                      bounds: activeBounds ? { minX: activeBounds[0], minY: activeBounds[1], maxX: activeBounds[2], maxY: activeBounds[3] } : undefined,
+                    });
+                    const basemaps = loadBasemaps().filter((b) => b.enabled);
+                    const activeBmId = loadActiveBasemapId();
+                    const activeBm = basemaps.find((b) => b.id === activeBmId) ?? basemaps[0];
+                    const printLayer = createDefaultLayerSpec(
+                      {
+                        kind: "localFile",
+                        path: filePath,
+                        layerName: layerName || null,
+                        sourceCrs: effectiveCrs ?? null,
+                        encoding: appliedSourceEncoding || null,
+                        openOptions: [],
+                      },
+                      layerName || filePath.split(/[\\/]/).pop() || "矢量图层",
+                      geomKind,
+                    );
+                    const detail: MapPrintLaunchContext = {
+                      sourceLabel: "GIS 数据交换",
+                      title: layerName || undefined,
+                      extent: activeBounds && (crsKind === "4326" || crsKind === "3857")
+                        ? {
+                          mode: "bbox",
+                          crs: crsKind === "3857" ? "EPSG:3857" : "EPSG:4326",
+                          minX: activeBounds[0],
+                          minY: activeBounds[1],
+                          maxX: activeBounds[2],
+                          maxY: activeBounds[3],
+                        }
+                        : undefined,
+                      basemap: activeBm ? basemapConfigToPrintSpec(activeBm) : undefined,
+                      layers: [{
+                        layer: printLayer,
+                        isSessionTemp: false,
+                        sampleFeatures: crsKind === "4326" ? samples : undefined,
+                        bounds: crsKind === "4326" ? activeBounds : undefined,
+                      }],
+                    };
+                    window.dispatchEvent(new CustomEvent("db-studio:open-map-print", { detail }));
+                  }}
+                >
+                  高清出图
+                </Button>
+              </div>
               <div className="gx-map-workspace">
                 <GisPreviewMap
                   features={preview.features}

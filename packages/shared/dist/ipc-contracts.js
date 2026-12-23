@@ -69,6 +69,7 @@ export const ipcArgSchemas = {
     "database:query:cached-result": z.tuple([identifier]),
     "database:query:cached-cell": z.tuple([identifier, z.number().int().min(0), identifier]),
     "database:query:export": z.tuple([identifier, boundedText, parameters, z.string().min(1).max(128)]),
+    "database:query:export-geojson-temp": z.tuple([identifier, boundedText, parameters, optionalIdentifier, z.string().min(1).max(128).optional()]),
     "database:query:cancel": z.tuple([z.string().min(1).max(128)]),
     "database:tables": z.tuple([identifier, optionalIdentifier, z.object({ limit: z.number().int().min(0).max(10_000) }).optional()]),
     "database:functions": z.tuple([identifier, optionalIdentifier]),

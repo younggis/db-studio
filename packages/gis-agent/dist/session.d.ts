@@ -152,6 +152,7 @@ export declare class GisAgentSessionManager {
     previewLayer(sessionId: string, handleId: string, options?: {
         limit?: number;
         sourceEncoding?: string;
+        acceptGarbledText?: boolean;
     }): Promise<Record<string, unknown>>;
     exportLayer(sessionId: string, handleId: string, targetPath: string): Promise<{
         path: string;

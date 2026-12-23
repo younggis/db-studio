@@ -6,7 +6,7 @@ import ReactDOM from "react-dom/client";
 import { createPortal } from "react-dom";
 import { useMonaco } from "./vendor/index-SBiI3Tbs.js";
 import { WbToolButton } from "./workbench/Workbench";
-import { Activity, AlarmClock, ArchiveRestore, BarChart3, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, ScanSearch, Settings2, ShieldCheck, Sun, TableProperties } from "lucide-react";
+import { Activity, AlarmClock, ArchiveRestore, BarChart3, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, Printer, ScanSearch, Settings2, ShieldCheck, Sun, TableProperties } from "lucide-react";
 import SpatialIndexPanel from "./SpatialIndexPanel";
 import LayerHealthPanel from "./LayerHealthPanel";
 import BackupPanel from "./BackupPanel";
@@ -17,13 +17,15 @@ import AutomationPanel from "./AutomationPanel";
 import BiPanel from "./BiPanel";
 import AiSettingsModal from "./AiSettingsModal";
 import BasemapSettingsModal from "./BasemapSettingsModal";
+import MapPrintModal from "./MapPrintModal";
 import TeamDiagnosticsModal from "./TeamDiagnosticsModal";
+import type { MapPrintLaunchContext } from "./map-print-types";
 import type { DatabaseEngine } from "@db-studio/shared";
 import { subscribeRootMutations } from "./dom-watch";
 import { selectSelectedCardName, selectTopbar, useWorkbenchPage } from "./dom-watch-react";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine }
-type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | "basemap-settings" | "team-diagnostics" | null;
+type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | "basemap-settings" | "map-print" | "team-diagnostics" | null;
 
 export function mountPhase3Launcher(): void {
   const host = document.createElement("div");
@@ -36,6 +38,7 @@ export default function Phase3Launcher() {
   const [connections, setConnections] = useState<ConnectionChoice[]>([]);
   const [activeId, setActiveId] = useState<string>();
   const [panel, setPanel] = useState<Panel>(null);
+  const [mapPrintContext, setMapPrintContext] = useState<MapPrintLaunchContext | null>(null);
   const [vectorPath, setVectorPath] = useState<string>();
   const [dark, setDark] = useState(false);
   const monaco = useMonaco();
@@ -99,11 +102,18 @@ export default function Phase3Launcher() {
   useEffect(() => {
     const openAiSettings = () => setPanel("ai-settings");
     const openBasemapSettings = () => setPanel("basemap-settings");
+    const openMapPrint = (event: Event) => {
+      const detail = (event as CustomEvent<MapPrintLaunchContext | null | undefined>).detail ?? null;
+      setMapPrintContext(detail);
+      setPanel("map-print");
+    };
     window.addEventListener("db-studio:open-ai-settings", openAiSettings);
     window.addEventListener("db-studio:open-basemap-settings", openBasemapSettings);
+    window.addEventListener("db-studio:open-map-print", openMapPrint);
     return () => {
       window.removeEventListener("db-studio:open-ai-settings", openAiSettings);
       window.removeEventListener("db-studio:open-basemap-settings", openBasemapSettings);
+      window.removeEventListener("db-studio:open-map-print", openMapPrint);
     };
   }, []);
 
@@ -129,6 +139,7 @@ export default function Phase3Launcher() {
           <WbToolButton label="图表" ariaLabel="BI 图表" tooltip="查询结果图表与仪表盘" icon={<BarChart3 size={14} />} onClick={() => setPanel("bi")} />
           <WbToolButton label="模型设置" ariaLabel="模型设置" tooltip="配置 AI 对话 / Embedding / Rerank 模型与隐私设置" icon={<Settings2 size={14} />} onClick={() => setPanel("ai-settings")} />
           <WbToolButton label="地图配置" ariaLabel="地图配置" tooltip="配置 Web 墨卡托（Google XYZ 切片）底图" icon={<MapIcon size={14} />} onClick={() => setPanel("basemap-settings")} />
+          <WbToolButton label="高清出图" ariaLabel="高清出图" tooltip="超大幅面高清地图配图与后台出图" icon={<Printer size={14} />} onClick={() => { setMapPrintContext(null); setPanel("map-print"); }} />
           <WbToolButton label="审计与诊断" ariaLabel="安全审计与团队配置" tooltip="查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包" icon={<ShieldCheck size={14} />} onClick={() => setPanel("team-diagnostics")} />
           </span>
       </nav>, topbar)}
@@ -191,6 +202,13 @@ export default function Phase3Launcher() {
         <BasemapSettingsModal
           open
           onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === "map-print" && (
+        <MapPrintModal
+          open
+          launchContext={mapPrintContext}
+          onClose={() => { setPanel(null); setMapPrintContext(null); }}
         />
       )}
       {panel === "team-diagnostics" && (
