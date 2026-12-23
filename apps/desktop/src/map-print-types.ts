@@ -155,6 +155,17 @@ export interface PrintLayoutSpec {
   northArrowPosition: NorthArrowPosition;
   showBorder: boolean;
   showGraticule: boolean;
+  // Fine-grained optional styling & placement (aligned with Rust shared spec)
+  titleFontSizePt?: number;
+  titleColor?: string;
+  subtitleFontSizePt?: number;
+  subtitleColor?: string;
+  legendScale?: number;
+  legendOffsetMm?: number;
+  scaleBarScale?: number;
+  scaleBarOffsetMm?: number;
+  northArrowScale?: number;
+  northArrowOffsetMm?: number;
 }
 
 export interface PrintJobSpec {

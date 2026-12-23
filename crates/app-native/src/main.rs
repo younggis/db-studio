@@ -19613,6 +19613,7 @@ fn main() -> eframe::Result<()> {
         .with_title("DB Studio")
         .with_decorations(false)
         .with_inner_size([1440.0, 900.0])
+        .with_maximized(true)
         .with_min_inner_size([1024.0, 660.0])
         .with_resizable(true)
         .with_maximize_button(true)

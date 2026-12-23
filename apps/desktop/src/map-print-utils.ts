@@ -285,6 +285,16 @@ export function createDefaultPrintJobSpec(basemap?: BasemapLayerConfig | null): 
       northArrowPosition: "top-right",
       showBorder: true,
       showGraticule: false,
+      titleFontSizePt: 18,
+      titleColor: "#111827",
+      subtitleFontSizePt: 11,
+      subtitleColor: "#4b5563",
+      legendScale: 1.0,
+      legendOffsetMm: 4.0,
+      scaleBarScale: 1.0,
+      scaleBarOffsetMm: 4.0,
+      northArrowScale: 1.0,
+      northArrowOffsetMm: 4.0,
     },
   };
 }

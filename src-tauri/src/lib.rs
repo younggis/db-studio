@@ -171,6 +171,7 @@ pub fn run() {
                 .title(title)
                 .inner_size(1500.0, 960.0)
                 .min_inner_size(1120.0, 720.0)
+                .maximized(true)
                 // The renderer draws the 32px menu strip and this crate
                 // supplies the native menus behind it, so the system title bar
                 // has to go. Keeping the shadow preserves the resize border,

@@ -1936,6 +1936,69 @@ export default function MapPrintModal({ open, onClose, launchContext }: MapPrint
                       </Checkbox>
                     </Space>
 
+                    <Collapse
+                      ghost
+                      size="small"
+                      items={[{
+                        key: "layout-more-style",
+                        label: <span style={{ fontSize: 11 }}>更多样式配置（字体大小 / 颜色 / 部件缩放 / 距边框距离）</span>,
+                        children: (
+                          <Space direction="vertical" size={8} style={{ width: "100%" }}>
+                            <div className="map-print-grid-2">
+                              <div className="map-print-field">
+                                <label>主标题字号 ({spec.layout.titleFontSizePt ?? 18} pt)</label>
+                                <Slider min={8} max={48} value={spec.layout.titleFontSizePt ?? 18} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, titleFontSizePt: v } }))} />
+                              </div>
+                              <div className="map-print-field">
+                                <label>主标题颜色</label>
+                                <Input size="small" value={spec.layout.titleColor ?? "#111827"} onChange={(e) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, titleColor: e.target.value } }))} />
+                              </div>
+                            </div>
+                            <div className="map-print-grid-2">
+                              <div className="map-print-field">
+                                <label>副标题字号 ({spec.layout.subtitleFontSizePt ?? 11} pt)</label>
+                                <Slider min={6} max={28} value={spec.layout.subtitleFontSizePt ?? 11} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, subtitleFontSizePt: v } }))} />
+                              </div>
+                              <div className="map-print-field">
+                                <label>副标题颜色</label>
+                                <Input size="small" value={spec.layout.subtitleColor ?? "#4b5563"} onChange={(e) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, subtitleColor: e.target.value } }))} />
+                              </div>
+                            </div>
+                            <div className="map-print-grid-2">
+                              <div className="map-print-field">
+                                <label>图例缩放 ({(spec.layout.legendScale ?? 1).toFixed(1)}×)</label>
+                                <Slider min={0.5} max={2.5} step={0.1} value={spec.layout.legendScale ?? 1} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, legendScale: v } }))} />
+                              </div>
+                              <div className="map-print-field">
+                                <label>图例距边框 ({(spec.layout.legendOffsetMm ?? 4).toFixed(1)} mm)</label>
+                                <Slider min={0} max={40} step={0.5} value={spec.layout.legendOffsetMm ?? 4} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, legendOffsetMm: v } }))} />
+                              </div>
+                            </div>
+                            <div className="map-print-grid-2">
+                              <div className="map-print-field">
+                                <label>比例尺缩放 ({(spec.layout.scaleBarScale ?? 1).toFixed(1)}×)</label>
+                                <Slider min={0.5} max={2.5} step={0.1} value={spec.layout.scaleBarScale ?? 1} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, scaleBarScale: v } }))} />
+                              </div>
+                              <div className="map-print-field">
+                                <label>比例尺距边框 ({(spec.layout.scaleBarOffsetMm ?? 4).toFixed(1)} mm)</label>
+                                <Slider min={0} max={40} step={0.5} value={spec.layout.scaleBarOffsetMm ?? 4} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, scaleBarOffsetMm: v } }))} />
+                              </div>
+                            </div>
+                            <div className="map-print-grid-2">
+                              <div className="map-print-field">
+                                <label>指北针缩放 ({(spec.layout.northArrowScale ?? 1).toFixed(1)}×)</label>
+                                <Slider min={0.5} max={2.5} step={0.1} value={spec.layout.northArrowScale ?? 1} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, northArrowScale: v } }))} />
+                              </div>
+                              <div className="map-print-field">
+                                <label>指北针距边框 ({(spec.layout.northArrowOffsetMm ?? 4).toFixed(1)} mm)</label>
+                                <Slider min={0} max={40} step={0.5} value={spec.layout.northArrowOffsetMm ?? 4} onChange={(v) => setSpec((curr) => ({ ...curr, layout: { ...curr.layout, northArrowOffsetMm: v } }))} />
+                              </div>
+                            </div>
+                          </Space>
+                        ),
+                      }]}
+                    />
+
                     <div className="map-print-section-head">
                       <span>输出格式与文件路径</span>
                     </div>

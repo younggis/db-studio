@@ -151,8 +151,12 @@ fn draw_title_band(
 
     let title = spec.title.trim();
     let subtitle = spec.subtitle.trim();
-    let title_sz = (pt_to_px_f64(18.0, dpi) as f32).min(zone_h * 0.55).max(8.0);
-    let sub_sz = (pt_to_px_f64(10.5, dpi) as f32).min(zone_h * 0.30).max(6.0);
+    let title_pt = (spec.layout.title_font_size_pt as f64).clamp(6.0, 96.0);
+    let sub_pt = (spec.layout.subtitle_font_size_pt as f64).clamp(5.0, 64.0);
+    let title_col = parse_hex_color(&spec.layout.title_color).unwrap_or([15, 23, 42, 255]);
+    let sub_col = parse_hex_color(&spec.layout.subtitle_color).unwrap_or([71, 85, 105, 255]);
+    let title_sz = (pt_to_px_f64(title_pt, dpi) as f32).min(zone_h * 0.72).max(8.0);
+    let sub_sz = (pt_to_px_f64(sub_pt, dpi) as f32).min(zone_h * 0.45).max(6.0);
     let center_x = (geom.width_px as f32) * 0.5;
 
     let title_metrics = if !title.is_empty() {
@@ -186,7 +190,7 @@ fn draw_title_band(
             tx,
             cur_y - ys,
             title_sz,
-            [15, 23, 42, 255],
+            title_col,
             [255, 255, 255, 0],
             0.0,
         );
@@ -203,7 +207,7 @@ fn draw_title_band(
             sx,
             cur_y - ys,
             sub_sz,
-            [71, 85, 105, 255],
+            sub_col,
             [255, 255, 255, 0],
             0.0,
         );
@@ -423,33 +427,35 @@ fn draw_scale_bar_band(
 ) -> CardBox {
     let dpi = spec.page.dpi;
     let m = geom.map_rect;
+    let s = (spec.layout.scale_bar_scale as f64).clamp(0.5, 2.5);
+    let off = (mm_to_px_f64((spec.layout.scale_bar_offset_mm as f64).max(0.0), dpi) as f32).max(pad.min(2.0));
     let center_lat = 0.5 * (geom.fitted_bbox_4326[1] + geom.fitted_bbox_4326[3]);
     let cos_lat = center_lat.to_radians().cos().abs().max(1e-4);
     let ground_mpp = geom.meters_per_px * cos_lat;
 
-    let min_bar_px = mm_to_px_f64(25.0, dpi);
-    let max_bar_px = mm_to_px_f64(80.0, dpi).min((m.w as f64) * 0.40).max(min_bar_px);
-    let target_px = ((m.w as f64) * 0.22).clamp(min_bar_px, max_bar_px);
+    let min_bar_px = mm_to_px_f64(25.0 * s, dpi);
+    let max_bar_px = mm_to_px_f64(80.0 * s, dpi).min((m.w as f64) * 0.55).max(min_bar_px);
+    let target_px = ((m.w as f64) * 0.22 * s).clamp(min_bar_px, max_bar_px);
 
     let total_m = snap_scale_distance_m(target_px * ground_mpp);
     let bar_w = (total_m / ground_mpp)
         .clamp(24.0, (m.w as f64 * 0.65).max(24.0)) as f32;
-    let bar_h = (mm_to_px_f64(2.4, dpi) as f32).max(6.0);
-    let text_sz = (pt_to_px_f64(8.5, dpi) as f32).max(8.0);
+    let bar_h = (mm_to_px_f64(2.4 * s, dpi) as f32).max(6.0);
+    let text_sz = (pt_to_px_f64(8.5 * s, dpi) as f32).max(8.0);
 
     let right_lbl = format_distance_label(total_m);
     let zero_met = font_mgr.measure_text(None, "0", text_sz);
     let right_met = font_mgr.measure_text(None, &right_lbl, text_sz);
 
-    let inner_pad = (mm_to_px_f64(2.5, dpi) as f32).max(6.0);
+    let inner_pad = (mm_to_px_f64(2.5 * s, dpi) as f32).max(6.0);
     let card_w = bar_w + right_met.width * 0.5 + inner_pad * 2.0 + 4.0;
     let card_h = bar_h + zero_met.height + inner_pad * 2.0 + 4.0;
 
     let card_x = match spec.layout.scale_bar_position {
-        ScaleBarPosition::BottomLeft => (m.x as f32) + pad,
-        ScaleBarPosition::BottomRight => (m.x + m.w) as f32 - pad - card_w,
+        ScaleBarPosition::BottomLeft => (m.x as f32) + off,
+        ScaleBarPosition::BottomRight => (m.x + m.w) as f32 - off - card_w,
     };
-    let card_y = (m.y + m.h) as f32 - pad - card_h;
+    let card_y = (m.y + m.h) as f32 - off - card_h;
 
     if band_intersects(card_y, card_h, ys, band_h) {
         draw_rect_fill(pixmap, card_x, card_y - ys, card_w, card_h, [255, 255, 255, 225]);
@@ -514,12 +520,14 @@ fn draw_north_arrow_band(
 ) -> CardBox {
     let dpi = spec.page.dpi;
     let m = geom.map_rect;
-    let card_size = (mm_to_px_f64(14.0, dpi) as f32).max(36.0);
+    let s = (spec.layout.north_arrow_scale as f64).clamp(0.5, 2.5);
+    let off = (mm_to_px_f64((spec.layout.north_arrow_offset_mm as f64).max(0.0), dpi) as f32).max(pad.min(2.0));
+    let card_size = (mm_to_px_f64(14.0 * s, dpi) as f32).max(24.0);
     let card_x = match spec.layout.north_arrow_position {
-        NorthArrowPosition::TopLeft => (m.x as f32) + pad,
-        NorthArrowPosition::TopRight => (m.x + m.w) as f32 - pad - card_size,
+        NorthArrowPosition::TopLeft => (m.x as f32) + off,
+        NorthArrowPosition::TopRight => (m.x + m.w) as f32 - off - card_size,
     };
-    let card_y = (m.y as f32) + pad;
+    let card_y = (m.y as f32) + off;
 
     if band_intersects(card_y, card_size, ys, band_h) {
         draw_rect_fill(pixmap, card_x, card_y - ys, card_size, card_size, [255, 255, 255, 225]);
@@ -646,12 +654,14 @@ fn draw_legend_band(
         return;
     }
 
-    let title_sz = (pt_to_px_f64(10.0, dpi) as f32).max(9.0);
-    let item_sz = (pt_to_px_f64(8.5, dpi) as f32).max(8.0);
-    let inner_pad = (mm_to_px_f64(3.0, dpi) as f32).max(8.0);
-    let swatch_w = (mm_to_px_f64(5.5, dpi) as f32).max(14.0);
-    let swatch_h = (mm_to_px_f64(3.6, dpi) as f32).max(10.0);
-    let row_gap = (mm_to_px_f64(1.6, dpi) as f32).max(4.0);
+    let s = (spec.layout.legend_scale as f64).clamp(0.5, 2.5);
+    let off = (mm_to_px_f64((spec.layout.legend_offset_mm as f64).max(0.0), dpi) as f32).max(pad.min(2.0));
+    let title_sz = (pt_to_px_f64(10.0 * s, dpi) as f32).max(9.0);
+    let item_sz = (pt_to_px_f64(8.5 * s, dpi) as f32).max(8.0);
+    let inner_pad = (mm_to_px_f64(3.0 * s, dpi) as f32).max(6.0);
+    let swatch_w = (mm_to_px_f64(5.5 * s, dpi) as f32).max(10.0);
+    let swatch_h = (mm_to_px_f64(3.6 * s, dpi) as f32).max(8.0);
+    let row_gap = (mm_to_px_f64(1.6 * s, dpi) as f32).max(3.0);
 
     let title_met = font_mgr.measure_text(None, "图例", title_sz);
     let mut max_text_w = title_met.width;
@@ -676,15 +686,15 @@ fn draw_legend_band(
     let card_h = (content_h + inner_pad * 2.0).min((m.h as f32) * 0.75);
 
     let mut card_x = match spec.layout.legend_position {
-        CornerPosition::TopLeft | CornerPosition::BottomLeft => (m.x as f32) + pad,
+        CornerPosition::TopLeft | CornerPosition::BottomLeft => (m.x as f32) + off,
         CornerPosition::TopRight | CornerPosition::BottomRight => {
-            (m.x + m.w) as f32 - pad - card_w
+            (m.x + m.w) as f32 - off - card_w
         }
     };
     let mut card_y = match spec.layout.legend_position {
-        CornerPosition::TopLeft | CornerPosition::TopRight => (m.y as f32) + pad,
+        CornerPosition::TopLeft | CornerPosition::TopRight => (m.y as f32) + off,
         CornerPosition::BottomLeft | CornerPosition::BottomRight => {
-            (m.y + m.h) as f32 - pad - card_h
+            (m.y + m.h) as f32 - off - card_h
         }
     };
 
