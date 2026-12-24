@@ -159,6 +159,9 @@ pub enum DatabaseEngine {
     Opengauss,
     Dm8,
     Redis,
+    Oceanbase,
+    Greenplum,
+    Tdengine,
     Duckdb,
 }
 
@@ -182,6 +185,9 @@ impl DatabaseEngine {
         Self::Opengauss,
         Self::Dm8,
         Self::Redis,
+        Self::Oceanbase,
+        Self::Greenplum,
+        Self::Tdengine,
         Self::Duckdb,
     ];
 
@@ -196,6 +202,9 @@ impl DatabaseEngine {
             Self::Mongodb => "MongoDB",
             Self::Doris => "Apache Doris",
             Self::Starrocks => "StarRocks",
+            Self::Oceanbase => "OceanBase",
+            Self::Greenplum => "Greenplum",
+            Self::Tdengine => "TDengine",
             Self::Tidb => "TiDB",
             Self::Clickhouse => "ClickHouse",
             Self::Trino => "Trino / Presto",
@@ -218,6 +227,9 @@ impl DatabaseEngine {
             Self::Mongodb => Some(27017),
             Self::Sqlite => None,
             Self::Doris | Self::Starrocks => Some(9030),
+            Self::Oceanbase => Some(2881),
+            Self::Greenplum => Some(5432),
+            Self::Tdengine => Some(6041),
             Self::Tidb => Some(4000),
             Self::Clickhouse => Some(8123),
             Self::Trino => Some(8080),
@@ -233,7 +245,7 @@ impl DatabaseEngine {
 
     pub fn capabilities(self) -> EngineCapabilities {
         match self {
-            Self::Postgres | Self::Kingbase | Self::Opengauss => EngineCapabilities {
+            Self::Postgres | Self::Kingbase | Self::Opengauss | Self::Greenplum => EngineCapabilities {
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -247,7 +259,7 @@ impl DatabaseEngine {
                 supports_server_cancel: false,
                 row_count_mode: RowCountMode::ExactDrain,
             },
-            Self::Mysql | Self::Mariadb | Self::Tidb => EngineCapabilities {
+            Self::Mysql | Self::Mariadb | Self::Tidb | Self::Oceanbase => EngineCapabilities {
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -363,6 +375,20 @@ impl DatabaseEngine {
                 supports_server_cancel: true,
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
+            Self::Tdengine => EngineCapabilities {
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
             Self::Mongodb => EngineCapabilities {
                 supports_sql: false,
                 supports_dsl: true,
@@ -428,7 +454,7 @@ impl DatabaseEngine {
 
     pub fn commercial_capabilities(self) -> CommercialCapabilities {
         match self {
-            Self::Postgres | Self::Kingbase | Self::Opengauss => CommercialCapabilities {
+            Self::Postgres | Self::Kingbase | Self::Opengauss | Self::Greenplum => CommercialCapabilities {
                 explain_mode: ExplainMode::StructuredTree,
                 supports_manual_tx: true,
                 supports_session_monitor: true,
@@ -445,7 +471,7 @@ impl DatabaseEngine {
                     packages: matches!(self, Self::Kingbase),
                 },
             },
-            Self::Mysql | Self::Mariadb | Self::Tidb => CommercialCapabilities {
+            Self::Mysql | Self::Mariadb | Self::Tidb | Self::Oceanbase => CommercialCapabilities {
                 explain_mode: ExplainMode::StructuredTree,
                 supports_manual_tx: true,
                 supports_session_monitor: true,
@@ -554,6 +580,16 @@ impl DatabaseEngine {
                 supports_sql_insert_export: true,
                 supports_foreign_keys: false,
                 rbac_level: RbacSupportLevel::None,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Tdengine => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: false,
+                supports_session_monitor: false,
+                supports_kill_query: false,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
                 supported_objects: SupportedObjectFlags::default(),
             },
             Self::Mongodb => CommercialCapabilities {
@@ -1409,9 +1445,12 @@ mod tests {
 
     #[test]
     fn engine_capabilities_and_ports_are_consistent() {
-        assert_eq!(DatabaseEngine::ALL.len(), 19);
+        assert_eq!(DatabaseEngine::ALL.len(), 22);
         assert_eq!(DatabaseEngine::Doris.default_port(), Some(9030));
         assert_eq!(DatabaseEngine::Starrocks.default_port(), Some(9030));
+        assert_eq!(DatabaseEngine::Oceanbase.default_port(), Some(2881));
+        assert_eq!(DatabaseEngine::Greenplum.default_port(), Some(5432));
+        assert_eq!(DatabaseEngine::Tdengine.default_port(), Some(6041));
         assert_eq!(DatabaseEngine::Tidb.default_port(), Some(4000));
         assert_eq!(DatabaseEngine::Clickhouse.default_port(), Some(8123));
         assert_eq!(DatabaseEngine::Trino.default_port(), Some(8080));
