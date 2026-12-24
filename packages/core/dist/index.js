@@ -8,7 +8,7 @@ import { join } from "node:path";
 import path from "node:path";
 import { finished, pipeline } from "node:stream/promises";
 import { writeQueryResultNdjsonStream } from "./query-ndjson.js";
-import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, RedisAdapter, DuckDbAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, redisConfigFromEnvironment, duckdbConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
+import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, ClickHouseAdapter, TrinoAdapter, ElasticsearchAdapter, RedisAdapter, DuckDbAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, redisConfigFromEnvironment, duckdbConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
 import { isQueryStreamCell, parseExcelWorkbook, parseTabularData, queryResultToXlsx } from "@db-studio/shared";
 import { convertTransferValue, spatialTypeOf, supportsSpatialTransfer } from "./table-transfer-conversion.js";
 import { GisOperationError, GdalService, } from "@db-studio/gis";
@@ -291,6 +291,15 @@ export class CoreService {
     }
     static fromDuckDbConfig(config) {
         return new CoreService(() => new DuckDbAdapter(config), gisRuntimeEnvironment(), false, "duckdb");
+    }
+    static fromClickHouseConfig(config) {
+        return new CoreService(() => new ClickHouseAdapter(config), gisRuntimeEnvironment(), false, "clickhouse");
+    }
+    static fromTrinoConfig(config) {
+        return new CoreService(() => new TrinoAdapter(config), gisRuntimeEnvironment(), false, "trino");
+    }
+    static fromElasticsearchConfig(config) {
+        return new CoreService(() => new ElasticsearchAdapter(config), gisRuntimeEnvironment(), false, "elasticsearch");
     }
     static gdalRuntimeStatus(env = process.env) {
         return new GdalService(env).runtimeStatus();

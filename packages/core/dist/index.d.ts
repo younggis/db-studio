@@ -1,4 +1,4 @@
-import { type DatabaseAdapter, type QueryExecutionOptions, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type RedisConnectionConfig, type DuckDbConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
+import { type DatabaseAdapter, type QueryExecutionOptions, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type ClickHouseConnectionConfig, type TrinoConnectionConfig, type ElasticsearchConnectionConfig, type RedisConnectionConfig, type DuckDbConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
 import { type ColumnInfo, type DatabaseEngine, type DatabaseFunctionInfo, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableForeignKeyInfo, type TableIndexInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
 import { GdalService, type GdalOperationOptions, type GdalRuntimeStatus, type GisAttributePreview, type GisCrsOptions, type GisConversionOptions, type GisDatasetInfo, type GisExportOptions, type GisFieldMapping, type GisInputOptions, type GisLayerInfo, type GisOperationReport, type GisSpatialExtent } from "@db-studio/gis";
 export { GisOperationError } from "@db-studio/gis";
@@ -57,6 +57,9 @@ export declare class CoreService {
     static fromOracleConfig(config: OracleConnectionConfig): CoreService;
     static fromRedisConfig(config: RedisConnectionConfig): CoreService;
     static fromDuckDbConfig(config: DuckDbConnectionConfig): CoreService;
+    static fromClickHouseConfig(config: ClickHouseConnectionConfig): CoreService;
+    static fromTrinoConfig(config: TrinoConnectionConfig): CoreService;
+    static fromElasticsearchConfig(config: ElasticsearchConnectionConfig): CoreService;
     static gdalRuntimeStatus(env?: NodeJS.ProcessEnv): GdalRuntimeStatus;
     testConnection(): Promise<{
         database: string;

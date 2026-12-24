@@ -15,6 +15,9 @@ import {
   SqliteAdapter,
   SqlServerAdapter,
   OracleAdapter,
+  ClickHouseAdapter,
+  TrinoAdapter,
+  ElasticsearchAdapter,
   RedisAdapter,
   DuckDbAdapter,
   mariaDbConfigFromEnvironment,
@@ -41,6 +44,9 @@ import {
   type SqliteConnectionConfig,
   type SqlServerConnectionConfig,
   type OracleConnectionConfig,
+  type ClickHouseConnectionConfig,
+  type TrinoConnectionConfig,
+  type ElasticsearchConnectionConfig,
   type RedisConnectionConfig,
   type DuckDbConnectionConfig,
   type MongoConnectionConfig,
@@ -381,6 +387,18 @@ export class CoreService {
 
   static fromDuckDbConfig(config: DuckDbConnectionConfig): CoreService {
     return new CoreService(() => new DuckDbAdapter(config), gisRuntimeEnvironment(), false, "duckdb");
+  }
+
+  static fromClickHouseConfig(config: ClickHouseConnectionConfig): CoreService {
+    return new CoreService(() => new ClickHouseAdapter(config), gisRuntimeEnvironment(), false, "clickhouse");
+  }
+
+  static fromTrinoConfig(config: TrinoConnectionConfig): CoreService {
+    return new CoreService(() => new TrinoAdapter(config), gisRuntimeEnvironment(), false, "trino");
+  }
+
+  static fromElasticsearchConfig(config: ElasticsearchConnectionConfig): CoreService {
+    return new CoreService(() => new ElasticsearchAdapter(config), gisRuntimeEnvironment(), false, "elasticsearch");
   }
 
   static gdalRuntimeStatus(env: NodeJS.ProcessEnv = process.env): GdalRuntimeStatus {

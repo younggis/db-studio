@@ -60,7 +60,26 @@ interface QueryFailure {
   position?: number;
 }
 
-const desktopEngines = ["postgres", "mysql", "mariadb", "sqlite", "sqlserver", "oracle", "mongodb"] as const;
+const desktopEngines = [
+  "postgres",
+  "kingbase",
+  "opengauss",
+  "mysql",
+  "mariadb",
+  "doris",
+  "starrocks",
+  "tidb",
+  "sqlserver",
+  "oracle",
+  "dm8",
+  "sqlite",
+  "duckdb",
+  "clickhouse",
+  "trino",
+  "elasticsearch",
+  "mongodb",
+  "redis",
+] as const;
 const gisFieldTypeOptions: Array<{ value: GisFieldTargetType | ""; label: string }> = [
   { value: "", label: "保留源类型" },
   { value: "string", label: "文本" },
@@ -73,20 +92,41 @@ const gisFieldTypeOptions: Array<{ value: GisFieldTargetType | ""; label: string
 ];
 const engineLabels: Record<(typeof desktopEngines)[number], string> = {
   postgres: "PostgreSQL",
+  kingbase: "KingbaseES (人大金仓)",
+  opengauss: "openGauss / GaussDB",
   mysql: "MySQL",
   mariadb: "MariaDB",
+  doris: "Apache Doris",
+  starrocks: "StarRocks",
+  tidb: "TiDB",
   sqlite: "SQLite",
+  duckdb: "DuckDB",
+  clickhouse: "ClickHouse",
+  trino: "Trino / Presto",
+  elasticsearch: "Elasticsearch",
   mongodb: "MongoDB",
+  redis: "Redis",
   sqlserver: "SQL Server",
   oracle: "Oracle Database",
+  dm8: "达梦 DM8",
 };
-const defaultPorts: Record<Exclude<(typeof desktopEngines)[number], "sqlite">, number> = {
+const defaultPorts: Record<Exclude<(typeof desktopEngines)[number], "sqlite" | "duckdb">, number> = {
   postgres: 5432,
+  kingbase: 54321,
+  opengauss: 5432,
   mysql: 3306,
   mariadb: 3306,
+  doris: 9030,
+  starrocks: 9030,
+  tidb: 4000,
+  clickhouse: 8123,
+  trino: 8080,
+  elasticsearch: 9200,
   mongodb: 27017,
+  redis: 6379,
   sqlserver: 1433,
   oracle: 1521,
+  dm8: 5236,
 };
 
 const { Text, Title } = Typography;

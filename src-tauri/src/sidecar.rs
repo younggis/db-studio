@@ -246,6 +246,23 @@ impl Sidecar {
                                     }
                                 }
                             }
+                            "dm8" => {
+                                let Some(data) = message.data else {
+                                    let _ = outgoing.lock().map(|mut t| t.write(json!({ "hostReply": id, "error": "Missing DM8 request payload" })));
+                                    continue;
+                                };
+                                tauri::async_runtime::spawn(async move {
+                                    let reply = match crate::dm8_commands::handle_host_request(&data).await {
+                                        Ok(payload) => json!({ "hostReply": id, "data": payload }),
+                                        Err(error) => json!({ "hostReply": id, "error": error }),
+                                    };
+                                    if let Ok(mut transport) = outgoing.lock() {
+                                        if transport.write(reply).is_err() {
+                                            transport.close();
+                                        }
+                                    }
+                                });
+                            }
                             "open" | "save" => {
                                 let Some(options) = message.options else {
                                     log::error!("Invalid sidecar dialog request: missing options");

@@ -10,7 +10,7 @@ import { applyPostgisSpatialMetadata, createEmbedding, emptySchemaIndex, explore
 import { schemaTableKey } from "@db-studio/shared/schema-table-key";
 import { CoreService, GisOperationError, MongoDocumentService, OperationRegistry, buildDesignerSql, diffSchemaSnapshots } from "@db-studio/core";
 import { GisEncodingBlockedError } from "@db-studio/gis";
-import { PostgresAdapter, SshTunnelManager, validateSshTunnelConfig } from "@db-studio/database";
+import { PostgresAdapter, SshTunnelManager, diagnoseDatabaseConnectionError, diagnoseMongoConnectionError, formatMongoUriValidationError, parseMongoUri, validateSshTunnelConfig } from "@db-studio/database";
 import { createChartAccumulator, decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, isQueryStreamCell, isSpatiaLiteGeometryBlob, isSpatialPreviewValue, parseExcelWorkbook, parseTabularData, parseWkbToGeojson, parseWktGeometry, queryResultToCsv, queryResultToXlsx } from "@db-studio/shared";
 import { appendQueryHistory, clearQueryHistory, createEmptyQueryHistorySnapshot, normalizeQueryHistorySnapshot, removeQueryFavorite, setQueryHistoryRetention, upsertQueryFavorite, } from "@db-studio/shared";
 import { copyFile, mkdir, readdir, readFile, rename, stat, unlink, writeFile } from "node:fs/promises";
@@ -57,11 +57,31 @@ interface DesktopServicesOptions {
         decryptStringAsync(ciphertext: Buffer): Promise<{ result: string; shouldReEncrypt: boolean }>;
     };
     windowsDpapi?: (operation: "protect" | "unprotect", value: Buffer) => Promise<Buffer>;
+    dm8Request?: (payload: Record<string, unknown>) => Promise<unknown>;
     emitEvent?: (channel: string, payload: unknown) => void;
 }
 
-export function createDesktopServices({ dataDirectory, legacyConnectionsPath, ipcMain, dialog, safeStorage, windowsDpapi, emitEvent }: DesktopServicesOptions) {
-const desktopEngines = new Set(["postgres", "mysql", "sqlite", "mariadb", "mongodb", "sqlserver", "oracle"]);
+export function createDesktopServices({ dataDirectory, legacyConnectionsPath, ipcMain, dialog, safeStorage, windowsDpapi, dm8Request, emitEvent }: DesktopServicesOptions) {
+const desktopEngines = new Set([
+    "postgres",
+    "kingbase",
+    "opengauss",
+    "mysql",
+    "mariadb",
+    "doris",
+    "starrocks",
+    "tidb",
+    "sqlserver",
+    "oracle",
+    "dm8",
+    "sqlite",
+    "duckdb",
+    "clickhouse",
+    "trino",
+    "elasticsearch",
+    "mongodb",
+    "redis",
+]);
 const sshTunnelManager = new SshTunnelManager();
 const activeGisOperations = new OperationRegistry();
 const activeDatabaseQueries = new OperationRegistry();
@@ -754,8 +774,8 @@ function mongoEndpoint(uri) {
     if (!uri)
         return "MongoDB URI";
     try {
-        const parsed = new URL(uri);
-        return `${parsed.protocol}//${parsed.host}${parsed.pathname === "/" ? "" : parsed.pathname}`;
+        const parsed = parseMongoUri(uri);
+        return `${parsed.protocol}//${parsed.hostList}${parsed.database ? `/${encodeURIComponent(parsed.database)}` : ""}`;
     }
     catch {
         return "MongoDB URI";
@@ -765,7 +785,7 @@ function mongoDatabaseFromUri(uri) {
     if (!uri)
         return undefined;
     try {
-        return decodeURIComponent(new URL(uri).pathname.replace(/^\/+/, "")) || undefined;
+        return parseMongoUri(uri).database;
     }
     catch {
         return undefined;
@@ -795,9 +815,18 @@ async function connectionFor(id) {
 }
 function defaultPortForEngine(engine) {
     switch (engine) {
-        case "postgres": return 5432;
+        case "postgres":
+        case "opengauss": return 5432;
+        case "kingbase": return 54321;
         case "mysql":
         case "mariadb": return 3306;
+        case "doris":
+        case "starrocks": return 9030;
+        case "tidb": return 4000;
+        case "clickhouse": return 8123;
+        case "trino": return 8080;
+        case "elasticsearch": return 9200;
+        case "redis": return 6379;
         case "sqlserver": return 1433;
         case "oracle": return 1521;
         default: throw new Error("该数据库类型没有可转发的 TCP 端口。");
@@ -846,15 +875,131 @@ function sqlitePreview(path, sql, parameters, signal, deferLargeCells) {
     });
 }
 
+function createDm8CoreAdapter(connection) {
+    if (!dm8Request) {
+        throw new Error("当前宿主环境不支持达梦 DM8 原生桥接（dmdpi.dll）。");
+    }
+    const profile = {
+        id: connection.id,
+        name: connection.name,
+        host: connection.host ?? "127.0.0.1",
+        port: connection.port ?? 5236,
+        database: connection.database || "DAMENG",
+        user: connection.user || "SYSDBA",
+        password: connection.password ?? "",
+        serviceName: connection.serviceName || "DMSERVER",
+    };
+    const call = (op, extra = {}) => dm8Request({ op, profile, ...extra });
+    return {
+        testConnection: () => call("test"),
+        listDatabases: () => call("databases"),
+        listSchemas: () => call("schemas"),
+        listTables: async (schema, options) => {
+            const raw = await call("tables", { schema, limit: options?.limit ?? 500 });
+            return Array.isArray(raw) ? raw.map((t) => ({
+                schema: t.schema ?? schema,
+                name: t.name,
+                type: t.tableType ?? t.type ?? "table",
+                estimatedRows: t.estimatedRows ?? undefined,
+                geometryColumns: Array.isArray(t.geometryColumns) ? t.geometryColumns : [],
+            })) : [];
+        },
+        listColumns: async (schema, table) => {
+            const raw = await call("columns", { schema, table });
+            return Array.isArray(raw) ? raw.map((c) => ({
+                name: c.name,
+                dataType: c.dataType ?? "VARCHAR",
+                nullable: c.nullable !== false,
+                isPrimaryKey: Boolean(c.primaryKey ?? c.isPrimaryKey),
+                defaultValue: c.defaultValue ?? null,
+            })) : [];
+        },
+        listFunctions: async () => [],
+        listIndexes: async () => [],
+        listForeignKeys: async () => [],
+        listPartitions: async () => [],
+        query: async (sql) => {
+            const raw = await call("query", { sql });
+            const res = raw && typeof raw === "object" ? raw : {};
+            const rows = Array.isArray(res.rows) ? res.rows : [];
+            const columns = Array.isArray(res.columns) ? res.columns : [];
+            const preview = res.preview && res.preview.hasMore
+                ? {
+                    truncated: true,
+                    returnedRows: rows.length,
+                    totalRows: rows.length + (res.preview.omittedRows ?? 0),
+                    reason: `Web 版预览已截断至 ${rows.length} 行（省略 ${res.preview.omittedRows ?? 0} 行），大结果集请使用「执行并导出」。`,
+                }
+                : undefined;
+            return {
+                columns,
+                rows,
+                rowCount: typeof res.rowCount === "number" ? res.rowCount : rows.length,
+                durationMs: typeof res.durationMs === "number" ? res.durationMs : 0,
+                command: typeof res.command === "string" ? res.command : "SELECT",
+                ...(preview ? { preview } : {}),
+            };
+        },
+    };
+}
+
 function coreFor(connection) {
+    if (connection.engine === "dm8") {
+        return createDm8CoreAdapter(connection);
+    }
     if (connection.engine === "sqlite") {
         const config = { path: connection.path ?? "" };
         return CoreService.fromSqliteConfig(config);
     }
-    if (connection.engine === "mysql" || connection.engine === "mariadb") {
+    if (connection.engine === "duckdb") {
+        return CoreService.fromDuckDbConfig({ path: connection.path ?? ":memory:" });
+    }
+    if (connection.engine === "redis") {
+        return CoreService.fromRedisConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 6379,
+            password: connection.password,
+            database: connection.database ? Number(connection.database) || 0 : 0,
+            tls: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "clickhouse") {
+        return CoreService.fromClickHouseConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 8123,
+            user: connection.user ?? "default",
+            password: connection.password,
+            database: connection.database ?? "default",
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "trino") {
+        return CoreService.fromTrinoConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 8080,
+            user: connection.user ?? "trino",
+            catalog: connection.serviceName || "tpch",
+            schema: connection.database || "tiny",
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "elasticsearch") {
+        return CoreService.fromElasticsearchConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 9200,
+            user: connection.user,
+            password: connection.password,
+            defaultIndex: connection.database || undefined,
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "tidb") {
+        const defaultPort = connection.engine === "doris" || connection.engine === "starrocks"
+            ? 9030
+            : connection.engine === "tidb" ? 4000 : 3306;
         const config = {
             host: connection.host ?? "127.0.0.1",
-            port: connection.port ?? 3306,
+            port: connection.port ?? defaultPort,
             user: connection.user ?? "",
             password: connection.password,
             database: connection.database,
@@ -892,10 +1037,10 @@ function coreFor(connection) {
         };
         return CoreService.fromOracleConfig(config);
     }
-    if (connection.engine !== "postgres") {
-        throw new Error(`桌面端暂不支持 ${connection.engine} 连接。`);
+    if (connection.engine === "postgres" || connection.engine === "kingbase" || connection.engine === "opengauss") {
+        return CoreService.fromPostgresConfig(postgresConfigFor(connection));
     }
-    return CoreService.fromPostgresConfig(postgresConfigFor(connection));
+    throw new Error(`桌面端暂不支持 ${connection.engine} 连接。`);
 }
 function postgresConfigFor(connection) {
     return {
@@ -1426,11 +1571,15 @@ function registerHandlers() {
                 throwIfAiOperationCancelled(operation);
             }
             const schemaInput = typeof input.schema === "string" ? input.schema.trim() : "";
-            const defaultSchema = connection.engine === "sqlite" ? "main"
-                : connection.engine === "mysql" || connection.engine === "mariadb" ? connection.database ?? availableSchemas[0]
-                    : connection.engine === "sqlserver" ? "dbo"
-                        : connection.engine === "oracle" ? connection.user?.toUpperCase() ?? availableSchemas[0]
-                            : "public";
+            const defaultSchema = connection.engine === "sqlite" || connection.engine === "duckdb" ? "main"
+                : connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "tidb" || connection.engine === "clickhouse" ? connection.database ?? availableSchemas[0]
+                    : connection.engine === "trino" ? connection.database || "tiny"
+                        : connection.engine === "opengauss" ? connection.user ?? availableSchemas[0]
+                            : connection.engine === "sqlserver" ? "dbo"
+                                : connection.engine === "oracle" ? connection.user?.toUpperCase() ?? availableSchemas[0]
+                                    : connection.engine === "elasticsearch" ? "indices"
+                                        : connection.engine === "redis" ? "0"
+                                            : "public";
             const fallbackSchema = (schemaInput && availableSchemas.includes(schemaInput) ? schemaInput : defaultSchema) ?? availableSchemas[0] ?? "";
             let selectedSchemas = [fallbackSchema];
             if (includeSchema) {
@@ -1890,32 +2039,31 @@ function registerHandlers() {
         if (!input.name.trim())
             throw new Error("连接名称不能为空。");
         if (!desktopEngines.has(input.engine)) {
-            throw new Error("当前桌面版本支持 PostgreSQL、MySQL、MariaDB、SQLite、SQL Server、Oracle 和 MongoDB。");
+            throw new Error(`当前桌面版本暂不支持数据库引擎：${String(input.engine)}`);
         }
         if (input.engine === "mongodb") {
             const old = (await readConnectionsFromStore()).connections.find((candidate) => candidate.id === input.id);
             const uri = input.uri?.trim() || (old?.engine === "mongodb" ? old.uri : "") || "";
-            let parsed;
             try {
-                parsed = new URL(uri);
+                parseMongoUri(uri);
             }
-            catch {
-                throw new Error("请输入有效的 MongoDB URI（mongodb:// 或 mongodb+srv://）。");
-            }
-            if (!["mongodb:", "mongodb+srv:"].includes(parsed.protocol) || !parsed.hostname) {
-                throw new Error("MongoDB URI 必须以 mongodb:// 或 mongodb+srv:// 开头，并包含主机名。");
+            catch (error) {
+                throw new Error(formatMongoUriValidationError(error));
             }
         }
-        else if (input.engine === "sqlite") {
+        else if (input.engine === "sqlite" || input.engine === "duckdb") {
             if (!input.path?.trim())
-                throw new Error("SQLite 数据库文件路径不能为空。");
+                throw new Error(`${input.engine === "duckdb" ? "DuckDB" : "SQLite"} 数据库文件路径不能为空。`);
         }
         else {
-            if (!input.host?.trim() || !input.user?.trim()) {
-                throw new Error("主机和用户名不能为空。");
+            if (!input.host?.trim()) {
+                throw new Error("主机地址不能为空。");
             }
-            if (input.engine === "postgres" && !input.database?.trim()) {
-                throw new Error("PostgreSQL 默认数据库不能为空。");
+            if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
+                throw new Error("用户名不能为空。");
+            }
+            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "opengauss") && !input.database?.trim()) {
+                throw new Error("默认数据库不能为空。");
             }
             if (input.engine === "oracle" && !input.database?.trim()) {
                 throw new Error("Oracle 必须指定服务名，例如 FREEPDB1。");
@@ -1932,7 +2080,7 @@ function registerHandlers() {
             throw new Error("SQL Server SQL 身份验证需要密码。");
         if (input.engine === "oracle" && !password)
             throw new Error("Oracle 连接必须提供密码。");
-        const baseConnection = input.engine === "sqlite"
+        const baseConnection = (input.engine === "sqlite" || input.engine === "duckdb")
             ? { id: input.id, name: input.name.trim(), engine: input.engine, path: input.path.trim(), password: "", ssl: false }
             : input.engine === "mongodb"
                 ? {
@@ -1982,9 +2130,24 @@ function registerHandlers() {
     }));
     ipcMain.handle("connections:test", async (_event, id) => {
         const connection = await connectionFor(id);
-        return connection.engine === "mongodb"
-            ? mongoFor(connection).testConnection()
-            : coreFor(connection).testConnection();
+        try {
+            return connection.engine === "mongodb"
+                ? await mongoFor(connection).testConnection()
+                : await coreFor(connection).testConnection();
+        }
+        catch (error) {
+            const message = connection.engine === "mongodb"
+                ? await diagnoseMongoConnectionError(error, connection.uri ?? "", 8_000)
+                : await diagnoseDatabaseConnectionError(error, {
+                    engine: connection.engine,
+                    host: connection.host,
+                    port: connection.port,
+                    database: connection.database,
+                    path: connection.path,
+                    timeoutMs: 8_000,
+                });
+            throw new Error(message);
+        }
     });
     // Test the in-progress form without persisting anything. Reuses stored
     // secrets for the connection being edited; opens and closes a temporary
@@ -1993,7 +2156,7 @@ function registerHandlers() {
         if (!input || typeof input !== "object")
             throw new Error("连接配置无效。");
         if (!desktopEngines.has(input.engine)) {
-            throw new Error("当前桌面版本支持 PostgreSQL、MySQL、MariaDB、SQLite、SQL Server、Oracle 或 MongoDB。");
+            throw new Error(`当前桌面版本暂不支持数据库引擎：${String(input.engine)}`);
         }
         const connections = (await readConnectionsFromStore()).connections;
         const old = connections.find((candidate) => candidate.id === input.id);
@@ -2001,15 +2164,11 @@ function registerHandlers() {
         let baseConnection;
         if (input.engine === "mongodb") {
             const uri = input.uri?.trim() || (old?.engine === "mongodb" ? old.uri : "") || "";
-            let parsed;
             try {
-                parsed = new URL(uri);
+                parseMongoUri(uri);
             }
-            catch {
-                throw new Error("请输入有效的 MongoDB URI（mongodb:// 或 mongodb+srv://）。");
-            }
-            if (!["mongodb:", "mongodb+srv:"].includes(parsed.protocol) || !parsed.hostname) {
-                throw new Error("MongoDB URI 必须以 mongodb:// 或 mongodb+srv:// 开头，并包含主机名。");
+            catch (error) {
+                throw new Error(formatMongoUriValidationError(error));
             }
             baseConnection = {
                 id: input.id,
@@ -2020,17 +2179,20 @@ function registerHandlers() {
                 password: "",
             };
         }
-        else if (input.engine === "sqlite") {
+        else if (input.engine === "sqlite" || input.engine === "duckdb") {
             if (!input.path?.trim())
-                throw new Error("SQLite 数据库文件路径不能为空。");
-            baseConnection = { id: input.id, engine: "sqlite", name: "", path: input.path.trim(), password: "", ssl: false };
+                throw new Error(`${input.engine === "duckdb" ? "DuckDB" : "SQLite"} 数据库文件路径不能为空。`);
+            baseConnection = { id: input.id, engine: input.engine, name: "", path: input.path.trim(), password: "", ssl: false };
         }
         else {
-            if (!input.host?.trim() || !input.user?.trim()) {
-                throw new Error("主机和用户名不能为空。");
+            if (!input.host?.trim()) {
+                throw new Error("主机地址不能为空。");
             }
-            if (input.engine === "postgres" && !input.database?.trim()) {
-                throw new Error("PostgreSQL 默认数据库不能为空。");
+            if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
+                throw new Error("用户名不能为空。");
+            }
+            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "opengauss") && !input.database?.trim()) {
+                throw new Error("默认数据库不能为空。");
             }
             if (input.engine === "oracle" && !input.database?.trim()) {
                 throw new Error("Oracle 必须指定服务名，例如 FREEPDB1。");
@@ -2071,6 +2233,19 @@ function registerHandlers() {
             return connection.engine === "mongodb"
                 ? await mongoFor(connection).testConnection()
                 : await coreFor(target).testConnection();
+        }
+        catch (error) {
+            const message = connection.engine === "mongodb"
+                ? await diagnoseMongoConnectionError(error, connection.uri ?? "", 8_000)
+                : await diagnoseDatabaseConnectionError(error, {
+                    engine: connection.engine,
+                    host: target.host,
+                    port: target.port,
+                    database: connection.database,
+                    path: connection.path,
+                    timeoutMs: 8_000,
+                });
+            throw new Error(message);
         }
         finally {
             if (ssh)

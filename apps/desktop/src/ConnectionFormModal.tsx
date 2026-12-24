@@ -224,12 +224,15 @@ export default function ConnectionFormModal({
   // Clear a stale result when any field changes.
   function handleValuesChange(changed: Partial<ConnectionValues>) {
     setTestState(null);
-    if (changed.engine && changed.engine !== "sqlite") {
+    if (changed.engine && changed.engine !== "sqlite" && changed.engine !== "duckdb") {
       const port = defaultPorts[changed.engine];
       if (port !== undefined) form.setFieldValue("port", port);
       if (changed.engine === "oracle") form.setFieldValue("database", "FREEPDB1");
+      if (changed.engine === "dm8") form.setFieldValue("database", "DAMENG");
+      if (changed.engine === "clickhouse") form.setFieldValue("database", "default");
+      if (changed.engine === "trino") form.setFieldValue("database", "tiny");
     }
-    if (changed.engine === "sqlite" || changed.engine === "mongodb") {
+    if (changed.engine === "sqlite" || changed.engine === "duckdb" || changed.engine === "mongodb") {
       form.setFieldValue(["ssh", "enabled"], false);
     }
   }
@@ -247,7 +250,7 @@ export default function ConnectionFormModal({
           <div className="modal-icon"><Database size={17} /></div>
           <div>
             <b>{editingConnection ? "编辑数据库连接" : "新建数据库连接"}</b>
-            <span>PostgreSQL · MySQL · MariaDB · SQLite · SQL Server · MongoDB</span>
+            <span>PostgreSQL · MySQL · SQL Server · Oracle · ClickHouse · Trino · ES · Redis · DuckDB · MongoDB</span>
           </div>
         </div>
       }
@@ -316,14 +319,14 @@ export default function ConnectionFormModal({
                 </Fragment>
               );
             }
-            if (engine === "sqlite") {
+            if (engine === "sqlite" || engine === "duckdb") {
               return (
                 <Form.Item name="path" label="数据库文件" rules={[{ required: true, message: "请选择或填写 SQLite 数据库文件路径。" }]}>
                   <Input placeholder="C:\\data\\sample.sqlite" />
                 </Form.Item>
               );
             }
-            const isPostgres = engine === "postgres";
+            const isPostgres = engine === "postgres" || engine === "kingbase" || engine === "opengauss";
             const isOracle = engine === "oracle";
             return (
               <Fragment>
@@ -509,7 +512,7 @@ export default function ConnectionFormModal({
             type={testState.kind === "ok" ? "success" : "error"}
             className="connection-test-result"
             message={testState.kind === "ok" ? "连接测试通过" : "连接测试失败"}
-            description={testState.text}
+            description={<span style={{ whiteSpace: "pre-line" }}>{testState.text}</span>}
             style={{ marginBottom: 12 }}
           />
         )}

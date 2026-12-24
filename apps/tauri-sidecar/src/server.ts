@@ -58,6 +58,10 @@ export async function serve(): Promise<void> {
     resolve: (data: Buffer) => void;
     reject: (error: Error) => void;
   }>();
+  const pendingDm8 = new Map<number, {
+    resolve: (value: unknown) => void;
+    reject: (error: Error) => void;
+  }>();
   const handlers = new Map<string, DesktopHandler>();
   let nextDialogId = 0;
   let closing = false;
@@ -101,6 +105,18 @@ export async function serve(): Promise<void> {
     });
   }
 
+  function dm8Request(payload: Record<string, unknown>): Promise<unknown> {
+    return new Promise((resolve, reject) => {
+      const id = ++nextDialogId;
+      pendingDm8.set(id, { resolve, reject });
+      send({
+        hostRequest: id,
+        kind: "dm8",
+        data: JSON.stringify(payload),
+      });
+    });
+  }
+
   const sender = Object.assign(new EventEmitter(), {
     id: 1,
     isDestroyed: () => closing,
@@ -133,6 +149,7 @@ export async function serve(): Promise<void> {
       decryptStringAsync: async () => secureStorageUnavailable(),
     },
     windowsDpapi: process.platform === "win32" ? dpapiRequest : undefined,
+    dm8Request,
     emitEvent: (channel, payload) => send({ event: channel, payload }),
   });
   services.registerHandlers();
@@ -159,6 +176,16 @@ export async function serve(): Promise<void> {
             if (request.error) dpapi.reject(new Error(request.error));
             else if (typeof request.data === "string") dpapi.resolve(Buffer.from(request.data, "base64"));
             else dpapi.reject(new Error("Native DPAPI returned empty data."));
+            return;
+          }
+          const dm8 = pendingDm8.get(request.hostReply);
+          if (dm8) {
+            pendingDm8.delete(request.hostReply);
+            if (request.error) dm8.reject(new Error(request.error));
+            else if (typeof request.data === "string") {
+              try { dm8.resolve(JSON.parse(request.data)); }
+              catch (error) { dm8.reject(error instanceof Error ? error : new Error(String(error))); }
+            } else dm8.reject(new Error("Native DM8 bridge returned empty data."));
           }
           return;
         }
@@ -191,6 +218,8 @@ export async function serve(): Promise<void> {
     services.cancelOperations();
     for (const pending of pendingDialogs.values()) pending.reject(new Error("窗口已关闭。"));
     pendingDialogs.clear();
+    for (const pending of pendingDm8.values()) pending.reject(new Error("窗口已关闭。"));
+    pendingDm8.clear();
     void services.sshTunnelManager.closeAll().catch(() => {});
   });
   process.stdout.on("error", (error: NodeJS.ErrnoException) => {

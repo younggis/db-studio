@@ -14,6 +14,7 @@
 //! when its recorded cases match the original.
 
 pub mod commands;
+pub mod dm8_commands;
 pub mod gis_commands;
 pub mod menu;
 pub mod print_commands;
@@ -205,6 +206,12 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::app_info,
             commands::tls_mode_for_profile,
+            dm8_commands::dm8_probe_client,
+            dm8_commands::dm8_test_connection,
+            dm8_commands::dm8_list_schemas,
+            dm8_commands::dm8_list_tables,
+            dm8_commands::dm8_list_columns,
+            dm8_commands::dm8_query,
             gis_commands::gis_native_engine_info,
             gis_commands::gis_native_inspect,
             gis_commands::gis_native_preview,

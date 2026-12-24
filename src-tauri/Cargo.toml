@@ -1,6 +1,6 @@
 [package]
 name = "db-studio-desktop"
-version = "0.1.59"
+version = "0.1.62"
 description = "DB Studio desktop shell: Tauri host for the workbench renderer"
 authors = ["DB Studio contributors"]
 license = "MIT"
@@ -17,6 +17,8 @@ tauri-build = { version = "2.8.0", features = [] }
 
 [dependencies]
 gis-core = { path = "../crates/gis-core" }
+db-core = { path = "../crates/db-core" }
+storage-core = { path = "../crates/storage-core" }
 map-export = { path = "../crates/map-export" }
 serde_json = { version = "1.0", features = ["raw_value"] }
 # Used for the WebView2 runtime self-check before the shell starts.
