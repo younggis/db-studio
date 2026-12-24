@@ -204,13 +204,25 @@ pub async fn test_chat_connection(settings: &AiModelSettings) -> Result<String> 
 
 /// Real connectivity probe for an OpenAI-compatible / DashScope Embeddings model.
 pub async fn test_embedding_connection(cfg: &EmbeddingProbeConfig) -> Result<String> {
+    let dim = embed_text(cfg, "ping").await?.len();
+    Ok(format!("Embedding 连接成功：{} 返回 {dim} 维向量", cfg.model))
+}
+
+/// Generate a single embedding with the same endpoint used by the settings probe.
+pub async fn embed_text(cfg: &EmbeddingProbeConfig, text: &str) -> Result<Vec<f32>> {
+    if text.trim().is_empty() || cfg.model.trim().is_empty() {
+        return Err(AiError::Config("请指定模型和检索文本".into()));
+    }
     require_probe_key(&cfg.api_key)?;
     let base = cfg.base_url.trim_end_matches('/');
     let url = format!("{base}/embeddings");
-    let client = probe_client(cfg.timeout_ms)?;
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(cfg.timeout_ms.max(1_000)))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
     let mut payload = serde_json::json!({
         "model": cfg.model,
-        "input": ["ping"],
+        "input": [text],
     });
     if cfg.dimensions > 0 {
         payload["dimensions"] = serde_json::json!(cfg.dimensions);
@@ -223,18 +235,17 @@ pub async fn test_embedding_connection(cfg: &EmbeddingProbeConfig) -> Result<Str
         .await?;
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
+        let body = "Embedding request failed".to_owned();
         return Err(AiError::Api { status: status.as_u16(), body });
     }
     let json: serde_json::Value = resp.json().await?;
-    let dim = json["data"][0]["embedding"]
-        .as_array()
-        .map(|a| a.len())
-        .unwrap_or(0);
-    if dim == 0 {
-        return Err(AiError::Config("Embedding 服务返回结构缺少 data[0].embedding".into()));
-    }
-    Ok(format!("Embedding 连接成功：{} 返回 {dim} 维向量", cfg.model))
+    let values = json["data"][0]["embedding"].as_array()
+        .filter(|v| !v.is_empty() && (cfg.dimensions == 0 || v.len() == cfg.dimensions as usize))
+        .ok_or_else(|| AiError::Config("Embedding 未返回有效向量或维度与配置不符".into()))?;
+    values.iter().map(|v| {
+        v.as_f64().map(|x| x as f32).filter(|x| x.is_finite())
+            .ok_or_else(|| AiError::Config("Embedding 返回非数值或数值超界".into()))
+    }).collect()
 }
 
 /// Real connectivity probe for Rerank (DashScope text-rerank, or generic /rerank).
@@ -342,6 +353,40 @@ mod tests {
             timeout_ms: 5_000,
         };
         assert!(rt.block_on(test_rerank_connection(&rerank)).is_err());
+    }
+
+    #[tokio::test]
+    async fn embedding_mock_uses_configured_model_and_text() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let cfg = EmbeddingProbeConfig {
+            provider: "openai-compatible".into(),
+            base_url: format!("http://{}/v1", listener.local_addr().unwrap()),
+            model: "mock-vector".into(),
+            api_key: "test".into(),
+            dimensions: 2,
+            timeout_ms: 5000,
+        };
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let head = head.to_ascii_lowercase();
+            assert!(head.starts_with("post /v1/embeddings "));
+            assert!(head.contains("authorization: bearer test"));
+            let n = head.lines().find_map(|s| s.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+            let mut input = vec![0; n];
+            reader.read_exact(&mut input).unwrap();
+            let request: serde_json::Value = serde_json::from_slice(&input).unwrap();
+            assert_eq!(request, serde_json::json!({"model":"mock-vector","dimensions":2,"input":["园区"]}));
+            let body = r#"{"data":[{"embedding":[0.25,-0.5]}]}"#;
+            write!(reader.get_mut(), "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+        });
+        assert_eq!(embed_text(&cfg, "园区").await.unwrap(), vec![0.25,-0.5]);
+        server.join().unwrap();
     }
 
     #[test]
