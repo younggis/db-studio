@@ -38,6 +38,10 @@ pub enum RowCountMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineCapabilities {
+    #[serde(default)]
+    pub supports_vector_search: bool,
+    #[serde(default)]
+    pub supports_graph_view: bool,
     /// 是否以 SQL 编辑器作为主入口
     pub supports_sql: bool,
     /// 是否使用 JSON / Query DSL 工作台（如 MongoDB、Elasticsearch）
@@ -246,6 +250,8 @@ impl DatabaseEngine {
     pub fn capabilities(self) -> EngineCapabilities {
         match self {
             Self::Postgres | Self::Kingbase | Self::Opengauss | Self::Greenplum => EngineCapabilities {
+                supports_vector_search: self == Self::Postgres,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -260,6 +266,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Mysql | Self::Mariadb | Self::Tidb | Self::Oceanbase => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -278,6 +286,8 @@ impl DatabaseEngine {
                 },
             },
             Self::Sqlite => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -292,6 +302,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Sqlserver | Self::Oracle => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -306,6 +318,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Dm8 => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -320,6 +334,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Doris | Self::Starrocks => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -334,6 +350,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Clickhouse => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -348,6 +366,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Trino => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -362,6 +382,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Hive => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -376,6 +398,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Tdengine => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -390,6 +414,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Mongodb => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: false,
                 supports_dsl: true,
                 supports_row_edit: false,
@@ -404,6 +430,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Elasticsearch => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: false,
                 supports_dsl: true,
                 supports_row_edit: false,
@@ -418,6 +446,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Redis => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: false,
                 supports_dsl: true,
                 supports_row_edit: false,
@@ -432,6 +462,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Duckdb => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,

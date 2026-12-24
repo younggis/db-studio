@@ -351,6 +351,7 @@ pub async fn explain_query(
             let res = execute_query(profile, &format!("SET SHOWPLAN_TEXT ON; {trimmed}"), 500)
                 .await
                 .unwrap_or(crate::QueryResult {
+                    vector_columns: Vec::new(),
                     columns: Vec::new(),
                     rows: Vec::new(),
                     row_count: 0,

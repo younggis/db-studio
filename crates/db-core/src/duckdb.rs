@@ -253,6 +253,7 @@ fn execute_query_inner(
         let trimmed = sql.trim();
         if trimmed.is_empty() {
             return Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns: Vec::new(),
                 rows: Vec::new(),
                 row_count: 0,
@@ -272,6 +273,7 @@ fn execute_query_inner(
                     conn.execute_batch(trimmed)
                         .map_err(|be| DbError::Query(be.to_string()))?;
                     return Ok(QueryResult {
+                        vector_columns: Vec::new(),
                         columns: Vec::new(),
                         rows: Vec::new(),
                         row_count: 0,
@@ -288,6 +290,7 @@ fn execute_query_inner(
         let col_count = query_rows.as_ref().map(|s| s.column_count()).unwrap_or(0);
         if col_count == 0 {
             return Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns: Vec::new(),
                 rows: Vec::new(),
                 row_count: 0,
@@ -349,6 +352,7 @@ fn execute_query_inner(
         };
 
         Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns,
             rows,
             row_count: total_rows,

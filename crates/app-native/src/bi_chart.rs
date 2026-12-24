@@ -125,6 +125,7 @@ mod tests {
             rows.push(m);
         }
         QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["cat".into(), "val".into()],
             row_count: rows.len(),
             rows,

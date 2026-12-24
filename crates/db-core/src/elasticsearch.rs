@@ -275,6 +275,7 @@ async fn execute_sql(
     }
     let row_count = out_rows.len();
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows: out_rows,
         row_count,
@@ -375,6 +376,7 @@ pub async fn execute_dsl(
 
     let row_count = rows.len();
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns: col_set,
         rows,
         row_count,

@@ -299,6 +299,7 @@ async fn execute_query_inner(
 
     if !returns_rows {
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),
             row_count: 0,
@@ -315,6 +316,7 @@ async fn execute_query_inner(
             let mut map = Map::new();
             map.insert("result".into(), Value::String(body));
             return Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns: vec!["result".into()],
                 rows: vec![map],
                 row_count: 1,
@@ -390,6 +392,7 @@ async fn execute_query_inner(
     };
 
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows: out_rows,
         row_count,

@@ -357,6 +357,7 @@ impl DpiSession {
                 let _ = free_stmt(hstmt);
                 let count = affected.max(0) as usize;
                 return Ok(QueryResult {
+                    vector_columns: Vec::new(),
                     columns: Vec::new(),
                     rows: Vec::new(),
                     row_count: count,
@@ -447,6 +448,7 @@ impl DpiSession {
                 None
             };
             Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns,
                 rows: out_rows,
                 row_count,

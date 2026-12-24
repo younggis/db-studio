@@ -158,6 +158,7 @@ pub async fn run_command(
         }
         let count = rows.len();
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns,
             row_count: count,
             rows,
@@ -168,6 +169,7 @@ pub async fn run_command(
     }
     let columns: Vec<String> = obj.keys().cloned().collect();
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         row_count: 1,
         rows: vec![obj],

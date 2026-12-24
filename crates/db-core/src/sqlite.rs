@@ -144,6 +144,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
     let trimmed = sql.trim();
     if trimmed.is_empty() {
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),
             row_count: 0,
@@ -164,6 +165,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
             .unwrap_or("EXEC")
             .to_ascii_uppercase();
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["affected_rows".into()],
             rows: vec![{
                 let mut m = Map::new();
@@ -205,6 +207,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
 
     let row_count = rows.len() + omitted_rows;
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows,
         row_count,

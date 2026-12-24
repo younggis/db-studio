@@ -1467,6 +1467,7 @@ pub(crate) fn resp_to_query_result(
     let (rows, preview) = truncate_rows(all_rows, max_rows);
     let row_count = rows.len();
     QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows,
         row_count,

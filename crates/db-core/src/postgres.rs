@@ -326,7 +326,12 @@ pub async fn list_columns(
     let client = connect_pg(profile).await?;
     let rows = client
         .query(
-            "SELECT column_name, data_type, is_nullable, column_default \
+            "SELECT column_name, CASE WHEN udt_name = 'vector' THEN \
+                COALESCE((SELECT pg_catalog.format_type(a.atttypid,a.atttypmod) \
+                    FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid \
+                    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+                    WHERE n.nspname=$1 AND c.relname=$2 AND a.attname=columns.column_name), 'vector') \
+                ELSE data_type END, is_nullable, column_default \
              FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 \
              ORDER BY ordinal_position",
@@ -452,7 +457,22 @@ async fn execute_query_inner(
         }
     }
 
+    // The simple protocol deliberately returns text and column names only.
+    // Describe a potential vector query without executing it a second time.
+    let mut vector_columns = Vec::new();
+    if profile.engine == storage_core::DatabaseEngine::Postgres
+        && out_rows.iter().any(|r| r.values().any(|v| v.as_str().is_some_and(|s| s.starts_with('['))))
+    {
+        if let Ok(statement) = client.prepare(trimmed).await {
+            for (column, name) in statement.columns().iter().zip(&columns) {
+                if column.type_().name() == "vector" {
+                    vector_columns.push(name.clone());
+                }
+            }
+        }
+    }
     Ok(QueryResult {
+        vector_columns,
         columns,
         row_count: out_rows.len() + omitted_rows,
         rows: out_rows,

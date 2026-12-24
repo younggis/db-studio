@@ -51,6 +51,7 @@ fn parse(bytes: &[u8], limit: usize) -> Result<QueryResult> {
         .collect();
     let omitted = total.saturating_sub(rows.len());
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows,
         row_count: total,

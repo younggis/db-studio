@@ -194,6 +194,7 @@ async fn execute_query_inner(
     }
 
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         row_count: out_rows.len() + omitted_rows,
         rows: out_rows,

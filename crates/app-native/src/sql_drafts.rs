@@ -2427,6 +2427,7 @@ mod tests {
         r2.insert("name".into(), serde_json::json!("Bob\tX"));
         r2.insert("city".into(), serde_json::json!("Chong,Du"));
         let qr = QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["id".into(), "name".into(), "city".into()],
             rows: vec![r1, r2],
             row_count: 2,

@@ -151,6 +151,7 @@ mod tests {
         r2.insert("name".into(), Value::Null);
         r2.insert("active".into(), Value::Bool(false));
         QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["id".into(), "name".into(), "active".into()],
             rows: vec![r1, r2],
             row_count: 2,

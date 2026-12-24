@@ -161,6 +161,7 @@ impl PinnedSessionManager {
                     }
                     let rc = out_rows.len();
                     QueryResult {
+                        vector_columns: Vec::new(),
                         columns,
                         rows: out_rows,
                         row_count: rc,
@@ -171,6 +172,7 @@ impl PinnedSessionManager {
                 } else {
                     let affected = conn.execute(trimmed, [])?;
                     QueryResult {
+                        vector_columns: Vec::new(),
                         columns: Vec::new(),
                         rows: Vec::new(),
                         row_count: affected,
@@ -413,6 +415,7 @@ impl AsyncPinnedSessionManager {
                 }
                 let rc = if columns.is_empty() { affected } else { out_rows.len() };
                 QueryResult {
+                    vector_columns: Vec::new(),
                     columns,
                     rows: out_rows,
                     row_count: rc,
@@ -451,6 +454,7 @@ impl AsyncPinnedSessionManager {
                 }
                 let rc = out_rows.len();
                 QueryResult {
+                    vector_columns: Vec::new(),
                     columns,
                     rows: out_rows,
                     row_count: rc,

@@ -7868,6 +7868,7 @@ mod tests {
         r3.insert("geom".into(), Value::Null);
 
         let qr = QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["id".into(), "name".into(), "geom".into()],
             rows: vec![r1, r2, r3],
             row_count: 3,

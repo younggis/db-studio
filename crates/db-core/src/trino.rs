@@ -294,6 +294,7 @@ async fn execute_query_inner(
     };
 
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows: out_rows,
         row_count,

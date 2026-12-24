@@ -29,6 +29,7 @@ pub mod objects;
 pub mod opengauss_auth;
 pub mod oracle;
 pub mod postgres;
+pub mod vector;
 pub mod query_builder;
 pub mod rbac;
 pub mod redis;
@@ -143,6 +144,8 @@ pub fn unique_columns(names: Vec<String>) -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vector_columns: Vec<String>,
     pub columns: Vec<String>,
     pub rows: Vec<Map<String, Value>>,
     pub row_count: usize,
