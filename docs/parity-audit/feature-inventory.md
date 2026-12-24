@@ -275,6 +275,6 @@
 |---|---|---|
 |[web+rust]|1 OceanBase / Greenplum / TDengine|已接入 MySQL 租户、分布策略、REST 时序目录和时间范围。双端构建通过，既有真库测试受环境阻塞，新引擎尚未连真库验证|
 |[web+rust]|1 InfluxDB|暂缓，选择器隐藏。v2 Flux 与 v3 SQL 需分别实现认证、目录、时间区间及协议测试|
-|[web+rust]|2 PostgreSQL pgvector|待接入向量展示与嵌入检索|
-|[web+rust]|3 Qdrant / Milvus|待接入集合、检索和地图|
+|[web+rust]|2 PostgreSQL pgvector|已接入类型识别、向量折叠/复制和配置模型的文本相似检索。双端编译通过，尚未联调真实 pgvector 与 Embedding 服务|
+|[web+rust]|3 Qdrant / Milvus|开发中。已注册向量能力与端口，已实现 Web GIS 点解析契约|
 |[web+rust]|4 Neo4j|待接入 Cypher、图谱与空间连线|
