@@ -309,6 +309,19 @@ export class CoreService {
 
   static fromEnvironment(env: NodeJS.ProcessEnv = process.env): CoreService {
     const databaseType = env.DBSTUDIO_DATABASE_TYPE?.trim().toLowerCase();
+    if (databaseType === "tdengine") {
+      return CoreService.fromTdengineConfig({
+        host: env.TDENGINE_HOST ?? "127.0.0.1", port: Number(env.TDENGINE_PORT ?? 6041),
+        user: env.TDENGINE_USER ?? "root", password: env.TDENGINE_PASSWORD,
+        database: env.TDENGINE_DATABASE, ssl: env.TDENGINE_SSL === "true",
+      });
+    }
+    if (databaseType === "oceanbase") {
+      return CoreService.fromOceanBaseConfig(mysqlConfigFromEnvironment({ ...env, MYSQL_PORT: env.MYSQL_PORT ?? "2881" }));
+    }
+    if (databaseType === "greenplum") {
+      return CoreService.fromPostgresConfig(postgresConfigFromEnvironment(env), "greenplum");
+    }
     if (databaseType && !["postgres", "postgresql", "sqlite", "mysql", "mysql2", "mariadb", "sqlserver", "mssql", "oracle", "redis", "duckdb"].includes(databaseType)) {
       if (databaseType === "mongodb") {
         throw new Error("MongoDB is a document database; use MongoDocumentService and the mongo CLI commands.");
