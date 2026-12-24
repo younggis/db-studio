@@ -24,6 +24,7 @@ mod team_bundle;
 mod sql_format;
 mod sql_highlight;
 mod theme;
+mod vector_search;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -450,6 +451,7 @@ struct DbStudioNextApp {
     table_filter: String,
     selected_table: Option<String>,
     selected_columns: Vec<ColumnInfo>,
+    vector_search: Option<vector_search::Search>,
     editing_conn_id: Option<String>,
     obj_search_query: String,
     cell_inspector: Option<(usize, String, String)>,
@@ -1221,6 +1223,7 @@ impl DbStudioNextApp {
             table_filter: String::new(),
             selected_table: None,
             selected_columns: Vec::new(),
+            vector_search: None,
             editing_conn_id: None,
             obj_search_query: String::new(),
             cell_inspector: None,
@@ -3083,10 +3086,11 @@ impl DbStudioNextApp {
     }
 
     fn load_columns(&mut self, table: String) {
-        let Some(profile) = self.active_profile().cloned() else { return };
+        let Some(profile) = self.effective_profile() else { return };
         let tx = self.tx.clone();
         let schema = self.current_schema();
         self.selected_table = Some(table.clone());
+        self.selected_columns.clear();
         self.rt.spawn(async move {
             let res = db_core::list_columns(&profile, &schema, &table)
                 .await
@@ -4717,6 +4721,7 @@ impl DbStudioNextApp {
             TransferTable(String),
             CopyText(String, String),
             OpenSqlDraft(String, String),
+            SemanticSearch(String),
             OpenNamedDraft { kind: &'static str, title: String, prompt: String, default_val: String, target: String },
             ViewDefinition(String),
             SwitchDatabase(Option<String>),
@@ -4996,6 +5001,12 @@ impl DbStudioNextApp {
                                         let can_mutate_ddl = tbl_caps.supports_ddl_designer || tbl_caps.supports_row_edit;
                                         if antd_menu_item(ui, None, "查询前 100 条", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
                                         if antd_menu_item(ui, None, "查看字段", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
+                                        if selected && active_engine == DatabaseEngine::Postgres
+                                            && self.selected_columns.iter().any(|c| db_core::vector::dimension(&c.data_type).is_some())
+                                            && antd_menu_item(ui, None, "语义相似检索…", None, false, dark).clicked() {
+                                            actions.push(TreeAction::SemanticSearch(tname.clone()));
+                                            ui.close_menu();
+                                        }
                                         if active_engine == DatabaseEngine::Tdengine {
                                             antd_submenu(ui, "按时间范围查询", dark, |ui| {
                                                 for (label, hours) in [("最近 1 小时", 1), ("最近 24 小时", 24), ("最近 7 天", 168)] {
@@ -5464,6 +5475,7 @@ impl DbStudioNextApp {
                     self.status_text = msg.clone();
                     self.push_toast(ToastKind::Success, msg);
                 }
+                TreeAction::SemanticSearch(table) => self.open_vector_search(table),
                 TreeAction::OpenSqlDraft(title, sql) => {
                     self.open_sql_tab_with(title, sql, false);
                 }
@@ -7252,7 +7264,12 @@ impl DbStudioNextApp {
                                             let is_null = matches!(raw_val, None | Some(serde_json::Value::Null));
                                             let text = sql_drafts::format_cell_text(raw_val);
                                             let is_geom = sql_drafts::geometry_badge_label(raw_val).is_some();
-                                            let display = if text.chars().count() > 120 {
+                                            let vector_summary = if qr.vector_columns.contains(col) {
+                                                db_core::vector::summary(&text)
+                                            } else { None };
+                                            let display = if let Some(summary) = &vector_summary {
+                                                summary.clone()
+                                            } else if text.chars().count() > 120 {
                                                 format!("{}…", text.chars().take(120).collect::<String>())
                                             } else {
                                                 text.clone()
@@ -7266,6 +7283,9 @@ impl DbStudioNextApp {
                                             };
                                             let cell_hit = ui.interact(cell_rect, ui.id().with(("res_cell", vis_idx, c_idx)), egui::Sense::click_and_drag());
                                             let _cresp = ui.add(egui::Label::new(lbl).selectable(false).truncate());
+                                            if let Some(summary) = &vector_summary {
+                                                cell_hit.clone().on_hover_text(format!("{summary}\n双击查看全文，右键复制完整向量"));
+                                            }
                                             if cell_hit.drag_started() {
                                                 ui.memory_mut(|m| m.stop_text_input());
                                                 extra_sel.clear();
@@ -7311,6 +7331,10 @@ impl DbStudioNextApp {
                                             }
                                             cell_hit.context_menu(|ui| {
                                                 antd_context_menu_style(ui, dark);
+                                                if vector_summary.is_some() && antd_menu_item(ui, None, "复制完整向量", None, false, dark).clicked() {
+                                                    copy_status = Some((text.clone(), "已复制完整向量".into()));
+                                                    ui.close_menu();
+                                                }
                                                 let cur_bounds = sel_bounds(sel_state).unwrap_or((vis_idx, vis_idx, c_idx, c_idx));
                                                 let (r0, r1, c0, c1) = cur_bounds;
                                                 let rc = r1 - r0 + 1;
@@ -18862,6 +18886,7 @@ impl eframe::App for DbStudioNextApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         self.render_modals(ctx);
+        self.render_vector_search(ctx);
         if self.show_explain_modal {
             let mut open = self.show_explain_modal;
             egui::Window::new("执行计划 (EXPLAIN)")
