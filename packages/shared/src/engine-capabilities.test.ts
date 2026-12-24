@@ -7,6 +7,10 @@ import {
 } from "./index.js";
 
 describe("engine-capabilities (dual-edition parity with storage-core)", () => {
+  it("enables vector search only on PostgreSQL in Phase 2", () => {
+    expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsVectorSearch)).toEqual(["postgres"]);
+    expect(databaseEngines.some(engine => getEngineCapabilities(engine).supportsGraphView)).toBe(false);
+  });
   it("lists all 22 engines with display names and expected default ports", () => {
     expect(databaseEngines).toHaveLength(22);
     expect(getEngineDefaultPort("oceanbase")).toBe(2881);

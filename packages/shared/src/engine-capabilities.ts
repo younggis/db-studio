@@ -12,6 +12,8 @@ export type RowCountMode = "exact-drain" | "has-more-only";
  * Single source of truth for UI gating across the Web workbench.
  */
 export interface EngineCapabilities {
+  supportsVectorSearch: boolean;
+  supportsGraphView: boolean;
   supportsSql: boolean;
   supportsDsl: boolean;
   supportsRowEdit: boolean;
@@ -26,7 +28,9 @@ export interface EngineCapabilities {
   rowCountMode: RowCountMode;
 }
 
-const PG_COMPAT_CAPS: EngineCapabilities = {
+type BaseCapabilities = Omit<EngineCapabilities, "supportsVectorSearch" | "supportsGraphView">;
+
+const PG_COMPAT_CAPS: BaseCapabilities = {
   supportsSql: true,
   supportsDsl: false,
   supportsRowEdit: true,
@@ -41,7 +45,7 @@ const PG_COMPAT_CAPS: EngineCapabilities = {
   rowCountMode: "exact-drain",
 };
 
-const MYSQL_COMPAT_CAPS: EngineCapabilities = {
+const MYSQL_COMPAT_CAPS: BaseCapabilities = {
   supportsSql: true,
   supportsDsl: false,
   supportsRowEdit: true,
@@ -56,7 +60,7 @@ const MYSQL_COMPAT_CAPS: EngineCapabilities = {
   rowCountMode: "exact-drain",
 };
 
-const ENGINE_CAPABILITIES: Record<DatabaseEngine, EngineCapabilities> = {
+const ENGINE_CAPABILITIES: Record<DatabaseEngine, BaseCapabilities> = {
   postgres: PG_COMPAT_CAPS,
   kingbase: PG_COMPAT_CAPS,
   opengauss: PG_COMPAT_CAPS,
@@ -314,7 +318,7 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
 };
 
 export function getEngineCapabilities(engine: DatabaseEngine): EngineCapabilities {
-  return ENGINE_CAPABILITIES[engine];
+  return { ...ENGINE_CAPABILITIES[engine], supportsVectorSearch: engine === "postgres", supportsGraphView: false };
 }
 
 export function getEngineDisplayName(engine: DatabaseEngine): string {
