@@ -4,6 +4,7 @@ import { appendOverlayTools } from "./descriptors-overlay.js";
 import { appendDataTools } from "./descriptors-data.js";
 import { appendVectorAdvancedTools } from "./descriptors-vector-advanced.js";
 import { appendRasterTools } from "./descriptors-raster.js";
+import { appendSpatialHarnessTools } from "./descriptors-harness.js";
 export function buildToolDescriptors() {
     const tools = [];
     appendCoreTools(tools);
@@ -11,6 +12,7 @@ export function buildToolDescriptors() {
     appendDataTools(tools);
     appendVectorAdvancedTools(tools);
     appendRasterTools(tools);
+    appendSpatialHarnessTools(tools);
     const postgisToolNames = new Set(Object.keys(POSTGIS_PUSHDOWN_TOOL_MAP));
     for (const tool of tools) {
         if (!postgisToolNames.has(tool.name))

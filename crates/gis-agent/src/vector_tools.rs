@@ -1024,8 +1024,151 @@ pub fn run_calculate_field(session: &mut AgentSession, step: &PlanStep, input: O
     Ok((format!("字段计算完成（{field_name} = {expr}）→ {out_id}（{count} 要素）"), Vec::new()))
 }
 
+fn sqlite_ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// Builds a recursive SQLite/SpatiaLite statement that splits every line at
+/// `segment_length` (in CRS units, metres for a projected CRS). The final
+/// segment keeps the remaining length; multipart lines are split first.
+fn build_split_lines_by_length_sql(
+    layer: &str,
+    geometry: &str,
+    fields: &[String],
+    fid_column: &str,
+    segment_length: f64,
+) -> String {
+    let quoted_fields: Vec<String> = fields.iter().map(|field| sqlite_ident(field)).collect();
+    let field_list = if quoted_fields.is_empty() {
+        String::new()
+    } else {
+        format!("{}, ", quoted_fields.join(", "))
+    };
+    let select_fields = quoted_fields.join(", ");
+    let select_fields_comma = if select_fields.is_empty() {
+        String::new()
+    } else {
+        format!("{select_fields}, ")
+    };
+    let result_fields = if select_fields.is_empty() {
+        String::new()
+    } else {
+        format!("{select_fields}, ")
+    };
+    let layer = sqlite_ident(layer);
+    let geometry = sqlite_ident(geometry);
+    let fid = sqlite_ident(fid_column);
+    format!(
+        "WITH RECURSIVE \
+  __base AS (SELECT {fid} AS __key, {field_list}{geometry} AS __geom FROM {layer}), \
+  __parts(__key, __part, __count) AS ( \
+    SELECT __key, 1, \
+      CASE WHEN ST_GeometryType(__geom) IN ('MULTILINESTRING', 'GEOMETRYCOLLECTION') \
+        THEN COALESCE(ST_NumGeometries(__geom), 1) ELSE 1 END \
+    FROM __base \
+    UNION ALL \
+    SELECT __key, __part + 1, __count FROM __parts WHERE __part < __count \
+  ), \
+  __lines AS ( \
+    SELECT s.__key, p.__part AS __part, {select_fields_comma}CASE WHEN p.__count > 1 THEN ST_GeometryN(s.__geom, p.__part) ELSE s.__geom END AS __line \
+    FROM __base s JOIN __parts p ON s.__key = p.__key \
+  ), \
+  __measured AS ( \
+    SELECT __key, __part, {select_fields_comma}__line, ST_Length(__line) AS __len, \
+      CAST(MAX(1, CEIL(ST_Length(__line) / {segment_length} - 0.000000001)) AS INTEGER) AS __segments \
+    FROM __lines \
+    WHERE __line IS NOT NULL AND NOT ST_IsEmpty(__line) AND ST_Length(__line) > 0 \
+  ), \
+  __numbers(__key, __part, __n) AS ( \
+    SELECT __key, __part, 1 FROM __measured \
+    UNION ALL \
+    SELECT n.__key, n.__part, n.__n + 1 FROM __numbers n JOIN __measured m ON m.__key = n.__key AND m.__part = n.__part WHERE n.__n < m.__segments \
+  ) \
+  SELECT {result_fields}ST_Line_Substring(m.__line, (n.__n - 1) * {segment_length} / m.__len, MIN(1.0, n.__n * {segment_length} / m.__len)) AS {geometry} \
+  FROM __measured m JOIN __numbers n ON m.__key = n.__key AND m.__part = n.__part"
+    )
+}
+
+fn split_lines_by_length(
+    session: &mut AgentSession,
+    step: &PlanStep,
+    h: &LayerHandle,
+    segment_length: f64,
+) -> Result<(String, Vec<String>), String> {
+    if !segment_length.is_finite() || segment_length <= 0.0 {
+        return Err("segmentLengthMeters 必须为正数（米）。".into());
+    }
+    let source_info = gdal_inspect_layer(&h.path)?;
+    let source_layer = source_info.layers.first().ok_or("输入图层不包含可读取的矢量层")?;
+    let unit = crate::harness::infer_crs_unit(source_layer.crs.as_deref());
+    if unit == "degree" {
+        return Err(format!(
+            "gis_split_lines 按米定长分段需要投影（米制）坐标系，但图层 '{}' 为地理坐标系（{}）；请先执行 gis_reproject 重投影后再分段。",
+            h.id,
+            source_layer.crs.as_deref().unwrap_or("unknown CRS")
+        ));
+    }
+    let (out_id, out_path) = temp_output(session, step, "gpkg")?;
+    let stage_path = PathBuf::from(&session.temp_dir).join(format!("__split_stage_{out_id}.gpkg"));
+    let _ = std::fs::remove_file(&stage_path);
+    gis_core::gdal_ffi::gdal_run_utility(
+        "ogr2ogr",
+        &[
+            "-f".to_string(),
+            "GPKG".to_string(),
+            stage_path.display().to_string(),
+            h.path.clone(),
+            "-nln".to_string(),
+            "src".to_string(),
+        ],
+    )
+    .map_err(|e| format!("准备分段输入失败：{e}"))?;
+    let stage_info = gdal_inspect_layer(&stage_path.display().to_string())?;
+    let layer = stage_info.layers.first().ok_or("分段临时层无法读取")?;
+    let field_names: Vec<String> = layer.fields.iter().map(|field| field.name.clone()).collect();
+    let fid_column = layer.fid_column_name.clone().unwrap_or_else(|| "fid".to_string());
+    let geometry_column = layer
+        .geometry_fields
+        .first()
+        .and_then(|field| field.name.clone())
+        .unwrap_or_else(|| "geom".to_string());
+    let sql = build_split_lines_by_length_sql("src", &geometry_column, &field_names, &fid_column, segment_length);
+    let _ = std::fs::remove_file(&out_path);
+    gis_core::gdal_ffi::gdal_run_utility(
+        "ogr2ogr",
+        &[
+            "-f".to_string(),
+            "GPKG".to_string(),
+            out_path.display().to_string(),
+            "-dialect".to_string(),
+            "SQLite".to_string(),
+            "-sql".to_string(),
+            sql,
+            stage_path.display().to_string(),
+        ],
+    )
+    .map_err(|e| format!("按定长分段执行失败：{e}"))?;
+    let _ = std::fs::remove_file(&stage_path);
+    let handle = session.register_temp_handle(
+        &out_id,
+        out_path.display().to_string(),
+        format!("{} · 按 {}m 分段", h.label, segment_length),
+    );
+    Ok((
+        format!(
+            "按 {}m 定长分段完成 → {out_id}（生成 {} 条线段）",
+            segment_length,
+            handle.feature_count.unwrap_or(0)
+        ),
+        Vec::new(),
+    ))
+}
+
 pub fn run_split_lines(session: &mut AgentSession, step: &PlanStep, input: Option<&LayerHandle>) -> Result<(String, Vec<String>), String> {
     let h = ensure_input(input)?;
+    if let Some(segment_length) = step.args.get("segmentLengthMeters").and_then(|v| v.as_f64()) {
+        return split_lines_by_length(session, step, h, segment_length);
+    }
     let (_, prev) = load_preview(&h.path)?;
     let mut features = Vec::new();
     for (idx, g) in prev.geometries.into_iter().enumerate() {
@@ -1338,4 +1481,192 @@ pub fn run_minimum_bounding_box(
     }
     let (out_id, count) = write_geojson_temp(session, step, format!("{} · 最小外接矩形", h.label), features)?;
     Ok((format!("最小外接矩形完成 → {out_id}（生成 {count} 个矩形）"), Vec::new()))
+}
+
+fn ring_area_and_perimeter(ring: &[Value]) -> (f64, f64, usize) {
+    let pts: Vec<(f64, f64)> = ring
+        .iter()
+        .filter_map(|p| {
+            let arr = p.as_array()?;
+            Some((arr.first()?.as_f64()?, arr.get(1)?.as_f64()?))
+        })
+        .collect();
+    if pts.len() < 2 {
+        return (0.0, 0.0, pts.len());
+    }
+    let mut area2 = 0.0_f64;
+    let mut perim = 0.0_f64;
+    for i in 0..(pts.len() - 1) {
+        let (x1, y1) = pts[i];
+        let (x2, y2) = pts[i + 1];
+        area2 += x1 * y2 - x2 * y1;
+        perim += ((x2 - x1).powi(2) + (y2 - y1).powi(2)).sqrt();
+    }
+    (area2.abs() * 0.5, perim, pts.len())
+}
+
+fn polygon_metrics(rings: &[Value]) -> crate::micro_op::GeometryMetrics {
+    let mut m = crate::micro_op::GeometryMetrics::default();
+    for (index, ring) in rings.iter().enumerate() {
+        if let Value::Array(points) = ring {
+            let (area, perimeter, vertices) = ring_area_and_perimeter(points);
+            // First ring is the outer ring; every following ring is a hole.
+            m.area = if index == 0 {
+                m.area + area
+            } else {
+                (m.area - area).max(0.0)
+            };
+            m.perimeter += perimeter;
+            m.vertex_count += vertices;
+        }
+    }
+    m
+}
+
+fn add_metrics(acc: &mut crate::micro_op::GeometryMetrics, other: crate::micro_op::GeometryMetrics) {
+    acc.area += other.area;
+    acc.perimeter += other.perimeter;
+    acc.length += other.length;
+    acc.vertex_count += other.vertex_count;
+}
+
+fn compute_geojson_metrics(geom: &Value) -> crate::micro_op::GeometryMetrics {
+    let ty = geom.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let coords = geom.get("coordinates");
+    let mut total = crate::micro_op::GeometryMetrics::default();
+    match (ty, coords) {
+        ("Polygon", Some(Value::Array(rings))) => return polygon_metrics(rings),
+        ("MultiPolygon", Some(Value::Array(polys))) => {
+            for poly in polys {
+                if let Value::Array(rings) = poly {
+                    add_metrics(&mut total, polygon_metrics(rings));
+                }
+            }
+            return total;
+        }
+        ("LineString", Some(Value::Array(pts))) => {
+            let (_, len, verts) = ring_area_and_perimeter(pts);
+            return crate::micro_op::GeometryMetrics { area: 0.0, perimeter: 0.0, length: len, vertex_count: verts };
+        }
+        ("MultiLineString", Some(Value::Array(lines))) => {
+            for line in lines {
+                if let Value::Array(pts) = line {
+                    let (_, len, verts) = ring_area_and_perimeter(pts);
+                    total.length += len;
+                    total.vertex_count += verts;
+                }
+            }
+            return total;
+        }
+        ("Point", _) => {
+            return crate::micro_op::GeometryMetrics { area: 0.0, perimeter: 0.0, length: 0.0, vertex_count: 1 };
+        }
+        ("MultiPoint", Some(Value::Array(points))) => {
+            return crate::micro_op::GeometryMetrics { area: 0.0, perimeter: 0.0, length: 0.0, vertex_count: points.len() };
+        }
+        ("GeometryCollection", _) => {
+            if let Some(Value::Array(parts)) = geom.get("geometries") {
+                for part in parts {
+                    add_metrics(&mut total, compute_geojson_metrics(part));
+                }
+            }
+            return total;
+        }
+        _ => {}
+    }
+    total
+}
+
+/// Tier 2 embedded Spatial SQL execution (zero external DB via GDAL SQLite/SpatiaLite dialect).
+pub fn run_spatial_sql(
+    session: &mut AgentSession,
+    step: &PlanStep,
+    input: Option<&LayerHandle>,
+) -> Result<(String, Vec<String>), String> {
+    let h = ensure_input(input)?;
+    let sql = step
+        .args
+        .get("sql")
+        .and_then(|v| v.as_str())
+        .ok_or("gis_spatial_sql 缺少 sql 参数")?;
+    let has_pg = step.args.get("connectionId").and_then(|v| v.as_str()).is_some();
+    let plan = crate::spatial_sql::validate_safe_spatial_sql(sql, has_pg, step.input_handles.clone())?;
+    // ogr2ogr -dialect SQLite only exposes the dataset's real layer name
+    // (e.g. `parcels`), not the agent's logical handle id (`L1`). Rewrite
+    // handle references into quoted layer identifiers before execution.
+    let layer_name = gdal_inspect_layer(&h.path)?
+        .layers
+        .first()
+        .map(|layer| layer.name.clone())
+        .ok_or_else(|| format!("无法读取输入图层 {} 的图层名称", h.id))?;
+    let execution_sql = crate::spatial_sql::rewrite_handle_references(
+        &plan.normalized_sql,
+        &[(h.id.clone(), layer_name)],
+    );
+    let (out_id, out_path) = temp_output(session, step, "gpkg")?;
+    let out_str = out_path.display().to_string();
+    let args = vec![
+        "-f".to_string(),
+        "GPKG".to_string(),
+        out_str.clone(),
+        "-dialect".to_string(),
+        "SQLite".to_string(),
+        "-sql".to_string(),
+        execution_sql,
+        h.path.clone(),
+    ];
+    gis_core::gdal_ffi::gdal_run_utility("ogr2ogr", &args).map_err(|e| format!("嵌入式空间 SQL 执行失败：{e}"))?;
+    let label = step
+        .args
+        .get("outputLabel")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| format!("{} · 空间 SQL", h.label));
+    let out_handle = session.register_temp_handle(&out_id, out_str, label);
+    let count = out_handle.feature_count.unwrap_or(0);
+    Ok((
+        format!("嵌入式空间 SQL 执行完成（{:?}）→ {out_id}（{count} 要素）", plan.engine),
+        Vec::new(),
+    ))
+}
+
+/// Tier 3 sandboxed custom micro-operator execution (evaluates per-feature rules
+/// and materializes the scored & filtered output as a real temporary layer handle).
+pub fn run_micro_op(
+    session: &mut AgentSession,
+    step: &PlanStep,
+    input: Option<&LayerHandle>,
+) -> Result<(String, Vec<String>), String> {
+    let h = ensure_input(input)?;
+    let raw_spec = step.args.get("spec").ok_or("gis_micro_op 缺少 spec 参数")?;
+    let spec: crate::micro_op::MicroOpSpec = serde_json::from_value(raw_spec.clone())
+        .map_err(|e| format!("微算子 spec 解析失败：{e}"))?;
+    crate::micro_op::validate_micro_op_spec(&spec)?;
+
+    let (_, prev) = load_preview(&h.path)?;
+    let total = prev.geometries.len();
+    let mut features = Vec::new();
+    for (idx, g) in prev.geometries.into_iter().enumerate() {
+        let mut props = prev.rows.get(idx).cloned().unwrap_or_default();
+        let metrics = compute_geojson_metrics(&g);
+        let res = crate::micro_op::evaluate_micro_op_feature(&spec, &props, &metrics)?;
+        if res.keep {
+            props.insert(spec.output_field.clone(), json!(res.value));
+            features.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
+        }
+    }
+    let (out_id, kept) = write_geojson_temp(
+        session,
+        step,
+        format!("{} · {}", h.label, spec.name),
+        features,
+    )?;
+    Ok((
+        format!(
+            "微算子「{}」执行完成（字段 {}）→ {out_id}（保留 {kept}/{total} 要素）",
+            spec.name, spec.output_field
+        ),
+        Vec::new(),
+    ))
 }

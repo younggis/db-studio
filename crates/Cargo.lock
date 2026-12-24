@@ -1879,6 +1879,7 @@ dependencies = [
  "ai-core",
  "chrono",
  "gis-core",
+ "map-export",
  "serde",
  "serde_json",
  "storage-core",

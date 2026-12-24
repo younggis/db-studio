@@ -3,5 +3,6 @@ import type { SessionScopeSummary } from "./types.js";
 export declare function defaultAgentSystemPrompt(context: {
     scopeSummary: SessionScopeSummary;
     knowledgeOnly: boolean;
+    harnessContext?: string;
 }): string;
 //# sourceMappingURL=prompt.d.ts.map

@@ -3,8 +3,8 @@ import {
   Alert, Button, Checkbox, Input, InputNumber, Modal, Progress, Select, Space, Tag, Tooltip, Typography, message,
 } from "antd";
 import {
-  Bot, ChevronDown, ChevronUp, CircleStop, Copy, Database, Download, FilePlus2, History, Layers3, Maximize2, Minimize2, Pause, Play,
-  Search, Send, Sparkles, SquareTerminal, X,
+  ArrowUp, ChevronDown, ChevronUp, CircleStop, Copy, Database, Download, FilePlus2, FolderOpen, History, Layers3, Maximize2, Minimize2, PanelRight, Pause, Play,
+  Plus, Search, Sparkles, SquareTerminal, X,
 } from "lucide-react";
 import type { AgentRunEvent, SessionScopeSummary } from "@db-studio/gis-agent";
 import type { CheckpointDecision, EditableFieldSpec } from "@db-studio/gis-agent";
@@ -16,6 +16,13 @@ import type {
   GisTemplateSummary,
 } from "./transport";
 import GisAgentMapPreview, { type GisAgentMapLayer } from "./GisAgentMapPreview";
+import {
+  PausedOnErrorCard,
+  PipelineLineageBar,
+  PrintLayoutPreviewCard,
+  SpatialManifestStrip,
+  StepHarnessBadges,
+} from "./SpatialHarnessWidgets";
 import { SAMPLE_GIS_LAYERS, SAMPLE_GIS_PROMPTS } from "./sample-workspace";
 import {
   deleteSavedAgentSession,
@@ -851,6 +858,10 @@ function PlanTimeline({ plan }: { plan: GisAgentUiState["plan"] }) {
             {step.warnings?.length ? (
               <div className="gis-agent-step-warnings">{step.warnings.join("；")}</div>
             ) : null}
+            <StepHarnessBadges
+              verifierReport={step.verifierReport}
+              guardrailDecisions={step.guardrailDecisions}
+            />
           </div>
         );
       })}
@@ -901,6 +912,7 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
   const sessionFilePathsRef = useRef<Record<string, string>>({});
   const [history, setHistory] = useState<GisAgentHistoryEntry[]>(loadGisAgentHistory);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [rightCanvasOpen, setRightCanvasOpen] = useState(true);
   const [layerPreviews, setLayerPreviews] = useState<Record<string, LayerPreviewState>>({});
   const [layerVisibility, setLayerVisibility] = useState<Record<string, boolean>>({});
   const previewRequestsRef = useRef<Set<string>>(new Set());
@@ -1748,9 +1760,9 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
           <span>GIS AI 助手</span>
         </button>
       ) : (
-        <aside className="gis-agent-panel" aria-label="GIS AI 助手面板">
+        <aside className="gis-agent-panel sh-harness-panel" aria-label="Spatial Harness 工作台">
           <header
-            className="gis-agent-head"
+            className="gis-agent-head sh-harness-head"
             title={isStandalone || isMaximized ? undefined : "按住标题栏拖动面板"}
             onPointerDown={(event) => startRootDrag(event, "panel")}
             onPointerMove={moveRootDrag}
@@ -1758,8 +1770,10 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
             onPointerCancel={endRootDrag}
           >
             <div className="gis-agent-head-title">
-              <span className="gis-agent-head-icon"><Bot size={16} /></span>
-              <b>GIS AI 助手</b>
+              <span className="gis-agent-head-icon sh-harness-logo"><Sparkles size={15} /></span>
+              <b>Spatial</b>
+              <span className="sh-harness-badge">HARNESS</span>
+              <span className="sh-preview-pill">预览版</span>
             </div>
             <Space size={6} className="gis-agent-head-actions">
               <Tooltip title="开启后自动批准全部 L2/L3 操作（含临时步骤与导出/写入），无需逐步确认；设置会记住">
@@ -1769,31 +1783,46 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                   onChange={(event) => toggleAutoApproveAll(event.target.checked)}
                   aria-label="自动批准全部操作"
                 >
-                  自动批准全部
+                  自动批准
                 </Checkbox>
               </Tooltip>
               <Tooltip title="历史记录（可回填文件与指令）">
                 <Button
                   size="small"
+                  type="text"
                   className={`gis-agent-history-btn${historyOpen ? " is-active" : ""}`}
-                  icon={<History size={12} />}
+                  icon={<History size={13} />}
                   onClick={() => setHistoryOpen((value) => !value)}
                   aria-label="查看历史记录"
                 />
               </Tooltip>
+              {(isStandalone || isMaximized) && allHandles.length > 0 ? (
+                <Tooltip title={rightCanvasOpen ? "收起右侧空间画布" : "展开右侧空间画布"}>
+                  <Button
+                    size="small"
+                    type="text"
+                    className={`sh-canvas-toggle${rightCanvasOpen ? " is-active" : ""}`}
+                    icon={<PanelRight size={14} />}
+                    onClick={() => setRightCanvasOpen((v) => !v)}
+                    aria-label="切换右侧空间画布"
+                  />
+                </Tooltip>
+              ) : null}
               {!isStandalone ? (
                 <>
                   <Tooltip title={isMaximized ? "还原面板" : "最大化"}>
                     <Button
                       size="small"
-                      icon={isMaximized ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+                      type="text"
+                      icon={isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                       onClick={() => setMaximized((value) => !value)}
                       aria-label={isMaximized ? "还原 GIS AI 助手" : "最大化 GIS AI 助手"}
                     />
                   </Tooltip>
                   <Button
                     size="small"
-                    icon={<X size={12} />}
+                    type="text"
+                    icon={<X size={13} />}
                     onClick={() => { setOpen(false); setMaximized(false); }}
                     aria-label="收起 GIS AI 助手"
                   />
@@ -1849,8 +1878,132 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
             />
           ) : null}
 
-          <div className={`gis-agent-body${allHandles.length > 0 ? " has-preview" : ""}`}>
-            {allHandles.length > 0 ? (
+          <SpatialManifestStrip
+            manifests={state.manifests}
+            onReferenceHandle={(handleId) =>
+              setState((prev) => ({
+                ...prev,
+                prompt: prev.prompt ? `${prev.prompt} @${handleId}` : `@${handleId} `,
+              }))
+            }
+          />
+
+          {state.failureFrame ? (
+            <PausedOnErrorCard
+              frame={state.failureFrame}
+              onQuickResume={(followUpPrompt) =>
+                setState((prev) => ({ ...prev, prompt: followUpPrompt }))
+              }
+            />
+          ) : null}
+
+          <PipelineLineageBar
+            plan={state.plan}
+            onCompileToGp={(targetHandle) =>
+              setState((prev) => ({
+                ...prev,
+                prompt: `请沿着 @${targetHandle} 的成功血缘路径，将其固化为可复用的本地 GP 工作流模板。`,
+              }))
+            }
+          />
+
+          <PrintLayoutPreviewCard
+            previewImagesByStep={state.previewImagesByStep}
+            onRefineMap={(instruction) =>
+              setState((prev) => ({ ...prev, prompt: instruction }))
+            }
+          />
+
+          <div className={`gis-agent-body sh-harness-body${isStandalone || isMaximized ? " has-rail" : ""}${allHandles.length > 0 && (rightCanvasOpen || (!isStandalone && !isMaximized)) ? " has-preview" : ""}`}>
+            {(isStandalone || isMaximized) ? (
+              <aside className="sh-harness-rail" aria-label="Spatial Harness 导航栏">
+                <button
+                  type="button"
+                  className="sh-rail-new-btn"
+                  disabled={running || busy}
+                  onClick={() => {
+                    setSampleLoaded(false);
+                    setLastPrompt("");
+                    void closeSession();
+                    setState((prev) => ({ ...prev, prompt: "" }));
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>新会话</span>
+                </button>
+                <div className="sh-rail-nav">
+                  <button
+                    type="button"
+                    className={`sh-rail-nav-item${autoApproveAll ? " is-active" : ""}`}
+                    onClick={() => toggleAutoApproveAll(!autoApproveAll)}
+                  >
+                    <Sparkles size={13} />
+                    <span>{autoApproveAll ? "自动批准模式" : "标准确认模式"}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`sh-rail-nav-item${historyOpen ? " is-active" : ""}`}
+                    onClick={() => setHistoryOpen((v) => !v)}
+                  >
+                    <History size={13} />
+                    <span>会话历史 ({history.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`sh-rail-nav-item${consoleOpen ? " is-active" : ""}`}
+                    onClick={() => setConsoleOpen((v) => !v)}
+                  >
+                    <SquareTerminal size={13} />
+                    <span>运行日志 ({totalLogCount})</span>
+                  </button>
+                </div>
+                <div className="sh-rail-section-title">
+                  <span>工作区</span>
+                  <span>{allHandles.length} 层</span>
+                </div>
+                <div className="sh-rail-tree">
+                  {allHandles.length === 0 ? (
+                    <div className="sh-rail-empty">未挂载图层，点输入框左下角 + 添加</div>
+                  ) : (
+                    allHandles.map((h) => (
+                      <button
+                        key={h.handleId}
+                        type="button"
+                        className={`sh-rail-layer-item${h.kind === "temp_layer" ? " is-temp" : ""}`}
+                        title={`${h.handleId}: ${h.displayName}（点击引用到输入框）`}
+                        onClick={() => setState((prev) => ({
+                          ...prev,
+                          prompt: prev.prompt ? `${prev.prompt} @${h.handleId}` : `@${h.handleId} `,
+                        }))}
+                      >
+                        <FolderOpen size={12} />
+                        <span className="sh-rail-handle">{h.handleId}</span>
+                        <span className="sh-rail-name">{h.displayName}</span>
+                      </button>
+                    ))
+                  )}
+                  {savedSessions.length > 0 ? (
+                    <>
+                      <div className="sh-rail-subhead">已保存会话</div>
+                      {savedSessions.slice(0, 6).map((snap) => (
+                        <button
+                          key={snap.id}
+                          type="button"
+                          className="sh-rail-session-item"
+                          disabled={running || busy}
+                          onClick={() => void restoreSavedSession(snap)}
+                          title={snap.title}
+                        >
+                          <span className="sh-rail-session-title">{snap.title}</span>
+                          <span className="sh-rail-session-time">{formatHistoryTime(snap.updatedAt)}</span>
+                        </button>
+                      ))}
+                    </>
+                  ) : null}
+                </div>
+              </aside>
+            ) : null}
+            {allHandles.length > 0 && (rightCanvasOpen || (!isStandalone && !isMaximized)) ? (
               <div className="gis-agent-preview-column">
                 <section className={`gis-agent-preview-section${collapsedSections.preview ? " is-collapsed" : ""}`} aria-label="图层叠加预览">
                   <button
@@ -1999,58 +2152,125 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                 )}
               </section>
             ) : null}
-            <section className="gis-agent-chat" aria-label="AI 对话">
-              {lastPrompt ? (
+            <section className={`gis-agent-chat sh-harness-chat${!lastPrompt && state.plan.length === 0 ? " is-hero" : ""}`} aria-label="AI 对话">
+              {!lastPrompt && state.plan.length === 0 ? (
+                <div className="sh-harness-hero">
+                  <div className="sh-harness-hero-title">
+                    <span className="sh-harness-hero-icon"><Sparkles size={20} /></span>
+                    <h2>探索空间智能</h2>
+                    <span className="sh-preview-pill">预览版</span>
+                  </div>
+                  <div className="sh-harness-context-row">
+                    <span className="sh-context-chip">
+                      <FolderOpen size={12} />
+                      {activeInputs.length > 0 ? `工作集 (${activeInputs.length} 层)` : "未挂载工作集"}
+                    </span>
+                    <button
+                      type="button"
+                      className="sh-context-chip is-btn"
+                      onClick={() => toggleAutoApproveAll(!autoApproveAll)}
+                    >
+                      {autoApproveAll ? "⚡ 自动批准模式" : "⚡ 标准确认模式"}
+                    </button>
+                    {activeInputs.length === 0 && transport.addGeoJson ? (
+                      <button
+                        type="button"
+                        className="sh-context-chip is-btn"
+                        onClick={() => void handleLoadSampleWorkspace()}
+                      >
+                        加载示例数据
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ) : lastPrompt ? (
                 <div className="gis-agent-last-prompt" title={lastPrompt}>
                   <span>最近指令</span>
                   <b>{lastPrompt}</b>
                 </div>
               ) : null}
-              <div className="gis-agent-chat-hint">
-                {locked
-                  ? "未选择文件：当前仅允许纯知识问答，禁止数据处理 Run；请先选择工作集文件。"
-                  : autoApproveAll
-                    ? "已开启自动批准全部操作：L2/L3 步骤将自动执行并记录日志，可在右上角随时关闭。"
-                    : "仅可操作当前工作集句柄（L1/T1…）；L2 临时步骤默认展示确认卡片，L3 导出/入库必须确认。"}
-              </div>
-              <Input.TextArea
-                value={state.prompt}
-                disabled={running || busy}
-                onChange={(event) => setState((previous) => ({ ...previous, prompt: event.target.value }))}
-                autoSize={{ minRows: 2, maxRows: 4 }}
-                placeholder={locked ? "未选择文件时仅可提问 GIS 知识问题；选择文件后可执行裁剪、缓冲、入库等操作…" : "例如：用行政区裁剪道路，统计长度并导出 CSV"}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
-                    event.preventDefault();
-                    void startRun();
-                  }
-                }}
-              />
-              <div className="gis-agent-compose-actions">
-                <Space size={6}>
-                  <Button
-                    type="primary"
-                    size="small"
-                    icon={<Send size={13} />}
-                    disabled={running || busy || !state.prompt.trim()}
-                    loading={busy}
-                    onClick={() => void startRun()}
-                  >
-                    {locked ? "提问" : "发送指令"}
-                  </Button>
-                  {running ? (
-                    <>
-                      <Button size="small" danger icon={<CircleStop size={13} />} onClick={() => void abortRun()}>
-                        停止
-                      </Button>
-                      <Button size="small" icon={<Pause size={13} />} onClick={() => void pauseRun()}>
-                        本步结束后暂停
-                      </Button>
-                    </>
-                  ) : null}
-                </Space>
+              <div className="sh-harness-composer">
+                <Input.TextArea
+                  className="sh-harness-textarea"
+                  variant="borderless"
+                  value={state.prompt}
+                  disabled={running || busy}
+                  onChange={(event) => setState((previous) => ({ ...previous, prompt: event.target.value }))}
+                  autoSize={{ minRows: 2, maxRows: 5 }}
+                  placeholder={locked ? "描述你想要分析的空间问题，或点左下角 + 挂载 SHP / GPKG / GeoJSON…" : "描述空间分析需求，/ 调用工具，@ 引用图层句柄 (如 @L1 缓冲 50 米并出图)"}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+                      event.preventDefault();
+                      void startRun();
+                    }
+                  }}
+                />
+                <div className="sh-harness-composer-bar">
+                  <div className="sh-composer-left">
+                    {transport.openGisFiles ? (
+                      <Tooltip title="挂载矢量 / 栅格文件到工作集">
+                        <button
+                          type="button"
+                          className="sh-composer-plus"
+                          disabled={running || busy}
+                          onClick={async () => {
+                            const paths = await transport.openGisFiles?.();
+                            if (paths && paths.length > 0) void ensureSession(paths);
+                          }}
+                          aria-label="添加空间文件"
+                        >
+                          <Plus size={14} />
+                        </button>
+                      </Tooltip>
+                    ) : null}
+                    {canConnectDatabase ? (
+                      <Tooltip title="关联 PostGIS 数据库">
+                        <button
+                          type="button"
+                          className="sh-composer-mode-pill"
+                          disabled={running || busy}
+                          onClick={() => setDbModalOpen(true)}
+                        >
+                          <Database size={12} />
+                          <span>数据库</span>
+                        </button>
+                      </Tooltip>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="sh-composer-mode-pill"
+                      onClick={() => toggleAutoApproveAll(!autoApproveAll)}
+                    >
+                      <span>{locked ? "纯问答模式" : autoApproveAll ? "工作区内自动执行" : "工作区内确认执行"}</span>
+                    </button>
+                  </div>
+                  <div className="sh-composer-right">
+                    <span className="sh-composer-meta-pill">63 工具</span>
+                    {running ? (
+                      <Space size={4}>
+                        <Button size="small" danger icon={<CircleStop size={13} />} onClick={() => void abortRun()}>
+                          停止
+                        </Button>
+                        <Button size="small" icon={<Pause size={13} />} onClick={() => void pauseRun()}>
+                          暂停
+                        </Button>
+                      </Space>
+                    ) : (
+                      <button
+                        type="button"
+                        className={`sh-composer-send${state.prompt.trim() && !busy ? " is-ready" : ""}`}
+                        disabled={running || busy || !state.prompt.trim()}
+                        onClick={() => void startRun()}
+                        aria-label={locked ? "提问" : "发送指令"}
+                        title="Ctrl + Enter 发送"
+                      >
+                        <ArrowUp size={15} />
+                      </button>
+                    )}
+                  </div>
+                </div>
                 {running ? (
-                  <Space.Compact size="small" style={{ width: "100%", marginTop: 6 }}>
+                  <Space.Compact size="small" style={{ width: "100%", marginTop: 8 }}>
                     <Input
                       value={steerText}
                       onChange={(event) => setSteerText(event.target.value)}

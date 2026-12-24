@@ -621,11 +621,13 @@ struct DbStudioNextApp {
     agent_preview_seq: u64,
     agent_preview_handle_key: String,
     agent_preview_open: bool,
+    agent_preview_errors: Vec<String>,
     agent_map_state: MapCanvasState,
     agent_map_layers: Vec<MapLayer>,
     agent_panel_pos: Option<(f32, f32)>,
     agent_launcher_pos: Option<(f32, f32)>,
     agent_maximized: bool,
+    agent_right_canvas_open: bool,
 
     // Drawers state: Table Designer, Backup, Sync, BI, Automation, Diagnostics
     designer_table_name: String,
@@ -1383,11 +1385,13 @@ impl DbStudioNextApp {
             agent_preview_seq: 0,
             agent_preview_handle_key: String::new(),
             agent_preview_open: true,
+            agent_preview_errors: Vec::new(),
             agent_map_state: MapCanvasState::default(),
             agent_map_layers: Vec::new(),
             agent_panel_pos: agent_window_state.panel_pos,
             agent_launcher_pos: agent_window_state.launcher_pos,
             agent_maximized: agent_window_state.maximized,
+            agent_right_canvas_open: true,
             designer_table_name: "new_table".into(),
             designer_cols: vec![
                 DesignerCol { name: "id".into(), data_type: "INTEGER".into(), nullable: false, primary_key: true, default_value: String::new() },
@@ -1980,9 +1984,11 @@ impl DbStudioNextApp {
                         for (id, gtype, fc, crs) in metadata {
                             self.agent_session.update_handle_metadata(&id, gtype, fc, crs);
                         }
+                        self.agent_preview_errors = errors.clone();
                         if !errors.is_empty() {
+                            let ts = chrono::Local::now().format("%H:%M:%S");
                             for e in &errors {
-                                self.agent_session.logs.push(format!("[PREVIEW] {e}"));
+                                self.agent_session.logs.push(format!("{ts} [PREVIEW] {e}"));
                             }
                             self.push_toast(ToastKind::Warning, errors.join("；"));
                         }
@@ -2017,7 +2023,19 @@ impl DbStudioNextApp {
                         .collect();
                     prev_keys.sort();
                     let prev_handle_key = prev_keys.join("|");
+                    let preserved_preview_logs: Vec<String> = self
+                        .agent_session
+                        .logs
+                        .iter()
+                        .filter(|l| l.contains("[PREVIEW]"))
+                        .cloned()
+                        .collect();
                     self.agent_session = *session;
+                    for pl in preserved_preview_logs {
+                        if !self.agent_session.logs.contains(&pl) {
+                            self.agent_session.logs.push(pl);
+                        }
+                    }
                     save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
                     if handle_key != prev_handle_key {
                         self.refresh_agent_preview();
@@ -3015,12 +3033,18 @@ impl DbStudioNextApp {
                     layers.push(existing.clone());
                     continue;
                 }
-                let info = match gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
-                    path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                let inspect_once = || {
+                    gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                        path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                    })
+                };
+                let info = match inspect_once().or_else(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    inspect_once()
                 }) {
                     Ok(i) => i,
                     Err(e) => {
-                        errors.push(format!("预览 {} 检视失败：{e}", h.id));
+                        errors.push(format!("预览 {} ({}) 检视失败：{e}", h.id, h.path));
                         continue;
                     }
                 };
@@ -3034,16 +3058,20 @@ impl DbStudioNextApp {
                     first_layer.feature_count,
                     first_layer.crs.clone(),
                 ));
-                // Keep the AI overlay thumbnail lightweight so huge GeoJSON files
-                // (hundreds of MB) stay responsive and never stall the UI thread.
-                let prev = match gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
-                    path: h.path.clone(),
-                    layer_name: first_layer.name.clone(),
-                    limit: 2_000,
-                    max_bytes: Some(64 * 1024 * 1024),
-                    open_options: Vec::new(),
-                    gdal_bin: None,
-                    env: BTreeMap::new(),
+                let preview_once = || {
+                    gis_core::gdal_ffi::gdal_preview_attributes(&gis_core::gdal_ffi::GdalPreviewRequest {
+                        path: h.path.clone(),
+                        layer_name: first_layer.name.clone(),
+                        limit: 2_000,
+                        max_bytes: Some(64 * 1024 * 1024),
+                        open_options: Vec::new(),
+                        gdal_bin: None,
+                        env: BTreeMap::new(),
+                    })
+                };
+                let prev = match preview_once().or_else(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    preview_once()
                 }) {
                     Ok(p) => p,
                     Err(e) => {
@@ -3978,7 +4006,7 @@ impl DbStudioNextApp {
                     if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
-                    if ui.button("GIS AI (58 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
+                    if ui.button("Spatial Harness (63 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
                     if ui.button("AI 助手").clicked() { self.toggle_drawer(RightDrawer::AiAssistant); ui.close_menu(); }
                     if ui.button("BI 图表 / 仪表盘").clicked() { self.toggle_drawer(RightDrawer::BiCharts); ui.close_menu(); }
                     if ui.button("关闭右侧抽屉").clicked() { self.drawer = RightDrawer::None; ui.close_menu(); }
@@ -10361,25 +10389,42 @@ impl DbStudioNextApp {
                                 ui.set_width((panel_w - head_pad_x * 2.0).max(200.0));
                                 ui.set_height(header_h - head_pad_y * 2.0);
                                 ui.horizontal(|ui| {
-                                    let (badge, _) = ui.allocate_exact_size(egui::vec2(28.0, 28.0), egui::Sense::hover());
-                                    ui.painter().rect_filled(badge, CornerRadius::same(6), pal.brand_soft);
-                                    paint_icon(ui.painter(), badge.shrink(6.0), Icon::Sparkles, accent);
-                                    ui.add_space(2.0);
-                                    ui.vertical(|ui| {
-                                        ui.spacing_mut().item_spacing.y = 1.0;
-                                        ui.label(RichText::new("GIS AI 助手").strong().size(14.0).color(pal.text));
-                                        ui.label(RichText::new("58 个可控空间工具 · 审批门控执行").size(10.5).color(pal.text_muted));
-                                    });
+                                    let (badge, _) = ui.allocate_exact_size(egui::vec2(26.0, 26.0), egui::Sense::hover());
+                                    let logo_bg = if dark { Color32::from_rgb(0x25, 0x63, 0xEB) } else { Color32::from_rgb(0x11, 0x18, 0x27) };
+                                    ui.painter().rect_filled(badge, CornerRadius::same(7), logo_bg);
+                                    paint_icon(ui.painter(), badge.shrink(6.0), Icon::Sparkles, Color32::WHITE);
+                                    ui.add_space(4.0);
+                                    ui.label(RichText::new("Spatial").strong().size(14.5).color(pal.text));
+                                    egui::Frame::new()
+                                        .fill(if dark { Color32::from_rgb(0x33, 0x41, 0x55) } else { Color32::from_rgb(0x11, 0x18, 0x27) })
+                                        .corner_radius(CornerRadius::same(4))
+                                        .inner_margin(Margin::symmetric(5, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new("HARNESS").strong().size(9.5).color(Color32::WHITE));
+                                        });
+                                    egui::Frame::new()
+                                        .fill(if dark { Color32::from_rgb(0x1E, 0x3A, 0x5F) } else { Color32::from_rgb(0xEB, 0xF3, 0xFE) })
+                                        .corner_radius(CornerRadius::same(8))
+                                        .inner_margin(Margin::symmetric(6, 1))
+                                        .show(ui, |ui| {
+                                            ui.label(RichText::new("预览版").size(9.5).color(Color32::from_rgb(0x3B, 0x82, 0xF6)));
+                                        });
                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        ui.spacing_mut().item_spacing.x = 4.0;
-                                        if tool_btn(ui, Icon::X, None, pal.text_muted, false).on_hover_text("收起 GIS AI 助手").clicked() {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        if tool_btn(ui, Icon::X, None, pal.text_muted, false).on_hover_text("收起 Spatial Harness").clicked() {
                                             close_clicked = true;
                                         }
                                         if tool_btn(ui, if maximized { Icon::Shrink } else { Icon::Expand }, None, pal.text_muted, false)
-                                            .on_hover_text(if maximized { "还原 GIS AI 助手" } else { "最大化 GIS AI 助手" })
+                                            .on_hover_text(if maximized { "还原窗口" } else { "最大化工作台" })
                                             .clicked()
                                         {
                                             toggle_max = true;
+                                        }
+                                        if maximized {
+                                            let canvas_lbl = if self.agent_right_canvas_open { "收起画布" } else { "空间画布" };
+                                            if ui.small_button(canvas_lbl).on_hover_text("展开或收起右侧图层叠加画布").clicked() {
+                                                self.agent_right_canvas_open = !self.agent_right_canvas_open;
+                                            }
                                         }
                                     });
                                 });
@@ -15228,7 +15273,8 @@ impl DbStudioNextApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let tools_kind = if self.agent_show_tools_catalog { BtnKind::Primary } else { BtnKind::Default };
-                if antd_button(ui, "58 工具", Some(Icon::Sliders), tools_kind, dark).on_hover_text("展开受控工具目录").clicked() {
+                let tools_btn_label = format!("{} 工具", gis_agent::all_tool_descriptors().len());
+                if antd_button(ui, &tools_btn_label, Some(Icon::Sliders), tools_kind, dark).on_hover_text("展开受控工具目录").clicked() {
                     self.agent_show_tools_catalog = !self.agent_show_tools_catalog;
                 }
                 let hist_active = self.agent_history_open;
@@ -15284,15 +15330,23 @@ impl DbStudioNextApp {
 
         let outer_dw = dw;
         let scroll_max_h = (ui.available_height() - 78.0).max(200.0);
-        let use_two_col = self.agent_maximized && !handles_snapshot.is_empty() && outer_dw >= 780.0;
+        let use_rail = self.agent_maximized && outer_dw >= 920.0;
+        let rail_w = if use_rail { 216.0_f32 } else { 0.0_f32 };
         let col_gap = 14.0_f32;
-        let left_w = if use_two_col {
-            ((outer_dw - col_gap) * 0.56).floor().clamp(340.0, (outer_dw - col_gap - 360.0).max(340.0))
+        let show_right_canvas = self.agent_maximized && self.agent_right_canvas_open && !handles_snapshot.is_empty() && outer_dw >= 780.0;
+        let use_two_col = show_right_canvas;
+        let avail_after_rail = if use_rail { (outer_dw - rail_w - col_gap).max(400.0) } else { outer_dw };
+        let right_canvas_w = if show_right_canvas {
+            (avail_after_rail * 0.44).floor().clamp(320.0, (avail_after_rail - 380.0).max(320.0))
         } else {
-            outer_dw
+            0.0_f32
         };
-        let main_w = if use_two_col { (outer_dw - col_gap - left_w).max(340.0) } else { outer_dw };
-        let dw = if use_two_col { main_w - 6.0 } else { outer_dw };
+        let main_w = if show_right_canvas {
+            (avail_after_rail - right_canvas_w - col_gap).max(340.0)
+        } else {
+            avail_after_rail
+        };
+        let dw = if use_rail || show_right_canvas { main_w - 6.0 } else { outer_dw };
 
         let render_preview_card = |ui: &mut egui::Ui,
                                    card_w: f32,
@@ -15300,6 +15354,8 @@ impl DbStudioNextApp {
                                    list_max_h: f32,
                                    agent_preview_open: &mut bool,
                                    agent_preview_loading: bool,
+                                   agent_preview_errors: &[String],
+                                   preview_refresh_clicked: &mut bool,
                                    agent_map_state: &mut MapCanvasState,
                                    agent_map_layers: &mut Vec<MapLayer>,
                                    tile_cache: &mut map_view::TileCache,
@@ -15322,7 +15378,15 @@ impl DbStudioNextApp {
                             *agent_preview_open = !*agent_preview_open;
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(RichText::new(format!("{} 层", handles_snapshot.len())).size(11.0).color(muted));
+                            if ui.small_button("刷新").on_hover_text("重新加载所有输入与临时结果图层预览").clicked() {
+                                *preview_refresh_clicked = true;
+                            }
+                            let count_text = if agent_map_layers.len() < handles_snapshot.len() {
+                                format!("已载入 {}/{} 层", agent_map_layers.len(), handles_snapshot.len())
+                            } else {
+                                format!("{} 层", handles_snapshot.len())
+                            };
+                            ui.label(RichText::new(count_text).size(11.0).color(muted));
                             if agent_preview_loading {
                                 ui.spinner();
                             }
@@ -15348,6 +15412,30 @@ impl DbStudioNextApp {
                                 rt,
                             );
                         }
+                        if !agent_preview_errors.is_empty() {
+                            ui.add_space(4.0);
+                            egui::Frame::new()
+                                .fill(Color32::from_rgba_unmultiplied(239, 68, 68, 20))
+                                .stroke(Stroke::new(1.0_f32, Color32::from_rgb(220, 38, 38)))
+                                .corner_radius(CornerRadius::same(6))
+                                .inner_margin(Margin::same(6))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.colored_label(Color32::from_rgb(185, 28, 28), format!("部分图层预览失败（{}）", agent_preview_errors.len()));
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if ui.small_button("复制报错").clicked() {
+                                                ui.ctx().copy_text(agent_preview_errors.join("\n"));
+                                            }
+                                            if ui.small_button("重试加载").clicked() {
+                                                *preview_refresh_clicked = true;
+                                            }
+                                        });
+                                    });
+                                    for err in agent_preview_errors {
+                                        ui.label(RichText::new(err).monospace().size(10.0).color(Color32::from_rgb(185, 28, 28)));
+                                    }
+                                });
+                        }
                         ui.add_space(4.0);
                         ScrollArea::vertical()
                             .id_salt("agent_preview_layer_list_scroll")
@@ -15370,34 +15458,114 @@ impl DbStudioNextApp {
                 });
         };
 
-        let mut main_ui_opt = if use_two_col {
+        let mut main_ui_opt = if use_rail || show_right_canvas {
             let (row_rect, _) = ui.allocate_exact_size(Vec2::new(outer_dw, scroll_max_h), egui::Sense::hover());
-            let left_rect = egui::Rect::from_min_size(row_rect.min, Vec2::new(left_w, scroll_max_h));
-            let right_rect = egui::Rect::from_min_size(
-                egui::pos2(row_rect.min.x + left_w + col_gap, row_rect.min.y),
-                Vec2::new(main_w, scroll_max_h),
-            );
-            let mut left_ui = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(left_rect)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            let map_h = (scroll_max_h - 150.0).clamp(280.0, 380.0);
-            render_preview_card(
-                &mut left_ui,
-                left_w,
-                map_h,
-                240.0,
-                &mut self.agent_preview_open,
-                self.agent_preview_loading,
-                &mut self.agent_map_state,
-                &mut self.agent_map_layers,
-                &mut self.tile_cache,
-                &self.rt,
-            );
+            let mut cur_x = row_rect.min.x;
+            if use_rail {
+                let rail_rect = egui::Rect::from_min_size(egui::pos2(cur_x, row_rect.min.y), Vec2::new(rail_w, scroll_max_h));
+                let rail_bg = if dark { Color32::from_rgb(0x1B, 0x20, 0x1E) } else { Color32::from_rgb(0xF7, 0xF8, 0xFA) };
+                ui.painter().rect_filled(rail_rect, CornerRadius::same(10), rail_bg);
+                ui.painter().rect_stroke(rail_rect, CornerRadius::same(10), Stroke::new(1.0_f32, border_col), egui::StrokeKind::Inside);
+                let mut rail_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(rail_rect.shrink(10.0))
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                let new_btn = egui::Button::new(RichText::new("+ 新会话").strong().size(12.0).color(fg))
+                    .fill(card_bg)
+                    .stroke(Stroke::new(1.0_f32, border_strong))
+                    .corner_radius(CornerRadius::same(9))
+                    .min_size(Vec2::new(rail_w - 20.0, 32.0));
+                if rail_ui.add_enabled(!running, new_btn).on_hover_text("开启新对话（保留工作集图层，清空当前执行计划）").clicked() {
+                    self.agent_prompt.clear();
+                    self.agent_session.plan.clear();
+                    self.agent_session.checkpoints.clear();
+                    self.agent_session.harness.failure_frame = None;
+                }
+                rail_ui.add_space(8.0);
+                if rail_ui.selectable_label(self.agent_show_tools_catalog, format!("⚙ 空间工具 ({})", gis_agent::all_tool_descriptors().len())).clicked() {
+                    self.agent_show_tools_catalog = !self.agent_show_tools_catalog;
+                }
+                if rail_ui.selectable_label(self.agent_auto_approve, if self.agent_auto_approve { "⚡ 自动批准模式" } else { "🛡 标准确认模式" }).clicked() {
+                    self.agent_auto_approve = !self.agent_auto_approve;
+                    persist_agent_state = true;
+                }
+                if rail_ui.selectable_label(self.agent_history_open, format!("🕒 会话历史 ({})", history_snapshot.len())).clicked() {
+                    self.agent_history_open = !self.agent_history_open;
+                }
+                rail_ui.add_space(10.0);
+                rail_ui.horizontal(|ui| {
+                    ui.label(RichText::new("工作区").strong().size(10.5).color(muted));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} 层", handles_snapshot.len())).size(10.0).color(muted));
+                    });
+                });
+                rail_ui.add_space(4.0);
+                ScrollArea::vertical().id_salt("sh_rail_tree_scroll").max_height((scroll_max_h - 180.0).max(120.0)).show(&mut rail_ui, |ui| {
+                    if handles_snapshot.is_empty() {
+                        ui.label(RichText::new("未挂载图层，点输入框左下角 + 添加").size(10.5).color(muted));
+                    } else {
+                        for h in &handles_snapshot {
+                            let active = self.agent_selected_handle == h.id;
+                            let lbl = format!("@{}  {}", h.id, h.label);
+                            if ui.selectable_label(active, RichText::new(lbl).size(11.0).color(if active { accent } else { fg }))
+                                .on_hover_text("点击引用该句柄到输入框")
+                                .clicked()
+                            {
+                                self.agent_selected_handle = h.id.clone();
+                                if !self.agent_prompt.is_empty() && !self.agent_prompt.ends_with(' ') {
+                                    self.agent_prompt.push(' ');
+                                }
+                                self.agent_prompt.push_str(&format!("@{} ", h.id));
+                            }
+                        }
+                    }
+                    if !history_snapshot.is_empty() {
+                        ui.add_space(10.0);
+                        ui.label(RichText::new("最近对话").strong().size(10.5).color(muted));
+                        ui.add_space(2.0);
+                        for (idx, entry) in history_snapshot.iter().enumerate().rev().take(8) {
+                            let txt = if entry.prompt.is_empty() { "(空指令)" } else { entry.prompt.as_str() };
+                            if ui.add(egui::Label::new(RichText::new(txt).size(10.5).color(muted)).truncate().sense(egui::Sense::click()))
+                                .on_hover_text("点击回填该次对话的文件与指令")
+                                .clicked()
+                            {
+                                backfill_history = Some(idx);
+                            }
+                            ui.add_space(3.0);
+                        }
+                    }
+                });
+                cur_x += rail_w + col_gap;
+            }
+            let center_rect = egui::Rect::from_min_size(egui::pos2(cur_x, row_rect.min.y), Vec2::new(main_w, scroll_max_h));
+            cur_x += main_w + col_gap;
+            if show_right_canvas {
+                let right_rect = egui::Rect::from_min_size(egui::pos2(cur_x, row_rect.min.y), Vec2::new(right_canvas_w, scroll_max_h));
+                let mut right_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(right_rect)
+                        .layout(egui::Layout::top_down(egui::Align::Min)),
+                );
+                let map_h = (scroll_max_h - 150.0).clamp(280.0, 380.0);
+                render_preview_card(
+                    &mut right_ui,
+                    right_canvas_w,
+                    map_h,
+                    240.0,
+                    &mut self.agent_preview_open,
+                    self.agent_preview_loading,
+                    &self.agent_preview_errors,
+                    &mut preview_dirty,
+                    &mut self.agent_map_state,
+                    &mut self.agent_map_layers,
+                    &mut self.tile_cache,
+                    &self.rt,
+                );
+            }
             Some(ui.new_child(
                 egui::UiBuilder::new()
-                    .max_rect(right_rect)
+                    .max_rect(center_rect)
                     .layout(egui::Layout::top_down(egui::Align::Min)),
             ))
         } else {
@@ -15409,6 +15577,143 @@ impl DbStudioNextApp {
             .max_height(scroll_max_h)
             .auto_shrink([false, false])
             .show(scroll_ui, |ui| {
+                // 0. Spatial Harness 工作台（首屏置顶：空间指纹、跨层冲突预警、Paused-on-Error 断点续跑、T2/T3/出图与血缘固化）
+                {
+                    let manifests_list: Vec<_> = self.agent_session.harness.manifests.values().cloned().collect();
+                    let failure_frame_opt = self.agent_session.harness.failure_frame.clone();
+                    let last_temp_handle = self
+                        .agent_session
+                        .plan
+                        .iter()
+                        .rev()
+                        .find(|s| s.status == PlanStepStatus::Completed && s.output_handle.is_some())
+                        .and_then(|s| s.output_handle.clone());
+                    let cross_warnings: Vec<String> = {
+                        let mut uniq = std::collections::BTreeSet::new();
+                        for m in &manifests_list {
+                            for w in &m.cross_layer_warnings {
+                                uniq.insert(w.clone());
+                            }
+                        }
+                        uniq.into_iter().collect()
+                    };
+                    egui::Frame::new()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, accent.gamma_multiply(0.45)))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(Margin::same(10))
+                        .show(ui, |ui| {
+                            ui.set_width((dw - 24.0).max(200.0));
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Spatial Harness").strong().size(12.0).color(accent));
+                                ui.label(RichText::new("三阶执行 · 空间护栏").size(10.5).color(muted));
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "{} 指纹 · {} 轮记忆",
+                                            manifests_list.len(),
+                                            self.agent_session.harness.turn_memory.len()
+                                        ))
+                                        .size(10.5)
+                                        .color(muted),
+                                    );
+                                });
+                            });
+
+                            if !manifests_list.is_empty() {
+                                ui.add_space(4.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    for m in &manifests_list {
+                                        let crs = m.crs.code.as_deref().unwrap_or("未知CRS");
+                                        let cnt = m.feature_count.map(|c| c.to_string()).unwrap_or_else(|| "?".into());
+                                        let pill = format!("@{} · {} · {}要素", m.handle_id, crs, cnt);
+                                        if ui.small_button(pill).on_hover_text("点击引用该句柄到输入框").clicked() {
+                                            if !self.agent_prompt.is_empty() && !self.agent_prompt.ends_with(' ') {
+                                                self.agent_prompt.push(' ');
+                                            }
+                                            self.agent_prompt.push_str(&format!("@{} ", m.handle_id));
+                                        }
+                                    }
+                                });
+                            }
+
+                            if !cross_warnings.is_empty() {
+                                ui.add_space(4.0);
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(180, 83, 9),
+                                    format!("空间冲突预警：{}", cross_warnings.join("；")),
+                                );
+                            }
+
+                            if let Some(frame) = &failure_frame_opt {
+                                ui.add_space(6.0);
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(185, 28, 28),
+                                    format!(
+                                        "Paused-on-Error 断点：{} ({}) — [{}] {}",
+                                        frame.step_title, frame.tool_name, frame.error_code, frame.error_message
+                                    ),
+                                );
+                                let preserved = if frame.preserved_handles.is_empty() {
+                                    "无".to_string()
+                                } else {
+                                    frame.preserved_handles.iter().map(|h| format!("@{h}")).collect::<Vec<_>>().join(", ")
+                                };
+                                ui.label(RichText::new(format!("已保留前序中间句柄：{preserved}")).size(10.5).color(muted));
+                                ui.horizontal(|ui| {
+                                    if antd_button(ui, "自动修复并续跑", None, BtnKind::Primary, dark).clicked() {
+                                        self.agent_prompt = format!(
+                                            "步骤 {}（{}）失败：{}。请复用已保留句柄 {}，先修复前置问题后从断点继续执行。",
+                                            frame.step_title, frame.tool_name, frame.error_message, preserved
+                                        );
+                                    }
+                                    if antd_button(ui, "换参重试该步", None, BtnKind::Default, dark).clicked() {
+                                        self.agent_prompt = format!(
+                                            "请保留前序产物 {}，调整 {} 参数后重试该步骤。",
+                                            preserved, frame.tool_name
+                                        );
+                                    }
+                                });
+                            }
+
+                            ui.add_space(5.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.small_button("空间 SQL (T2)").clicked() {
+                                    self.agent_prompt = "使用 gis_spatial_sql 对当前图层执行只读空间聚合与 Top-N 筛选。".into();
+                                }
+                                if ui.small_button("微算子打分 (T3)").clicked() {
+                                    self.agent_prompt = "使用 gis_micro_op 对当前图层按距离衰减与几何细长度进行适宜性打分并筛选高分要素。".into();
+                                }
+                                if ui.small_button("智能配图预览").clicked() {
+                                    self.agent_prompt = "为当前结果图层自动生成专题分级设色样式并输出预览图。".into();
+                                }
+                                if ui.small_button("导出 300 DPI 专题图").clicked() {
+                                    self.agent_prompt = "按当前专题样式叠加底图、图例、比例尺与指北针，导出 300 DPI 高清 PNG 专题图。".into();
+                                }
+                                if let Some(target_h) = &last_temp_handle {
+                                    if antd_button(ui, "血缘剪枝固化 GP 模板", None, BtnKind::Default, dark)
+                                        .on_hover_text("沿最终成功句柄回溯血缘，自动剪枝失败分支并固化为本地 GP 模板")
+                                        .clicked()
+                                    {
+                                        let name = self.agent_template_name.clone();
+                                        match self.agent_session.compile_lineage_to_template(&name, target_h) {
+                                            Ok(tpl) => {
+                                                self.agent_template_name.clear();
+                                                persist_agent_state = true;
+                                                self.push_toast(
+                                                    ToastKind::Success,
+                                                    format!("已固化 GP 模板「{}」（{} 步）", tpl.name, tpl.steps.len()),
+                                                );
+                                            }
+                                            Err(e) => self.push_toast(ToastKind::Warning, e),
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    ui.add_space(8.0);
+                }
+
                 // 1. 当前工作集
                 ui.horizontal(|ui| {
                     let (lr, _) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), egui::Sense::hover());
@@ -15526,7 +15831,7 @@ impl DbStudioNextApp {
                         }
                     });
                 }
-                if !handles_snapshot.is_empty() && !use_two_col {
+                if !handles_snapshot.is_empty() && !use_two_col && !(self.agent_maximized && outer_dw >= 780.0) {
                     ui.add_space(8.0);
                     render_preview_card(
                         ui,
@@ -15535,6 +15840,8 @@ impl DbStudioNextApp {
                         180.0,
                         &mut self.agent_preview_open,
                         self.agent_preview_loading,
+                        &self.agent_preview_errors,
+                        &mut preview_dirty,
                         &mut self.agent_map_state,
                         &mut self.agent_map_layers,
                         &mut self.tile_cache,
@@ -15544,83 +15851,121 @@ impl DbStudioNextApp {
 
                 ui.add_space(8.0);
 
-                // 2. Prompt Card
+                // 2. DeepSeek HARNESS Hero + Floating Rounded Composer
                 let locked = inputs_snapshot.is_empty();
+                if plan_snapshot.is_empty() {
+                    ui.add_space(6.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("探索空间智能").strong().size(17.0).color(fg));
+                        egui::Frame::new()
+                            .fill(if dark { Color32::from_rgb(0x1E, 0x3A, 0x5F) } else { Color32::from_rgb(0xEB, 0xF3, 0xFE) })
+                            .corner_radius(CornerRadius::same(9))
+                            .inner_margin(Margin::symmetric(7, 2))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("预览版").size(10.0).color(Color32::from_rgb(0x3B, 0x82, 0xF6)));
+                            });
+                    });
+                    ui.add_space(6.0);
+                }
                 egui::Frame::new()
                     .fill(card_bg)
-                    .stroke(Stroke::new(1.0_f32, border_col))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(Margin::same(12))
+                    .stroke(Stroke::new(1.0_f32, if dark { border_strong } else { Color32::from_rgb(0xDF, 0xE5, 0xEE) }))
+                    .corner_radius(CornerRadius::same(16))
+                    .shadow(egui::Shadow {
+                        offset: [0, 4],
+                        blur: 16,
+                        spread: 0,
+                        color: Color32::from_black_alpha(if dark { 60 } else { 14 }),
+                    })
+                    .inner_margin(Margin::symmetric(14, 10))
                     .show(ui, |ui| {
-                        ui.set_width(dw - 24.0);
-                        egui::Frame::new()
-                            .fill(subtle_bg)
-                            .stroke(Stroke::new(1.0_f32, border_col))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                let hint = if locked {
-                                    "未选择文件：当前仅允许纯知识问答，禁止数据处理 Run；请先选择工作集文件。".to_string()
-                                } else if self.agent_auto_approve {
-                                    "已开启自动批准全部操作：L2/L3 步骤将自动执行并记录日志，可在右上角随时关闭。".to_string()
-                                } else {
-                                    "仅可操作当前工作集句柄（L1/T1…）；L2 临时步骤默认展示确认卡片，L3 导出/入库必须确认。".to_string()
-                                };
-                                ui.label(RichText::new(hint).size(10.5).color(muted));
+                        ui.set_width((dw - 28.0).max(200.0));
+                        let te = egui::TextEdit::multiline(&mut self.agent_prompt)
+                            .id(egui::Id::new("agent_prompt_input"))
+                            .frame(false)
+                            .desired_rows(3)
+                            .desired_width(f32::INFINITY)
+                            .hint_text(if locked {
+                                "描述你想要分析的空间问题，或点左下角 + 挂载 SHP / GPKG / GeoJSON…"
+                            } else {
+                                "描述空间分析需求，/ 调用工具，@ 引用图层句柄 (如 @L1 按 1km 分段并缓冲 50 米)"
                             });
-                        ui.add_space(6.0);
-                        egui::Frame::new()
-                            .fill(card_bg)
-                            .stroke(Stroke::new(1.0_f32, border_col))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(8))
-                            .show(ui, |ui| {
-                                let te = egui::TextEdit::multiline(&mut self.agent_prompt)
-                                    .id(egui::Id::new("agent_prompt_input"))
-                                    .frame(false)
-                                    .desired_rows(3)
-                                    .desired_width(f32::INFINITY)
-                                    .hint_text(if locked {
-                                        "未选择文件时仅可提问 GIS 知识问题；选择文件后可执行裁剪、缓冲、入库等操作..."
-                                    } else {
-                                        "例如：用行政区裁剪道路，统计长度并导出 CSV"
-                                    });
-                                let te_resp = ui.add(te);
-                                let ctrl_enter = te_resp.has_focus() && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
-                                if ctrl_enter && !self.agent_prompt.trim().is_empty() && !running {
+                        let te_resp = ui.add(te);
+                        let ctrl_enter = te_resp.has_focus() && ui.input(|i| i.modifiers.ctrl && i.key_pressed(egui::Key::Enter));
+                        if ctrl_enter && !self.agent_prompt.trim().is_empty() && !running {
+                            do_send = true;
+                        }
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            let plus_btn = egui::Button::new(RichText::new("+").strong().size(13.0).color(fg))
+                                .fill(subtle_bg)
+                                .stroke(Stroke::new(1.0_f32, border_col))
+                                .corner_radius(CornerRadius::same(14))
+                                .min_size(Vec2::new(28.0, 28.0));
+                            if ui.add_enabled(!running, plus_btn).on_hover_text("挂载矢量 / 栅格文件到当前工作集").clicked() {
+                                if let Some(paths) = rfd::FileDialog::new()
+                                    .add_filter("GIS", &["gpkg", "shp", "geojson", "geojsonl", "fgb", "kml", "tab", "tif", "tiff"])
+                                    .pick_files()
+                                {
+                                    for p in paths {
+                                        let ps = p.display().to_string();
+                                        let lbl = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| ps.clone());
+                                        let h = self.agent_session.register_file_deferred(ps, lbl);
+                                        self.agent_selected_handle = h.id;
+                                        preview_dirty = true;
+                                    }
+                                }
+                            }
+                            let mode_text = if locked {
+                                "纯问答模式"
+                            } else if self.agent_auto_approve {
+                                "工作区内自动执行"
+                            } else {
+                                "工作区内确认执行"
+                            };
+                            let mode_btn = egui::Button::new(RichText::new(mode_text).size(11.0).color(muted))
+                                .fill(subtle_bg)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(CornerRadius::same(12))
+                                .min_size(Vec2::new(0.0, 26.0));
+                            if ui.add(mode_btn).on_hover_text("点击切换自动批准 / 标准确认模式").clicked() {
+                                self.agent_auto_approve = !self.agent_auto_approve;
+                                persist_agent_state = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let ready = !self.agent_prompt.trim().is_empty() && !running;
+                                let send_bg = if ready { Color32::from_rgb(0x4F, 0x86, 0xF7) } else { Color32::from_rgb(0xCB, 0xD5, 0xE1) };
+                                let send_btn = egui::Button::new(RichText::new("↑").strong().size(14.0).color(Color32::WHITE))
+                                    .fill(send_bg)
+                                    .stroke(Stroke::NONE)
+                                    .corner_radius(CornerRadius::same(15))
+                                    .min_size(Vec2::new(30.0, 30.0));
+                                if ui
+                                    .add_enabled(ready, send_btn)
+                                    .on_hover_text(if locked { "提问当前 GIS 问题 (Ctrl+Enter)" } else { "发送指令 (Ctrl+Enter)" })
+                                    .clicked()
+                                {
                                     do_send = true;
                                 }
+                                if running {
+                                    if ui.add(egui::Button::new(RichText::new("停止").size(11.0).color(BRAND_DANGER)).stroke(Stroke::new(1.0_f32, BRAND_DANGER)).corner_radius(CornerRadius::same(12)).min_size(Vec2::new(48.0, 26.0))).on_hover_text("中止当前 GIS AI 运行").clicked() {
+                                        self.agent_session.abort_run("用户中止运行");
+                                    }
+                                    if ui.add(egui::Button::new(RichText::new("暂停").size(11.0).color(fg)).stroke(Stroke::new(1.0_f32, border_strong)).corner_radius(CornerRadius::same(12)).min_size(Vec2::new(48.0, 26.0))).on_hover_text("当前步骤完成后暂停执行计划").clicked() {
+                                        self.agent_session.request_pause();
+                                    }
+                                }
+                                egui::Frame::new()
+                                    .fill(if dark { Color32::from_rgb(0x1E, 0x3A, 0x5F) } else { Color32::from_rgb(0xEB, 0xF3, 0xFE) })
+                                    .corner_radius(CornerRadius::same(10))
+                                    .inner_margin(Margin::symmetric(7, 2))
+                                    .show(ui, |ui| {
+                                        ui.label(RichText::new(format!("{} 工具", gis_agent::all_tool_descriptors().len())).size(10.0).color(Color32::from_rgb(0x25, 0x63, 0xEB)));
+                                    });
                             });
-                        ui.add_space(6.0);
-                        ui.horizontal(|ui| {
-                            let btn_lbl = if locked { "提问" } else { "发送指令" };
-                            let send_btn = egui::Button::new(RichText::new(btn_lbl).size(11.5).color(Color32::WHITE))
-                                .fill(if self.agent_prompt.trim().is_empty() || running { muted } else { accent })
-                                .stroke(Stroke::NONE)
-                                .corner_radius(CornerRadius::same(6))
-                                .min_size(Vec2::new(76.0, 26.0));
-                            if ui
-                                .add_enabled(!running && !self.agent_prompt.trim().is_empty(), send_btn)
-                                .on_hover_text(if locked {
-                                    "提问当前 GIS 问题（未选择工作集文件时仅支持知识问答）"
-                                } else {
-                                    "发送指令并生成受控执行计划"
-                                })
-                                .clicked()
-                            {
-                                do_send = true;
-                            }
-                            if running {
-                                if ui.add(egui::Button::new(RichText::new("停止").size(11.5).color(BRAND_DANGER)).stroke(Stroke::new(1.0_f32, BRAND_DANGER)).corner_radius(CornerRadius::same(6)).min_size(Vec2::new(56.0, 26.0))).on_hover_text("中止当前 GIS AI 运行").clicked() {
-                                    self.agent_session.abort_run("用户中止运行");
-                                }
-                                if ui.add(egui::Button::new(RichText::new("本步结束后暂停").size(11.0).color(fg)).stroke(Stroke::new(1.0_f32, border_strong)).corner_radius(CornerRadius::same(6)).min_size(Vec2::new(116.0, 26.0))).on_hover_text("当前步骤完成后暂停执行计划").clicked() {
-                                    self.agent_session.request_pause();
-                                }
-                            }
                         });
                         if running {
-                            ui.add_space(4.0);
+                            ui.add_space(6.0);
                             ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.agent_steer_text).desired_width((dw - 110.0).max(120.0)).hint_text("运行中纠偏指令（如：先只抽样 1000 条测试入库）"));
                                 if ui.small_button("纠偏").on_hover_text("向运行中的任务发送纠偏指令").clicked() {
@@ -15852,6 +16197,8 @@ impl DbStudioNextApp {
                         });
                     ui.add_space(8.0);
                 }
+
+
 
                 // 6. Pipeline templates card
                 egui::Frame::new()
@@ -16089,13 +16436,23 @@ impl DbStudioNextApp {
                         {
                             self.agent_console_open = !self.agent_console_open;
                         }
+                        if !self.agent_session.logs.is_empty() && ui.small_button("复制日志").clicked() {
+                            ui.ctx().copy_text(self.agent_session.logs.join("\n"));
+                        }
                     });
                 });
                 if self.agent_console_open && !self.agent_session.logs.is_empty() {
                     ui.separator();
-                    ScrollArea::vertical().id_salt("agent_console_logs").max_height(100.0).stick_to_bottom(false).show(ui, |ui| {
-                        for l in self.agent_session.logs.iter().rev().take(80) {
-                            ui.label(RichText::new(l).monospace().size(10.0).color(muted));
+                    ScrollArea::vertical().id_salt("agent_console_logs").max_height(120.0).stick_to_bottom(false).show(ui, |ui| {
+                        for l in self.agent_session.logs.iter().rev().take(120) {
+                            let col = if l.contains("[PREVIEW]") || l.contains("[ERROR]") {
+                                Color32::from_rgb(185, 28, 28)
+                            } else if l.contains("[GUARD]") {
+                                Color32::from_rgb(180, 83, 9)
+                            } else {
+                                muted
+                            };
+                            ui.label(RichText::new(l).monospace().size(10.0).color(col));
                         }
                     });
                 }

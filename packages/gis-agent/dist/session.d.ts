@@ -132,6 +132,19 @@ export declare class GisAgentSessionManager {
     steerRun(runId: string, guidance: string): Promise<void>;
     abortRun(runId: string, reason?: string): Promise<void>;
     waitForRun(runId: string): Promise<void>;
+    getSessionHarnessState(sessionId: string): {
+        manifests: import("./harness.js").SpatialManifest[];
+        turnMemory: import("./harness.js").TurnMemoryEntry[];
+        failureFrame: import("./harness.js").FailureFrame | undefined;
+        lineage: import("./harness.js").HandleLineage[];
+    };
+    extractCleanLineage(sessionId: string, targetHandle: DatasetHandleId): import("./harness.js").HandleLineage[];
+    compileLineageToTemplate(sessionId: string, input: {
+        name: string;
+        description?: string;
+        targetHandle: DatasetHandleId;
+        sourceRunId?: string;
+    }): GisPipelineTemplate;
     getRunEvents(runId: string): AgentRunEvent[];
     getRunSnapshot(runId: string): ReturnType<BuiltinTsAgentEngine["getRunSnapshot"]>;
     exportRunLog(runId: string, format?: "json" | "log"): Promise<{

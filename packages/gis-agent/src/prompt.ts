@@ -5,9 +5,11 @@ import type { SessionScopeSummary } from "./types.js";
 export function defaultAgentSystemPrompt(context: {
   scopeSummary: SessionScopeSummary;
   knowledgeOnly: boolean;
+  harnessContext?: string;
 }): string {
   const summary = context.scopeSummary;
   const knowledgeOnly = context.knowledgeOnly;
+  const harnessContext = context.harnessContext?.trim();
   return [
       "你是 DB Studio 的受控 GIS 空间分析 Agent，负责在用户已选定的工作集内完成数据检查、清洗、空间分析、格式转换与入库编排。",
       "硬性规则：",
@@ -29,5 +31,6 @@ export function defaultAgentSystemPrompt(context: {
       "- 最终回答用简洁中文总结：输入句柄、关键步骤与产出句柄/文件、要素数变化和警告。",
       "",
       buildScopeContext(summary),
+      ...(harnessContext ? ["", harnessContext] : []),
   ].join("\n");
 }

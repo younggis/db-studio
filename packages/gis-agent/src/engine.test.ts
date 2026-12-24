@@ -10,6 +10,7 @@ import {
   datasetHandleFromInfo,
   createSessionScope,
   buildScopeSummary,
+  SpatialHarnessMemory,
   type AgentModelClient,
   type AgentModelCompletion,
   type AgentRunEvent,
@@ -181,7 +182,7 @@ describe("controlled GIS tool registry", () => {
     ]) {
       expect(names).toContain(required);
     }
-    expect(names).toHaveLength(58);
+    expect(names).toHaveLength(63);
     for (const forbidden of ["shell", "exec", "fs_read", "fs_write", "bash", "terminal"]) {
       expect(names).not.toContain(forbidden);
     }
@@ -693,5 +694,152 @@ describe.skipIf(!gdalAvailable)("Builtin TS GIS Agent harness integration", () =
     await modelAbortEngine.waitForRun(modelRun.runId);
     modelAbortRecorder.dispose();
     expect(modelAbortRecorder.events.some((event) => event.type === "run_aborted" && event.reason.includes("模型调用中止"))).toBe(true);
+  }, 300_000);
+
+  it("records harness manifests, tier-aware lineage, and completes a clean turn", async () => {
+    const scope = await makeLiveScope("harness-events", [{ id: "L1", path: polygonsPath }]);
+    const memory = new SpatialHarnessMemory();
+    const engine = new BuiltinTsAgentEngine({
+      env,
+      modelClient: scriptedModel([
+        { content: "空间 SQL", toolCalls: [makeToolCall("c1", "gis_spatial_sql", { sourceHandle: "L1", sql: "SELECT * FROM L1 WHERE value > 5" })] },
+        {
+          content: "微算子打分",
+          toolCalls: [makeToolCall("c2", "gis_micro_op", {
+            sourceHandle: "T1",
+            spec: {
+              name: "打分",
+              outputField: "score2",
+              baseValue: 10,
+              rules: [{ kind: "threshold_bonus", field: "value", op: "gt", threshold: 5, delta: 50 }],
+            },
+          })],
+        },
+        { content: "已完成空间 SQL + 微算子。", toolCalls: [] },
+      ]),
+    });
+    const recorder = recordEvents(engine);
+    const { runId } = await engine.startRun({
+      sessionId: scope.sessionId,
+      userPrompt: "空间 SQL 与微算子",
+      scopeSnapshot: buildScopeSummary(scope),
+      scope,
+      harnessMemory: memory,
+      autoApproveTempSteps: true,
+    });
+    await engine.waitForRun(runId);
+    recorder.dispose();
+
+    const harnessEvents = recorder.events
+      .filter((event): event is Extract<AgentRunEvent, { type: "harness_event" }> => event.type === "harness_event")
+      .map((event) => event.event);
+    expect(harnessEvents.some((event) => event.type === "manifest_ready" && event.manifest.handleId === "L1")).toBe(true);
+    expect(harnessEvents.filter((event) => event.type === "step_verified").map((event) => (event as { outputHandle?: string }).outputHandle)).toEqual(["T1", "T2"]);
+    expect(harnessEvents.some((event) => event.type === "turn_completed")).toBe(true);
+    expect(memory.getHandleLineage("T1")?.tier).toBe("T2_SPATIAL_SQL");
+    expect(memory.getHandleLineage("T2")?.tier).toBe("T3_MICRO_OP");
+    expect(memory.getTurnMemory().at(-1)?.status).toBe("completed");
+    expect(memory.getFailureFrame()).toBeUndefined();
+  }, 300_000);
+
+  it("keeps a Paused-on-Error FailureFrame across the failed turn and clears it after a clean turn", async () => {
+    const scope = await makeLiveScope("harness-paused", [{ id: "L1", path: polygonsPath }]);
+    const memory = new SpatialHarnessMemory();
+    const engine = new BuiltinTsAgentEngine({
+      env,
+      modelClient: scriptedModel([
+        {
+          content: "试跑微算子",
+          toolCalls: [makeToolCall("c1", "gis_micro_op", {
+            sourceHandle: "L1",
+            spec: { name: "缺规则", outputField: "score2", baseValue: 0, rules: [] },
+          })],
+        },
+        { content: "该步骤失败，等待修复后继续。", toolCalls: [] },
+      ]),
+    });
+    const recorder = recordEvents(engine);
+    const { runId } = await engine.startRun({
+      sessionId: scope.sessionId,
+      userPrompt: "执行微算子",
+      scopeSnapshot: buildScopeSummary(scope),
+      scope,
+      harnessMemory: memory,
+      autoApproveTempSteps: true,
+    });
+    await engine.waitForRun(runId);
+    recorder.dispose();
+
+    expect(engine.getRunSnapshot(runId).plan[0]?.status).toBe("failed");
+    const frame = memory.getFailureFrame();
+    expect(frame?.errorCode).toBe("TOOL_EXECUTION_ERROR");
+    expect(frame?.tier).toBe("T3_MICRO_OP");
+    expect(memory.getTurnMemory().at(-1)?.status).toBe("paused_on_error");
+    expect(recorder.events.some((event) => event.type === "harness_event" && event.event.type === "turn_completed")).toBe(false);
+    const pausedCtx = memory.formatPromptContext(scope);
+    expect(pausedCtx).toContain("Paused-on-Error");
+    expect(pausedCtx).toContain("gis_micro_op");
+
+    // Next turn: the failure context is injected into the model prompt and a
+    // clean completion clears the frame.
+    let systemPrompt = "";
+    const nextEngine = new BuiltinTsAgentEngine({
+      env,
+      modelClient: scriptedModel([{ content: "已收到失败现场，继续处理。", toolCalls: [] }], (messages) => {
+        systemPrompt = String((messages[0] as { content?: string } | undefined)?.content ?? "");
+      }),
+    });
+    const nextRun = await nextEngine.startRun({
+      sessionId: scope.sessionId,
+      userPrompt: "继续",
+      scopeSnapshot: buildScopeSummary(scope),
+      scope,
+      harnessMemory: memory,
+    });
+    await nextEngine.waitForRun(nextRun.runId);
+    expect(systemPrompt).toContain("Paused-on-Error");
+    expect(memory.getFailureFrame()).toBeUndefined();
+    expect(memory.getTurnMemory().at(-1)?.status).toBe("completed");
+  }, 300_000);
+
+  it("records a BBOX_DISJOINT FailureFrame for blocked overlay pre-flight and never requests approval", async () => {
+    const disjointPath = path.join(fixtureDir, "disjoint-far.geojson");
+    writeFileSync(disjointPath, JSON.stringify({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        properties: { name: "far" },
+        geometry: { type: "Polygon", coordinates: [[[100, 20], [101, 20], [101, 21], [100, 21], [100, 20]]] },
+      }],
+    }));
+    const scope = await makeLiveScope("harness-bbox", [
+      { id: "L1", path: polygonsPath },
+      { id: "L2", path: disjointPath },
+    ]);
+    const memory = new SpatialHarnessMemory();
+    const engine = new BuiltinTsAgentEngine({
+      env,
+      modelClient: scriptedModel([
+        { content: "裁剪", toolCalls: [makeToolCall("c1", "gis_clip", { inputHandle: "L1", maskHandle: "L2" })] },
+        { content: "不相交，已暂停。", toolCalls: [] },
+      ]),
+    });
+    const recorder = recordEvents(engine);
+    const { runId } = await engine.startRun({
+      sessionId: scope.sessionId,
+      userPrompt: "用 L2 裁剪 L1",
+      scopeSnapshot: buildScopeSummary(scope),
+      scope,
+      harnessMemory: memory,
+    });
+    await engine.waitForRun(runId);
+    recorder.dispose();
+
+    const frame = memory.getFailureFrame();
+    expect(frame?.errorCode).toBe("BBOX_DISJOINT");
+    expect(frame?.tier).toBe("T1_NATIVE");
+    expect(frame?.preservedHandles).toEqual([]);
+    expect(recorder.events.some((event) => event.type === "harness_event" && event.event.type === "guardrail_triggered" && event.event.decision.ruleCode === "BBOX_DISJOINT")).toBe(true);
+    expect(recorder.events.some((event) => event.type === "checkpoint_requested")).toBe(false);
   }, 300_000);
 });

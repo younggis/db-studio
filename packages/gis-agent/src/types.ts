@@ -228,7 +228,8 @@ export type AgentRunEvent =
   }
   | { type: "run_completed"; runId: string; finalOutputs: DatasetHandle[]; durationMs: number; timestamp: string }
   | { type: "run_aborted"; runId: string; reason: string; timestamp: string }
-  | { type: "run_failed"; runId: string; error: string; recoverable: boolean; timestamp: string };
+  | { type: "run_failed"; runId: string; error: string; recoverable: boolean; timestamp: string }
+  | { type: "harness_event"; runId: string; event: import("./harness.js").HarnessEvent; timestamp: string };
 
 export interface StartRunInput {
   sessionId: string;
@@ -242,6 +243,8 @@ export interface StartRunInput {
   autoApproveAllSteps?: boolean;
   /** Optional pre-validated live SessionScope used internally by the sidecar. */
   scope?: SessionScope;
+  /** Optional session-scoped 3-layer Spatial Harness memory for multi-turn continuity. */
+  harnessMemory?: import("./harness.js").SpatialHarnessMemory;
 }
 
 export interface GisAgentEngine {

@@ -10,6 +10,7 @@ license = "MIT"
 ai-core = { path = "../ai-core" }
 chrono = { version = "0.4", features = ["clock"] }
 gis-core = { path = "../gis-core" }
+map-export = { path = "../map-export" }
 storage-core = { path = "../storage-core" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

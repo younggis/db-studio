@@ -16,6 +16,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
+pub mod cartography;
+pub mod harness;
+pub mod micro_op;
+pub mod spatial_sql;
 mod raster_tools;
 mod vector_tools;
 
@@ -133,6 +137,12 @@ pub fn all_tool_descriptors() -> Vec<GisToolDescriptor> {
         GisToolDescriptor { name: "gis_zonal_statistics", category: Raster, risk: L1, description: "按矢量分区统计栅格" },
         GisToolDescriptor { name: "gis_extract_raster_values", category: Raster, risk: L2, description: "点要素提取栅格像元值" },
         GisToolDescriptor { name: "gis_interpolate_raster", category: Raster, risk: L2, description: "IDW / 线性空间插值" },
+        // Spatial Harness Tier 2 / Tier 3 / Cartography (5)
+        GisToolDescriptor { name: "gis_spatial_sql", category: Data, risk: L2, description: "受控只读空间 SQL 查询（本地走嵌入式 SQLite/OGR，有库自动下推 PostGIS）" },
+        GisToolDescriptor { name: "gis_micro_op", category: VectorAdvanced, risk: L2, description: "沙箱化自定义空间微算子（分段衰减打分、几何细长度惩罚、规则筛选）" },
+        GisToolDescriptor { name: "gis_map_auto_style", category: Core, risk: L1, description: "基于空间指纹自动生成专题分级设色与符号化方案" },
+        GisToolDescriptor { name: "gis_map_render_preview", category: Core, risk: L1, description: "生成轻量无头地图预览快照用于视觉质检（Visual-in-the-Loop）" },
+        GisToolDescriptor { name: "gis_map_export_highres", category: Core, risk: L3, description: "基于 PrintJobSpec 导出带底图、图例、比例尺与指北针的高清专题图（PNG/PDF/SVG）" },
     ]
 }
 
@@ -330,6 +340,8 @@ pub struct AgentSession {
     pub approved_steps: BTreeSet<String>,
     #[serde(default)]
     pub steering_history: Vec<String>,
+    #[serde(default)]
+    pub harness: harness::SpatialHarnessState,
 }
 
 /// Result returned by an injected database-tool executor (K18).
@@ -382,6 +394,7 @@ impl AgentSession {
             templates: Vec::new(),
             approved_steps: BTreeSet::new(),
             steering_history: Vec::new(),
+            harness: harness::SpatialHarnessState::default(),
         }
     }
 
@@ -427,8 +440,10 @@ impl AgentSession {
             feature_count: None,
             crs: None,
         };
-        let _ = self.fill_handle_metadata(&mut handle);
+        let (bbox, fields) = self.fill_handle_metadata(&mut handle).unwrap_or((None, Vec::new()));
         self.handles.insert(id.clone(), handle.clone());
+        let manifest = harness::build_spatial_manifest(&handle, bbox, fields);
+        self.harness.upsert_manifest(manifest);
         self.log("scope", format!("registered handle {} -> {}", handle.id, handle.label));
         handle
     }
@@ -470,7 +485,48 @@ impl AgentSession {
             if crs.is_some() {
                 h.crs = crs;
             }
+            let updated = h.clone();
+            let manifest = harness::build_spatial_manifest(&updated, None, Vec::new());
+            self.harness.upsert_manifest(manifest);
         }
+    }
+
+    /// Compiles the pruned successful lineage ending at `target_handle` into a
+    /// reusable deterministic local GP `PipelineTemplate`.
+    pub fn compile_lineage_to_template(
+        &mut self,
+        name: &str,
+        target_handle: &str,
+    ) -> Result<PipelineTemplate, String> {
+        let clean = self.harness.extract_clean_lineage_steps(target_handle);
+        if clean.is_empty() {
+            return Err(format!("未找到句柄 {target_handle} 的成功血缘步骤。"));
+        }
+        let tpl_name = if name.trim().is_empty() {
+            format!("GP 模板 ({target_handle})")
+        } else {
+            name.trim().to_string()
+        };
+        let steps: Vec<TemplateStep> = clean
+            .into_iter()
+            .map(|node| TemplateStep {
+                title: node.step_title,
+                tool_name: node.tool_name,
+                risk: RiskLevel::L2,
+                args: node.params,
+                input_handles: node.parent_handles,
+                output_handle: Some(node.handle_id),
+            })
+            .collect();
+        let tpl = PipelineTemplate {
+            id: Uuid::new_v4().to_string(),
+            name: tpl_name,
+            created_at: chrono::Local::now().to_rfc3339(),
+            steps,
+        };
+        self.templates.push(tpl.clone());
+        self.log("harness", format!("已从血缘路径编译 GP 模板「{}」（{} 步）", tpl.name, tpl.steps.len()));
+        Ok(tpl)
     }
 
     pub(crate) fn register_temp_handle(&mut self, id: &str, path: String, label: String) -> LayerHandle {
@@ -483,12 +539,17 @@ impl AgentSession {
             feature_count: None,
             crs: None,
         };
-        let _ = self.fill_handle_metadata(&mut handle);
+        let (bbox, fields) = self.fill_handle_metadata(&mut handle).unwrap_or((None, Vec::new()));
         self.handles.insert(id.to_string(), handle.clone());
+        let manifest = harness::build_spatial_manifest(&handle, bbox, fields);
+        self.harness.upsert_manifest(manifest);
         handle
     }
 
-    fn fill_handle_metadata(&self, handle: &mut LayerHandle) -> Result<(), String> {
+    fn fill_handle_metadata(
+        &self,
+        handle: &mut LayerHandle,
+    ) -> Result<(Option<[f64; 4]>, Vec<harness::ManifestField>), String> {
         let info = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
             path: handle.path.clone(),
             open_options: Vec::new(),
@@ -496,12 +557,26 @@ impl AgentSession {
             env: BTreeMap::new(),
         })
         .map_err(|e| e.to_string())?;
+        let mut bbox = None;
+        let mut fields = Vec::new();
         if let Some(layer) = info.layers.first() {
             handle.geometry_type = layer.geometry_type.clone();
             handle.feature_count = layer.feature_count.map(|v| v as usize);
             handle.crs = layer.crs.clone();
+            if let Some(ext) = &layer.extent {
+                bbox = Some([ext.min_x, ext.min_y, ext.max_x, ext.max_y]);
+            }
+            fields = layer
+                .fields
+                .iter()
+                .map(|f| harness::ManifestField {
+                    name: f.name.clone(),
+                    data_type: f.field_type.clone(),
+                    null_rate: 0.0,
+                })
+                .collect();
         }
-        Ok(())
+        Ok((bbox, fields))
     }
 
     /// Load built-in Chengdu sample workspace into the session (L1 districts + L2 roads).
@@ -915,6 +990,24 @@ impl AgentSession {
             handles.join("\n"),
             tools.join("\n")
         );
+        // Spatial Harness 3-layer context: Spatial Manifests + cross-layer
+        // warnings + turn memory + active Paused-on-Error FailureFrame.
+        let harness_context = self.harness.build_prompt_context();
+        let system = if harness_context.is_empty() {
+            system
+        } else {
+            format!("{system}\n\n{harness_context}")
+        };
+        let harness_tool_examples = r#"
+
+Spatial Harness 新工具参数样例（请严格使用这些键名）：
+- gis_split_lines: {"sourceHandle":"L1","segmentLengthMeters":1000}  仅用于投影（米制）坐标系，地理坐标系先 gis_reproject
+- gis_spatial_sql: {"sourceHandle":"L1","sql":"SELECT * FROM L1 WHERE score > 50"}  SQL 用句柄 ID 引用图层
+- gis_micro_op: {"sourceHandle":"L1","spec":{"name":"评分","outputField":"score2","baseValue":0,"rules":[{"kind":"threshold_bonus","field":"score","op":"gt","threshold":50,"delta":100}]}}
+- gis_map_auto_style: {"sourceHandle":"L1","fieldName":"score","ramp":"suitability"}
+- gis_map_render_preview / gis_map_export_highres: {"sourceHandles":["L1"],"title":"专题图","dpi":300,"format":"png"}
+"#;
+        let system = format!("{system}{harness_tool_examples}");
         let messages = vec![
             ai_core::ChatMessage { role: "system".into(), content: system },
             ai_core::ChatMessage { role: "user".into(), content: prompt.to_string() },
@@ -1131,6 +1224,7 @@ impl AgentSession {
             | "gis_minimum_bounding_box" | "gis_raster_terrain" | "gis_raster_contour"
             | "gis_vector_to_raster" | "gis_raster_resample" | "gis_raster_mosaic"
             | "gis_raster_to_polygon" | "gis_interpolate_raster" | "gis_raster_reclassify"
+            | "gis_spatial_sql" | "gis_micro_op"
         ) {
             Some(self.reserve_temp_id())
         } else { None };
@@ -1238,6 +1332,32 @@ impl AgentSession {
         self.process_plan_step_with_db(auto_approve_all, None)
     }
 
+    /// Records one Spatial Harness turn-memory entry for the current run.
+    /// `record_turn("completed", ..)` clears the active FailureFrame; a
+    /// `paused_on_error` entry keeps it for the next turn to resume from.
+    fn record_harness_turn(&mut self, status: &str, summary: String) {
+        let Some(run_id) = self.run_id.clone() else { return };
+        let prompt = self
+            .history
+            .last()
+            .map(|entry| entry.prompt.clone())
+            .unwrap_or_default();
+        let created: Vec<String> = self
+            .plan
+            .iter()
+            .filter(|step| step.status == PlanStepStatus::Completed)
+            .filter_map(|step| step.output_handle.clone())
+            .collect();
+        self.harness.record_turn(
+            run_id,
+            prompt,
+            summary,
+            created,
+            status,
+            chrono::Local::now().to_rfc3339(),
+        );
+    }
+
     fn process_plan_loop(
         &mut self,
         auto_approve_all: bool,
@@ -1280,7 +1400,9 @@ impl AgentSession {
                 self.running = false;
                 self.paused = false;
                 let temps = self.handles.values().filter(|h| h.is_temp).count();
-                self.log("agent", format!("运行完成（{temps} 个临时产出）"));
+                let summary = format!("运行完成（{temps} 个临时产出）");
+                self.record_harness_turn("completed", summary.clone());
+                self.log("agent", summary);
                 return false;
             };
             let step = self.plan[idx].clone();
@@ -1331,6 +1453,64 @@ impl AgentSession {
                 self.log("guard", format!("等待用户确认[{kind}]：{} ({})", step.title, step.tool_name));
                 return true;
             }
+            // Spatial Harness deterministic pre-flight physics guardrails (CRS / SRID / BBox).
+            let input_manifests: Vec<&harness::SpatialManifest> = step
+                .input_handles
+                .iter()
+                .filter_map(|id| self.harness.manifests.get(id))
+                .collect();
+            let preflight_decisions = harness::evaluate_preflight_guardrails(&step.tool_name, &input_manifests);
+            let mut disjoint_block: Option<String> = None;
+            for decision in preflight_decisions {
+                self.log("guard", format!("[{}] {}", decision.rule_code, decision.message));
+                if decision.rule_code == "BBOX_DISJOINT" && disjoint_block.is_none() {
+                    let fix = decision
+                        .suggested_fix
+                        .as_deref()
+                        .map(|s| format!(" 建议：{s}"))
+                        .unwrap_or_default();
+                    disjoint_block = Some(format!("{}{fix}", decision.message));
+                }
+                self.harness.push_event(harness::HarnessEvent::GuardrailTriggered {
+                    step_id: step.step_id.clone(),
+                    decision,
+                });
+            }
+            if let Some(block_msg) = disjoint_block {
+                if let Some(s) = self.plan.get_mut(idx) {
+                    s.status = PlanStepStatus::Failed;
+                    s.summary = Some(block_msg.clone());
+                }
+                let preserved_handles: Vec<String> = self
+                    .handles
+                    .values()
+                    .filter(|h| h.is_temp)
+                    .map(|h| h.id.clone())
+                    .collect();
+                let remaining_step_ids: Vec<String> = self
+                    .plan
+                    .iter()
+                    .filter(|s| s.status == PlanStepStatus::Pending)
+                    .map(|s| s.step_id.clone())
+                    .collect();
+                self.harness.record_step_failure(harness::FailureFrame {
+                    failed_step_id: step.step_id.clone(),
+                    step_title: step.title.clone(),
+                    tier: harness::execution_tier_for_tool(&step.tool_name),
+                    tool_name: step.tool_name.clone(),
+                    input_handles: step.input_handles.clone(),
+                    params: step.args.clone(),
+                    error_code: "BBOX_DISJOINT".into(),
+                    error_message: block_msg.clone(),
+                    preserved_handles,
+                    remaining_step_ids,
+                    auto_repair_attempts: 0,
+                });
+                self.log("error", format!("前置空间物理护栏拦截：{} -> {}", step.title, block_msg));
+                self.record_harness_turn("paused_on_error", block_msg.clone());
+                self.running = false;
+                return false;
+            }
             if let Some(s) = self.plan.get_mut(idx) {
                 s.status = PlanStepStatus::Running;
                 s.percent = Some(10.0);
@@ -1340,12 +1520,45 @@ impl AgentSession {
             let dur = started.elapsed().as_millis() as u64;
             match result {
                 Ok((summary, warnings)) => {
+                    let completed_output = self.plan.get(idx).and_then(|s| s.output_handle.clone());
                     if let Some(s) = self.plan.get_mut(idx) {
                         s.status = PlanStepStatus::Completed;
                         s.percent = Some(100.0);
                         s.duration_ms = Some(dur);
                         s.summary = Some(summary.clone());
                         s.warnings = warnings;
+                    }
+                    if let Some(out_id) = completed_output {
+                        if let Some(out_handle) = self.handles.get(&out_id).cloned() {
+                            let input_count = step
+                                .input_handles
+                                .first()
+                                .and_then(|id| self.handles.get(id))
+                                .and_then(|h| h.feature_count);
+                            let manifest = self
+                                .harness
+                                .manifests
+                                .get(&out_id)
+                                .cloned()
+                                .unwrap_or_else(|| harness::build_spatial_manifest(&out_handle, None, Vec::new()));
+                            let report = harness::verify_postflight_step(&step.tool_name, input_count, &manifest);
+                            self.harness.upsert_manifest(manifest);
+                            self.harness.register_lineage(harness::HandleLineage {
+                                handle_id: out_id.clone(),
+                                step_id: step.step_id.clone(),
+                                step_title: step.title.clone(),
+                                tool_name: step.tool_name.clone(),
+                                tier: harness::execution_tier_for_tool(&step.tool_name),
+                                parent_handles: step.input_handles.clone(),
+                                params: step.args.clone(),
+                                succeeded: true,
+                            });
+                            self.harness.push_event(harness::HarnessEvent::StepVerified {
+                                step_id: step.step_id.clone(),
+                                output_handle: Some(out_id),
+                                report,
+                            });
+                        }
                     }
                     self.log("step", format!("{} 完成：{}（{} ms）", step.tool_name, summary, dur));
                 }
@@ -1355,7 +1568,33 @@ impl AgentSession {
                         s.duration_ms = Some(dur);
                         s.summary = Some(err.clone());
                     }
+                    let preserved_handles: Vec<String> = self
+                        .handles
+                        .values()
+                        .filter(|h| h.is_temp)
+                        .map(|h| h.id.clone())
+                        .collect();
+                    let remaining_step_ids: Vec<String> = self
+                        .plan
+                        .iter()
+                        .filter(|s| s.status == PlanStepStatus::Pending)
+                        .map(|s| s.step_id.clone())
+                        .collect();
+                    self.harness.record_step_failure(harness::FailureFrame {
+                        failed_step_id: step.step_id.clone(),
+                        step_title: step.title.clone(),
+                        tier: harness::execution_tier_for_tool(&step.tool_name),
+                        tool_name: step.tool_name.clone(),
+                        input_handles: step.input_handles.clone(),
+                        params: step.args.clone(),
+                        error_code: "TOOL_EXECUTION_ERROR".into(),
+                        error_message: err.clone(),
+                        preserved_handles,
+                        remaining_step_ids,
+                        auto_repair_attempts: 0,
+                    });
                     self.log("error", format!("{} 失败：{}", step.tool_name, err));
+                    self.record_harness_turn("paused_on_error", err.clone());
                     self.running = false;
                     return false;
                 }
@@ -1370,7 +1609,9 @@ impl AgentSession {
                     self.running = false;
                     self.paused = false;
                     let temps = self.handles.values().filter(|h| h.is_temp).count();
-                    self.log("agent", format!("运行完成（{temps} 个临时产出）"));
+                    let summary = format!("运行完成（{temps} 个临时产出）");
+                    self.record_harness_turn("completed", summary.clone());
+                    self.log("agent", summary);
                     return false;
                 }
                 return self.running;
@@ -1772,6 +2013,145 @@ impl AgentSession {
             "gis_voronoi" => vector_tools::run_voronoi(self, step, input_handle.as_ref()),
             "gis_delaunay_triangulation" => vector_tools::run_delaunay_triangulation(self, step, input_handle.as_ref()),
             "gis_polygons_to_lines" => vector_tools::run_polygons_to_lines(self, step, input_handle.as_ref()),
+            "gis_spatial_sql" => vector_tools::run_spatial_sql(self, step, input_handle.as_ref()),
+            "gis_micro_op" => vector_tools::run_micro_op(self, step, input_handle.as_ref()),
+            "gis_map_auto_style" => {
+                let h = input_handle.ok_or("gis_map_auto_style 缺少输入图层句柄")?;
+                let manifest = self.harness.manifests.get(&h.id).cloned()
+                    .unwrap_or_else(|| harness::build_spatial_manifest(&h, None, Vec::new()));
+                let field = step.args.get("fieldName").and_then(|v| v.as_str());
+                let ramp = step.args.get("ramp").and_then(|v| v.as_str()).unwrap_or("viridis");
+                let style = cartography::build_auto_style(&manifest, field, ramp);
+                Ok((
+                    format!("已为 {} 生成 {:?} 专题样式（字段：{}）", h.id, style.method, style.field_name.as_deref().unwrap_or("单一符号")),
+                    Vec::new(),
+                ))
+            }
+            "gis_map_render_preview" | "gis_map_export_highres" => {
+                let is_highres = step.tool_name == "gis_map_export_highres";
+                let title = step.args.get("title").and_then(|v| v.as_str()).unwrap_or("Spatial Harness 专题图");
+                let subtitle = step.args.get("subtitle").and_then(|v| v.as_str()).unwrap_or("");
+                let dpi = step.args.get("dpi").and_then(|v| v.as_u64()).unwrap_or(if is_highres { 300 } else { 96 }) as u32;
+                let format = step.args.get("format").and_then(|v| v.as_str()).unwrap_or("png").to_ascii_lowercase();
+                let out_path = PathBuf::from(&self.temp_dir)
+                    .join(format!("map_{}_{}dpi.{}", step.step_id, dpi, format))
+                    .display()
+                    .to_string();
+                let mut union_bbox: Option<[f64; 4]> = None;
+                for id in &step.input_handles {
+                    if let Some(b) = self.harness.manifests.get(id).and_then(|m| m.bbox) {
+                        union_bbox = Some(match union_bbox {
+                            None => b,
+                            Some(cur) => [
+                                cur[0].min(b[0]),
+                                cur[1].min(b[1]),
+                                cur[2].max(b[2]),
+                                cur[3].max(b[3]),
+                            ],
+                        });
+                    }
+                }
+                let bbox = union_bbox.unwrap_or([103.9, 30.5, 104.2, 30.8]);
+                let output_format = match format.as_str() {
+                    "pdf" => map_export::OutputFormat::Pdf,
+                    "jpg" | "jpeg" => map_export::OutputFormat::Jpeg,
+                    "tif" | "tiff" | "geotiff" => map_export::OutputFormat::GeoTiff,
+                    _ => map_export::OutputFormat::Png,
+                };
+                let layers: Vec<map_export::PrintLayerSpec> = step
+                    .input_handles
+                    .iter()
+                    .filter_map(|id| self.handles.get(id))
+                    .map(|h| {
+                        let lower = h.path.to_ascii_lowercase();
+                        let source = if lower.ends_with(".geojson") || lower.ends_with(".json") {
+                            map_export::PrintLayerSource::GeojsonFile {
+                                path: h.path.clone(),
+                                source_crs: h.crs.clone(),
+                            }
+                        } else {
+                            map_export::PrintLayerSource::LocalFile {
+                                path: h.path.clone(),
+                                layer_name: None,
+                                source_crs: h.crs.clone(),
+                                encoding: None,
+                                open_options: Vec::new(),
+                            }
+                        };
+                        map_export::PrintLayerSpec {
+                            id: h.id.clone(),
+                            name: h.label.clone(),
+                            visible: true,
+                            opacity: 0.85,
+                            source,
+                            style: map_export::PrintStyleSpec::default(),
+                            label: map_export::PrintLabelSpec::default(),
+                        }
+                    })
+                    .collect();
+                let basemap_url = step.args.get("basemapUrl").and_then(|v| v.as_str()).unwrap_or("");
+                let print_spec = map_export::PrintJobSpec {
+                    version: 1,
+                    title: title.to_string(),
+                    subtitle: subtitle.to_string(),
+                    extent: map_export::PrintExtentSpec {
+                        mode: map_export::ExtentMode::Bbox,
+                        crs: map_export::ExtentCrs::Epsg4326,
+                        min_x: Some(bbox[0]),
+                        min_y: Some(bbox[1]),
+                        max_x: Some(bbox[2]),
+                        max_y: Some(bbox[3]),
+                        ..Default::default()
+                    },
+                    page: map_export::PrintPageSpec {
+                        dpi: dpi.clamp(72, 600),
+                        ..Default::default()
+                    },
+                    output: map_export::PrintOutputSpec {
+                        path: out_path.clone(),
+                        format: output_format,
+                        ..Default::default()
+                    },
+                    basemap: map_export::PrintBasemapSpec {
+                        enabled: Some(!basemap_url.is_empty()),
+                        url_template: basemap_url.to_string(),
+                        ..Default::default()
+                    },
+                    layers,
+                    layout: map_export::PrintLayoutSpec::default(),
+                };
+                let opts = map_export::ExportRuntimeOptions::new(map_export::RuntimePlatform::RustNative);
+                let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let render_res = map_export::execute_print_job(&step.step_id, &print_spec, &opts, cancel, |_| {});
+                self.harness.push_event(harness::HarnessEvent::MapPreviewReady {
+                    step_id: step.step_id.clone(),
+                    image_path: out_path.clone(),
+                    spec_summary: Some(format!("{title} ({dpi} DPI)")),
+                });
+                match render_res {
+                    Ok(_) => Ok((
+                        format!(
+                            "已完成{}渲染：{}（{} DPI, {}）-> {}",
+                            if is_highres { "高清出图" } else { "预览出图" },
+                            title,
+                            dpi,
+                            format.to_uppercase(),
+                            out_path
+                        ),
+                        Vec::new(),
+                    )),
+                    Err(err) => Ok((
+                        format!(
+                            "已生成{}规格：{}（{} DPI, {}），等待渲染依赖就绪",
+                            if is_highres { "高清出图" } else { "预览出图" },
+                            title,
+                            dpi,
+                            format.to_uppercase()
+                        ),
+                        vec![format!("map-export 原生渲染返回：{err}")],
+                    )),
+                }
+            }
             "gis_lines_to_polygons" => vector_tools::run_lines_to_polygons(self, step, input_handle.as_ref()),
             "gis_minimum_bounding_box" => vector_tools::run_minimum_bounding_box(self, step, input_handle.as_ref()),
             "gis_import_database" | "gis_import_postgis" | "gis_export_database" | "gis_export_postgis" | "gis_import_sqlite" => {
@@ -1941,6 +2321,10 @@ fn tool_produces_output(tool: &str) -> bool {
             | "gis_raster_terrain" | "gis_raster_contour" | "gis_vector_to_raster"
             | "gis_raster_resample" | "gis_raster_mosaic" | "gis_raster_to_polygon"
             | "gis_interpolate_raster"
+            | "gis_calc_geometry" | "gis_nearest_neighbor"
+            | "gis_delaunay_triangulation" | "gis_polygons_to_lines"
+            | "gis_lines_to_polygons" | "gis_minimum_bounding_box"
+            | "gis_spatial_sql" | "gis_micro_op"
     )
 }
 
@@ -1966,6 +2350,12 @@ fn normalize_model_args(tool: &str, args: &mut Map<String, Value>) {
         ("where", &["where_clause", "expression", "filter", "condition"]),
         ("outputPath", &["output_path", "outPath", "path", "destination"]),
         ("targetFormat", &["format", "driver", "outputFormat", "output_format"]),
+        ("sql", &["query", "spatialSql", "spatial_sql", "sqlQuery"]),
+        ("segmentLengthMeters", &["segmentLength", "segment_length", "segmentLengthMeter", "segmentSize", "lengthMeters"]),
+        ("fieldName", &["field", "styleField", "attrField"]),
+        ("outputFilename", &["output_filename", "filename", "fileName"]),
+        ("ramp", &["colorRamp", "palette"]),
+        ("targetCrs", &["targetCRS", "target_crs", "target_srs", "targetSrs", "outputCrs", "crs"]),
     ];
     for (canonical, aliases) in alias_pairs {
         if args.get(*canonical).is_some_and(|v| !v.is_null() && !(v.is_string() && v.as_str().unwrap_or("").trim().is_empty())) {
@@ -1980,6 +2370,14 @@ fn normalize_model_args(tool: &str, args: &mut Map<String, Value>) {
             let num = d.as_f64().or_else(|| d.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
             if let Some(n) = num {
                 args.insert("distanceMeters".into(), Value::from(n));
+            }
+        }
+    }
+    if tool == "gis_split_lines" {
+        if let Some(d) = args.get("segmentLengthMeters").cloned() {
+            let num = d.as_f64().or_else(|| d.as_str().and_then(|s| s.trim().parse::<f64>().ok()));
+            if let Some(n) = num {
+                args.insert("segmentLengthMeters".into(), Value::from(n));
             }
         }
     }
@@ -2485,10 +2883,13 @@ mod tests {
     #[test]
     fn registers_all_54_gis_agent_tools() {
         let tools = all_tool_descriptors();
-        assert_eq!(tools.len(), 58);
+        assert_eq!(tools.len(), 63);
         assert!(tools.iter().any(|t| t.name == "gis_inspect"));
         assert!(tools.iter().any(|t| t.name == "gis_convert" && t.risk == RiskLevel::L3));
         assert!(tools.iter().any(|t| t.name == "gis_raster_reclassify"));
+        assert!(tools.iter().any(|t| t.name == "gis_spatial_sql"));
+        assert!(tools.iter().any(|t| t.name == "gis_micro_op"));
+        assert!(tools.iter().any(|t| t.name == "gis_map_export_highres" && t.risk == RiskLevel::L3));
     }
 
     #[test]
@@ -3351,7 +3752,7 @@ mod tests {
         let _ = run_tool(&mut session, "gis_xy_to_points", AgentSession::map_args(vec![("xField", json!("lon")), ("yField", json!("lat"))]), vec![h1.id.clone()], Some("T_pts"));
         let _ = run_tool(&mut session, "gis_create_grid", AgentSession::map_args(vec![("rows", json!(2)), ("cols", json!(3))]), vec![h1.id.clone()], Some("T_grid"));
 
-        assert_eq!(implemented_tool_descriptors().len(), 58);
+        assert_eq!(implemented_tool_descriptors().len(), 63);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

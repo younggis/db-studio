@@ -3,8 +3,12 @@ import type {
   CheckpointDecision,
   DatasetHandle,
   EditableFieldSpec,
+  FailureFrame,
+  GuardrailDecision,
   PlanStepSummary,
   SessionScopeSummary,
+  SpatialManifest,
+  VerifierReport,
 } from "@db-studio/gis-agent";
 
 /** Ring buffer limit for live logs (per run) to keep legacy WebView2 responsive. */
@@ -24,6 +28,8 @@ export interface GisAgentLogLine {
 export interface GisAgentUiPlanStep extends PlanStepSummary {
   percent?: number;
   warnings?: string[];
+  verifierReport?: VerifierReport;
+  guardrailDecisions?: GuardrailDecision[];
 }
 
 export interface PendingGisCheckpoint {
@@ -47,6 +53,10 @@ export interface GisAgentUiState {
   logSequence: number;
   pendingCheckpoints: PendingGisCheckpoint[];
   finalOutputs: DatasetHandle[];
+  manifests: Record<string, SpatialManifest>;
+  failureFrame?: FailureFrame;
+  previewImagesByStep: Record<string, string>;
+  turnHistory: Array<{ turnId: string; summary: string; activeHandles: string[] }>;
   error?: string;
   lastMessage?: string;
 }
@@ -60,6 +70,9 @@ export function createInitialGisAgentState(): GisAgentUiState {
     logSequence: 0,
     pendingCheckpoints: [],
     finalOutputs: [],
+    manifests: {},
+    previewImagesByStep: {},
+    turnHistory: [],
   };
 }
 
@@ -97,6 +110,8 @@ export function reduceGisAgentEvent(state: GisAgentUiState, event: AgentRunEvent
             ...step,
             ...(existing?.percent !== undefined ? { percent: existing.percent } : {}),
             ...(existing?.warnings ? { warnings: existing.warnings } : {}),
+            ...(existing?.verifierReport ? { verifierReport: existing.verifierReport } : {}),
+            ...(existing?.guardrailDecisions ? { guardrailDecisions: existing.guardrailDecisions } : {}),
           };
         }),
       };
@@ -192,6 +207,63 @@ export function reduceGisAgentEvent(state: GisAgentUiState, event: AgentRunEvent
         pendingCheckpoints: [],
         error: event.error,
       };
+    case "harness_event": {
+      const harnessEvent = event.event;
+      switch (harnessEvent.type) {
+        case "manifest_ready":
+          return {
+            ...state,
+            manifests: {
+              ...state.manifests,
+              [harnessEvent.manifest.handleId]: harnessEvent.manifest,
+            },
+          };
+        case "guardrail_triggered":
+          return {
+            ...state,
+            plan: updateStep(state.plan, harnessEvent.stepId, (step) => ({
+              ...step,
+              guardrailDecisions: [...(step.guardrailDecisions ?? []), harnessEvent.decision],
+            })),
+          };
+        case "step_verified":
+          return {
+            ...state,
+            plan: updateStep(state.plan, harnessEvent.stepId, (step) => ({
+              ...step,
+              verifierReport: harnessEvent.report,
+            })),
+          };
+        case "paused_on_error":
+          return {
+            ...state,
+            failureFrame: harnessEvent.frame,
+          };
+        case "map_preview_ready":
+          return {
+            ...state,
+            previewImagesByStep: {
+              ...state.previewImagesByStep,
+              [harnessEvent.stepId]: harnessEvent.imagePath,
+            },
+          };
+        case "turn_completed":
+          return {
+            ...state,
+            failureFrame: undefined,
+            turnHistory: [
+              ...state.turnHistory,
+              {
+                turnId: harnessEvent.turnId,
+                summary: harnessEvent.summary,
+                activeHandles: harnessEvent.activeHandles,
+              },
+            ].slice(-12),
+          };
+        default:
+          return state;
+      }
+    }
     default:
       return state;
   }

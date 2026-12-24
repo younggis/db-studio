@@ -260,6 +260,11 @@ export type AgentRunEvent = {
     error: string;
     recoverable: boolean;
     timestamp: string;
+} | {
+    type: "harness_event";
+    runId: string;
+    event: import("./harness.js").HarnessEvent;
+    timestamp: string;
 };
 export interface StartRunInput {
     sessionId: string;
@@ -273,6 +278,8 @@ export interface StartRunInput {
     autoApproveAllSteps?: boolean;
     /** Optional pre-validated live SessionScope used internally by the sidecar. */
     scope?: SessionScope;
+    /** Optional session-scoped 3-layer Spatial Harness memory for multi-turn continuity. */
+    harnessMemory?: import("./harness.js").SpatialHarnessMemory;
 }
 export interface GisAgentEngine {
     readonly engineId: "builtin-ts" | "codex-mcp";

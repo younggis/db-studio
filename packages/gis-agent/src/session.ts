@@ -11,6 +11,7 @@ import {
   type PostgisExecutorFactory,
 } from "@db-studio/gis";
 import { BuiltinTsAgentEngine, type AgentRuntimeFactory, type AgentSystemPromptBuilder } from "./engine.js";
+import { SpatialHarnessMemory, buildSessionManifests } from "./harness.js";
 import {
   ScopeGuard,
   buildScopeSummary,
@@ -94,6 +95,7 @@ interface SessionRecord {
   eventsByRun: Map<string, AgentRunEvent[]>;
   runFiles: Map<string, string>;
   runStatuses: Map<string, { status: string; startedAt: number }>;
+  harnessMemory: SpatialHarnessMemory;
 }
 
 function publicError(error: unknown): Error {
@@ -234,6 +236,20 @@ export class GisAgentSessionManager {
       this.persistQueue = this.persistQueue
         .then(() => appendFile(logFile, line, "utf8"))
         .catch(() => undefined);
+      if (
+        event.type === "run_completed" ||
+        event.type === "run_failed" ||
+        (event.type === "harness_event" &&
+          (event.event.type === "step_verified" ||
+            event.event.type === "paused_on_error" ||
+            event.event.type === "turn_completed"))
+      ) {
+        const memoryFile = path.join(record.sessionDir, "harness-memory.json");
+        const payload = JSON.stringify(record.harnessMemory.serialize(), null, 2);
+        this.persistQueue = this.persistQueue
+          .then(() => writeFile(memoryFile, payload, "utf8"))
+          .catch(() => undefined);
+      }
       const runStatus = record.runStatuses.get(event.runId) ?? { status: "running", startedAt: Date.now() };
       if (event.type === "run_completed") runStatus.status = "completed";
       else if (event.type === "run_aborted") runStatus.status = "aborted";
@@ -257,7 +273,17 @@ export class GisAgentSessionManager {
       eventsByRun: new Map(),
       runFiles: new Map(),
       runStatuses: new Map(),
+      harnessMemory: new SpatialHarnessMemory(),
     };
+    const persistedMemoryPath = path.join(sessionDir, "harness-memory.json");
+    if (existsSync(persistedMemoryPath)) {
+      try {
+        const raw = await readFile(persistedMemoryPath, "utf8");
+        record.harnessMemory.restore(JSON.parse(raw));
+      } catch {
+        // Ignore malformed or partial harness memory snapshots.
+      }
+    }
     this.sessions.set(scope.sessionId, record);
     return record;
   }
@@ -490,6 +516,7 @@ export class GisAgentSessionManager {
       userPrompt: prompt,
       scopeSnapshot: buildScopeSummary(record.scope, { autoApproveTempSteps: autoApproveTempSteps || autoApproveAllSteps }),
       scope: record.scope,
+      harnessMemory: record.harnessMemory,
       modelClient,
       autoApproveTempSteps,
       autoApproveAllSteps,
@@ -521,6 +548,50 @@ export class GisAgentSessionManager {
 
   async waitForRun(runId: string): Promise<void> {
     await this.requireRun(runId).engine.waitForRun(runId);
+  }
+
+  getSessionHarnessState(sessionId: string) {
+    const record = this.requireSession(sessionId);
+    return {
+      manifests: buildSessionManifests(record.scope),
+      turnMemory: record.harnessMemory.getTurnMemory(),
+      failureFrame: record.harnessMemory.getFailureFrame(),
+      lineage: record.harnessMemory.getAllLineage(),
+    };
+  }
+
+  extractCleanLineage(sessionId: string, targetHandle: DatasetHandleId) {
+    const record = this.requireSession(sessionId);
+    return record.harnessMemory.extractCleanLineageSteps(targetHandle);
+  }
+
+  compileLineageToTemplate(
+    sessionId: string,
+    input: { name: string; description?: string; targetHandle: DatasetHandleId; sourceRunId?: string },
+  ): GisPipelineTemplate {
+    const record = this.requireSession(sessionId);
+    const cleanNodes = record.harnessMemory.extractCleanLineageSteps(input.targetHandle);
+    if (cleanNodes.length === 0) {
+      throw new Error(`未找到目标句柄 ${input.targetHandle} 的有效血缘步骤，无法固化为 GP 模板。`);
+    }
+    const plan = cleanNodes.map((node, index) => ({
+      stepId: node.stepId,
+      index,
+      title: node.stepTitle,
+      toolName: node.toolName,
+      risk: "L1" as const,
+      status: "completed" as const,
+      args: node.params,
+      inputHandles: node.parentHandles as DatasetHandleId[],
+      outputHandle: node.handleId as DatasetHandleId,
+    }));
+    return compilePipelineTemplate({
+      name: input.name,
+      description: input.description ?? `由 Spatial Harness 血缘剪枝自动固化（目标产出：${input.targetHandle}）`,
+      sourceRunId: input.sourceRunId ?? `lineage-${sessionId}`,
+      plan,
+      scope: record.scope,
+    });
   }
 
   getRunEvents(runId: string): AgentRunEvent[] {

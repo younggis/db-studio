@@ -1172,7 +1172,11 @@ where
             )));
         }
 
-        let layer = (lib.GDALDatasetGetLayerByName)(ds, c_layer.as_ptr());
+        let mut layer = (lib.GDALDatasetGetLayerByName)(ds, c_layer.as_ptr());
+        if layer.is_null() {
+            // Fallback to first layer when layer name differs (e.g. GPKG/GeoJSON auto-named layers).
+            layer = (lib.GDALDatasetGetLayer)(ds, 0);
+        }
         if layer.is_null() {
             (lib.GDALClose)(ds);
             return Err(GisCoreError::GdalError(format!(

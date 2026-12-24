@@ -17,11 +17,11 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn tool_registry_has_all_58_unique_tools() {
+fn tool_registry_has_all_63_unique_tools() {
     let tools = all_tool_descriptors();
-    assert_eq!(tools.len(), 58, "tool registry length");
+    assert_eq!(tools.len(), 63, "tool registry length");
     let unique: std::collections::BTreeSet<&str> = tools.iter().map(|t| t.name).collect();
-    assert_eq!(unique.len(), 58, "tool names must be unique");
+    assert_eq!(unique.len(), 63, "tool names must be unique");
     for required in [
         "gis_inspect",
         "gis_attribute_filter",
@@ -31,6 +31,11 @@ fn tool_registry_has_all_58_unique_tools() {
         "gis_minimum_bounding_box",
         "gis_import_database",
         "gis_export_database",
+        "gis_spatial_sql",
+        "gis_micro_op",
+        "gis_map_auto_style",
+        "gis_map_render_preview",
+        "gis_map_export_highres",
     ] {
         assert!(unique.contains(required), "missing tool {required}");
     }

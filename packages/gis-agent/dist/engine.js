@@ -7,6 +7,7 @@ import { defaultAgentSystemPrompt } from "./prompt.js";
 import { ApprovalGate } from "./approval.js";
 import { buildScopeContext, sanitizeValueForModel, serializeToolError, trimToolHistory, } from "./context.js";
 import { TOPOLOGY_GUARDED_TOOLS, evaluateGuardrails, previewFormatGuardrailWarnings, substituteHandles, toolInputHandles, topologyCheckpointOptions, } from "./guardrails.js";
+import { buildSessionManifests, buildSpatialManifest, evaluateSpatialPreflight, executionTierForTool, verifyPostflightHandle, } from "./harness.js";
 import { ScopeGuard, buildScopeSummary, datasetHandleFromInfo, isRasterHandle, statSignature } from "./scope.js";
 import { defaultTemplateInputMapping, instantiateTemplateStepArgs, validatePipelineTemplate, validateTemplateMapping, } from "./templates.js";
 import { GisToolRegistry, datasetHandleFromAnalysisResult, } from "./tools.js";
@@ -31,6 +32,15 @@ function isAbortLike(error) {
 function toolTitle(descriptor) {
     const first = descriptor.description.split(/[，。.]/).map((part) => part.trim()).filter(Boolean)[0];
     return first ? `${descriptor.name} · ${first.slice(0, 40)}` : descriptor.name;
+}
+/** Raised when a deterministic Spatial Harness pre-flight guardrail blocks a step. */
+class SpatialGuardrailBlockError extends Error {
+    ruleCode;
+    constructor(ruleCode, message) {
+        super(message);
+        this.name = "SpatialGuardrailBlockError";
+        this.ruleCode = ruleCode;
+    }
 }
 export class BuiltinTsAgentEngine {
     engineId = "builtin-ts";
@@ -241,7 +251,8 @@ export class BuiltinTsAgentEngine {
     systemPrompt(run) {
         const summary = buildScopeSummary(run.scope, { autoApproveTempSteps: run.input.autoApproveTempSteps });
         const knowledgeOnly = run.scope.activeInputs.size === 0;
-        const defaultPrompt = defaultAgentSystemPrompt({ scopeSummary: summary, knowledgeOnly });
+        const harnessContext = run.input.harnessMemory?.formatPromptContext(run.scope);
+        const defaultPrompt = defaultAgentSystemPrompt({ scopeSummary: summary, knowledgeOnly, harnessContext });
         if (!this.systemPromptBuilder)
             return defaultPrompt;
         return this.systemPromptBuilder({
@@ -258,6 +269,15 @@ export class BuiltinTsAgentEngine {
                 { role: "user", content: run.input.userPrompt },
             ];
             this.emitEvent({ type: "run_started", runId: run.runId, sessionId: run.sessionId });
+            if (run.input.harnessMemory) {
+                for (const manifest of buildSessionManifests(run.scope)) {
+                    this.emitEvent({
+                        type: "harness_event",
+                        runId: run.runId,
+                        event: { type: "manifest_ready", manifest },
+                    });
+                }
+            }
             await this.runLoop(run);
             if (run.status === "running") {
                 run.status = "completed";
@@ -357,6 +377,32 @@ export class BuiltinTsAgentEngine {
             if (toolCalls.length === 0) {
                 run.messages.push({ role: "assistant", content: result.content ?? "" });
                 run.status = "completed";
+                const turnSummary = (result.content ?? "").trim() || `完成 ${run.plan.length} 个步骤`;
+                const createdIds = run.createdHandles.map((h) => h.handleId);
+                // A run that ended after a failed step is a Paused-on-Error turn: keep the
+                // FailureFrame so the next turn's prompt can resume from the preserved
+                // handles instead of silently clearing the failure context.
+                const hadFailedStep = run.plan.some((s) => s.status === "failed");
+                run.input.harnessMemory?.recordTurn({
+                    turnId: run.runId,
+                    userPrompt: run.input.userPrompt,
+                    summary: turnSummary.slice(0, 300),
+                    createdHandles: createdIds,
+                    status: hadFailedStep ? "paused_on_error" : "completed",
+                    timestamp: this.timestamp(),
+                });
+                if (run.input.harnessMemory && !hadFailedStep) {
+                    this.emitEvent({
+                        type: "harness_event",
+                        runId: run.runId,
+                        event: {
+                            type: "turn_completed",
+                            turnId: run.runId,
+                            summary: turnSummary.slice(0, 300),
+                            activeHandles: [...run.scope.activeInputs.keys(), ...run.scope.tempLayers.keys()],
+                        },
+                    });
+                }
                 this.emitEvent({
                     type: "run_completed",
                     runId: run.runId,
@@ -447,6 +493,20 @@ export class BuiltinTsAgentEngine {
                 this.log(run, "warn", "guard", warning, stepId);
             if (evaluation.blockedReason) {
                 throw new Error(evaluation.blockedReason);
+            }
+            // Spatial Harness deterministic pre-flight physics guardrails (CRS / SRID / BBox).
+            const inputManifests = sourceHandles.map((h) => buildSpatialManifest(h));
+            const spatialDecisions = evaluateSpatialPreflight(toolName, inputManifests);
+            for (const decision of spatialDecisions) {
+                this.emitEvent({
+                    type: "harness_event",
+                    runId: run.runId,
+                    event: { type: "guardrail_triggered", stepId, decision },
+                });
+                this.log(run, "warn", "guard", `[${decision.ruleCode}] ${decision.message}`, stepId);
+                if (decision.ruleCode === "BBOX_DISJOINT") {
+                    throw new SpatialGuardrailBlockError(decision.ruleCode, `${decision.message}${decision.suggestedFix ? ` 建议：${decision.suggestedFix}` : ""}`);
+                }
             }
             // Ambiguity guardrails (missing CRS, ambiguous projection zone).
             if (evaluation.ambiguities.length > 0) {
@@ -680,6 +740,27 @@ export class BuiltinTsAgentEngine {
                     warnings: [message],
                     timestamp: this.timestamp(),
                 });
+                if (run.input.harnessMemory) {
+                    const frame = {
+                        failedStepId: stepId,
+                        stepTitle: step.title,
+                        tier: executionTierForTool(toolName),
+                        toolName,
+                        inputHandles: step.inputHandles ?? [],
+                        params: step.args ?? {},
+                        errorCode: "TOOL_EXECUTION_ERROR",
+                        errorMessage: message,
+                        preservedHandles: [...run.scope.tempLayers.keys()],
+                        remainingStepIds: run.plan.filter((s) => s.status === "pending").map((s) => s.stepId),
+                        autoRepairAttempts: 0,
+                    };
+                    run.input.harnessMemory.recordFailure(frame);
+                    this.emitEvent({
+                        type: "harness_event",
+                        runId: run.runId,
+                        event: { type: "paused_on_error", frame },
+                    });
+                }
                 this.log(run, "error", "agent", `工具 ${toolName} 失败：${message}`, stepId);
                 run.messages.push({
                     role: "tool",
@@ -709,6 +790,52 @@ export class BuiltinTsAgentEngine {
                 const created = run.scope.tempLayers.get(outcome.outputHandle);
                 if (created && !run.createdHandles.some((handle) => handle.handleId === created.handleId && handle.resolvedPath === created.resolvedPath)) {
                     run.createdHandles.push(created);
+                }
+                if (created && run.input.harnessMemory) {
+                    const inputCounts = (step.inputHandles ?? [])
+                        .map((id) => run.scope.activeInputs.get(id) ?? run.scope.tempLayers.get(id))
+                        .map((h) => h?.metadata.featureCount)
+                        .filter((n) => typeof n === "number");
+                    const primaryInputCount = inputCounts[0];
+                    const outManifest = buildSpatialManifest(created);
+                    const verifierReport = verifyPostflightHandle(toolName, primaryInputCount, outManifest);
+                    run.input.harnessMemory.registerLineage({
+                        handleId: created.handleId,
+                        stepId,
+                        stepTitle: step.title,
+                        toolName,
+                        tier: executionTierForTool(toolName),
+                        parentHandles: step.inputHandles ?? [],
+                        params: step.args ?? {},
+                        succeeded: true,
+                    });
+                    this.emitEvent({
+                        type: "harness_event",
+                        runId: run.runId,
+                        event: {
+                            type: "step_verified",
+                            stepId,
+                            outputHandle: created.handleId,
+                            report: verifierReport,
+                        },
+                    });
+                }
+            }
+            if (run.input.harnessMemory && (toolName === "gis_map_render_preview" || toolName === "gis_map_export_highres")) {
+                const previewPath = typeof outcome.data?.outputPath === "string" ? outcome.data.outputPath : "";
+                // Only announce a preview image when the Web runtime actually rendered
+                // one; the TS edition only produces a PrintJobSpec (see status matrix).
+                if (previewPath && existsSync(previewPath)) {
+                    this.emitEvent({
+                        type: "harness_event",
+                        runId: run.runId,
+                        event: {
+                            type: "map_preview_ready",
+                            stepId,
+                            imagePath: previewPath,
+                            specSummary: outcome.summary,
+                        },
+                    });
                 }
             }
             this.emitEvent({ type: "step_progress", runId: run.runId, stepId, percent: 100, timestamp: this.timestamp() });
@@ -748,6 +875,27 @@ export class BuiltinTsAgentEngine {
             if (step.status === "pending" || step.status === "waiting_approval")
                 step.status = "failed";
             this.emitEvent({ type: "plan_updated", runId: run.runId, steps: run.plan });
+            if (run.input.harnessMemory) {
+                const frame = {
+                    failedStepId: stepId,
+                    stepTitle: step.title,
+                    tier: executionTierForTool(toolName),
+                    toolName,
+                    inputHandles: step.inputHandles ?? [],
+                    params: step.args ?? {},
+                    errorCode: error instanceof SpatialGuardrailBlockError ? error.ruleCode : "WORKFLOW_ERROR",
+                    errorMessage: message,
+                    preservedHandles: [...run.scope.tempLayers.keys()],
+                    remainingStepIds: run.plan.filter((s) => s.status === "pending").map((s) => s.stepId),
+                    autoRepairAttempts: 0,
+                };
+                run.input.harnessMemory.recordFailure(frame);
+                this.emitEvent({
+                    type: "harness_event",
+                    runId: run.runId,
+                    event: { type: "paused_on_error", frame },
+                });
+            }
             this.log(run, "error", "agent", `工具 ${toolName} 执行失败：${message}`, stepId);
             run.messages.push({
                 role: "tool",

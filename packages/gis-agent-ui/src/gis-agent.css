@@ -1677,3 +1677,646 @@
     padding-right: 0;
   }
 }
+
+/* Spatial Harness Workspace Widgets (#7) */
+.sh-manifest-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 12px 0;
+}
+.sh-manifest-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sh-manifest-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #1e293b;
+  font-size: 11px;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
+}
+.sh-manifest-pill:hover {
+  border-color: #3b82f6;
+  background: #eff6ff;
+}
+.sh-pill-handle {
+  font-weight: 700;
+  color: #1d4ed8;
+}
+.sh-pill-meta {
+  color: #475569;
+}
+.sh-cross-warning-banner {
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid #fcd34d;
+  background: #fffbeb;
+  color: #92400e;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.sh-step-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+.sh-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+}
+.sh-badge-pass {
+  background: #dcfce7;
+  color: #166534;
+}
+.sh-badge-warn {
+  background: #fef3c7;
+  color: #92400e;
+}
+.sh-badge-fail {
+  background: #fee2e2;
+  color: #991b1b;
+}
+.sh-paused-card {
+  margin: 6px 12px 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid #fca5a5;
+  background: #fef2f2;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sh-paused-header {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12px;
+}
+.sh-paused-tag {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #dc2626;
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+}
+.sh-paused-step {
+  font-weight: 600;
+  color: #7f1d1d;
+}
+.sh-paused-error {
+  font-family: var(--ga-mono, monospace);
+  font-size: 11px;
+  color: #991b1b;
+  word-break: break-word;
+}
+.sh-paused-meta {
+  font-size: 11px;
+  color: #7f1d1d;
+}
+.sh-paused-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 2px;
+}
+.sh-btn {
+  padding: 4px 10px;
+  border-radius: 6px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.sh-btn:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+.sh-btn-primary {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+.sh-btn-primary:hover {
+  background: #1d4ed8;
+}
+.sh-btn-subtle {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.sh-lineage-bar {
+  margin: 6px 12px 0;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.sh-lineage-nodes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 11px;
+  color: #334155;
+}
+.sh-lineage-node {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+}
+.sh-lineage-arrow {
+  color: #94a3b8;
+}
+.sh-print-preview {
+  margin: 6px 12px 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid #c7d2fe;
+  background: #eef2ff;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sh-print-header {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #312e81;
+}
+.sh-print-path {
+  font-weight: 400;
+  color: #4338ca;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-print-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.sh-chip {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid #a5b4fc;
+  background: #ffffff;
+  color: #3730a3;
+  font-size: 11px;
+  cursor: pointer;
+}
+.sh-chip:hover {
+  background: #e0e7ff;
+}
+
+/* ==========================================================================
+   DeepSeek HARNESS Inspired 3-Pane Workspace Skin (#7)
+   Legacy WebView2 109 safe (no backdrop-filter, no color-mix).
+   ========================================================================== */
+.sh-harness-panel {
+  background: #ffffff;
+  border-color: #e5e7eb;
+}
+.sh-harness-head {
+  background: #ffffff;
+  border-bottom: 1px solid #eef0f4;
+  padding: 10px 16px;
+}
+.sh-harness-logo {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: #111827;
+  color: #ffffff;
+}
+.sh-harness-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: #111827;
+  color: #ffffff;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  line-height: 1.5;
+}
+.sh-preview-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #ebf3fe;
+  color: #3b82f6;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.sh-canvas-toggle.is-active {
+  background: #eff6ff;
+  color: #2563eb;
+}
+
+/* 3-Pane Layout: Left Rail | Center Conversation | Right Collapsible Spatial Canvas */
+.gis-agent-root.is-maximized .gis-agent-body.sh-harness-body.has-rail,
+.gis-agent-root.is-standalone .gis-agent-body.sh-harness-body.has-rail {
+  display: grid;
+  grid-template-columns: 232px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: #ffffff;
+}
+.gis-agent-root.is-maximized .gis-agent-body.sh-harness-body.has-rail.has-preview,
+.gis-agent-root.is-standalone .gis-agent-body.sh-harness-body.has-rail.has-preview {
+  grid-template-columns: 232px minmax(0, 1.15fr) minmax(340px, 0.9fr);
+}
+.gis-agent-root.is-maximized .sh-harness-body.has-rail .gis-agent-main-column,
+.gis-agent-root.is-standalone .sh-harness-body.has-rail .gis-agent-main-column {
+  order: 2;
+  padding: 18px 24px 20px;
+  background: #ffffff;
+}
+.gis-agent-root.is-maximized .sh-harness-body.has-rail .gis-agent-preview-column,
+.gis-agent-root.is-standalone .sh-harness-body.has-rail .gis-agent-preview-column {
+  order: 3;
+  padding: 14px 16px;
+  border-left: 1px solid #eef0f4;
+  background: #fafbfc;
+}
+
+/* Left Rail */
+.sh-harness-rail {
+  order: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 10px;
+  background: #f7f8fa;
+  border-right: 1px solid #eaedf2;
+  min-height: 0;
+  overflow-y: auto;
+}
+.sh-rail-new-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 36px;
+  border-radius: 10px;
+  border: 1px solid #e2e6ee;
+  background: #ffffff;
+  color: #1f2937;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+.sh-rail-new-btn:hover:not(:disabled) {
+  background: #f3f6fb;
+  border-color: #cbd5e1;
+}
+.sh-rail-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.sh-rail-nav-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: #374151;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+.sh-rail-nav-item:hover {
+  background: #eceff4;
+}
+.sh-rail-nav-item.is-active {
+  background: #e8eef9;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.sh-rail-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #8b95a5;
+}
+.sh-rail-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+.sh-rail-empty {
+  padding: 8px 10px;
+  font-size: 11px;
+  color: #9ca3af;
+  line-height: 1.5;
+}
+.sh-rail-layer-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #374151;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.sh-rail-layer-item:hover {
+  background: #eceff4;
+}
+.sh-rail-handle {
+  flex: none;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: #e5eaf3;
+  color: #1e3a5f;
+  font-size: 10px;
+  font-weight: 700;
+}
+.sh-rail-layer-item.is-temp .sh-rail-handle {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+.sh-rail-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-rail-subhead {
+  padding: 10px 10px 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #94a3b8;
+}
+.sh-rail-session-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #4b5563;
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.sh-rail-session-item:hover:not(:disabled) {
+  background: #eceff4;
+}
+.sh-rail-session-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-rail-session-time {
+  flex: none;
+  font-size: 10px;
+  color: #9ca3af;
+}
+
+/* Center Hero & Floating Composer */
+.sh-harness-chat {
+  background: transparent;
+  border: none;
+  padding: 0;
+  box-shadow: none;
+}
+.sh-harness-chat.is-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 36px 8px 18px;
+  background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
+  background-size: 18px 18px;
+  border-radius: 16px;
+}
+.sh-harness-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+  width: 100%;
+  max-width: 720px;
+}
+.sh-harness-hero-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.sh-harness-hero-title h2 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  color: #111827;
+  letter-spacing: 0.02em;
+}
+.sh-harness-hero-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #111827;
+  color: #ffffff;
+}
+.sh-harness-context-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
+  width: 100%;
+}
+.sh-context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #374151;
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.sh-context-chip.is-btn {
+  cursor: pointer;
+}
+.sh-context-chip.is-btn:hover {
+  border-color: #cbd5e1;
+  background: #f8fafc;
+}
+.sh-harness-composer {
+  width: 100%;
+  max-width: 720px;
+  margin: 0 auto;
+  padding: 10px 12px 10px 14px;
+  border-radius: 16px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.sh-harness-composer:focus-within {
+  border-color: #93c5fd;
+  box-shadow: 0 8px 28px rgba(37, 99, 235, 0.09), 0 1px 4px rgba(15, 23, 42, 0.05);
+}
+.sh-harness-textarea {
+  padding: 2px 0 !important;
+  font-size: 13px !important;
+  line-height: 1.55 !important;
+  color: #111827 !important;
+  background: transparent !important;
+}
+.sh-harness-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 6px;
+}
+.sh-composer-left,
+.sh-composer-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sh-composer-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #374151;
+  cursor: pointer;
+}
+.sh-composer-plus:hover:not(:disabled) {
+  background: #f3f4f6;
+  border-color: #cbd5e1;
+}
+.sh-composer-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: #f3f4f6;
+  color: #4b5563;
+  font-size: 11.5px;
+  cursor: pointer;
+}
+.sh-composer-mode-pill:hover {
+  background: #e5e7eb;
+  color: #111827;
+}
+.sh-composer-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #ebf3fe;
+  color: #2563eb;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.sh-composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 999px;
+  border: none;
+  background: #cbd5e1;
+  color: #ffffff;
+  cursor: not-allowed;
+  transition: background-color 0.15s ease;
+}
+.sh-composer-send.is-ready {
+  background: #4f86f7;
+  cursor: pointer;
+}
+.sh-composer-send.is-ready:hover {
+  background: #2563eb;
+}
+
+@media (max-width: 1080px) {
+  .gis-agent-root.is-maximized .gis-agent-body.sh-harness-body.has-rail,
+  .gis-agent-root.is-standalone .gis-agent-body.sh-harness-body.has-rail,
+  .gis-agent-root.is-maximized .gis-agent-body.sh-harness-body.has-rail.has-preview,
+  .gis-agent-root.is-standalone .gis-agent-body.sh-harness-body.has-rail.has-preview {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto;
+    overflow-y: auto;
+  }
+  .sh-harness-rail {
+    display: none;
+  }
+  .gis-agent-root.is-maximized .sh-harness-body.has-rail .gis-agent-preview-column,
+  .gis-agent-root.is-standalone .sh-harness-body.has-rail .gis-agent-preview-column {
+    border-left: none;
+    border-top: 1px solid #eef0f4;
+  }
+}

@@ -523,4 +523,47 @@ describe.skipIf(!gdalAvailable)("GisAgentSessionManager", () => {
       .rejects.toThrow(/未配置可用的 AI 对话模型/);
     await manager.dispose();
   }, 300_000);
+
+  it("persists harness memory (turn, lineage) to harness-memory.json and restores it for a reopened session", async () => {
+    const dataDirectory = path.join(root, "data-harness-memory");
+    mkdirSync(dataDirectory, { recursive: true });
+    let calls = 0;
+    const modelClient: AgentModelClient = async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          content: "空间 SQL",
+          toolCalls: [toolCall("c1", "gis_spatial_sql", { sourceHandle: "L1", sql: "SELECT * FROM L1 WHERE value > 5" })],
+        };
+      }
+      return { content: "已完成查询。", toolCalls: [] };
+    };
+    const manager = new GisAgentSessionManager({ dataDirectory, env, modelClient });
+    await manager.createSession({ sessionId: "harness-persist", files: [fixture] });
+    const { runId } = await manager.startRun({ sessionId: "harness-persist", prompt: "空间 SQL 查询", autoApproveTempSteps: true });
+    await manager.waitForRun(runId);
+
+    const memoryFile = path.join(dataDirectory, "gis-agent-sessions", "harness-persist", "harness-memory.json");
+    await vi.waitFor(() => expect(existsSync(memoryFile)).toBe(true), { timeout: 5_000 });
+    const snapshot = JSON.parse(readFileSync(memoryFile, "utf8")) as {
+      turnMemory: Array<{ status: string }>;
+      handleLineage: Array<{ handleId: string; tier: string }>;
+    };
+    expect(snapshot.turnMemory.at(-1)?.status).toBe("completed");
+    expect(snapshot.handleLineage.find((node) => node.handleId === "T1")?.tier).toBe("T2_SPATIAL_SQL");
+    const live = manager.getSessionHarnessState("harness-persist");
+    expect(live.lineage.some((node) => node.handleId === "T1")).toBe(true);
+    const compiled = manager.compileLineageToTemplate("harness-persist", { name: "空间 SQL 血缘模板", targetHandle: "T1" });
+    expect(compiled.steps.map((step) => step.toolName)).toEqual(["gis_spatial_sql"]);
+    expect(compiled.steps[0]?.inputHandles).toContain("L1");
+
+    await manager.dispose();
+    const reopened = new GisAgentSessionManager({ dataDirectory, env });
+    await reopened.createSession({ sessionId: "harness-persist", files: [fixture] });
+    const restored = reopened.getSessionHarnessState("harness-persist");
+    expect(restored.turnMemory.length).toBeGreaterThan(0);
+    expect(restored.lineage.some((node) => node.handleId === "T1" && node.tier === "T2_SPATIAL_SQL")).toBe(true);
+    expect(reopened.extractCleanLineage("harness-persist", "T1").map((node) => node.handleId)).toContain("T1");
+    await reopened.dispose();
+  }, 300_000);
 });
