@@ -16,6 +16,7 @@ import {
   SqlServerAdapter,
   OracleAdapter,
   ClickHouseAdapter,
+  OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, type TdengineConnectionConfig,
   TrinoAdapter,
   ElasticsearchAdapter,
   RedisAdapter,
@@ -344,7 +345,15 @@ export class CoreService {
     );
   }
 
-  static fromPostgresConfig(config: PostgresConnectionConfig): CoreService {
+  static fromTdengineConfig(config: TdengineConnectionConfig): CoreService {
+    return new CoreService(() => new TdengineAdapter(config), gisRuntimeEnvironment(), false, "tdengine");
+  }
+
+  static fromOceanBaseConfig(config: MySqlConnectionConfig): CoreService {
+    return new CoreService(() => new OceanBaseAdapter(config), gisRuntimeEnvironment(), false, "oceanbase");
+  }
+
+  static fromPostgresConfig(config: PostgresConnectionConfig, engine: "postgres" | "greenplum" = "postgres"): CoreService {
     const tlsMode = config.tlsMode ?? (config.ssl ? "require" : undefined);
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
@@ -358,7 +367,7 @@ export class CoreService {
     // The adapter is built from the config directly so the TLS mode and the
     // supplied certificate authorities survive; the environment above only
     // carries what the GDAL runtime needs.
-    return new CoreService(() => new PostgresAdapter(config), environment, true, "postgres");
+    return new CoreService(() => engine === "greenplum" ? new GreenplumAdapter(config) : new PostgresAdapter(config), environment, true, engine);
   }
 
   static fromSqliteConfig(config: SqliteConnectionConfig): CoreService {

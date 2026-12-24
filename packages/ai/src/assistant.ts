@@ -27,6 +27,9 @@ function dialectLabel(engine: SqlAssistantContext["engine"]): string {
   const names: Record<SqlAssistantContext["engine"], string> = {
     postgres: "PostgreSQL / PostGIS",
     mysql: "MySQL",
+    oceanbase: "OceanBase (MySQL tenant)",
+    greenplum: "Greenplum (PostgreSQL-compatible SQL)",
+    tdengine: "TDengine time-series SQL",
     mariadb: "MariaDB",
     sqlserver: "SQL Server / T-SQL",
     oracle: "Oracle",

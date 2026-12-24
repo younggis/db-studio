@@ -71,6 +71,9 @@ const desktopEngines = new Set([
     "doris",
     "starrocks",
     "tidb",
+    "greenplum",
+    "oceanbase",
+    "tdengine",
     "sqlserver",
     "oracle",
     "dm8",
@@ -822,6 +825,9 @@ function defaultPortForEngine(engine) {
         case "mariadb": return 3306;
         case "doris":
         case "starrocks": return 9030;
+        case "greenplum": return 5432;
+        case "oceanbase": return 2881;
+        case "tdengine": return 6041;
         case "tidb": return 4000;
         case "clickhouse": return 8123;
         case "trino": return 8080;
@@ -963,6 +969,19 @@ function coreFor(connection) {
             tls: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
         });
     }
+    if (connection.engine === "greenplum") {
+        return CoreService.fromPostgresConfig(postgresConfigFor(connection), "greenplum");
+    }
+    if (connection.engine === "tdengine") {
+        return CoreService.fromTdengineConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 6041,
+            user: connection.user ?? "root",
+            password: connection.password,
+            database: connection.database,
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
     if (connection.engine === "clickhouse") {
         return CoreService.fromClickHouseConfig({
             host: connection.host ?? "127.0.0.1",
@@ -993,10 +1012,10 @@ function coreFor(connection) {
             ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
         });
     }
-    if (connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "tidb") {
+    if (connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "oceanbase" || connection.engine === "tidb") {
         const defaultPort = connection.engine === "doris" || connection.engine === "starrocks"
             ? 9030
-            : connection.engine === "tidb" ? 4000 : 3306;
+            : connection.engine === "tidb" ? 4000 : connection.engine === "oceanbase" ? 2881 : 3306;
         const config = {
             host: connection.host ?? "127.0.0.1",
             port: connection.port ?? defaultPort,
@@ -1007,6 +1026,7 @@ function coreFor(connection) {
             tlsMode: connection.tlsMode ?? (connection.ssl ? "require" : "disable"),
             tlsCaCertificates: connection.tlsCaCertificates,
         };
+        if (connection.engine === "oceanbase") return CoreService.fromOceanBaseConfig(config);
         return connection.engine === "mariadb"
             ? CoreService.fromMariaDbConfig(config)
             : CoreService.fromMySqlConfig(config);
@@ -1572,7 +1592,7 @@ function registerHandlers() {
             }
             const schemaInput = typeof input.schema === "string" ? input.schema.trim() : "";
             const defaultSchema = connection.engine === "sqlite" || connection.engine === "duckdb" ? "main"
-                : connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "tidb" || connection.engine === "clickhouse" ? connection.database ?? availableSchemas[0]
+                : connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "oceanbase" || connection.engine === "tidb" || connection.engine === "tdengine" || connection.engine === "clickhouse" ? connection.database ?? availableSchemas[0]
                     : connection.engine === "trino" ? connection.database || "tiny"
                         : connection.engine === "opengauss" ? connection.user ?? availableSchemas[0]
                             : connection.engine === "sqlserver" ? "dbo"
@@ -2062,7 +2082,7 @@ function registerHandlers() {
             if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
                 throw new Error("用户名不能为空。");
             }
-            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "opengauss") && !input.database?.trim()) {
+            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "greenplum" || input.engine === "opengauss") && !input.database?.trim()) {
                 throw new Error("默认数据库不能为空。");
             }
             if (input.engine === "oracle" && !input.database?.trim()) {
@@ -2191,7 +2211,7 @@ function registerHandlers() {
             if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
                 throw new Error("用户名不能为空。");
             }
-            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "opengauss") && !input.database?.trim()) {
+            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "greenplum" || input.engine === "opengauss") && !input.database?.trim()) {
                 throw new Error("默认数据库不能为空。");
             }
             if (input.engine === "oracle" && !input.database?.trim()) {
@@ -2262,7 +2282,7 @@ function registerHandlers() {
             throw new Error("数据库目标无效。");
         }
         const connection = await connectionFor(id);
-        if (!["postgres", "mysql", "mariadb", "sqlserver"].includes(connection.engine))
+        if (!["postgres", "mysql", "mariadb", "sqlserver", "greenplum", "oceanbase", "tdengine"].includes(connection.engine))
             throw new Error("此连接类型需要通过连接配置切换数据库。");
         if (database === connection.database) return id;
         for (const [key, scope] of databaseScopes) {
@@ -2282,7 +2302,7 @@ function registerHandlers() {
     });
     ipcMain.handle("database:schemas", async (_event, id) => {
         const connection = await connectionFor(id);
-        if (databaseScopes.has(id) && ["mysql", "mariadb"].includes(connection.engine))
+        if (databaseScopes.has(id) && ["mysql", "mariadb", "oceanbase", "tdengine"].includes(connection.engine))
             return [connection.database];
         return catalogFor(connection).listSchemas();
     });
