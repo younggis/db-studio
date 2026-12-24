@@ -339,3 +339,4 @@ export interface ConnectionSummary {
   path?: string;
 }
 export { buildPgvectorQuery, pgvectorDimensions, type PgvectorSearchInput, type VectorMetric } from "./pgvector.js";
+export { vectorPayloadPoint } from "./vector-payload.js";
