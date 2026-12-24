@@ -336,12 +336,12 @@ impl AsyncPinnedSessionManager {
         }
 
         let backend = match profile.engine {
-            DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+            DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
                 let client = crate::postgres::connect_pg(profile).await?;
                 client.batch_execute("BEGIN").await?;
                 AsyncSessionBackend::Postgres(client)
             }
-            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => {
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
                 let (pool, mut conn) = crate::mysql::connect_mysql(profile).await?;
                 use mysql_async::prelude::Queryable;
                 conn.query_drop("SET autocommit = 0")

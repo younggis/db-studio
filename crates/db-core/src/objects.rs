@@ -51,23 +51,23 @@ pub async fn list_objects(
     }
     let esc = schema.replace('\'', "''");
     let sql = match (profile.engine, kind) {
-        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss, DbObjectKind::MaterializedView) => {
+        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum, DbObjectKind::MaterializedView) => {
             format!("SELECT matviewname AS name FROM pg_matviews WHERE schemaname = '{esc}' ORDER BY matviewname")
         }
-        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss, DbObjectKind::Sequence) => {
+        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum, DbObjectKind::Sequence) => {
             format!("SELECT sequence_name AS name FROM information_schema.sequences WHERE sequence_schema = '{esc}' ORDER BY sequence_name")
         }
-        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss, DbObjectKind::Trigger) => {
+        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum, DbObjectKind::Trigger) => {
             format!("SELECT DISTINCT trigger_name AS name FROM information_schema.triggers WHERE trigger_schema = '{esc}' ORDER BY trigger_name")
         }
-        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss, DbObjectKind::Function | DbObjectKind::Procedure) => {
+        (DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum, DbObjectKind::Function | DbObjectKind::Procedure) => {
             let rtype = if kind == DbObjectKind::Procedure { "PROCEDURE" } else { "FUNCTION" };
             format!("SELECT routine_name AS name FROM information_schema.routines WHERE routine_schema = '{esc}' AND routine_type = '{rtype}' ORDER BY routine_name")
         }
-        (DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb, DbObjectKind::Trigger) => {
+        (DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase, DbObjectKind::Trigger) => {
             format!("SELECT TRIGGER_NAME AS name FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = '{esc}' ORDER BY TRIGGER_NAME")
         }
-        (DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb, DbObjectKind::Function | DbObjectKind::Procedure) => {
+        (DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase, DbObjectKind::Function | DbObjectKind::Procedure) => {
             let rtype = if kind == DbObjectKind::Procedure { "PROCEDURE" } else { "FUNCTION" };
             format!("SELECT ROUTINE_NAME AS name FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = '{esc}' AND ROUTINE_TYPE = '{rtype}' ORDER BY ROUTINE_NAME")
         }

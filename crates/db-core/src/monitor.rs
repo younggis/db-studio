@@ -47,7 +47,7 @@ pub async fn list_active_sessions(profile: &ConnectionProfile) -> Result<Vec<Act
     }
 
     match profile.engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             let sql = "SELECT pid::text AS id, COALESCE(usename, '') AS usr, \
                        COALESCE(client_addr::text, 'local') AS host, \
                        COALESCE(datname, '') AS db, COALESCE(state, 'unknown') AS state, \
@@ -79,7 +79,7 @@ pub async fn list_active_sessions(profile: &ConnectionProfile) -> Result<Vec<Act
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => {
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             let sql = "SELECT CAST(ID AS CHAR) AS id, COALESCE(USER, '') AS usr, \
                        COALESCE(HOST, '') AS host, COALESCE(DB, '') AS db, \
                        COALESCE(STATE, COMMAND) AS state, COALESCE(TIME, 0) * 1000 AS duration_ms, \
@@ -331,7 +331,7 @@ pub async fn kill_session(profile: &ConnectionProfile, session_id: &str, force: 
         return Err(DbError::Query("session_id 不能为空".into()));
     }
     match profile.engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             let pid: i32 = sid
                 .parse()
                 .map_err(|_| DbError::Query(format!("无效 PostgreSQL pid：{sid}")))?;
@@ -343,7 +343,7 @@ pub async fn kill_session(profile: &ConnectionProfile, session_id: &str, force: 
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => {
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             let id: u64 = sid
                 .parse()
                 .map_err(|_| DbError::Query(format!("无效 MySQL connection id：{sid}")))?;

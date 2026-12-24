@@ -39,7 +39,7 @@ pub fn build_grant_revoke_sql(engine: DatabaseEngine, diff: &PrivilegeDiff) -> R
         format!("{}.{}", quote_ident(engine, &diff.schema), quote_ident(engine, &diff.table))
     };
     let principal = match engine {
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => {
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             if diff.principal.contains('@') {
                 diff.principal.clone()
             } else {

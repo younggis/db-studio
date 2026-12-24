@@ -10,7 +10,8 @@ pub fn quote_ident(engine: DatabaseEngine, name: &str) -> String {
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase
+        | DatabaseEngine::Tdengine
         | DatabaseEngine::Clickhouse => {
             format!("`{}`", name.replace('`', "``"))
         }
@@ -93,7 +94,7 @@ pub fn build_rename_table_sql(
     let q = quote_qualified(engine, schema, table);
     let new_ident = quote_ident(engine, new_name);
     match engine {
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => {
             let new_q = quote_qualified(engine, schema, new_name);
             format!("RENAME TABLE {q} TO {new_q};")
         }
@@ -139,7 +140,7 @@ pub fn build_duplicate_table_sql(
     } else {
         match engine {
             DatabaseEngine::Postgres => format!("CREATE TABLE {dst} (LIKE {src} INCLUDING ALL);"),
-            DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => {
                 format!("CREATE TABLE {dst} LIKE {src};")
             }
             DatabaseEngine::Sqlserver => format!("SELECT * INTO {dst} FROM {src} WHERE 1 = 0;"),
@@ -155,7 +156,7 @@ pub fn build_maintenance_drafts(
 ) -> Vec<(&'static str, String)> {
     let q = quote_qualified(engine, schema, table);
     match engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => vec![
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => vec![
             ("ANALYZE", format!("ANALYZE {q};")),
             ("VACUUM", format!("VACUUM {q};")),
             ("VACUUM ANALYZE", format!("VACUUM ANALYZE {q};")),
@@ -165,7 +166,7 @@ pub fn build_maintenance_drafts(
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => vec![
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => vec![
             ("ANALYZE TABLE", format!("ANALYZE TABLE {q};")),
             ("OPTIMIZE TABLE", format!("OPTIMIZE TABLE {q};")),
             ("CHECK TABLE", format!("CHECK TABLE {q};")),
@@ -190,6 +191,7 @@ pub fn build_maintenance_drafts(
         | DatabaseEngine::Trino
         | DatabaseEngine::Hive
         | DatabaseEngine::Redis
+        | DatabaseEngine::Tdengine
         | DatabaseEngine::Duckdb => Vec::new(),
     }
 }
@@ -198,7 +200,7 @@ pub fn build_grant_sql(engine: DatabaseEngine, schema: &str, table: &str, role: 
     let q = quote_qualified(engine, schema, table);
     let r = quote_ident(engine, role);
     match engine {
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => {
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => {
             format!("GRANT SELECT, INSERT, UPDATE, DELETE ON {q} TO '{role}'@'%';")
         }
         _ => format!("GRANT SELECT, INSERT, UPDATE, DELETE ON {q} TO {r};"),
@@ -261,7 +263,7 @@ pub fn build_postgis_constraint_sql(
 
 pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &str) -> String {
     match engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => format!(
             "SELECT pg_get_viewdef('{}.{}'::regclass, true) AS definition;",
             schema.replace('\'', "''"),
             view.replace('\'', "''")
@@ -270,7 +272,8 @@ pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &st
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase
+        | DatabaseEngine::Tdengine
         | DatabaseEngine::Clickhouse => {
             format!("SHOW CREATE VIEW {};", quote_qualified(engine, schema, view))
         }
@@ -306,12 +309,12 @@ pub fn build_spatial_index_diagnostic_sql(
     let s = schema.replace('\'', "''");
     let t = table.replace('\'', "''");
     match engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => format!(
             "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = '{s}' AND tablename = '{t}' ORDER BY indexname;"
         ),
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
-        | DatabaseEngine::Tidb => {
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             format!("SHOW INDEX FROM {};", quote_qualified(engine, schema, table))
         }
         DatabaseEngine::Sqlite => format!(
@@ -325,6 +328,7 @@ pub fn build_spatial_index_diagnostic_sql(
         ),
         DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
+        | DatabaseEngine::Tdengine
         | DatabaseEngine::Clickhouse
         | DatabaseEngine::Trino
         | DatabaseEngine::Hive
@@ -340,6 +344,7 @@ pub fn build_table_structure_ddl(
     schema: &str,
     table: &str,
     cols: &[ColumnInfo],
+    distribution: Option<&str>,
 ) -> String {
     let q = quote_qualified(engine, schema, table);
     let defs: Vec<String> = cols
@@ -356,7 +361,12 @@ pub fn build_table_structure_ddl(
             format!("  {} {}{}{}{}", quote_ident(engine, &c.name), c.data_type, nn, pk, df)
         })
         .collect();
-    format!("CREATE TABLE {q} (\n{}\n);", defs.join(",\n"))
+    let suffix = if engine == DatabaseEngine::Greenplum {
+        distribution.map(|d| format!("\n{d}")).unwrap_or_else(|| "\n/* 未读到分布策略，请核对后再执行 */".into())
+    } else {
+        String::new()
+    };
+    format!("CREATE TABLE {q} (\n{}\n){suffix};", defs.join(",\n"))
 }
 
 // ---- Query Result Copy Formatters (matching desktop CopyContextMenu.tsx) ----
@@ -1468,10 +1478,10 @@ pub fn build_table_indexes_sql(engine: DatabaseEngine, schema: &str, table: &str
     let sc = schema.replace('\'', "''");
     let tb = table.replace('\'', "''");
     match engine {
-        DatabaseEngine::Postgres => Some(format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Greenplum => Some(format!(
             "SELECT indexname AS name, indexdef AS detail FROM pg_catalog.pg_indexes WHERE schemaname = '{sc}' AND tablename = '{tb}' ORDER BY indexname;"
         )),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => Some(format!(
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => Some(format!(
             "SELECT INDEX_NAME AS name, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) AS detail FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{sc}' AND TABLE_NAME = '{tb}' GROUP BY INDEX_NAME ORDER BY INDEX_NAME;"
         )),
         DatabaseEngine::Sqlite => Some(format!("PRAGMA index_list({});", quote_ident(engine, table))),
@@ -1486,14 +1496,14 @@ pub fn build_table_foreign_keys_sql(engine: DatabaseEngine, schema: &str, table:
     let sc = schema.replace('\'', "''");
     let tb = table.replace('\'', "''");
     match engine {
-        DatabaseEngine::Postgres => Some(format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Greenplum => Some(format!(
             "SELECT tc.constraint_name AS name, kcu.column_name || ' -> ' || ccu.table_schema || '.' || ccu.table_name || '(' || ccu.column_name || ')' AS detail \
              FROM information_schema.table_constraints tc \
              JOIN information_schema.key_column_usage kcu ON tc.constraint_name = kcu.constraint_name AND tc.table_schema = kcu.table_schema \
              JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = tc.constraint_name AND ccu.table_schema = tc.table_schema \
              WHERE tc.constraint_type = 'FOREIGN KEY' AND tc.table_schema = '{sc}' AND tc.table_name = '{tb}' ORDER BY tc.constraint_name;"
         )),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => Some(format!(
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => Some(format!(
             "SELECT CONSTRAINT_NAME AS name, CONCAT(COLUMN_NAME, ' -> ', REFERENCED_TABLE_SCHEMA, '.', REFERENCED_TABLE_NAME, '(', REFERENCED_COLUMN_NAME, ')') AS detail \
              FROM information_schema.KEY_COLUMN_USAGE \
              WHERE TABLE_SCHEMA = '{sc}' AND TABLE_NAME = '{tb}' AND REFERENCED_TABLE_NAME IS NOT NULL ORDER BY CONSTRAINT_NAME;"
@@ -1507,7 +1517,7 @@ pub fn build_table_partitions_sql(engine: DatabaseEngine, schema: &str, table: &
     let sc = schema.replace('\'', "''");
     let tb = table.replace('\'', "''");
     match engine {
-        DatabaseEngine::Postgres => Some(format!(
+        DatabaseEngine::Postgres | DatabaseEngine::Greenplum => Some(format!(
             "SELECT child.relname AS name, pg_get_expr(child.relpartbound, child.oid) AS detail \
              FROM pg_inherits \
              JOIN pg_class parent ON pg_inherits.inhparent = parent.oid \
@@ -1515,7 +1525,7 @@ pub fn build_table_partitions_sql(engine: DatabaseEngine, schema: &str, table: &
              JOIN pg_class child ON pg_inherits.inhrelid = child.oid \
              WHERE pns.nspname = '{sc}' AND parent.relname = '{tb}' ORDER BY child.relname;"
         )),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => Some(format!(
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => Some(format!(
             "SELECT PARTITION_NAME AS name, PARTITION_EXPRESSION AS detail \
              FROM information_schema.PARTITIONS \
              WHERE TABLE_SCHEMA = '{sc}' AND TABLE_NAME = '{tb}' AND PARTITION_NAME IS NOT NULL ORDER BY PARTITION_ORDINAL_POSITION;"
@@ -1793,11 +1803,11 @@ pub fn diagnose_connection_error(
 
 pub fn build_list_databases_sql(engine: DatabaseEngine) -> Option<String> {
     match engine {
-        DatabaseEngine::Postgres => Some(
+        DatabaseEngine::Postgres | DatabaseEngine::Greenplum => Some(
             "SELECT datname AS name FROM pg_database WHERE datistemplate = false ORDER BY datname;"
                 .into(),
         ),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => Some("SHOW DATABASES;".into()),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase => Some("SHOW DATABASES;".into()),
         DatabaseEngine::Sqlserver => {
             Some("SELECT name FROM sys.databases WHERE state = 0 ORDER BY name;".into())
         }
@@ -1959,6 +1969,16 @@ mod tests {
     use super::*;
     use db_core::ColumnInfo;
     use storage_core::ConnectionProfile;
+
+    #[test]
+    fn phase_one_drafts() {
+        let eng = DatabaseEngine::Oceanbase;
+        assert_eq!(build_preview_sql(eng, "db", "orders", 10), "SELECT * FROM `db`.`orders` LIMIT 10;");
+        assert!(build_table_indexes_sql(eng, "db", "orders").unwrap().contains("STATISTICS"));
+        for policy in ["DISTRIBUTED BY (id)", "DISTRIBUTED RANDOMLY"] {
+            assert!(build_table_structure_ddl(DatabaseEngine::Greenplum, "public", "orders", &[col("id", "int")], Some(policy)).ends_with(&format!("{policy};")));
+        }
+    }
 
     fn col(name: &str, data_type: &str) -> ColumnInfo {
         ColumnInfo {

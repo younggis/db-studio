@@ -550,6 +550,9 @@ pub async fn list_tables(
                 },
                 estimated_rows: None,
                 geometry_columns: Vec::new(),
+                distribution: None,
+                time_series_kind: None,
+                stable_name: None,
             })
         })
         .collect())

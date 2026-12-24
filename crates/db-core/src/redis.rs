@@ -1721,6 +1721,9 @@ pub(crate) async fn list_tables_with_sni(
                     table_type: key_type,
                     estimated_rows: None,
                     geometry_columns: Vec::new(),
+                    distribution: None,
+                    time_series_kind: None,
+                    stable_name: None,
                 });
             }
         }

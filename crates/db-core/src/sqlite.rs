@@ -42,6 +42,9 @@ pub fn list_tables(path: &str, schema: &str, limit: usize) -> Result<Vec<TableIn
             table_type: r.get(1)?,
             estimated_rows: None,
             geometry_columns: Vec::new(),
+            distribution: None,
+            time_series_kind: None,
+            stable_name: None,
         })
     })?;
     let mut out = Vec::new();

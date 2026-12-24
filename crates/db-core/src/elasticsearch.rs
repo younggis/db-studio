@@ -115,6 +115,9 @@ pub async fn list_tables(profile: &ConnectionProfile, limit: usize) -> Result<Ve
             table_type: "index".into(),
             estimated_rows: est,
             geometry_columns: Vec::new(),
+            distribution: None,
+            time_series_kind: None,
+            stable_name: None,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));

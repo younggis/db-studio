@@ -1549,7 +1549,7 @@ impl DbStudioNextApp {
     fn default_schema(profile: &ConnectionProfile) -> String {
         match profile.engine {
             DatabaseEngine::Sqlite | DatabaseEngine::Duckdb => "main".into(),
-            DatabaseEngine::Postgres | DatabaseEngine::Kingbase => "public".into(),
+            DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Greenplum => "public".into(),
             DatabaseEngine::Opengauss => {
                 profile.user.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "public".into())
             }
@@ -1559,6 +1559,8 @@ impl DbStudioNextApp {
             | DatabaseEngine::Doris
             | DatabaseEngine::Starrocks
             | DatabaseEngine::Tidb
+            | DatabaseEngine::Oceanbase
+            | DatabaseEngine::Tdengine
             | DatabaseEngine::Mongodb => {
                 profile.database.clone().unwrap_or_else(|| "information_schema".into())
             }
@@ -2885,7 +2887,7 @@ impl DbStudioNextApp {
         let tx = self.tx.clone();
         let conn_id = profile.id.clone();
         let Some(sql) = sql_drafts::build_list_databases_sql(profile.engine) else {
-            if profile.engine == DatabaseEngine::Redis {
+            if matches!(profile.engine, DatabaseEngine::Redis | DatabaseEngine::Tdengine) {
                 self.rt.spawn(async move {
                     let res = db_core::list_schemas(&profile).await.map_err(|e| e.to_string());
                     let _ = tx.send(BgEvent::DatabasesLoaded { conn_id, databases: res });
@@ -4754,7 +4756,7 @@ impl DbStudioNextApp {
                 };
 
                 // Level 1: Database nodes in stable order; the expanded database renders its schemas inline below its own row.
-                let is_mysql = matches!(active_engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb);
+                let is_mysql = matches!(active_engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase);
                 let db_title = if self.tables_loading {
                     format!("{db_label} (加载中...)")
                 } else if self.active_db_override.is_some() {
@@ -4808,6 +4810,10 @@ impl DbStudioNextApp {
                             ui.close_menu();
                         }
                     } else if is_mysql {
+                        if active_engine == DatabaseEngine::Oceanbase && antd_menu_item(ui, None, "租户元数据", None, false, dark).clicked() {
+                            actions.push(TreeAction::OpenSqlDraft("OceanBase 租户".into(), "SELECT TENANT_ID, TENANT_NAME, TENANT_TYPE, STATUS FROM oceanbase.DBA_OB_TENANTS;".into()));
+                            ui.close_menu();
+                        }
                         antd_menu_divider(ui, dark);
                         if antd_menu_item(ui, None, "查看当前会话 (SHOW PROCESSLIST)", None, false, dark).clicked() {
                             actions.push(TreeAction::OpenSqlDraft("SHOW PROCESSLIST".into(), "SHOW FULL PROCESSLIST;".into()));
@@ -4916,7 +4922,15 @@ impl DbStudioNextApp {
                                     }
                                     let cr = egui::Rect::from_min_size(egui::pos2(rect.left() + 40.0, rect.center().y - 4.5), Vec2::new(9.0, 9.0));
                                     paint_icon(ui.painter(), cr, if is_exp { Icon::ChevronDown } else { Icon::ChevronRight }, muted);
-                                    let type_badge = if is_redis { Some(tbl.table_type.as_str()) } else { None };
+                                    let type_badge = if is_redis {
+                                        Some(tbl.table_type.as_str())
+                                    } else if active_engine == DatabaseEngine::Tdengine {
+                                        match tbl.time_series_kind.as_deref().unwrap_or_default() {
+                                            "stable" => Some("超级表"),
+                                            "child" => Some("子表"),
+                                            _ => Some("普通表"),
+                                        }
+                                    } else { None };
                                     let badge_w = type_badge.map(|t| t.len() as f32 * 5.8 + 14.0).unwrap_or(0.0);
                                     let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
                                         egui::pos2(cr.right() + 5.0, rect.top()),
@@ -4982,7 +4996,21 @@ impl DbStudioNextApp {
                                         let can_mutate_ddl = tbl_caps.supports_ddl_designer || tbl_caps.supports_row_edit;
                                         if antd_menu_item(ui, None, "查询前 100 条", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
                                         if antd_menu_item(ui, None, "查看字段", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
-                                        if tbl_caps.supports_sql {
+                                        if active_engine == DatabaseEngine::Tdengine {
+                                            antd_submenu(ui, "按时间范围查询", dark, |ui| {
+                                                for (label, hours) in [("最近 1 小时", 1), ("最近 24 小时", 24), ("最近 7 天", 168)] {
+                                                    if antd_menu_item(ui, None, label, None, false, dark).clicked() {
+                                                        let end = chrono::Utc::now();
+                                                        let start = end - chrono::Duration::hours(hours);
+                                                        match db_core::tdengine::range_sql(&sc_for_tbl, &tname, "_rowts", start, end, 1000) {
+                                                            Ok(sql) => actions.push(TreeAction::OpenSqlDraft(format!("{tname} {label}"), sql)),
+                                                            Err(e) => self.status_text = e.to_string(),
+                                                        }
+                                                        ui.close_menu();
+                                                    }
+                                                }
+                                            });
+                                        } else if tbl_caps.supports_sql {
                                             antd_submenu(ui, "转储 SQL 文件", dark, |ui| {
                                                 if antd_menu_item(ui, None, "表结构 SQL…", None, false, dark).clicked() { actions.push(TreeAction::DumpStructureSql(tname.clone())); ui.close_menu(); }
                                             });
@@ -5406,7 +5434,8 @@ impl DbStudioNextApp {
                 }
                 TreeAction::DumpStructureSql(t) => {
                     if self.selected_table.as_deref() == Some(t.as_str()) && !self.selected_columns.is_empty() {
-                        let ddl = sql_drafts::build_table_structure_ddl(active_engine, &schema_label, &t, &self.selected_columns);
+                        let policy = self.tables.iter().find(|tbl| tbl.name == t && tbl.schema == schema_label).and_then(|tbl| tbl.distribution.as_deref());
+                        let ddl = sql_drafts::build_table_structure_ddl(active_engine, &schema_label, &t, &self.selected_columns, policy);
                         self.open_sql_tab_with(format!("DDL {t}"), ddl, false);
                     } else {
                         self.load_columns(t.clone());
@@ -16296,6 +16325,14 @@ impl DbStudioNextApp {
                             if let Some(port) = self.new_conn_engine.default_port() {
                                 self.new_conn_port = port.to_string();
                             }
+                            if matches!(self.new_conn_engine, DatabaseEngine::Oceanbase | DatabaseEngine::Tdengine) {
+                                if self.new_conn_db == "postgres" || self.new_conn_db == "0" {
+                                    self.new_conn_db.clear();
+                                }
+                                if self.new_conn_user == "postgres" {
+                                    self.new_conn_user.clear();
+                                }
+                            }
                             if self.new_conn_engine == DatabaseEngine::Redis {
                                 self.new_conn_user.clear();
                                 self.new_conn_db = "0".into();
@@ -16353,7 +16390,7 @@ impl DbStudioNextApp {
                             antd_input(ui, &mut self.new_conn_path, "C:\\data\\analytics.duckdb", full_w, false, dark);
                             antd_alert(ui, AlertKind::Info, "内置嵌入式 DuckDB 引擎，无需安装第三方 CLI；:memory: 内存库在当前会话内持久化。", dark);
                         } else {
-                            let is_pg = self.new_conn_engine == DatabaseEngine::Postgres;
+                            let is_pg = matches!(self.new_conn_engine, DatabaseEngine::Postgres | DatabaseEngine::Greenplum);
                             let is_ora = self.new_conn_engine == DatabaseEngine::Oracle;
                             let is_redis = self.new_conn_engine == DatabaseEngine::Redis;
                             ui.horizontal(|ui| {
@@ -16392,7 +16429,9 @@ impl DbStudioNextApp {
                                 ui.vertical(|ui| {
                                     let user_label = if is_redis { "用户名（可选，ACL）" } else { "用户名" };
                                     antd_field_label(ui, user_label, !is_redis, dark);
-                                    let user_hint = if is_pg {
+                                    let user_hint = if self.new_conn_engine == DatabaseEngine::Oceanbase {
+                                        "user@tenant#cluster"
+                                    } else if is_pg {
                                         "postgres"
                                     } else if is_ora {
                                         "SYSTEM 或普通用户"
@@ -16425,6 +16464,9 @@ impl DbStudioNextApp {
                                 DatabaseEngine::Postgres
                                     | DatabaseEngine::Kingbase
                                     | DatabaseEngine::Opengauss
+                                    | DatabaseEngine::Oceanbase
+                                    | DatabaseEngine::Greenplum
+                                    | DatabaseEngine::Tdengine
                                     | DatabaseEngine::Mysql
                                     | DatabaseEngine::Mariadb
                                     | DatabaseEngine::Doris
@@ -17346,7 +17388,9 @@ impl DbStudioNextApp {
                                 for tbl in matches {
                                     let is_view = tbl.table_type.to_uppercase().contains("VIEW");
                                     ui.horizontal(|ui| {
-                                        let kind_lbl = if is_redis_search {
+                                        let kind_lbl = if let Some(kind) = tbl.time_series_kind.as_deref() {
+                                            kind
+                                        } else if is_redis_search {
                                             tbl.table_type.as_str()
                                         } else if is_view {
                                             "VIEW"
@@ -17390,6 +17434,7 @@ impl DbStudioNextApp {
                 let tname = self.struct_modal_table.clone();
                 let sname = self.struct_modal_schema.clone();
                 let struct_eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
+                let policy = self.tables.iter().find(|tbl| tbl.name == tname && tbl.schema == sname).and_then(|tbl| tbl.distribution.as_deref());
                 let struct_is_redis = struct_eng == DatabaseEngine::Redis;
                 let struct_can_ddl = struct_eng.capabilities().supports_ddl_designer;
                 let struct_title = if struct_is_redis {
@@ -17399,6 +17444,10 @@ impl DbStudioNextApp {
                 };
                 let struct_subtitle = if struct_is_redis {
                     "查看 Redis 键类型、TTL、长度、编码及 Hash 示例字段"
+                } else if struct_eng == DatabaseEngine::Greenplum {
+                    policy.unwrap_or("未获取到分布策略")
+                } else if struct_eng == DatabaseEngine::Tdengine {
+                    "查看时间戳、字段及标签类型"
                 } else {
                     "查看列类型、可空性与主键标识；可一键生成建表 DDL 或进入表设计器"
                 };
@@ -17455,7 +17504,7 @@ impl DbStudioNextApp {
                 );
                 if open_ddl {
                     let eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
-                    let ddl = sql_drafts::build_table_structure_ddl(eng, &sname, &tname, &self.selected_columns);
+                    let ddl = sql_drafts::build_table_structure_ddl(eng, &sname, &tname, &self.selected_columns, policy);
                     self.open_sql_tab_with(format!("DDL {tname}"), ddl, false);
                     close_now = true;
                 }
@@ -18624,6 +18673,9 @@ fn engine_slug(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Mongodb => "mongodb",
         DatabaseEngine::Doris => "doris",
         DatabaseEngine::Starrocks => "starrocks",
+        DatabaseEngine::Oceanbase => "oceanbase",
+        DatabaseEngine::Greenplum => "greenplum",
+        DatabaseEngine::Tdengine => "tdengine",
         DatabaseEngine::Tidb => "tidb",
         DatabaseEngine::Clickhouse => "clickhouse",
         DatabaseEngine::Trino => "trino",
@@ -18664,6 +18716,7 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Mongodb => "MongoDB",
         DatabaseEngine::Doris => "Apache Doris",
         DatabaseEngine::Starrocks => "StarRocks",
+        DatabaseEngine::Oceanbase | DatabaseEngine::Greenplum | DatabaseEngine::Tdengine => engine.display_name(),
         DatabaseEngine::Tidb => "TiDB",
         DatabaseEngine::Clickhouse => "ClickHouse",
         DatabaseEngine::Trino => "Trino / Presto",

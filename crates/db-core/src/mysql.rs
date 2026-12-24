@@ -155,7 +155,7 @@ async fn verify_mysql_ca_preflight(profile: &ConnectionProfile, host: &str, port
 
 pub(crate) async fn connect_mysql(profile: &ConnectionProfile) -> Result<(Pool, Conn)> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
-    let port = profile.port.unwrap_or(3306);
+    let port = profile.port.or(profile.engine.default_port()).unwrap_or(3306);
     let user = profile.user.as_deref().unwrap_or("root");
     let pass = profile.password.as_deref().unwrap_or("");
     let db = profile.database.as_deref().unwrap_or("");
@@ -296,6 +296,9 @@ pub async fn list_tables(
             table_type: if ttype.contains("VIEW") { "view".into() } else { "table".into() },
             estimated_rows: est,
             geometry_columns: Vec::new(),
+            distribution: None,
+            time_series_kind: None,
+            stable_name: None,
         })
         .collect())
 }
