@@ -169,8 +169,27 @@ export class PostgresAdapter implements DatabaseAdapter {
       const columnMetadata: Array<{ name: string; dataType?: string; geometryType?: any; srid?: number | null; coordinateDimension?: 2 | 3 | 4 }> = [];
       const geometryColumnNames = new Set(['geom', 'geometry', 'wkb_geometry', 'the_geom', 'shape']);
 
-      for (const name of columns) {
+      // Extension OIDs are database-local. Only probe user-defined types;
+      // text/JSON that happens to resemble an array must remain ordinary data.
+      const candidateOids = [...new Set(fields.map(f => f.dataTypeID).filter(oid => oid >= 16384))];
+      const vectorOids = new Set<number>();
+      if (candidateOids.length && !signal?.aborted) {
+        try {
+          const types = await client.query(
+            "SELECT oid FROM pg_catalog.pg_type WHERE typname = 'vector' AND oid = ANY($1::oid[])",
+            [candidateOids],
+          );
+          for (const type of types.rows) vectorOids.add(Number(type.oid));
+        } catch {
+          // Preserve successful queries when catalog visibility is restricted.
+        }
+      }
+      for (const [index, name] of columns.entries()) {
         const metadata: any = { name };
+        const field = fields[index];
+        if (vectorOids.has(field.dataTypeID)) {
+          metadata.dataType = field.dataTypeModifier > 0 ? "vector(" + field.dataTypeModifier + ")" : "vector";
+        }
 
         // Check if this looks like a geometry column by name pattern
         const lowerName = name.toLowerCase();
@@ -204,7 +223,7 @@ export class PostgresAdapter implements DatabaseAdapter {
         rowCount,
         command: result?.command ?? "",
         ...(result?.preview ? { preview: result.preview } : {}),
-        columnMetadata: columnMetadata.some(c => c.geometryType) ? columnMetadata : undefined,
+        columnMetadata: columnMetadata.some(c => c.geometryType || c.dataType) ? columnMetadata : undefined,
         metrics: {
           startTime: queryStartTime,
           endTime,

@@ -69,6 +69,10 @@ export const ipcArgSchemas = {
   "connections:test": z.tuple([identifier]),
   "connections:test-draft": z.tuple([connectionProfileSchema.partial().extend({ name: z.string().optional() })]),
   "connections:list": z.tuple([]),
+  "database:vector-search": z.tuple([identifier, z.object({
+    schema: identifier, table: identifier, column: identifier, text: z.string().trim().min(1).max(8192),
+    metric: z.enum(["cosine", "l2", "inner-product"]), topK: z.number().int().min(1).max(1000),
+  }).strict(), operationId]),
   "database:query": z.tuple([identifier, boundedText, parameters, operationId,
     z.object({ preview: z.boolean().optional(), deferLargeCells: z.boolean().optional() }).strict().optional()]),
   "database:query:cached-result": z.tuple([identifier]),

@@ -1,4 +1,5 @@
 // @ts-nocheck -- temporary: original type annotations were not preserved in the build output.
+import { buildPgvectorQuery, pgvectorDimensions } from "@db-studio/shared";
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -2510,6 +2511,27 @@ function registerHandlers() {
             deferredLargeValues: true,
         };
     }
+    ipcMain.handle("database:vector-search", async (event, id, input, operationId) => {
+        return withDatabaseQuery(event, id, operationId, async (signal) => {
+            const connection = await connectionFor(id);
+            if (connection.engine !== "postgres") throw new Error("当前连接不支持语义检索。");
+            const { embedding } = await readAiModelSettings();
+            if (!embedding?.enabled || !embedding.apiKey)
+                throw new Error("请先在设置中启用并配置 Embedding 模型。");
+            const core = coreFor(connection);
+            const columns = await core.getTableColumns(input.table, input.schema);
+            const type = columns.find(item => item.name === input.column)?.dataType ?? "";
+            const dimensions = pgvectorDimensions(type);
+            if (dimensions === undefined && type.toLowerCase() !== "vector")
+                throw new Error("请选择有效的 pgvector 向量列。");
+            signal?.throwIfAborted();
+            const [vector] = await createEmbedding(embedding, input.text, signal);
+            if (!vector?.length) throw new Error("Embedding 模型未返回向量。");
+            const { sql, parameters } = buildPgvectorQuery({ ...input, vector, dimensions });
+            const result = await core.query(sql, parameters, { signal, preview: true, deferLargeCells: true });
+            return deferLargeCellsForGrid(result);
+        });
+    });
     ipcMain.handle("database:query", async (event, id, sql, parameters = [], operationId, options) => {
         if (typeof sql !== "string" || !sql.trim())
             throw new Error("SQL 不能为空。");
