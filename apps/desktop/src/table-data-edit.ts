@@ -13,8 +13,8 @@ export function isSupportedPrimaryKey(column: ColumnInfo): boolean {
 }
 
 export function quoteIdentifier(engine: DatabaseEngine, identifier: string): string {
-  if (engine === "mysql" || engine === "mariadb") {
-    return `\`${identifier.replaceAll("`", "``")}\``;
+  if (engine === "mysql" || engine === "mariadb" || engine === "oceanbase" || engine === "tdengine") {
+    return "`" + identifier.replaceAll("`", "``") + "`";
   }
   if (engine === "sqlserver") {
     const escapedIdentifier = identifier.replaceAll("]", "]]");
@@ -32,8 +32,10 @@ export function buildViewDefinitionQuery(engine: Exclude<DatabaseEngine, "mongod
     case "sqlite":
       return { sql: `SELECT sql AS definition FROM ${quoteIdentifier(engine, schema)}.sqlite_schema WHERE type = 'view' AND name = ?`, parameters: [view] };
     case "postgres":
+    case "greenplum":
       return { sql: "SELECT definition FROM pg_catalog.pg_views WHERE schemaname = $1 AND viewname = $2", parameters: [schema, view] };
     case "mysql":
+    case "oceanbase":
     case "mariadb":
       return { sql: "SELECT VIEW_DEFINITION AS definition FROM information_schema.VIEWS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?", parameters: [schema, view] };
     case "sqlserver":
@@ -58,7 +60,7 @@ export function buildRenameTableSql(
   if (engine === "sqlserver") {
     return `EXEC sys.sp_rename @objname = N'${source.replaceAll("'", "''")}', @newname = N'${newName.replaceAll("'", "''")}', @objtype = 'OBJECT';`;
   }
-  if (engine === "mysql" || engine === "mariadb") {
+  if (engine === "mysql" || engine === "mariadb" || engine === "oceanbase") {
     return `RENAME TABLE ${source} TO ${quoteQualifiedTable(engine, schema, newName)};`;
   }
   return `ALTER TABLE ${source} RENAME TO ${quoteIdentifier(engine, newName)};`;
@@ -82,22 +84,36 @@ export function buildRenameColumnSql(
   return `ALTER TABLE ${source} RENAME COLUMN ${quoteIdentifier(engine, column)} TO ${quoteIdentifier(engine, newName)};`;
 }
 
+/** Only append a single catalog policy, never arbitrary SQL from metadata. */
+export function greenplumCreateStatement(statement: string, distribution?: string): string {
+  if (!distribution || !/^\s*CREATE\s+TABLE\b/i.test(statement) || !/\)\s*;?\s*$/.test(statement)) return statement;
+  const identifier = /(?:[\p{L}_][\p{L}\p{N}_$]*|"(?:[^"\0]|"")+")/u.source;
+  const policy = new RegExp(
+    String.raw`^DISTRIBUTED\s+(?:RANDOMLY|REPLICATED|BY\s*\(\s*${identifier}(?:\s*,\s*${identifier})*\s*\))$`, "iu",
+  );
+  if (!policy.test(distribution.trim())) throw new Error("分布策略包含未知表达式，请手动检查 DDL。");
+  return statement.trimEnd().replace(/;$/, "") + "\n" + distribution.trim() + ";";
+}
+
 export function buildDuplicateTableSql(
   engine: Exclude<DatabaseEngine, "mongodb">,
   schema: string,
   sourceName: string,
   targetName: string,
 ): string {
+  if (engine === "tdengine") throw new Error("TDengine 不支持此复制表模板。");
   if (engine === "redis") throw new Error("Redis keys cannot be duplicated via SQL CREATE TABLE.");
   if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support table duplication in this editor.");
   const source = quoteQualifiedTable(engine, schema, sourceName);
   const target = quoteQualifiedTable(engine, schema, targetName);
   switch (engine) {
     case "postgres":
+    case "greenplum":
     case "kingbase":
     case "opengauss":
       return `CREATE TABLE ${target} (LIKE ${source} INCLUDING ALL);\nINSERT INTO ${target} SELECT * FROM ${source};`;
     case "mysql":
+    case "oceanbase":
     case "mariadb":
     case "tidb":
       return `CREATE TABLE ${target} LIKE ${source};\nINSERT INTO ${target} SELECT * FROM ${source};`;
@@ -126,7 +142,7 @@ export function buildTableGrantSql(
   if (engine === "duckdb") throw new Error("DuckDB does not support SQL table GRANT statements.");
   const target = quoteQualifiedTable(engine, schema, table);
   const privileges = "SELECT, INSERT, UPDATE, DELETE";
-  if (engine === "mysql" || engine === "mariadb") {
+  if (engine === "mysql" || engine === "mariadb" || engine === "oceanbase") {
     const account = `'${role.replaceAll("'", "''")}'@'%'`;
     return `GRANT ${privileges} ON ${target} TO ${account};`;
   }
@@ -154,6 +170,7 @@ export function buildTableMaintenanceDrafts(
   const sqlString = (value: string) => `'${value.replaceAll("'", "''")}'`;
   switch (engine) {
     case "postgres":
+    case "greenplum":
     case "kingbase":
     case "opengauss":
       return [
@@ -162,6 +179,7 @@ export function buildTableMaintenanceDrafts(
         { key: "reindex", label: "REINDEX TABLE", sql: `REINDEX TABLE ${target};` },
       ];
     case "mysql":
+    case "oceanbase":
     case "mariadb":
     case "doris":
     case "starrocks":
@@ -201,6 +219,7 @@ export function buildTableMaintenanceDrafts(
     case "elasticsearch":
     case "redis":
     case "duckdb":
+    case "tdengine":
       return [];
   }
 }

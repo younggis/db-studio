@@ -19,10 +19,12 @@ export function buildExplainSql(engine: DatabaseEngine, rawSql: string): string 
 
   switch (engine) {
     case "postgres":
+    case "greenplum":
     case "kingbase":
     case "opengauss":
       return `EXPLAIN (FORMAT JSON) ${sql}`;
     case "mysql":
+    case "oceanbase":
     case "mariadb":
     case "tidb":
       return `EXPLAIN FORMAT=JSON ${sql}`;
@@ -47,7 +49,7 @@ export function parseExplainResult(engine: DatabaseEngine, result: QueryResult):
   );
   const rawText = rawLines.join("\n");
 
-  if (engine === "postgres" || engine === "kingbase" || engine === "opengauss") {
+  if (engine === "postgres" || engine === "greenplum" || engine === "kingbase" || engine === "opengauss") {
     const firstCol = result.columns[0];
     const firstVal = firstCol ? result.rows[0]?.[firstCol] : undefined;
     const jsonStr = typeof firstVal === "string" ? firstVal : firstVal ? JSON.stringify(firstVal) : "";
@@ -60,7 +62,7 @@ export function parseExplainResult(engine: DatabaseEngine, result: QueryResult):
     }
   }
 
-  if (engine === "mysql" || engine === "mariadb" || engine === "tidb") {
+  if (engine === "mysql" || engine === "mariadb" || engine === "oceanbase" || engine === "tidb") {
     const firstCol = result.columns[0];
     const firstVal = firstCol ? result.rows[0]?.[firstCol] : undefined;
     const jsonStr = typeof firstVal === "string" ? firstVal : firstVal ? JSON.stringify(firstVal) : "";
@@ -102,6 +104,7 @@ export function buildListSessionsSql(engine: DatabaseEngine): string | null {
 
   switch (engine) {
     case "postgres":
+    case "greenplum":
     case "kingbase":
     case "opengauss":
       return [
@@ -113,6 +116,7 @@ export function buildListSessionsSql(engine: DatabaseEngine): string | null {
         "LIMIT 100",
       ].join("\n");
     case "mysql":
+    case "oceanbase":
     case "mariadb":
     case "tidb":
     case "doris":
@@ -156,11 +160,13 @@ export function buildKillSessionSql(engine: DatabaseEngine, sessionId: string): 
 
   switch (engine) {
     case "postgres":
+    case "greenplum":
     case "kingbase":
     case "opengauss":
       if (!/^\d+$/.test(id)) return null;
       return `SELECT pg_terminate_backend(${id})`;
     case "mysql":
+    case "oceanbase":
     case "mariadb":
     case "tidb":
     case "doris":

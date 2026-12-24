@@ -1,4 +1,5 @@
 import type { DataNode } from "antd/es/tree";
+import type { TableInfo } from "@db-studio/shared";
 import { groupTablesByParent } from "./tree-partition";
 
 // Navicat-style grouping: Tables group with lazy metadata children, partition
@@ -7,6 +8,8 @@ interface PartitionedDataNode extends DataNode {
   parentName?: string | null;
   objectType?: "table" | "view" | "function";
   partitionCount?: number;
+  timeSeriesKind?: TableInfo["timeSeriesKind"];
+  stableName?: string;
 }
 
 function tableNode(table: DataNode, extraChildren: DataNode[] = []): DataNode {
@@ -55,7 +58,20 @@ export function navicatTransform(nodes: DataNode[]): DataNode[] {
           isLeaf: true,
           children: undefined,
         }));
-        const tagged = objects.filter((item) => item.objectType !== "view" && item.objectType !== "function").map((item) => ({
+        // Keep child tables discoverable even if the parent STable is outside
+        // the current catalog page. Never change keys used for metadata IPC.
+        const timeSeriesGroups = (["stable", "child", "normal"] as const).flatMap((kind) => {
+          const children = objects.filter((item) => item.timeSeriesKind === kind).map((item) => ({
+            ...item,
+            title: kind === "child" && item.stableName ? String(item.title) + " · " + item.stableName : item.title,
+            isLeaf: false,
+            children: [{ key: String(item.key) + ":fields", title: "Fields", isLeaf: false }],
+          }));
+          if (!children.length) return [];
+          const label = { stable: "超级表 (STable)", child: "子表", normal: "普通表" }[kind];
+          return [{ key: String(schema.key) + ":td-" + kind, title: label, children }];
+        });
+        const tagged = objects.filter((item) => !item.timeSeriesKind && item.objectType !== "view" && item.objectType !== "function").map((item) => ({
           key: String(item.key),
           title: String(item.title),
           parentName: item.parentName,
@@ -81,7 +97,7 @@ export function navicatTransform(nodes: DataNode[]): DataNode[] {
         });
         return {
           ...schema,
-          children: [...(tables.length ? [{
+          children: [...timeSeriesGroups, ...(tables.length ? [{
             key: `${String(schema.key)}:tables`,
             title: "Tables",
             icon: null,

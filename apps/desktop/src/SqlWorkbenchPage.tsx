@@ -19,6 +19,7 @@ import {
 } from "./production-safety";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, ExplainNode, ExplainPlan, QueryResult, TableInfo } from "@db-studio/shared";
 import {
+  buildTimeRangeSql,
   getCommercialCapabilities,
   getEngineCapabilities,
   getSnippetsForEngine,
@@ -67,7 +68,7 @@ import { copyTextWithFallback } from "./crash-guard";
 import { buildPostgisAddGeometryColumnSql, buildPostgisConstraintSql, buildPostgisSpatialIndexSql, buildPostgisSpatialTableSql, POSTGIS_GEOMETRY_TYPES, type PostgisGeometryType } from "./spatial-ddl";
 import { useTableSelection } from "./hooks/useTableSelection";
 import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
-import { buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buildTableGrantSql, buildTableMaintenanceDrafts, buildTablePreviewSql, buildViewDefinitionQuery, quoteIdentifier, quoteQualifiedTable } from "./table-data-edit";
+import { greenplumCreateStatement, buildDuplicateTableSql, buildRenameColumnSql, buildRenameTableSql, buildTableGrantSql, buildTableMaintenanceDrafts, buildTablePreviewSql, buildViewDefinitionQuery, quoteIdentifier, quoteQualifiedTable } from "./table-data-edit";
 import type { DataNode } from "antd/es/tree";
 import { getWorkbenchPageState, subscribeWorkbenchPage } from "./dom-watch";
 import { selectShowSql, useWorkbenchPage } from "./dom-watch-react";
@@ -755,7 +756,7 @@ export default function SqlWorkbenchPage() {
       if (request === catalogRequest.current) setCatalog({ profileId: id, names: [] });
     });
   }
-  const canSwitchDatabase = ["postgres", "mysql", "mariadb", "sqlserver"].includes(activeConnection?.engine ?? "");
+  const canSwitchDatabase = ["postgres", "mysql", "mariadb", "sqlserver", "oceanbase", "greenplum", "tdengine"].includes(activeConnection?.engine ?? "");
   useEffect(() => {
     if (profileId && canSwitchDatabase) refreshCatalog(profileId);
     return () => { catalogRequest.current++; };
@@ -824,6 +825,8 @@ export default function SqlWorkbenchPage() {
                 title: table.name,
                 icon: <Table2 size={13} />,
                 objectType: table.type,
+                timeSeriesKind: table.timeSeriesKind,
+                stableName: table.stableName,
                 parentName: table.parentName,
                 partitionCount: table.partitionCount,
               })),
@@ -1323,7 +1326,7 @@ export default function SqlWorkbenchPage() {
       ? [{ key: "new-db", label: "新建数据库…", onClick: () => openNewDatabaseDraft(profileId) }]
       : [];
     const backupMenu = (targetSchema?: string): NonNullable<MenuProps["items"]> => {
-      if (!connection || connection.engine === "mongodb") return [];
+      if (!connection || !getEngineCapabilities(connection.engine).supportsBackupSql) return [];
       return [
         { key: "backup", label: "导出 SQL 备份…", onClick: () => setBackup({
           connectionId, name: `${activeConnection?.name ?? connection.name} · ${databaseLabel}`, schema: targetSchema, tab: "backup",
@@ -1577,6 +1580,9 @@ export default function SqlWorkbenchPage() {
     if (key === `obj:${profileId}`) return [
       { key: "new-query", label: "新建 SQL 查询", onClick: newQuery },
       ...newDatabase,
+      ...(connection?.engine === "oceanbase" ? [
+        sqlDraft("tenant-info", "查看租户元数据 SQL", "SELECT TENANT_ID AS id, TENANT_NAME AS name FROM oceanbase.DBA_OB_TENANTS ORDER BY TENANT_ID;"),
+      ] : []),
       {
         key: "test", label: "测试连接",
         onClick: () => {
@@ -1712,7 +1718,7 @@ export default function SqlWorkbenchPage() {
           })().catch((cause) => message.error(String(cause)));
         },
       },
-      ...(["backup", "restore"] as const).map((tab) => ({
+      ...(connection && getEngineCapabilities(connection.engine).supportsBackupSql ? ["backup", "restore"] as const : []).map((tab) => ({
         key: tab, label: tab === "backup" ? "导出 SQL 备份…" : "从 SQL 备份恢复…",
         onClick: () => {
           void resolveDatabase(targetDatabase).then(({ id }) => setBackup({
@@ -1759,6 +1765,11 @@ export default function SqlWorkbenchPage() {
     }
     const targetSchema = key.startsWith(schemaPrefix) ? key.slice(schemaPrefix.length) : "";
     const groupSchema = key.endsWith(":tables") ? targetSchema.slice(0, -":tables".length) : "";
+    if (connection?.engine === "tdengine" && schemas.includes(targetSchema)) return [
+      { key: "open-schema", label: "浏览时序库", onClick: () => patchActive({ schema: targetSchema, inspected: undefined, columns: [] }) },
+      { key: "new-query", label: "新建 SQL 查询", onClick: () => openQuery({ schema: targetSchema }) },
+      refresh,
+    ];
     if (groupSchema && schemas.includes(groupSchema) && !schemas.includes(targetSchema)) {
       return [createTable(groupSchema), ...(connection?.engine === "postgres" ? [spatialCreateTableDraft(groupSchema)] : []), importNewTable(groupSchema), { type: "divider" }, refresh];
     }
@@ -1791,7 +1802,7 @@ export default function SqlWorkbenchPage() {
       const tableSchema = table.schema || schema;
       const fieldName = typeof node.title === "string" ? node.title : "";
       if (!fieldName) return [refresh];
-      if (table.type === "table" && connection.engine !== "mongodb") {
+      if (table.type === "table" && getEngineCapabilities(connection.engine).supportsDdlDesigner && connection.engine !== "mongodb") {
         const engine = connection.engine;
         return [
           {
@@ -1818,6 +1829,32 @@ export default function SqlWorkbenchPage() {
       const engine = connection.engine;
       const tableSchema = table.schema || schema;
       const qualified = quoteQualifiedTable(connection.engine, tableSchema, table.name);
+      if (engine === "tdengine") {
+        const preview = (sqlText: string) => {
+          const id = openQuery({ title: table.name, sql: sqlText, schema: tableSchema });
+          void runQuery(sqlText, id);
+        };
+        return [
+          { key: "preview", label: "查询前 100 条", onClick: () => preview(buildTablePreviewSql(engine, tableSchema, table.name)) },
+          {
+            key: "time-range", label: "按时间范围查询",
+            children: [15, 60, 1440].map((minutes) => ({
+              key: "range-" + minutes,
+              label: minutes < 60 ? "最近 15 分钟" : "最近 " + minutes / 60 + " 小时",
+              onClick: () => {
+                try {
+                  const end = new Date();
+                  const start = new Date(end.getTime() - minutes * 60_000);
+                  preview(buildTimeRangeSql(engine, tableSchema, table.name, "_rowts", start, end));
+                } catch (cause) { message.error(String(cause)); }
+              },
+            })),
+          },
+          { key: "fields", label: "查看字段", onClick: () => { void inspect(table); } },
+          copy("复制限定表名", qualified),
+          refresh,
+        ];
+      }
       const dumpTableStructure = async () => {
         try {
           const [columns, indexes, foreignKeys] = await Promise.all([
@@ -1838,7 +1875,10 @@ export default function SqlWorkbenchPage() {
               name, columns: foreignKeyColumns, referencedSchema, referencedTable, referencedColumns,
             })),
           });
-          const path = await window.dbStudio.files.saveSql(`${table.name}.sql`, statements.join("\n\n"));
+          const ddl = engine === "greenplum"
+            ? statements.map((statement) => greenplumCreateStatement(statement, table.distribution))
+            : statements;
+          const path = await window.dbStudio.files.saveSql(table.name + ".sql", ddl.join("\n\n"));
           if (path) message.success(`表结构 SQL 已保存：${path}`);
         } catch (cause) {
           message.error(String(cause));
@@ -2003,8 +2043,8 @@ export default function SqlWorkbenchPage() {
             "生成可编辑 SQL 草稿。数据库方言决定索引、约束、触发器等结构是否一并复制。"),
             namedDraft("duplicate-structure-only", "仅结构…", (name) => {
               const target = quoteQualifiedTable(engine, tableSchema, name);
-              if (engine === "postgres" || engine === "kingbase" || engine === "opengauss") return `CREATE TABLE ${target} (LIKE ${qualified} INCLUDING ALL);`;
-              if (engine === "mysql" || engine === "mariadb" || engine === "tidb") return `CREATE TABLE ${target} LIKE ${qualified};`;
+              if (engine === "postgres" || engine === "kingbase" || engine === "opengauss" || engine === "greenplum") return `CREATE TABLE ${target} (LIKE ${qualified} INCLUDING ALL);`;
+              if (engine === "mysql" || engine === "mariadb" || engine === "tidb" || engine === "oceanbase") return `CREATE TABLE ${target} LIKE ${qualified};`;
               if (engine === "sqlserver") return `SELECT * INTO ${target} FROM ${qualified} WHERE 1 = 0;`;
               return `CREATE TABLE ${target} AS SELECT * FROM ${qualified} WHERE 1 = 0;`;
             }, "生成空表结构草稿。SQL Server、SQLite 和 Oracle 的复制语法不包含索引、约束和触发器。"),
@@ -2836,6 +2876,7 @@ export default function SqlWorkbenchPage() {
       }
       inspector={
         <WbInspector open={!!inspected} title={inspected ? `${inspected.schema}.${inspected.name}` : "表结构"} onClose={() => patchActive({ inspected: undefined })}>
+          {inspected?.distribution && <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{inspected.distribution}</pre>}
           <WbDataTable rowKey="name" dataSource={inspectorRows} pagination={false} size="small" columns={INSPECTOR_COLUMNS} />
         </WbInspector>
       }

@@ -20,7 +20,7 @@ export function initialConnectionValues(editingConnection?: ConnectionSummary): 
     // keeps working: `ssl: true` meant "encrypt, do not verify", which is
     // exactly the `require` mode.
     tlsMode: editingConnection.tlsMode ?? (editingConnection.ssl ? "require" : "disable"),
-    ssl: undefined,
+    ssl: editingConnection.engine === "tdengine" ? editingConnection.ssl ?? editingConnection.tlsMode === "verify-full" : undefined,
     ssh: editingConnection.ssh ? {
       enabled: true,
       host: editingConnection.ssh.host,
