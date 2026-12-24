@@ -1,0 +1,14 @@
+[
+  {
+    "engine": "oceanbase", "name": "OceanBase", "port": 2881, "rowCountMode": "exact-drain",
+    "enabled": ["sql", "row_edit", "ddl_designer", "gis_import", "gis_export", "spatial_index", "backup_sql", "schema_sync", "data_sync"]
+  },
+  {
+    "engine": "greenplum", "name": "Greenplum", "port": 5432, "rowCountMode": "exact-drain",
+    "enabled": ["sql", "row_edit", "ddl_designer", "gis_import", "gis_export", "spatial_index", "backup_sql", "schema_sync", "data_sync"]
+  },
+  {
+    "engine": "tdengine", "name": "TDengine", "port": 6041, "rowCountMode": "has-more-only",
+    "enabled": ["sql"]
+  }
+]
