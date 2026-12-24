@@ -1,7 +1,7 @@
 import oracledb from "oracledb";
 import type { ExecuteOptions } from "oracledb";
 import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
-import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
+import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 export interface OracleConnectionConfig {
     user: string;
     password: string;
@@ -52,6 +52,7 @@ export declare class OracleAdapter implements DatabaseAdapter {
     query(sql: string, parameters?: unknown[], options?: Pick<ExecuteOptions, "fetchTypeHandler"> & QueryExecutionOptions): Promise<QueryResult>;
     queryStream(sql: string, parameters?: unknown[], options?: OracleQueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
+    executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
     listTables(schema?: string, options?: {

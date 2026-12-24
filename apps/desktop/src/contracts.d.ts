@@ -8,6 +8,15 @@ import type {
   SessionScopeSummary,
 } from "@db-studio/gis-agent";
 import type { ColumnInfo, DatabaseEngine, DatabaseFunctionInfo, QueryResult, TableForeignKeyInfo, TableIndexInfo, TableInfo, TableRowChange, TlsCaCertificate, TlsMode } from "@db-studio/shared";
+import type {
+  EditFieldDef,
+  GisEditExportLayerInput,
+  GisEditFeatureInput,
+  GisEditLayerPayload,
+  GisEditReferenceImagePayload,
+  GisEditSaveDbNewResult,
+  GisEditWriteBackResult,
+} from "@db-studio/shared/ipc-contracts";
 import type { QueryExecutionRecord, QueryFavorite, QueryHistoryRetention, QueryHistorySnapshot } from "@db-studio/shared";
 import type { MongoAssistantContext, MongoAssistantResult, MongoAssistantTask, MongoQueryMode, PublicAiModelSettings, SqlAssistantRequest, SqlAssistantResponse } from "@db-studio/ai";
 import type {
@@ -312,6 +321,13 @@ export interface DbStudioApi {
     convert(input: string, output: string, options: GisInputOptions & { sourceLayer?: string; targetLayerName?: string; sourceCrs?: string; targetCrs?: string; coordinateOperation?: string; targetEncoding?: string; fieldMappings?: GisFieldMapping[]; spatialFilter?: GisSpatialExtent; makeValid?: boolean; datasetCreationOptions?: string[]; layerCreationOptions?: string[] }, operationId: string): Promise<{ ok: true; dataset: GisDatasetInfo } | { ok: false; error: string; report?: GisOperationReport; encodingIssue?: EncodingIssue }>;
     cancel(operationId: string): void;
     onProgress(listener: (event: { operationId: string; percent: number }) => void): () => void;
+    editLoadFile(file: string, options?: { sourceLayer?: string; sourceEncoding?: string; acceptGarbledText?: boolean; limit?: number }): Promise<GisEditLayerPayload>;
+    editLoadDbTable(id: string, input: { schema?: string; table: string; geometryColumn?: string; limit?: number }): Promise<GisEditLayerPayload>;
+    editLoadDbQuery(id: string, input: { sql: string; parameters?: unknown[]; geometryColumn?: string; limit?: number }): Promise<GisEditLayerPayload>;
+    editExportFile(input: { layer: GisEditExportLayerInput; outputPath: string; targetLayerName?: string; sourceCrs?: string; targetCrs?: string; targetEncoding?: string }): Promise<{ ok: true; dataset: GisDatasetInfo }>;
+    editSaveDbNew(id: string, input: { schema?: string; table: string; geometryColumn?: string; srid?: number; createSpatialIndex?: boolean; overwrite?: boolean; layer: GisEditExportLayerInput }): Promise<GisEditSaveDbNewResult>;
+    editWriteDbBack(id: string, input: { schema: string; table: string; geometryColumn: string; srid: number; spatialType?: "geometry" | "geography"; primaryKeys: string[]; fields: EditFieldDef[]; inserts: GisEditFeatureInput[]; updates: GisEditFeatureInput[]; deletes: Array<{ primaryKeyValues: Record<string, unknown> }> }): Promise<GisEditWriteBackResult>;
+    editLoadReferenceImage(filePath: string, options?: { maxDimension?: number }): Promise<GisEditReferenceImagePayload>;
   };
   gisAgent: {
     runtime(): Promise<GisAgentRuntimeInfo>;
@@ -355,6 +371,7 @@ export interface DbStudioApi {
     saveSql(initial: string | null, content: string): Promise<string | null>;
     saveResult(format: "csv" | "tsv" | "txt" | "json", content: string): Promise<string | null>;
     openVector(): Promise<string | null>;
+    openImage(): Promise<string | null>;
     openGisFiles(): Promise<string[] | null>;
     openVectorDirectory(): Promise<string | null>;
     saveVector(): Promise<string | null>;

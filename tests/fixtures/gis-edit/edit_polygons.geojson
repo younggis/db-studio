@@ -1,0 +1,90 @@
+{
+  "type": "FeatureCollection",
+  "name": "edit_polygons",
+  "crs": {
+    "type": "name",
+    "properties": {
+      "name": "urn:ogc:def:crs:EPSG::4326"
+    }
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": 1,
+        "name": "地块甲",
+        "parcel_no": 1001,
+        "area_ha": 12.5,
+        "approved": true
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              116.315,
+              39.915
+            ],
+            [
+              116.345,
+              39.915
+            ],
+            [
+              116.345,
+              39.935
+            ],
+            [
+              116.315,
+              39.935
+            ],
+            [
+              116.315,
+              39.915
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": 2,
+        "name": "地块乙",
+        "parcel_no": 1002,
+        "area_ha": 18.75,
+        "approved": false
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              116.355,
+              39.91
+            ],
+            [
+              116.385,
+              39.91
+            ],
+            [
+              116.39,
+              39.925
+            ],
+            [
+              116.37,
+              39.935
+            ],
+            [
+              116.355,
+              39.925
+            ],
+            [
+              116.355,
+              39.91
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

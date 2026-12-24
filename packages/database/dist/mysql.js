@@ -333,6 +333,47 @@ export class MySqlAdapter {
             throw error;
         }
     }
+    async executeTransactionStatements(statements) {
+        if (statements.length === 0)
+            return [];
+        const connection = await this.getConnection();
+        const results = [];
+        await connection.beginTransaction();
+        try {
+            for (const statement of statements) {
+                const [result, fields] = await connection.execute({ sql: statement.sql, rowsAsArray: true }, normalizeParameters(statement.parameters));
+                const command = statement.sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
+                if (Array.isArray(result)) {
+                    const columns = uniqueColumns(fields?.map((field) => field.name) ?? []);
+                    const rows = result.map((row) => resultRow(columns, row));
+                    const rowCount = rows.length;
+                    if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+                        throw new Error(`Expected ${statement.expectedRowCount} row(s) in MySQL transaction, but got ${rowCount}; rolled back.`);
+                    }
+                    results.push({ columns, rows, rowCount, command });
+                }
+                else {
+                    const header = result;
+                    const rowCount = header.affectedRows ?? 0;
+                    if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+                        throw new Error(`Expected ${statement.expectedRowCount} affected row(s) in MySQL transaction, but got ${rowCount}; rolled back.`);
+                    }
+                    results.push({
+                        columns: statement.returning && header.insertId !== undefined ? ["insertId"] : [],
+                        rows: statement.returning && header.insertId !== undefined ? [{ insertId: Number(header.insertId) }] : [],
+                        rowCount,
+                        command,
+                    });
+                }
+            }
+            await connection.commit();
+            return results;
+        }
+        catch (error) {
+            await connection.rollback().catch(() => undefined);
+            throw error;
+        }
+    }
     async listDatabases() {
         const result = await this.query("SELECT SCHEMA_NAME AS name FROM information_schema.SCHEMATA ORDER BY SCHEMA_NAME");
         return result.rows.map((row) => String(row.name));

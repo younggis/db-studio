@@ -3,7 +3,7 @@ import type { Connection as MySqlConnection } from "mysql2/promise";
 import { createConnection as createRawConnection } from "mysql2";
 import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 
 export interface MySqlConnectionConfig {
   host: string;
@@ -327,6 +327,52 @@ export class MySqlAdapter implements DatabaseAdapter {
           rowCount,
           command: "UPDATE",
         });
+      }
+      await connection.commit();
+      return results;
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]> {
+    if (statements.length === 0) return [];
+    const connection = await this.getConnection();
+    const results: QueryResult[] = [];
+    await connection.beginTransaction();
+    try {
+      for (const statement of statements) {
+        const [result, fields] = await connection.execute(
+          { sql: statement.sql, rowsAsArray: true },
+          normalizeParameters(statement.parameters),
+        );
+        const command = statement.sql.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
+        if (Array.isArray(result)) {
+          const columns = uniqueColumns(fields?.map((field) => field.name) ?? []);
+          const rows = result.map((row) => resultRow(columns, row));
+          const rowCount = rows.length;
+          if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+            throw new Error(
+              `Expected ${statement.expectedRowCount} row(s) in MySQL transaction, but got ${rowCount}; rolled back.`,
+            );
+          }
+          results.push({ columns, rows, rowCount, command });
+        } else {
+          const header = result as { affectedRows?: number; insertId?: number | bigint };
+          const rowCount = header.affectedRows ?? 0;
+          if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+            throw new Error(
+              `Expected ${statement.expectedRowCount} affected row(s) in MySQL transaction, but got ${rowCount}; rolled back.`,
+            );
+          }
+          results.push({
+            columns: statement.returning && header.insertId !== undefined ? ["insertId"] : [],
+            rows: statement.returning && header.insertId !== undefined ? [{ insertId: Number(header.insertId) }] : [],
+            rowCount,
+            command,
+          });
+        }
       }
       await connection.commit();
       return results;

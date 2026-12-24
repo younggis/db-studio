@@ -114,6 +114,8 @@ export {
   type GisNativeStatus,
 };
 export * from "./analysis/index.js";
+export * from "./edit-kernel.js";
+export * from "./edit-kernel-native.js";
 
 const WKT_DIMENSION_GEOMETRY_TYPES = "(?:POINT|LINESTRING|POLYGON|MULTIPOINT|MULTILINESTRING|MULTIPOLYGON|GEOMETRYCOLLECTION|CIRCULARSTRING|COMPOUNDCURVE|CURVEPOLYGON|MULTICURVE|MULTISURFACE|TRIANGLE|TIN|POLYHEDRALSURFACE)";
 const WKT_DIMENSION_MARKER = new RegExp(`^\\s*${WKT_DIMENSION_GEOMETRY_TYPES}\\s+(ZM|Z|M)\\b`, "i");
@@ -322,6 +324,10 @@ export interface GisConversionOptions extends GisCrsOptions, GisOutputFormatOpti
   spatialFilter?: GisSpatialExtent;
   makeValid?: boolean;
   replaceIncompleteUtf8Tails?: boolean;
+  /** Optional OGR attribute filter (-where), e.g. "1=0" for schema-only empty export. */
+  where?: string;
+  /** Optional OGR target geometry type override (-nlt), e.g. "POINT" / "POLYGON". */
+  geometryType?: string;
 }
 
 export interface GisExportOptions extends GisCrsOptions, GisOutputFormatOptions {
@@ -1366,6 +1372,8 @@ export class GdalService {
     ];
     const args = ["-f", driver, "", input];
     if (options.targetLayerName !== undefined) args.push("-nln", options.targetLayerName);
+    if (options.geometryType?.trim()) args.push("-nlt", options.geometryType.trim());
+    if (options.where?.trim()) args.push("-where", options.where.trim());
     appendOutputFormatOptions(args, output, options.targetEncoding, selectedLayers, creationOptions);
     appendCrsOptions(args, { ...source, layers: selectedLayers }, options);
     if (spatialFilter) {

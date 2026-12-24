@@ -15,6 +15,8 @@ import { GisOperationError, GdalService, } from "@db-studio/gis";
 import { decodeGeoPackageGeometry, encodeGeoPackageGeometry, importColumnTypeFromSqliteDeclaration } from "./geopackage.js";
 import { oracleSdo2dWkbToDimensionalWkb } from "./oracle-gis-wkb.js";
 export { GisOperationError } from "@db-studio/gis";
+export { editExportFile, editLoadDbQuery, editLoadDbTable, editLoadFile, editLoadReferenceImage, editSaveDbNew, editWriteDbBack, geojsonToWkb, validateReadonlySpatialQuery, } from "./gis-edit-service.js";
+import { editExportFile as runEditExportFile, editLoadDbQuery as runEditLoadDbQuery, editLoadDbTable as runEditLoadDbTable, editLoadFile as runEditLoadFile, editLoadReferenceImage as runEditLoadReferenceImage, editSaveDbNew as runEditSaveDbNew, editWriteDbBack as runEditWriteDbBack, } from "./gis-edit-service.js";
 export { spatialIndexCapability, assertSpatialIndexSupported } from "./spatial-index-capability.js";
 export { createDecisionLedger, needsUserDecision } from "./encoding-decision.js";
 export { spatialFilterPredicate, validateExtent } from "./spatial-filter-sql.js";
@@ -3084,6 +3086,27 @@ export class CoreService {
     exportGisFromPostgres(table, output, options = {}, operationOptions = {}) {
         this.requirePostgresGis();
         return this.gis.exportFromPostgres(table, output, postgresConfigFromEnvironment(this.environment), options, operationOptions);
+    }
+    editLoadFile(file, options) {
+        return runEditLoadFile(this.gis, file, options);
+    }
+    editLoadDbTable(input) {
+        return this.withDatabase((adapter) => runEditLoadDbTable(adapter, this.engine ?? "postgres", input));
+    }
+    editLoadDbQuery(input) {
+        return this.withDatabase((adapter) => runEditLoadDbQuery(adapter, this.engine ?? "postgres", input));
+    }
+    editExportFile(input) {
+        return runEditExportFile(this.gis, input);
+    }
+    editSaveDbNew(input) {
+        return this.withDatabase((adapter) => runEditSaveDbNew(adapter, this.engine ?? "postgres", this.sqliteDatabasePath, input));
+    }
+    editWriteDbBack(input) {
+        return this.withDatabase((adapter) => runEditWriteDbBack(adapter, this.engine ?? "postgres", this.sqliteDatabasePath, input));
+    }
+    editLoadReferenceImage(filePath, options) {
+        return runEditLoadReferenceImage(this.gis, filePath, options);
     }
     getGdalRuntimeStatus() {
         return this.gis.runtimeStatus();

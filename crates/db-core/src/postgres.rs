@@ -261,6 +261,20 @@ pub async fn list_columns(
     table: &str,
 ) -> Result<Vec<ColumnInfo>> {
     let client = connect_pg(profile).await?;
+    let pk_rows = client
+        .query(
+            "SELECT a.attname \
+             FROM pg_index i \
+             JOIN pg_class c ON c.oid = i.indrelid \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = ANY(i.indkey) \
+             WHERE i.indisprimary AND n.nspname = $1 AND c.relname = $2",
+            &[&schema, &table],
+        )
+        .await?;
+    let pk_cols: std::collections::HashSet<String> =
+        pk_rows.into_iter().map(|r| r.get::<_, String>(0)).collect();
+
     let rows = client
         .query(
             "SELECT column_name, data_type, is_nullable, column_default \
@@ -273,12 +287,14 @@ pub async fn list_columns(
     Ok(rows
         .into_iter()
         .map(|r| {
+            let name: String = r.get(0);
             let nullable: String = r.get(2);
+            let primary_key = pk_cols.contains(&name);
             ColumnInfo {
-                name: r.get(0),
+                name,
                 data_type: r.get(1),
                 nullable: nullable == "YES",
-                primary_key: false,
+                primary_key,
                 default_value: r.get(3),
             }
         })

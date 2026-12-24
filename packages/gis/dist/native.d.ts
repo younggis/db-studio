@@ -25,6 +25,10 @@ export interface GisNativeAddon {
     geosSpatialFilterAsync?(requestJson: string): Promise<string>;
     batchWkbToGeoJsonAsync?(requestJson: string): Promise<string>;
     exportRowsToFileAsync?(requestJson: string): Promise<string>;
+    snapPointJson?(requestJson: string): string;
+    solveGeorefJson?(requestJson: string): string;
+    applyGeorefPointJson?(requestJson: string): string;
+    validateEditGeometryJson?(requestJson: string): string;
 }
 export interface GisNativeStatus {
     mode: GisEngineMode;

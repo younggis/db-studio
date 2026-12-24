@@ -51,6 +51,12 @@ export declare function normalizeTableListLimit(limit?: number): number;
  * omitted rows.
  */
 export declare function isTableListTruncated(returned: number, limit: number): boolean;
+export interface TransactionDmlStatement {
+    sql: string;
+    parameters: unknown[];
+    expectedRowCount?: number;
+    returning?: boolean;
+}
 export interface DatabaseAdapter {
     testConnection(): Promise<{
         database: string;
@@ -59,6 +65,7 @@ export interface DatabaseAdapter {
     query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
     queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncIterable<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
+    executeTransactionStatements?(statements: TransactionDmlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
     listTables(schema?: string, options?: {
@@ -96,6 +103,7 @@ export interface QueryExecutionOptions {
     signal?: AbortSignal;
     preview?: boolean;
     deferLargeCells?: boolean;
+    materializeLobs?: boolean;
     rowCollector?: {
         add(row: Record<string, unknown>): void;
         reset(): void;

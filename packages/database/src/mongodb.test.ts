@@ -7,8 +7,39 @@ import {
   mongoDocumentsToGeoJson,
   parseMongoEjson,
   parseMongoJson,
+  parseMongoUri,
   stringifyMongoJson,
 } from "./mongodb.js";
+
+describe("parseMongoUri", () => {
+  it("parses multi-host replicaSet URIs with encoded credentials and query options", () => {
+    const uri = "mongodb://root:Mondb%402026@10.110.39.199:27017,10.110.39.200:27017,10.110.39.201:27017/ans_platform?authSource=admin&authMechanism=SCRAM-SHA-1&maxPoolSize=20&w=majority&retryWrites=false&replicaSet=rs0";
+    expect(parseMongoUri(uri)).toEqual({
+      protocol: "mongodb:",
+      hosts: ["10.110.39.199:27017", "10.110.39.200:27017", "10.110.39.201:27017"],
+      hostList: "10.110.39.199:27017,10.110.39.200:27017,10.110.39.201:27017",
+      database: "ans_platform",
+    });
+    expect(mongoConfigFromEnvironment({ MONGODB_URI: uri })).toMatchObject({
+      uri,
+      database: "ans_platform",
+    });
+  });
+
+  it("supports IPv6 hosts and rejects empty or malformed hosts", () => {
+    expect(parseMongoUri("mongodb://[::1]:27017/test_db")).toEqual({
+      protocol: "mongodb:",
+      hosts: ["[::1]:27017"],
+      hostList: "[::1]:27017",
+      database: "test_db",
+    });
+    expect(() => parseMongoUri("mongodb:///ans_platform")).toThrow("at least one host");
+    expect(() => parseMongoUri("mongodb://host1:27017,/ans_platform")).toThrow("empty host");
+    expect(() => parseMongoUri("mongodb://host1:99999/ans_platform")).toThrow("invalid host or port");
+    expect(() => parseMongoUri("mongodb+srv://a.example.com,b.example.com/db")).toThrow("exactly one host");
+    expect(() => parseMongoUri("postgres://localhost/demo")).toThrow("mongodb://");
+  });
+});
 
 describe("mongoConfigFromEnvironment", () => {
   it("reads a MongoDB URI and database without rewriting its credentials", () => {

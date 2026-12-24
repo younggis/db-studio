@@ -1,0 +1,89 @@
+{
+  "type": "FeatureCollection",
+  "name": "edit_lines",
+  "crs": {
+    "type": "name",
+    "properties": {
+      "name": "urn:ogc:def:crs:EPSG::4326"
+    }
+  },
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": 1,
+        "name": "主干路",
+        "road_id": 101,
+        "length_km": 5.42,
+        "paved": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            116.31,
+            39.94
+          ],
+          [
+            116.35,
+            39.94
+          ],
+          [
+            116.38,
+            39.92
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": 2,
+        "name": "支路一",
+        "road_id": 102,
+        "length_km": 3.15,
+        "paved": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            116.32,
+            39.91
+          ],
+          [
+            116.32,
+            39.93
+          ],
+          [
+            116.36,
+            39.93
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": 3,
+        "name": "连接线",
+        "road_id": 103,
+        "length_km": 2.8,
+        "paved": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            116.36,
+            39.91
+          ],
+          [
+            116.39,
+            39.93
+          ]
+        ]
+      }
+    }
+  ]
+}

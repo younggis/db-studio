@@ -3,7 +3,7 @@ import { DatabaseSync } from "node:sqlite";
 import { setImmediate } from "node:timers/promises";
 import { QueryPreview } from "./query-preview.js";
 import { decodeGeoPackageGeometry, decodeSpatiaLiteGeometry, encodeGeoPackageGeometry, encodeSpatiaLiteGeometry, isSpatiaLiteGeometryBlob, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 
 function sqliteCommand(sql: string) {
   let depth = 0;
@@ -197,6 +197,45 @@ export class SqliteAdapter {
       return results;
     } catch (error) {
       try { this.database.exec("ROLLBACK"); } catch { /* Preserve the update error if rollback itself fails. */ }
+      throw error;
+    }
+  }
+
+  async executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]> {
+    if (statements.length === 0) return [];
+    this.database.exec("BEGIN IMMEDIATE");
+    const results: QueryResult[] = [];
+    try {
+      for (const statement of statements) {
+        const prepared = this.database.prepare(statement.sql);
+        const bindings = normalizeParameters(statement.parameters);
+        const columns = uniqueColumns(prepared.columns().map((column) => column.name));
+        const command = sqliteCommand(statement.sql);
+        if (columns.length > 0) {
+          prepared.setReturnArrays(true);
+          const rows = prepared.all(...bindings).map((row) => resultRow(columns, row));
+          const rowCount = rows.length;
+          if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+            throw new Error(
+              `Expected ${statement.expectedRowCount} row(s) in SQLite transaction, but got ${rowCount}; rolled back.`,
+            );
+          }
+          results.push({ columns, rows, rowCount, command });
+        } else {
+          const result = prepared.run(...bindings);
+          const rowCount = Number(result.changes);
+          if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+            throw new Error(
+              `Expected ${statement.expectedRowCount} affected row(s) in SQLite transaction, but got ${rowCount}; rolled back.`,
+            );
+          }
+          results.push({ columns: [], rows: [], rowCount, command });
+        }
+      }
+      this.database.exec("COMMIT");
+      return results;
+    } catch (error) {
+      try { this.database.exec("ROLLBACK"); } catch { /* Preserve the transaction error. */ }
       throw error;
     }
   }

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { finished } from "node:stream/promises";
 import type { BindParameters, Connection, ExecuteOptions, Lob } from "oracledb";
 import { isQueryStreamCell, isSpatialTransferValue, oracleSdo2dWkbToDimensionalWkb, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 
 export interface OracleConnectionConfig {
   user: string;
@@ -250,7 +250,9 @@ export class OracleAdapter implements DatabaseAdapter {
       throwIfQueryAborted(signal);
       const executeOptions = options.fetchTypeHandler
         ? { fetchTypeHandler: options.fetchTypeHandler }
-        : {};
+        : options.materializeLobs
+          ? { fetchTypeHandler: oracleTransferFetchTypeHandler }
+          : {};
       const collect = options.preview || options.rowCollector;
       const fetchRows = options.preview && !options.rowCollector ? 256 : 32;
       const result = await connection.execute(statement, parameters, {
@@ -311,12 +313,21 @@ export class OracleAdapter implements DatabaseAdapter {
       const rowCount = result.rowsAffected ?? (resultSet ? streamedRows : rows.length);
       const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
       const affectedRows = result.rowsAffected !== undefined && rows.length === 0 ? result.rowsAffected : undefined;
+      const columnMetadata = !resultSet && result.metaData?.some((col) =>
+        col.dbType === oracledb.DB_TYPE_OBJECT || /SDO_GEOMETRY/i.test(String(col.dbTypeName ?? "")),
+      )
+        ? result.metaData.map((col) => ({
+            name: col.name,
+            dataType: col.dbTypeName ? String(col.dbTypeName) : col.dbType === oracledb.DB_TYPE_OBJECT ? "SDO_GEOMETRY" : undefined,
+          }))
+        : undefined;
 
       return {
         columns: columns ?? Object.keys(rows[0] ?? {}),
         rows,
         rowCount,
         command,
+        ...(columnMetadata ? { columnMetadata } : {}),
         ...(preview.omissions ? { preview: preview.omissions } : {}),
         metrics: {
           startTime,
@@ -426,6 +437,82 @@ export class OracleAdapter implements DatabaseAdapter {
           rows,
           rowCount,
           command: "UPDATE",
+        });
+      }
+      await connection.commit();
+      return results;
+    } catch (error) {
+      await connection.rollback().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]> {
+    if (statements.length === 0) return [];
+    const connection = await this.connect();
+    const results: QueryResult[] = [];
+    try {
+      for (const statement of statements) {
+        const sqlText = removeTrailingSemicolon(statement.sql);
+        const rawParams = statement.parameters;
+        const binds = (rawParams.length === 1
+          && rawParams[0] !== null
+          && typeof rawParams[0] === "object"
+          && !Array.isArray(rawParams[0])
+          && !(rawParams[0] instanceof Uint8Array)
+          && !(rawParams[0] instanceof Date)
+          ? Object.fromEntries(Object.entries(rawParams[0] as Record<string, unknown>).map(([k, v]) => {
+            if (v && typeof v === "object" && "__oracleBindOut" in (v as Record<string, unknown>)) {
+              const kind = (v as { __oracleBindOut: string }).__oracleBindOut;
+              return [k, { dir: oracledb.BIND_OUT, type: kind === "string" ? oracledb.STRING : oracledb.NUMBER }];
+            }
+            if (v instanceof Uint8Array && !Buffer.isBuffer(v)) {
+              return [k, Buffer.from(v)];
+            }
+            return [k, v];
+          }))
+          : rawParams.map((v) => {
+            if (v && typeof v === "object" && "__oracleBindOut" in (v as Record<string, unknown>)) {
+              const kind = (v as { __oracleBindOut: string }).__oracleBindOut;
+              return { dir: oracledb.BIND_OUT, type: kind === "string" ? oracledb.STRING : oracledb.NUMBER };
+            }
+            if (v instanceof Uint8Array && !Buffer.isBuffer(v)) {
+              return Buffer.from(v);
+            }
+            return v;
+          })) as BindParameters;
+        const result = await connection.execute(sqlText, binds, {
+          outFormat: oracledb.OUT_FORMAT_OBJECT,
+          autoCommit: false,
+        });
+        let rows = (result.rows ?? []) as Array<Record<string, unknown>>;
+        if (rows.length === 0 && result.outBinds) {
+          const outBinds = result.outBinds as Record<string, unknown> | unknown[];
+          if (Array.isArray(outBinds)) {
+            const obj: Record<string, unknown> = {};
+            outBinds.forEach((val, idx) => {
+              obj[`out_${idx}`] = Array.isArray(val) ? val[0] : val;
+            });
+            rows = [obj];
+          } else {
+            const obj: Record<string, unknown> = {};
+            for (const [k, val] of Object.entries(outBinds)) {
+              obj[k] = Array.isArray(val) ? val[0] : val;
+            }
+            rows = [obj];
+          }
+        }
+        const rowCount = result.rowsAffected ?? rows.length;
+        if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+          throw new Error(
+            `Expected ${statement.expectedRowCount} affected row(s) in Oracle transaction, but got ${rowCount}; rolled back.`,
+          );
+        }
+        results.push({
+          columns: result.metaData?.map((column) => column.name) ?? Object.keys(rows[0] ?? {}),
+          rows,
+          rowCount,
+          command: sqlText.trimStart().split(/\s+/, 1)[0]?.toUpperCase(),
         });
       }
       await connection.commit();

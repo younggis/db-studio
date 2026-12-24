@@ -8,7 +8,7 @@ import {
 } from "antd";
 import {
   ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, ChevronDown, Database, FileUp, FolderOpen,
-  Eye, EyeOff, Layers3, Play, Printer, RefreshCw, Repeat,
+  Eye, EyeOff, Layers3, Pencil, Play, Printer, RefreshCw, Repeat,
 } from "lucide-react";
 import type {
   EncodingIssue, GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisGeometryValidationReport, GisLayerInfo, GisOperationReport,
@@ -16,6 +16,7 @@ import type {
 } from "@db-studio/gis";
 import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
 import type { DatabaseEngine, TableInfo } from "@db-studio/shared";
+import GisEditWorkspace from "./GisEditWorkspace";
 import GisPreviewMap from "./GisPreviewMap";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
@@ -160,7 +161,7 @@ function supportsEncodingOverride(filePath: string): boolean {
   return ENCODING_OVERRIDE_EXTENSIONS.has(filePath.slice(filePath.lastIndexOf(".")).toLowerCase());
 }
 
-type Mode = "import" | "export" | "convert" | "migrate";
+type Mode = "import" | "export" | "convert" | "migrate" | "edit";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine; database?: string; user?: string; }
 
@@ -261,6 +262,7 @@ function formatSourceFieldType(field?: { type: string; subType?: string; width?:
 
 export default function GisExchangePage() {
   const [mode, setMode] = useState<Mode>("import");
+  const [editVisited, setEditVisited] = useState(false);
   const [connections, setConnections] = useState<ConnectionChoice[]>([]);
 
   // import state
@@ -852,7 +854,7 @@ export default function GisExchangePage() {
           <div className="gx-head">
             <div>
               <Title level={5} className="gx-title">
-                {mode === "import" ? "导入矢量数据" : mode === "export" ? "导出矢量数据" : mode === "convert" ? "矢量文件转换" : "数据库之间迁移"}
+                {mode === "import" ? "导入矢量数据" : mode === "export" ? "导出矢量数据" : mode === "convert" ? "矢量文件转换" : mode === "edit" ? "图层编辑与配准" : "数据库之间迁移"}
               </Title>
               <div className="gx-subtitle">
                 {mode === "import"
@@ -861,14 +863,18 @@ export default function GisExchangePage() {
                     ? `空间数据表 → 矢量文件${exportConnInfo ? ` · 来自 ${exportConnInfo.name}` : ""}`
                     : mode === "convert"
                       ? "本地矢量文件格式互转（SHP / TAB / GeoJSON / GPKG / FileGDB 等 15 种格式）"
-                      : "跨数据库连接批量迁移数据表与空间字段"}
+                      : mode === "edit"
+                        ? "参考图配准叠加 · 新建/打开矢量图层与数据库表 · 节点/边界编辑 · ArcMap 捕捉"
+                        : "跨数据库连接批量迁移数据表与空间字段"}
               </div>
             </div>
             <Segmented
               className="gx-mode-tabs"
               value={mode}
               onChange={(v) => {
-                setMode(v as Mode);
+                const nextMode = v as Mode;
+                setMode(nextMode);
+                if (nextMode === "edit") setEditVisited(true);
                 setConvertBlockedIssue(undefined);
                 setAcceptGarbledText(false);
                 setReport(undefined);
@@ -880,12 +886,13 @@ export default function GisExchangePage() {
                 { value: "export", label: <span className="gx-mode-tab-label"><ArrowUpFromLine size={14} /><span>从数据库导出</span></span> },
                 { value: "convert", label: <span className="gx-mode-tab-label"><Repeat size={14} /><span>矢量文件转换</span></span> },
                 { value: "migrate", label: <span className="gx-mode-tab-label"><ArrowLeftRight size={14} /><span>数据库之间迁移</span></span> },
+                { value: "edit", label: <span className="gx-mode-tab-label"><Pencil size={14} /><span>图层编辑</span></span> },
               ]}
             />
           </div>
         </WbToolbar>
       }
-      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : mode === "export" ? "导出" : mode === "convert" ? "矢量文件转换" : "数据库之间迁移"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
+      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : mode === "export" ? "导出" : mode === "convert" ? "矢量文件转换" : mode === "edit" ? "图层编辑" : "数据库之间迁移"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
     >
       {mode === "import" ? (
         <>
@@ -1727,7 +1734,7 @@ export default function GisExchangePage() {
             );
           })()}
         </>
-      ) : (
+      ) : mode === "migrate" ? (
         <>
           <section className="gx-card">
             <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源数据库与源表</span></div>
@@ -1843,6 +1850,11 @@ export default function GisExchangePage() {
             );
           })()}
         </>
+      ) : null}
+      {editVisited && (
+        <div style={{ display: mode === "edit" ? "block" : "none" }}>
+          <GisEditWorkspace connections={connections} />
+        </div>
       )}
     
     </WbWorkbench>

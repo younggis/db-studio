@@ -1,4 +1,5 @@
 import { BSON, MongoClient, type Document, type FindOptions, type Sort } from "mongodb";
+import { diagnoseMongoConnectionError } from "./connection-diagnostics.js";
 
 const { EJSON } = BSON;
 
@@ -90,21 +91,77 @@ export function mongoDocumentsToGeoJson(
   };
 }
 
+export interface ParsedMongoUri {
+  protocol: "mongodb:" | "mongodb+srv:";
+  hosts: string[];
+  hostList: string;
+  database?: string;
+}
+
+export function parseMongoUri(rawUri: string): ParsedMongoUri {
+  const uri = rawUri.trim();
+  const match = /^(mongodb(?:\+srv)?):\/\/([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#.*)?$/i.exec(uri);
+  if (!match) {
+    throw new Error("MongoDB URI must use mongodb:// or mongodb+srv://.");
+  }
+  if (/\s/.test(uri)) {
+    throw new Error("MongoDB URI must not contain unescaped whitespace.");
+  }
+  const protocol = `${match[1]!.toLowerCase()}:` as "mongodb:" | "mongodb+srv:";
+  const authority = match[2] ?? "";
+  const pathname = (match[3] ?? "").replace(/^\/+/, "");
+  const atIndex = authority.lastIndexOf("@");
+  const hostList = atIndex >= 0 ? authority.slice(atIndex + 1) : authority;
+  if (!hostList) {
+    throw new Error("MongoDB URI must include at least one host.");
+  }
+  const hosts = hostList.split(",").map((entry) => entry.trim());
+  if (hosts.some((entry) => !entry)) {
+    throw new Error("MongoDB URI contains an empty host entry.");
+  }
+  for (const entry of hosts) {
+    if (entry.startsWith("[")) {
+      const ipv6Match = /^\[[^\]]+\](?::(\d+))?$/.exec(entry);
+      if (!ipv6Match) throw new Error("MongoDB URI contains an invalid IPv6 host.");
+      if (ipv6Match[1] !== undefined) {
+        const port = Number(ipv6Match[1]);
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          throw new Error("MongoDB URI contains an invalid port.");
+        }
+      }
+      continue;
+    }
+    const colonIndex = entry.lastIndexOf(":");
+    if (colonIndex >= 0) {
+      const host = entry.slice(0, colonIndex);
+      const portText = entry.slice(colonIndex + 1);
+      const port = Number(portText);
+      if (!host || !/^\d+$/.test(portText) || !Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error("MongoDB URI contains an invalid host or port.");
+      }
+    }
+  }
+  if (protocol === "mongodb+srv:" && hosts.length !== 1) {
+    throw new Error("mongodb+srv:// URI must contain exactly one host.");
+  }
+  let database: string | undefined;
+  if (pathname) {
+    try {
+      database = decodeURIComponent(pathname.split("/", 1)[0]!) || undefined;
+    } catch {
+      throw new Error("MongoDB connection URI is invalid.");
+    }
+  }
+  return { protocol, hosts, hostList: hosts.join(","), database };
+}
+
 export function mongoConfigFromEnvironment(env: NodeJS.ProcessEnv = process.env): MongoConnectionConfig {
   const uri = (env.DBSTUDIO_MONGODB_URL || env.MONGODB_URI || "").trim();
   if (!uri) throw new Error("Configure MongoDB with DBSTUDIO_MONGODB_URL or MONGODB_URI.");
-  validateMongoUri(uri);
-
-  let uriDatabase: string | undefined;
-  try {
-    const pathname = new URL(uri).pathname.replace(/^\//, "");
-    uriDatabase = pathname ? decodeURIComponent(pathname.split("/", 1)[0]!) : undefined;
-  } catch {
-    throw new Error("MongoDB connection URI is invalid.");
-  }
+  const parsed = parseMongoUri(uri);
   const database = env.DBSTUDIO_MONGODB_DATABASE?.trim()
     || env.MONGODB_DATABASE?.trim()
-    || uriDatabase;
+    || parsed.database;
   const timeout = Number(env.MONGODB_CONNECT_TIMEOUT_MS ?? 10_000);
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 120_000) {
     throw new Error("MONGODB_CONNECT_TIMEOUT_MS must be between 1 and 120000.");
@@ -124,12 +181,17 @@ export class MongoDocumentAdapter {
   }
 
   async testConnection(): Promise<{ database: string; serverVersion: string }> {
-    const client = await this.connect();
-    const result = await client.db("admin").command({ buildInfo: 1 });
-    return {
-      database: this.config.database ?? "admin",
-      serverVersion: String(result.version ?? "unknown"),
-    };
+    try {
+      const client = await this.connect();
+      const result = await client.db("admin").command({ buildInfo: 1 });
+      return {
+        database: this.config.database ?? "admin",
+        serverVersion: String(result.version ?? "unknown"),
+      };
+    } catch (error) {
+      const message = await diagnoseMongoConnectionError(error, this.config.uri, this.config.connectTimeoutMS ?? 10_000);
+      throw new Error(message);
+    }
   }
 
   async listDatabases(): Promise<string[]> {

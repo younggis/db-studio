@@ -3370,6 +3370,31 @@ function registerHandlers() {
             activeGisOperations.finish(operationId, handle);
         }
     });
+    ipcMain.handle("gis:edit-load-file", async (_event, file, options = {}) => {
+        return CoreService.fromEnvironment().editLoadFile(file, options);
+    });
+    ipcMain.handle("gis:edit-load-db-table", async (_event, id, input) => {
+        const connection = await connectionFor(id);
+        return coreFor(connection).editLoadDbTable(input);
+    });
+    ipcMain.handle("gis:edit-load-db-query", async (_event, id, input) => {
+        const connection = await connectionFor(id);
+        return coreFor(connection).editLoadDbQuery(input);
+    });
+    ipcMain.handle("gis:edit-export-file", async (_event, input) => {
+        return CoreService.fromEnvironment().editExportFile(input);
+    });
+    ipcMain.handle("gis:edit-save-db-new", async (_event, id, input) => {
+        const connection = await connectionFor(id);
+        return coreFor(connection).editSaveDbNew(input);
+    });
+    ipcMain.handle("gis:edit-write-db-back", async (_event, id, input) => {
+        const connection = await connectionFor(id);
+        return coreFor(connection).editWriteDbBack(input);
+    });
+    ipcMain.handle("gis:edit-load-reference-image", async (_event, filePath, options = {}) => {
+        return CoreService.fromEnvironment().editLoadReferenceImage(filePath, options);
+    });
     ipcMain.handle("files:open-sql", async () => {
         const result = await dialog.showOpenDialog({ defaultPath: dialogDefaultPath(), properties: ["openFile"], filters: [{ name: "SQL 文件", extensions: ["sql"] }] });
         if (result.canceled || !result.filePaths[0])
@@ -3429,6 +3454,22 @@ function registerHandlers() {
         if (typeof filePath !== "string" || !filePath.trim() || filePath.length > 4096)
             throw new Error("文件路径无效。");
         await rememberDialogSelection(filePath);
+    });
+    ipcMain.handle("files:open-image", async () => {
+        const result = await dialog.showOpenDialog({
+            defaultPath: dialogDefaultPath(),
+            properties: ["openFile"],
+            title: "选择参考底图 / 配准图片",
+            filters: [
+                { name: "图片与栅格参考图", extensions: ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] },
+                { name: "PNG / JPEG / WebP / BMP", extensions: ["png", "jpg", "jpeg", "webp", "bmp"] },
+                { name: "GeoTIFF / TIFF", extensions: ["tif", "tiff"] },
+                { name: "所有文件", extensions: ["*"] },
+            ],
+        });
+        const file = result.canceled ? null : result.filePaths[0] ?? null;
+        if (file) await rememberDialogSelection(file);
+        return file;
     });
     ipcMain.handle("files:open-gis-files", async () => {
         const result = await dialog.showOpenDialog({

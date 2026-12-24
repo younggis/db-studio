@@ -15,6 +15,10 @@
     "./preview": {
       "types": "./dist/preview.d.ts",
       "import": "./dist/preview.js"
+    },
+    "./edit-kernel": {
+      "types": "./dist/edit-kernel.d.ts",
+      "import": "./dist/edit-kernel.js"
     }
   },
   "scripts": {
