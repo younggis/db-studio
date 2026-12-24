@@ -30,6 +30,8 @@ function dialectLabel(engine: SqlAssistantContext["engine"]): string {
     oceanbase: "OceanBase (MySQL tenant)",
     greenplum: "Greenplum (PostgreSQL-compatible SQL)",
     tdengine: "TDengine time-series SQL",
+    qdrant: "Qdrant JSON",
+    milvus: "Milvus JSON",
     mariadb: "MariaDB",
     sqlserver: "SQL Server / T-SQL",
     oracle: "Oracle",

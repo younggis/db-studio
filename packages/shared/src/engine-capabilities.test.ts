@@ -7,12 +7,12 @@ import {
 } from "./index.js";
 
 describe("engine-capabilities (dual-edition parity with storage-core)", () => {
-  it("enables vector search only on PostgreSQL in Phase 2", () => {
-    expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsVectorSearch)).toEqual(["postgres"]);
+  it("enables vector search for PostgreSQL and dedicated vector engines", () => {
+    expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsVectorSearch)).toEqual(["postgres", "qdrant", "milvus"]);
     expect(databaseEngines.some(engine => getEngineCapabilities(engine).supportsGraphView)).toBe(false);
   });
-  it("lists all 22 engines with display names and expected default ports", () => {
-    expect(databaseEngines).toHaveLength(22);
+  it("lists all 24 engines with display names and expected default ports", () => {
+    expect(databaseEngines).toHaveLength(24);
     expect(getEngineDefaultPort("oceanbase")).toBe(2881);
     expect(getEngineDefaultPort("greenplum")).toBe(5432);
     expect(getEngineDefaultPort("tdengine")).toBe(6041);

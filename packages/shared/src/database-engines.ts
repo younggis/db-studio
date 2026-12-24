@@ -21,4 +21,6 @@ export const databaseEngines = [
   "oceanbase",
   "greenplum",
   "tdengine",
+  "qdrant",
+  "milvus",
 ] as const;

@@ -167,6 +167,34 @@ const ENGINE_CAPABILITIES: Record<DatabaseEngine, BaseCapabilities> = {
     supportsServerCancel: false,
     rowCountMode: "has-more-only",
   },
+  qdrant: {
+    supportsSql: false,
+    supportsDsl: true,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
+  milvus: {
+    supportsSql: false,
+    supportsDsl: true,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
   clickhouse: {
     supportsSql: true,
     supportsDsl: false,
@@ -280,6 +308,8 @@ const ENGINE_DISPLAY_NAMES: Record<DatabaseEngine, string> = {
   oceanbase: "OceanBase",
   greenplum: "Greenplum",
   tdengine: "TDengine",
+  qdrant: "Qdrant",
+  milvus: "Milvus",
   tidb: "TiDB",
   clickhouse: "ClickHouse",
   trino: "Trino / Presto",
@@ -305,6 +335,8 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
   oceanbase: 2881,
   greenplum: 5432,
   tdengine: 6041,
+  qdrant: 6333,
+  milvus: 19530,
   tidb: 4000,
   clickhouse: 8123,
   trino: 8080,
@@ -318,7 +350,7 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
 };
 
 export function getEngineCapabilities(engine: DatabaseEngine): EngineCapabilities {
-  return { ...ENGINE_CAPABILITIES[engine], supportsVectorSearch: engine === "postgres", supportsGraphView: false };
+  return { ...ENGINE_CAPABILITIES[engine], supportsVectorSearch: engine === "postgres" || engine === "qdrant" || engine === "milvus", supportsGraphView: false };
 }
 
 export function getEngineDisplayName(engine: DatabaseEngine): string {

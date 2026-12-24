@@ -254,6 +254,8 @@ export async function environmentForConnection(
         TDENGINE_PASSWORD: secret(profile.passwordEnv),
         TDENGINE_SSL: profile.ssl?.toString(),
       });
+    case "qdrant":
+    case "milvus":
     case "clickhouse":
     case "trino":
     case "hive":
