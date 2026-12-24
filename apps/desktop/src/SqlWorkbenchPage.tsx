@@ -1,3 +1,4 @@
+import { collectionQuery, hasCollectionGeometry, isCollectionEngine } from "./collection-browser";
 // Source-ized SQL workspace built entirely from the shared Workbench primitives.
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
@@ -280,6 +281,7 @@ export default function SqlWorkbenchPage() {
   const databaseScope = activeQuery?.databaseScope;
   const connectionId = databaseScope?.id ?? profileId;
   const activeConnection = connections.find((c) => c.id === profileId);
+  const collection = isCollectionEngine(activeConnection?.engine);
   const defaultDatabase = activeConnection?.database || activeConnection?.path?.split(/[\\/]/).pop() || "默认数据库";
   const databaseLabel = databaseScope?.name ?? defaultDatabase;
   const databaseKey = `db:${profileId}:${databaseLabel}`;
@@ -289,7 +291,7 @@ export default function SqlWorkbenchPage() {
   const functions = functionMetadata?.id === connectionId && functionMetadata.schema === schema ? functionMetadata.items : EMPTY_FUNCTIONS;
   const inspected = activeQuery?.inspected;
   const columns = activeQuery?.columns ?? EMPTY_COLUMNS;
-  const vectorFields = useMemo(() => activeConnection?.engine === "postgres"
+  const vectorFields = useMemo(() => activeConnection && getEngineCapabilities(activeConnection.engine).supportsVectorSearch
     ? columns.filter(column => vectorType(column.dataType)) : [], [columns, activeConnection?.engine]);
   const queryResults = activeQuery?.results ?? [];
   const activeResultIndex = queryResults.length > 0
@@ -297,6 +299,7 @@ export default function SqlWorkbenchPage() {
     : 0;
   const activeStatementResult = queryResults[activeResultIndex];
   const result = activeStatementResult ? activeStatementResult.result : activeQuery?.result;
+  const geoMatches = useMemo(() => collection && hasCollectionGeometry(result), [collection, result]);
   const busy = activeQuery?.busy ?? false;
   const activeStartedAt = activeQuery?.startedAt;
   const progressText = activeQuery?.progressText;
@@ -829,6 +832,7 @@ export default function SqlWorkbenchPage() {
                 title: table.name,
                 icon: <Table2 size={13} />,
                 objectType: table.type,
+                collection,
                 timeSeriesKind: table.timeSeriesKind,
                 stableName: table.stableName,
                 parentName: table.parentName,
@@ -859,7 +863,7 @@ export default function SqlWorkbenchPage() {
         };
       }),
     }];
-  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix, databaseSchemas]);
+  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix, databaseSchemas, collection]);
 
   async function inspect(table: TableInfo) {
     if (!connectionId) return;
@@ -1001,10 +1005,10 @@ export default function SqlWorkbenchPage() {
           return;
         }
       } else {
-        const statements = splitSqlStatements(sqlText);
+        const statements = collection ? [sqlText] : splitSqlStatements(sqlText);
         if (statements.length <= 1) {
           const singleSql = statements[0] ?? sqlText;
-          const data = await window.dbStudio.database.query(connectionId, singleSql, [], operationId, { deferLargeCells: true });
+          const data = await window.dbStudio.database.query(connectionId, singleSql, [], operationId, { preview: collection, deferLargeCells: true });
           outcome = "success";
           rowCount = data.rowCount;
           command = data.command;
@@ -1304,6 +1308,22 @@ export default function SqlWorkbenchPage() {
       key: itemKey, label,
       onClick: () => { void navigator.clipboard.writeText(value).catch((cause) => message.error(String(cause))); },
     });
+    if (collection) {
+      const item = tables.find(t => key === connectionId + ":" + (t.schema || schema) + "." + t.name);
+      if (!item) return [
+        { key: "json", label: "新建 JSON 查询", onClick: newQuery }, refresh,
+      ];
+      const draft = collectionQuery(item.name);
+      return [
+        { key: "inspect", label: "集合字段与语义检索", onClick: () => { void inspect(item); } },
+        { key: "json", label: "新建 JSON 查询", onClick: () => openQuery({ title: item.name, sql: draft }) },
+        { key: "preview", label: "预览前 25 条", onClick: () => {
+          const id = openQuery({ title: item.name, sql: draft });
+          void runQuery(draft, id);
+        } },
+        copy("复制集合名", item.name), refresh,
+      ];
+    }
     const sqlDraft = (key: string, label: string, statement: string, danger = false) => ({
       key, label, danger,
       onClick: () => openQuery({ title: label, sql: statement }),
@@ -2113,6 +2133,11 @@ export default function SqlWorkbenchPage() {
     const editor = sqlRef.current;
     const liveSql = editor ? editor.value : sql;
     if (!liveSql.trim()) return;
+    if (collection) {
+      try { patchActive({ sql: JSON.stringify(JSON.parse(liveSql), null, 2), dirty: true }); }
+      catch { message.error("请输入有效的 JSON 对象"); }
+      return;
+    }
     const start = editor?.selectionStart ?? 0;
     const end = editor?.selectionEnd ?? 0;
     if (editor && end > start) {
@@ -2801,7 +2826,7 @@ export default function SqlWorkbenchPage() {
                 setExportResultOpen(true);
               }}
             />
-            <WbToolButton label="执行并导出" tooltip="执行选中的 SQL 或当前编辑内容，将完整结果保存为 NDJSON" disabled={!connectionId || !sql.trim() || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => runEditorQuery(true)} />
+            {!collection && <WbToolButton label="执行并导出" tooltip="执行选中的 SQL 或当前编辑内容，将完整结果保存为 NDJSON" disabled={!connectionId || !sql.trim() || busy} onMouseDown={(event) => event.preventDefault()} onClick={() => runEditorQuery(true)} />}
             <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（原始几何完整渲染）" disabled={!result} onClick={() => setSpatialOpen(true)} />
             <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => { setAiMounted(true); setAiOpen(true); }} />
             <WbToolButton icon={<History size={14} />} label="历史" tooltip="最近查询与已收藏 SQL 预设" onClick={() => setHistoryOpen(true)} />
@@ -2916,9 +2941,10 @@ export default function SqlWorkbenchPage() {
         <WbInspector open={!!inspected} title={inspected ? `${inspected.schema}.${inspected.name}` : "表结构"} onClose={() => patchActive({ inspected: undefined })}>
           {inspected && vectorFields.length > 0 && <VectorSearch
             key={JSON.stringify([connectionId, inspected.schema, inspected.name])}
-            fields={vectorFields} table={inspected.name} schema={inspected.schema || schema}
+            fields={vectorFields} collection={collection} table={inspected.name} schema={inspected.schema || schema}
             onSearch={input => { void searchVectors(input); }} />}
           {inspected?.distribution && <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{inspected.distribution}</pre>}
+          {activeConnection?.engine === "qdrant" && <p>Payload 包含索引字段和最多 8 条样本中的字段，可能不完整。</p>}
           <WbDataTable rowKey="name" dataSource={inspectorRows} pagination={false} size="small" columns={INSPECTOR_COLUMNS} />
         </WbInspector>
       }
@@ -2926,7 +2952,7 @@ export default function SqlWorkbenchPage() {
     >
       <div className="wb-sql-split">
         <section className="wb-sql-pane wb-sql-pane-editor" style={{ flex: `${editorShare} 1 0%` }}>
-          <div className="wb-pane-head"><Braces size={13} /> SQL 编辑器</div>
+          <div className="wb-pane-head"><Braces size={13} /> {collection ? "JSON 查询编辑器" : "SQL 编辑器"}</div>
           <div className="wb-sql-editor">
             <Tabs
               className="wb-query-tabs"
@@ -2978,8 +3004,8 @@ export default function SqlWorkbenchPage() {
               onFormat={handleEditorFormat}
               onSave={handleEditorSave}
               completionItems={completionItems}
-              placeholder="SELECT * FROM table"
-              ariaLabel="SQL 编辑器"
+              placeholder={collection ? collectionQuery(tables[0]?.name ?? "collection") : "SELECT * FROM table"}
+              ariaLabel={collection ? "JSON 查询编辑器" : "SQL 编辑器"}
             />
           </div>
         </section>
@@ -3045,6 +3071,9 @@ export default function SqlWorkbenchPage() {
             ) : (
               <span>查询结果</span>
             )}
+            {geoMatches && <button type="button" className="wb-result-tab" onClick={() => setSpatialOpen(true)}>
+              地图预览
+            </button>}
             {result && result.rows.length > 0 && (
               <div className="wb-result-filter-wrap">
                 <button
@@ -3410,6 +3439,7 @@ export default function SqlWorkbenchPage() {
       {spatialOpen && <PanelErrorBoundary onReset={() => setSpatialOpen(false)}>
         <SpatialResultPanel
           open={spatialOpen}
+          scoreLabels={geoMatches}
           result={result}
           sql={sql}
           connectionId={connectionId}

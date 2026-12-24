@@ -10,6 +10,7 @@ interface PartitionedDataNode extends DataNode {
   partitionCount?: number;
   timeSeriesKind?: TableInfo["timeSeriesKind"];
   stableName?: string;
+  collection?: boolean;
 }
 
 function tableNode(table: DataNode, extraChildren: DataNode[] = []): DataNode {
@@ -52,6 +53,9 @@ export function navicatTransform(nodes: DataNode[]): DataNode[] {
         if (String(schema.key).startsWith("db:")) return navicatTransform([schema])[0];
         if (!schema.children?.length) return schema;
         const objects = schema.children as PartitionedDataNode[];
+        if (objects[0]?.collection) {
+          return { ...schema, children: objects.map(item => ({ ...item, isLeaf: false })) };
+        }
         const views = objects.filter((item) => item.objectType === "view").map((item) => tableNode(item));
         const functions = objects.filter((item) => item.objectType === "function").map((item) => ({
           ...item,

@@ -390,7 +390,7 @@ function drawGeometry(
 }
 
 function SpatialResultPanel({
-  open, result, sql, connectionId, executedSql, executedParameters, onClose, canSaveLayer = false, onSaveLayer,
+  open, result, sql, connectionId, executedSql, executedParameters, onClose, canSaveLayer = false, onSaveLayer, scoreLabels = false,
 }: {
   open: boolean;
   result?: QueryResult;
@@ -400,6 +400,7 @@ function SpatialResultPanel({
   executedParameters?: unknown[];
   onClose: () => void;
   canSaveLayer?: boolean;
+  scoreLabels?: boolean;
   onSaveLayer?: (name: string) => void;
 }) {
   const [hydratedResult, setHydratedResult] = useState<QueryResult | undefined>(undefined);
@@ -429,7 +430,10 @@ function SpatialResultPanel({
   }, [open, result]);
 
   const effectiveResult = result?.deferredLargeValues && result.resultId ? hydratedResult : result;
-  const geometryColumns = useMemo(() => findGeometryColumns(effectiveResult), [effectiveResult]);
+  const geometryColumns = useMemo(() => {
+    if (scoreLabels && effectiveResult?.columns.includes("geometry")) return ["geometry"];
+    return findGeometryColumns(effectiveResult);
+  }, [effectiveResult, scoreLabels]);
   const emptyGeometryColumn = useMemo(() => {
     if (!effectiveResult || geometryColumns.length > 0) return undefined;
     const sampleIndexes = sampleSpatialPreviewRowIndices(effectiveResult.rows.length, 20);
@@ -940,6 +944,20 @@ function SpatialResultPanel({
           }
         }
         drawGeometry(ctx, feature.geometry, project, { stroke: color, fill: `${color}2e` });
+        const score = feature.properties.score;
+        if (scoreLabels && typeof score === "number" && Number.isFinite(score) && feature.geometry.type === "Point") {
+          const [x, y] = feature.geometry.coordinates as number[];
+          const anchor = project(x, y);
+          ctx.save();
+          const label = score.toFixed(4);
+          ctx.font = "12px sans-serif";
+          ctx.strokeStyle = "#fff";
+          ctx.lineWidth = 3;
+          ctx.strokeText(label, anchor.x + 6, anchor.y - 5);
+          ctx.fillStyle = "#172554";
+          ctx.fillText(label, anchor.x + 6, anchor.y - 5);
+          ctx.restore();
+        }
       }
     }
     if (selected) drawGeometry(ctx, selected.geometry, project, { stroke: "#f59e0b", fill: "rgba(245,158,11,0.24)", width: 2.8 });
@@ -966,7 +984,7 @@ function SpatialResultPanel({
         ctx.strokeStyle = "#ffffff"; ctx.stroke();
       }
     }
-  }, [features, open, project, projectMercator, unprojectMercator, useMercatorProjection, activeBasemap, tileRevision, size, renderer, styleField, categoryColors, graduated, heatPoints, selected, measurePoints, toolMode, measurementFinished]);
+  }, [features, open, scoreLabels, project, projectMercator, unprojectMercator, useMercatorProjection, activeBasemap, tileRevision, size, renderer, styleField, categoryColors, graduated, heatPoints, selected, measurePoints, toolMode, measurementFinished]);
 
   wheelHandlerRef.current = (event: WheelEvent) => {
     event.preventDefault();

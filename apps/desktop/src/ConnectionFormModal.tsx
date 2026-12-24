@@ -1,3 +1,4 @@
+import { isCollectionEngine } from "./collection-browser";
 // Reconstructed from vendor chunk ConnectionFormModal-CvGV5FvW.js.
 import { Fragment, useLayoutEffect, useMemo, useState } from "react";
 import { Alert, Button, Checkbox, Form, Input, InputNumber, Modal, Typography } from "antd";
@@ -83,7 +84,7 @@ function draftProfile(values: ConnectionValues): Partial<ConnectionProfile> & { 
  * user cannot diagnose.
  */
 function normalizeTlsValues(values: ConnectionValues): ConnectionValues {
-  if (values.engine === "tdengine") {
+  if (values.engine === "tdengine" || isCollectionEngine(values.engine)) {
     return { ...values, tlsMode: values.ssl ? "verify-full" : "disable", tlsCaCertificates: undefined };
   }
   const mode = values.tlsMode ?? "disable";
@@ -184,7 +185,7 @@ export default function ConnectionFormModal({
   // The compiled shell still passes its original engine list. Merge here so
   // reconstructed and legacy shells use the same labels and port defaults.
   const engines = useMemo(() => [...new Set<DatabaseEngine>([
-    ...desktopEngines, "oceanbase", "greenplum", "tdengine",
+    ...desktopEngines, "oceanbase", "greenplum", "tdengine", "qdrant", "milvus",
   ])], [desktopEngines]);
   const [form] = Form.useForm<ConnectionValues>();
   const initialValues = useMemo(() => initialConnectionValues(editingConnection), [editingConnection]);
@@ -239,6 +240,9 @@ export default function ConnectionFormModal({
       if (changed.engine === "tdengine" || changed.engine === "oceanbase") {
         if (form.getFieldValue("database") === "postgres") form.setFieldValue("database", "");
         if (form.getFieldValue("user") === "postgres") form.setFieldValue("user", "");
+      }
+      if (isCollectionEngine(changed.engine)) {
+        form.setFieldsValue({ user: "", database: changed.engine === "milvus" ? "default" : "", password: "" });
       }
       if (changed.engine === "oracle") form.setFieldValue("database", "FREEPDB1");
       if (changed.engine === "dm8") form.setFieldValue("database", "DAMENG");
@@ -341,6 +345,7 @@ export default function ConnectionFormModal({
             }
             const isPostgres = engine === "postgres" || engine === "kingbase" || engine === "opengauss" || engine === "greenplum";
             const isOracle = engine === "oracle";
+            const collection = isCollectionEngine(engine);
             return (
               <Fragment>
                 <div className="form-grid">
@@ -351,7 +356,7 @@ export default function ConnectionFormModal({
                     <InputNumber min={1} max={65535} className="wide-control" />
                   </Form.Item>
                 </div>
-                <div className="form-grid">
+                {engine !== "qdrant" && <div className="form-grid">
                   <Form.Item
                     name="database"
                     label={isOracle ? "服务名" : "默认数据库"}
@@ -359,13 +364,13 @@ export default function ConnectionFormModal({
                   >
                     <Input placeholder={isOracle ? "FREEPDB1" : isPostgres ? "postgres" : "留空以选择数据库"} />
                   </Form.Item>
-                  <Form.Item name="user" label={engine === "oceanbase" ? "用户名（MySQL 租户）" : "用户名"} rules={[{ required: true }]}>
-                    <Input placeholder={engine === "oceanbase" ? "user@tenant#cluster" : isPostgres ? "postgres" : isOracle ? "SYSTEM 或普通用户" : "数据库用户"} />
+                  <Form.Item name="user" label={engine === "oceanbase" ? "用户名（MySQL 租户）" : "用户名"} rules={collection ? [] : [{ required: true }]}>
+                    <Input placeholder={engine === "milvus" ? "使用 Token 时留空" : engine === "oceanbase" ? "user@tenant#cluster" : isPostgres ? "postgres" : isOracle ? "SYSTEM 或普通用户" : "数据库用户"} />
                   </Form.Item>
-                </div>
+                </div>}
                 <Form.Item
                   name="password"
-                  label={<span>密码 <Text type="secondary">· 留空保留现有密码</Text></span>}
+                  label={<span>{engine === "qdrant" ? "API Key" : engine === "milvus" ? "Token 或密码" : "密码"} <Text type="secondary">· 留空保留现有密码</Text></span>}
                   rules={(engine === "oracle" || engine === "sqlserver") && !editingConnection?.hasPassword ? [{ required: true }] : []}
                 >
                   <Input.Password
@@ -374,8 +379,8 @@ export default function ConnectionFormModal({
                   />
                 </Form.Item>
 
-                {engine === "tdengine" && (
-                  <Form.Item name="ssl" valuePropName="checked" extra="连接 taosAdapter REST 服务。关闭 HTTPS 时，认证信息将以明文传输。">
+                {(engine === "tdengine" || collection) && (
+                  <Form.Item name="ssl" valuePropName="checked" extra="连接 REST 服务。关闭 HTTPS 时，认证信息将以明文传输。">
                     <Checkbox>使用 HTTPS 并验证服务证书</Checkbox>
                   </Form.Item>
                 )}

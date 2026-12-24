@@ -1,3 +1,4 @@
+import { isCollectionEngine } from "./collection-browser";
 import type { ColumnInfo, DatabaseEngine, TableRowChange } from "@db-studio/shared";
 
 const nonEditableDataType = /(?:array|binary|blob|bytea|clob|geography|geometry|image|json|large\s+object|object|raster|raw|variant|xml)/i;
@@ -101,6 +102,7 @@ export function buildDuplicateTableSql(
   sourceName: string,
   targetName: string,
 ): string {
+  if (isCollectionEngine(engine)) throw new Error("向量集合不支持 SQL 复制表模板。");
   if (engine === "tdengine") throw new Error("TDengine 不支持此复制表模板。");
   if (engine === "redis") throw new Error("Redis keys cannot be duplicated via SQL CREATE TABLE.");
   if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support table duplication in this editor.");
@@ -220,6 +222,8 @@ export function buildTableMaintenanceDrafts(
     case "redis":
     case "duckdb":
     case "tdengine":
+    case "qdrant":
+    case "milvus":
       return [];
   }
 }
@@ -231,6 +235,7 @@ export function buildTablePreviewSql(
   limit = 100,
 ): string {
   const safeLimit = Math.max(1, Math.min(1000, Math.floor(limit)));
+  if (isCollectionEngine(engine)) return JSON.stringify({ collection: table, limit: safeLimit });
   const qualifiedTable = quoteQualifiedTable(engine, schema, table);
   if (engine === "sqlserver") return `SELECT TOP (${safeLimit}) *\nFROM ${qualifiedTable};`;
   if (engine === "oracle") return `SELECT *\nFROM ${qualifiedTable}\nWHERE ROWNUM <= ${safeLimit};`;
