@@ -2,6 +2,8 @@
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
 import { lazy, memo, Suspense, useDeferredValue, useEffect, useMemo, useRef, useState, useCallback, type ReactNode } from "react";
+import { VectorSearch, type VectorSearchInput } from "./VectorSearch";
+import { fullVectorText, vectorSummary, vectorType } from "./vector-cell";
 import { createPortal } from "react-dom";
 import { Checkbox, Input, Modal, Select, Tabs, message } from "antd";
 import type { MenuProps } from "antd";
@@ -287,6 +289,8 @@ export default function SqlWorkbenchPage() {
   const functions = functionMetadata?.id === connectionId && functionMetadata.schema === schema ? functionMetadata.items : EMPTY_FUNCTIONS;
   const inspected = activeQuery?.inspected;
   const columns = activeQuery?.columns ?? EMPTY_COLUMNS;
+  const vectorFields = useMemo(() => activeConnection?.engine === "postgres"
+    ? columns.filter(column => vectorType(column.dataType)) : [], [columns, activeConnection?.engine]);
   const queryResults = activeQuery?.results ?? [];
   const activeResultIndex = queryResults.length > 0
     ? Math.min(activeQuery?.activeResultIndex ?? 0, queryResults.length - 1)
@@ -866,6 +870,24 @@ export default function SqlWorkbenchPage() {
       setQueryTabs((tabs) => tabs.map((tab) => tab.id === queryId && tab.inspected === table
         && (tab.databaseScope?.id ?? tab.connectionId) === connectionId ? { ...tab, columns: cols } : tab));
     } catch (cause) { message.error(String(cause)); }
+  }
+
+  async function searchVectors(input: VectorSearchInput) {
+    const operationId = crypto.randomUUID();
+    const id = openQuery({ title: "相似检索 · " + input.table, schema: input.schema });
+    patchQuery(id, { busy: true, startedAt: Date.now(), operationId, canCancel: true, progressText: "生成向量并检索…" });
+    let response: Partial<QueryTab>;
+    try {
+      response = { result: await window.dbStudio.database.vectorSearch(connectionId, input, operationId) };
+    } catch (cause) {
+      response = { error: cause instanceof Error ? cause.message : String(cause) };
+    }
+    setQueryTabs(tabs => enforceInactiveTabResultBudget(tabs.map(tab => {
+      if (tab.id !== id || tab.operationId !== operationId) return tab;
+      const sameConnection = (tab.databaseScope?.id ?? tab.connectionId) === connectionId;
+      return { ...tab, ...(sameConnection ? response : {}), busy: false, startedAt: undefined,
+        progressText: undefined, operationId: undefined, canCancel: false };
+    }), activeQueryIdRef.current, recentTabIdsRef.current));
   }
 
   const [safetyRevision, setSafetyRevision] = useState(0);
@@ -2277,7 +2299,7 @@ export default function SqlWorkbenchPage() {
     const dataCols = (result?.columns ?? []).map((name, index) => {
       const columnMeta = metadata?.[index];
       const isGeometry = columnMeta?.geometryType !== undefined;
-      const defaultWidth = isGeometry ? 220 : 160;
+      const defaultWidth = vectorType(columnMeta?.dataType) ? 280 : isGeometry ? 220 : 160;
       const width = columnWidths[name] ?? defaultWidth;
       const colSelected = isColumnSelected(index);
 
@@ -2373,7 +2395,23 @@ export default function SqlWorkbenchPage() {
             userSelect: 'none' as const,
           },
         }),
-        render: (value: unknown) => {
+        render: (value: unknown, record: { key: number }) => {
+          const summary = vectorSummary(value, columnMeta?.dataType);
+          if (summary) {
+            return <button type="button" className="wb-tool-btn"
+              style={{ maxWidth: "100%", overflow: "hidden", whiteSpace: "nowrap" }}
+              title={summary + " · 单击复制完整向量"}
+              onMouseDown={event => event.stopPropagation()}
+              onClick={async event => {
+                event.stopPropagation();
+                try {
+                  const full = await fullVectorText(value, async () => result?.resultId
+                    ? window.dbStudio.database.getCachedCell(result.resultId, record.key, name) : null);
+                  await navigator.clipboard.writeText(full);
+                  message.success("已复制完整向量");
+                } catch (cause) { message.error(String(cause)); }
+              }}>{summary}</button>;
+          }
           let text: string;
           if (value === null) {
             text = "null";
@@ -2876,6 +2914,10 @@ export default function SqlWorkbenchPage() {
       }
       inspector={
         <WbInspector open={!!inspected} title={inspected ? `${inspected.schema}.${inspected.name}` : "表结构"} onClose={() => patchActive({ inspected: undefined })}>
+          {inspected && vectorFields.length > 0 && <VectorSearch
+            key={JSON.stringify([connectionId, inspected.schema, inspected.name])}
+            fields={vectorFields} table={inspected.name} schema={inspected.schema || schema}
+            onSearch={input => { void searchVectors(input); }} />}
           {inspected?.distribution && <pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{inspected.distribution}</pre>}
           <WbDataTable rowKey="name" dataSource={inspectorRows} pagination={false} size="small" columns={INSPECTOR_COLUMNS} />
         </WbInspector>
