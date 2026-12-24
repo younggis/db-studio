@@ -18,5 +18,8 @@ export const databaseEngines = [
     "dm8",
     "redis",
     "duckdb",
+    "oceanbase",
+    "greenplum",
+    "tdengine",
 ];
 //# sourceMappingURL=database-engines.js.map

@@ -11,9 +11,9 @@ export function sqlLiteral(value, engine) {
         return "'" + value.toISOString().replaceAll("'", "''") + "'";
     if (value instanceof Uint8Array) {
         const hex = Buffer.from(value).toString("hex");
-        if (engine === "postgres")
+        if (engine === "postgres" || engine === "greenplum")
             return `'\\x${hex}'`;
-        if (engine === "mysql" || engine === "mariadb")
+        if (engine === "mysql" || engine === "oceanbase" || engine === "mariadb")
             return `X'${hex}'`;
         if (engine === "oracle")
             return `HEXTORAW('${hex}')`;

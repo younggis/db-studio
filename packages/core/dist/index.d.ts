@@ -1,4 +1,4 @@
-import { type DatabaseAdapter, type QueryExecutionOptions, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type ClickHouseConnectionConfig, type TrinoConnectionConfig, type ElasticsearchConnectionConfig, type RedisConnectionConfig, type DuckDbConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
+import { type TdengineConnectionConfig, type DatabaseAdapter, type QueryExecutionOptions, type ImportColumnType, MongoDocumentAdapter, type MongoIndexMetadata, type PostgresConnectionConfig, type MySqlConnectionConfig, type SqliteConnectionConfig, type SqlServerConnectionConfig, type OracleConnectionConfig, type ClickHouseConnectionConfig, type TrinoConnectionConfig, type ElasticsearchConnectionConfig, type RedisConnectionConfig, type DuckDbConnectionConfig, type MongoConnectionConfig, type MongoDocument, type MongoFindOptions } from "@db-studio/database";
 import { type ColumnInfo, type DatabaseEngine, type DatabaseFunctionInfo, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableForeignKeyInfo, type TableIndexInfo, type TableInfo, type TableRowChange, type TabularData } from "@db-studio/shared";
 import { GdalService, type GdalOperationOptions, type GdalRuntimeStatus, type GisAttributePreview, type GisCrsOptions, type GisConversionOptions, type GisDatasetInfo, type GisExportOptions, type GisFieldMapping, type GisInputOptions, type GisLayerInfo, type GisOperationReport, type GisSpatialExtent } from "@db-studio/gis";
 export { GisOperationError } from "@db-studio/gis";
@@ -49,7 +49,9 @@ export declare class CoreService {
     private readonly gis;
     constructor(createDatabaseAdapter: () => DatabaseAdapter, environment?: NodeJS.ProcessEnv, supportsPostgresGis?: boolean, engine?: DatabaseEngine | undefined, sqliteDatabasePath?: string | undefined);
     static fromEnvironment(env?: NodeJS.ProcessEnv): CoreService;
-    static fromPostgresConfig(config: PostgresConnectionConfig): CoreService;
+    static fromTdengineConfig(config: TdengineConnectionConfig): CoreService;
+    static fromOceanBaseConfig(config: MySqlConnectionConfig): CoreService;
+    static fromPostgresConfig(config: PostgresConnectionConfig, engine?: "postgres" | "greenplum"): CoreService;
     static fromSqliteConfig(config: SqliteConnectionConfig): CoreService;
     static fromMySqlConfig(config: MySqlConnectionConfig): CoreService;
     static fromMariaDbConfig(config: MySqlConnectionConfig): CoreService;

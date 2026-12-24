@@ -29,6 +29,7 @@ export function isQueryStreamCell(value) {
         && typeof cell.stream?.[Symbol.asyncIterator] === "function"
         && typeof cell.destroy === "function";
 }
+export { buildTimeRangeSql } from "./time-range.js";
 export { parseTabularData, queryResultToCsv } from "./format.js";
 export { formatSelectionAsPlainText, formatSelectionAsCsv, formatSelectionAsJson, formatSelectionAsInsert, formatSelectionWithHeaders, calculateSelectionStats, isSelectionTooLarge, } from "./result-formatters.js";
 export { parseExcelWorkbook, queryResultToXlsx } from "./spreadsheet.js";

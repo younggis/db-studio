@@ -8,7 +8,7 @@ import { join } from "node:path";
 import path from "node:path";
 import { finished, pipeline } from "node:stream/promises";
 import { writeQueryResultNdjsonStream } from "./query-ndjson.js";
-import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, ClickHouseAdapter, TrinoAdapter, ElasticsearchAdapter, RedisAdapter, DuckDbAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, redisConfigFromEnvironment, duckdbConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
+import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, ClickHouseAdapter, OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, TrinoAdapter, ElasticsearchAdapter, RedisAdapter, DuckDbAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, redisConfigFromEnvironment, duckdbConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
 import { isQueryStreamCell, parseExcelWorkbook, parseTabularData, queryResultToXlsx } from "@db-studio/shared";
 import { convertTransferValue, spatialTypeOf, supportsSpatialTransfer } from "./table-transfer-conversion.js";
 import { GisOperationError, GdalService, } from "@db-studio/gis";
@@ -225,6 +225,19 @@ export class CoreService {
     }
     static fromEnvironment(env = process.env) {
         const databaseType = env.DBSTUDIO_DATABASE_TYPE?.trim().toLowerCase();
+        if (databaseType === "tdengine") {
+            return CoreService.fromTdengineConfig({
+                host: env.TDENGINE_HOST ?? "127.0.0.1", port: Number(env.TDENGINE_PORT ?? 6041),
+                user: env.TDENGINE_USER ?? "root", password: env.TDENGINE_PASSWORD,
+                database: env.TDENGINE_DATABASE, ssl: env.TDENGINE_SSL === "true",
+            });
+        }
+        if (databaseType === "oceanbase") {
+            return CoreService.fromOceanBaseConfig(mysqlConfigFromEnvironment({ ...env, MYSQL_PORT: env.MYSQL_PORT ?? "2881" }));
+        }
+        if (databaseType === "greenplum") {
+            return CoreService.fromPostgresConfig(postgresConfigFromEnvironment(env), "greenplum");
+        }
         if (databaseType && !["postgres", "postgresql", "sqlite", "mysql", "mysql2", "mariadb", "sqlserver", "mssql", "oracle", "redis", "duckdb"].includes(databaseType)) {
             if (databaseType === "mongodb") {
                 throw new Error("MongoDB is a document database; use MongoDocumentService and the mongo CLI commands.");
@@ -255,7 +268,13 @@ export class CoreService {
         }
         return new CoreService(() => new PostgresAdapter(postgresConfigFromEnvironment(env)), env, true, "postgres");
     }
-    static fromPostgresConfig(config) {
+    static fromTdengineConfig(config) {
+        return new CoreService(() => new TdengineAdapter(config), gisRuntimeEnvironment(), false, "tdengine");
+    }
+    static fromOceanBaseConfig(config) {
+        return new CoreService(() => new OceanBaseAdapter(config), gisRuntimeEnvironment(), false, "oceanbase");
+    }
+    static fromPostgresConfig(config, engine = "postgres") {
         const tlsMode = config.tlsMode ?? (config.ssl ? "require" : undefined);
         const environment = {
             ...process.env,
@@ -269,7 +288,7 @@ export class CoreService {
         // The adapter is built from the config directly so the TLS mode and the
         // supplied certificate authorities survive; the environment above only
         // carries what the GDAL runtime needs.
-        return new CoreService(() => new PostgresAdapter(config), environment, true, "postgres");
+        return new CoreService(() => engine === "greenplum" ? new GreenplumAdapter(config) : new PostgresAdapter(config), environment, true, engine);
     }
     static fromSqliteConfig(config) {
         return new CoreService(() => new SqliteAdapter(config), gisRuntimeEnvironment(), false, "sqlite", config.path);

@@ -8,11 +8,13 @@ export declare const connectionProfileSchema: z.ZodObject<{
         doris: "doris";
         duckdb: "duckdb";
         elasticsearch: "elasticsearch";
+        greenplum: "greenplum";
         hive: "hive";
         kingbase: "kingbase";
         mariadb: "mariadb";
         mongodb: "mongodb";
         mysql: "mysql";
+        oceanbase: "oceanbase";
         opengauss: "opengauss";
         oracle: "oracle";
         postgres: "postgres";
@@ -20,6 +22,7 @@ export declare const connectionProfileSchema: z.ZodObject<{
         sqlite: "sqlite";
         sqlserver: "sqlserver";
         starrocks: "starrocks";
+        tdengine: "tdengine";
         tidb: "tidb";
         trino: "trino";
     }>;
@@ -81,11 +84,13 @@ export declare const ipcArgSchemas: {
             doris: "doris";
             duckdb: "duckdb";
             elasticsearch: "elasticsearch";
+            greenplum: "greenplum";
             hive: "hive";
             kingbase: "kingbase";
             mariadb: "mariadb";
             mongodb: "mongodb";
             mysql: "mysql";
+            oceanbase: "oceanbase";
             opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
@@ -93,6 +98,7 @@ export declare const ipcArgSchemas: {
             sqlite: "sqlite";
             sqlserver: "sqlserver";
             starrocks: "starrocks";
+            tdengine: "tdengine";
             tidb: "tidb";
             trino: "trino";
         }>;
@@ -146,11 +152,13 @@ export declare const ipcArgSchemas: {
             doris: "doris";
             duckdb: "duckdb";
             elasticsearch: "elasticsearch";
+            greenplum: "greenplum";
             hive: "hive";
             kingbase: "kingbase";
             mariadb: "mariadb";
             mongodb: "mongodb";
             mysql: "mysql";
+            oceanbase: "oceanbase";
             opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
@@ -158,6 +166,7 @@ export declare const ipcArgSchemas: {
             sqlite: "sqlite";
             sqlserver: "sqlserver";
             starrocks: "starrocks";
+            tdengine: "tdengine";
             tidb: "tidb";
             trino: "trino";
         }>>;

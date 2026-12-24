@@ -134,7 +134,11 @@ export interface TableRowChange {
     primaryKeyValues: Record<string, unknown>;
     values: Record<string, unknown>;
 }
+export { buildTimeRangeSql } from "./time-range.js";
 export interface TableInfo {
+    timeSeriesKind?: "stable" | "child" | "normal";
+    stableName?: string;
+    distribution?: string;
     schema: string;
     name: string;
     type: "table" | "view";

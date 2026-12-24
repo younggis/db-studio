@@ -10,6 +10,7 @@ const CONNECTION_ENV_KEYS = [
     "MARIADB_PORT", "MARIADB_USER", "MARIADB_PASSWORD", "MARIADB_DATABASE", "SQLSERVER_HOST", "SQLSERVER_PORT",
     "SQLSERVER_USER", "SQLSERVER_PASSWORD", "SQLSERVER_DATABASE", "SQLSERVER_ENCRYPT", "SQLSERVER_TRUST_SERVER_CERTIFICATE",
     "ORACLE_USER", "ORACLE_PASSWORD", "ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME", "ORACLE_CONNECT_STRING",
+    "TDENGINE_HOST", "TDENGINE_PORT", "TDENGINE_DATABASE", "TDENGINE_USER", "TDENGINE_PASSWORD", "TDENGINE_SSL",
     "MONGODB_URI", "MONGODB_DATABASE",
 ];
 const PROFILE_FIELDS = new Set([
@@ -186,6 +187,7 @@ export async function environmentForConnection(name, base = process.env) {
             });
         case "doris":
         case "starrocks":
+        case "oceanbase":
         case "tidb":
             return withValues(common, {
                 MYSQL_HOST: profile.host,
@@ -195,6 +197,7 @@ export async function environmentForConnection(name, base = process.env) {
                 MYSQL_PASSWORD: secret(profile.passwordEnv),
             });
         case "kingbase":
+        case "greenplum":
         case "opengauss":
             return withValues(common, {
                 PGHOST: profile.host,
@@ -203,6 +206,15 @@ export async function environmentForConnection(name, base = process.env) {
                 PGUSER: profile.user,
                 PGPASSWORD: secret(profile.passwordEnv),
                 PGSSLMODE: profile.ssl ? "require" : undefined,
+            });
+        case "tdengine":
+            return withValues(common, {
+                TDENGINE_HOST: profile.host,
+                TDENGINE_PORT: profile.port?.toString(),
+                TDENGINE_DATABASE: profile.database,
+                TDENGINE_USER: profile.user,
+                TDENGINE_PASSWORD: secret(profile.passwordEnv),
+                TDENGINE_SSL: profile.ssl?.toString(),
             });
         case "clickhouse":
         case "trino":

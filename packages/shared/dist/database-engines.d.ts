@@ -1,2 +1,2 @@
-export declare const databaseEngines: readonly ["postgres", "mysql", "sqlite", "sqlserver", "oracle", "mariadb", "mongodb", "doris", "starrocks", "tidb", "clickhouse", "trino", "hive", "elasticsearch", "kingbase", "opengauss", "dm8", "redis", "duckdb"];
+export declare const databaseEngines: readonly ["postgres", "mysql", "sqlite", "sqlserver", "oracle", "mariadb", "mongodb", "doris", "starrocks", "tidb", "clickhouse", "trino", "hive", "elasticsearch", "kingbase", "opengauss", "dm8", "redis", "duckdb", "oceanbase", "greenplum", "tdengine"];
 //# sourceMappingURL=database-engines.d.ts.map
