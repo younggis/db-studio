@@ -74,3 +74,4 @@ export {
 export type { SshAuthenticationMethod, SshTunnelConfig, SshTunnelEndpoint, SshTunnelTarget } from "./ssh-tunnel.js";
 export { GreenplumAdapter, OceanBaseAdapter } from "./distributed.js";
 export { TdengineAdapter, type TdengineConnectionConfig } from "./tdengine.js";
+export { diagnoseDatabaseConnectionError, diagnoseMongoConnectionError, formatMongoUriValidationError, parseMongoUri } from "./connection-diagnostics.js";
