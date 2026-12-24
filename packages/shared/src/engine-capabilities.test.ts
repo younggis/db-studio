@@ -57,6 +57,8 @@ describe("engine-capabilities (dual-edition parity with storage-core)", () => {
   it("configures Redis as non-SQL DSL command console with has-more-only", () => {
     const caps = getEngineCapabilities("redis");
     expect(caps).toEqual({
+      supportsVectorSearch: false,
+      supportsGraphView: false,
       supportsSql: false,
       supportsDsl: true,
       supportsRowEdit: false,
@@ -75,6 +77,8 @@ describe("engine-capabilities (dual-edition parity with storage-core)", () => {
   it("configures DuckDB as embedded SQL OLAP with has-more-only", () => {
     const caps = getEngineCapabilities("duckdb");
     expect(caps).toEqual({
+      supportsVectorSearch: false,
+      supportsGraphView: false,
       supportsSql: true,
       supportsDsl: false,
       supportsRowEdit: false,
