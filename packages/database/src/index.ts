@@ -72,3 +72,5 @@ export {
   validateSshTunnelConfig,
 } from "./ssh-tunnel.js";
 export type { SshAuthenticationMethod, SshTunnelConfig, SshTunnelEndpoint, SshTunnelTarget } from "./ssh-tunnel.js";
+export { GreenplumAdapter, OceanBaseAdapter } from "./distributed.js";
+export { TdengineAdapter, type TdengineConnectionConfig } from "./tdengine.js";
