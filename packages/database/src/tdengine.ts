@@ -1,3 +1,4 @@
+import { readRestJson } from "./rest-json.js";
 import type { ColumnInfo, QueryResult, QueryStreamOptions, TableInfo } from "@db-studio/shared";
 import {
   batchBufferedQueryResult, normalizeTableListLimit, quoteIdentifier, throwIfQueryAborted,
@@ -22,26 +23,6 @@ function literal(name: string) {
 
 function qualified(schema: string, table: string) {
   return [schema, table].map(name => quoteIdentifier("tdengine", name)).join(".");
-}
-
-// taosAdapter sends one JSON document per statement. Limit decoded bytes
-// before JSON.parse even if the server omits Content-Length or compresses it.
-async function readBody(response: Response) {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("TDengine returned an empty response.");
-  const chunks: Uint8Array[] = [];
-  let bytes = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    bytes += value.byteLength;
-    if (bytes > 32 * 1024 * 1024) {
-      await reader.cancel();
-      throw new Error("TDengine response exceeds 32 MiB. Narrow the time range or add LIMIT.");
-    }
-    chunks.push(value);
-  }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
 export class TdengineAdapter implements DatabaseAdapter {
@@ -71,7 +52,7 @@ export class TdengineAdapter implements DatabaseAdapter {
       await response.body?.cancel();
       throw new Error(`TDengine HTTP ${response.status}`);
     }
-    const payload = await readBody(response);
+    const payload = await readRestJson(response, "TDengine");
     if (payload?.code !== 0 && !(payload?.status === "succ" && payload?.code === undefined)) {
       throw new Error(`TDengine ${payload?.code ?? "error"}: ${payload?.desc ?? "invalid response"}`);
     }

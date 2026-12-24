@@ -74,6 +74,7 @@ const desktopEngines = new Set([
     "tidb",
     "greenplum",
     "oceanbase",
+    "qdrant", "milvus",
     "tdengine",
     "sqlserver",
     "oracle",
@@ -828,6 +829,8 @@ function defaultPortForEngine(engine) {
         case "starrocks": return 9030;
         case "greenplum": return 5432;
         case "oceanbase": return 2881;
+        case "qdrant": return 6333;
+        case "milvus": return 19530;
         case "tdengine": return 6041;
         case "tidb": return 4000;
         case "clickhouse": return 8123;
@@ -972,6 +975,13 @@ function coreFor(connection) {
     }
     if (connection.engine === "greenplum") {
         return CoreService.fromPostgresConfig(postgresConfigFor(connection), "greenplum");
+    }
+    if (connection.engine === "qdrant" || connection.engine === "milvus") {
+        return CoreService.fromVectorConfig({
+            engine: connection.engine, host: connection.host ?? "127.0.0.1",
+            port: connection.port, user: connection.user, password: connection.password, database: connection.database,
+            ssl: ["require", "verify-ca", "verify-full"].includes(connection.tlsMode) || Boolean(connection.ssl),
+        });
     }
     if (connection.engine === "tdengine") {
         return CoreService.fromTdengineConfig({
@@ -2080,7 +2090,7 @@ function registerHandlers() {
             if (!input.host?.trim()) {
                 throw new Error("主机地址不能为空。");
             }
-            if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
+            if (!["redis", "elasticsearch", "qdrant", "milvus"].includes(input.engine) && !input.user?.trim()) {
                 throw new Error("用户名不能为空。");
             }
             if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "greenplum" || input.engine === "opengauss") && !input.database?.trim()) {
@@ -2209,7 +2219,7 @@ function registerHandlers() {
             if (!input.host?.trim()) {
                 throw new Error("主机地址不能为空。");
             }
-            if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
+            if (!["redis", "elasticsearch", "qdrant", "milvus"].includes(input.engine) && !input.user?.trim()) {
                 throw new Error("用户名不能为空。");
             }
             if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "greenplum" || input.engine === "opengauss") && !input.database?.trim()) {
@@ -2514,7 +2524,7 @@ function registerHandlers() {
     ipcMain.handle("database:vector-search", async (event, id, input, operationId) => {
         return withDatabaseQuery(event, id, operationId, async (signal) => {
             const connection = await connectionFor(id);
-            if (connection.engine !== "postgres") throw new Error("当前连接不支持语义检索。");
+            if (!["postgres", "qdrant", "milvus"].includes(connection.engine)) throw new Error("当前连接不支持语义检索。");
             const { embedding } = await readAiModelSettings();
             if (!embedding?.enabled || !embedding.apiKey)
                 throw new Error("请先在设置中启用并配置 Embedding 模型。");
@@ -2523,10 +2533,18 @@ function registerHandlers() {
             const type = columns.find(item => item.name === input.column)?.dataType ?? "";
             const dimensions = pgvectorDimensions(type);
             if (dimensions === undefined && type.toLowerCase() !== "vector")
-                throw new Error("请选择有效的 pgvector 向量列。");
+                throw new Error("请选择有效的向量列。");
             signal?.throwIfAborted();
             const [vector] = await createEmbedding(embedding, input.text, signal);
             if (!vector?.length) throw new Error("Embedding 模型未返回向量。");
+            if (connection.engine !== "postgres") {
+                if (!vector.every(Number.isFinite) || (dimensions !== undefined && dimensions !== vector.length))
+                    throw new Error("Embedding 维度或数值与向量字段不匹配。");
+                const request = connection.engine === "qdrant"
+                    ? { collection: input.table, query: vector, using: input.column === "(default)" ? undefined : input.column, limit: input.topK }
+                    : { collection: input.table, data: [vector], annsField: input.column, limit: input.topK };
+                return deferLargeCellsForGrid(await core.query(JSON.stringify(request), [], { signal, preview: true, deferLargeCells: true }));
+            }
             const { sql, parameters } = buildPgvectorQuery({ ...input, vector, dimensions });
             const result = await core.query(sql, parameters, { signal, preview: true, deferLargeCells: true });
             return deferLargeCellsForGrid(result);

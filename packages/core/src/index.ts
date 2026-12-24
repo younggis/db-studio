@@ -16,6 +16,7 @@ import {
   SqlServerAdapter,
   OracleAdapter,
   ClickHouseAdapter,
+  VectorRestAdapter, type VectorConfig,
   OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, type TdengineConnectionConfig,
   TrinoAdapter,
   ElasticsearchAdapter,
@@ -309,6 +310,15 @@ export class CoreService {
 
   static fromEnvironment(env: NodeJS.ProcessEnv = process.env): CoreService {
     const databaseType = env.DBSTUDIO_DATABASE_TYPE?.trim().toLowerCase();
+    if (databaseType === "qdrant" || databaseType === "milvus") {
+      const key = databaseType.toUpperCase();
+      return CoreService.fromVectorConfig({
+        engine: databaseType, host: env[key + "_HOST"] ?? "127.0.0.1",
+        port: env[key + "_PORT"] ? Number(env[key + "_PORT"]) : undefined,
+        database: env[key + "_DATABASE"], user: env[key + "_USER"], password: env[key + "_PASSWORD"],
+        ssl: env[key + "_SSL"] === "true",
+      });
+    }
     if (databaseType === "tdengine") {
       return CoreService.fromTdengineConfig({
         host: env.TDENGINE_HOST ?? "127.0.0.1", port: Number(env.TDENGINE_PORT ?? 6041),
@@ -356,6 +366,10 @@ export class CoreService {
       true,
       "postgres",
     );
+  }
+
+  static fromVectorConfig(config: VectorConfig): CoreService {
+    return new CoreService(() => new VectorRestAdapter(config), gisRuntimeEnvironment(), false, config.engine);
   }
 
   static fromTdengineConfig(config: TdengineConnectionConfig): CoreService {
