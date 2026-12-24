@@ -268,3 +268,13 @@
 | L18 | DuckDB 数据库接入（第 19 引擎、CLI `-json` 桥接与双端适配） | 驱动已就绪 / 外壳待补齐 | ✅ | `[web+rust]` 分层双端同步：`shared`（`packages/shared` + `crates/storage-core` 第 19 引擎 `"duckdb"` / 文件或 `:memory:`、OLAP `has-more-only` 能力矩阵、内置片段 `ddtables`/`ddsum`/`ddpq`）与 `web` 驱动/核心层（`packages/database/src/duckdb.ts` 零外部依赖 CLI 桥接、`packages/core`、`packages/ai`）已同步；`rust` 版完成 `crates/db-core/src/duckdb.rs`（CLI `-json` 驱动、`EXPLAIN` 文本计划、SSH 跳过）与 `crates/app-native` 文件连接表单；`web` 版 legacy Phase-0 vendor 桌面外壳与 `apps/cli` 交互式入口随 ClickHouse/Trino/ES/Redis 统一待补齐 |
 
 
+
+## 新数据库引擎与图谱（基线 7e841af）
+
+|范围|阶段|状态|
+|---|---|---|
+|[web+rust]|1 OceanBase / Greenplum / TDengine|开发中。MySQL 租户、分布策略、REST 时序目录及时间范围，待双端验证|
+|[web+rust]|1 InfluxDB|暂缓，选择器隐藏。v2 Flux 与 v3 SQL 需分别实现认证、目录、时间区间及协议测试|
+|[web+rust]|2 PostgreSQL pgvector|待接入向量展示与嵌入检索|
+|[web+rust]|3 Qdrant / Milvus|待接入集合、检索和地图|
+|[web+rust]|4 Neo4j|待接入 Cypher、图谱与空间连线|

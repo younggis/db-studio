@@ -7,8 +7,12 @@ import {
 } from "./index.js";
 
 describe("engine-capabilities (dual-edition parity with storage-core)", () => {
-  it("lists all 19 engines with display names and expected default ports", () => {
-    expect(databaseEngines).toHaveLength(19);
+  it("lists all 22 engines with display names and expected default ports", () => {
+    expect(databaseEngines).toHaveLength(22);
+    expect(getEngineDefaultPort("oceanbase")).toBe(2881);
+    expect(getEngineDefaultPort("greenplum")).toBe(5432);
+    expect(getEngineDefaultPort("tdengine")).toBe(6041);
+    expect(getEngineCapabilities("tdengine").rowCountMode).toBe("has-more-only");
     expect(getEngineDefaultPort("doris")).toBe(9030);
     expect(getEngineDefaultPort("starrocks")).toBe(9030);
     expect(getEngineDefaultPort("tidb")).toBe(4000);
