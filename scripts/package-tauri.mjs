@@ -73,8 +73,12 @@ if (!noBump) {
   console.log(`package: bumped version ${previous} -> ${version}`);
 }
 
-function run(command, commandArgs, cwd = root) {
-  execFileSync(command, commandArgs, { cwd, stdio: "inherit", env: withRustToolchain() });
+function run(command, commandArgs, cwd = root, extraEnv = {}) {
+  execFileSync(command, commandArgs, {
+    cwd,
+    stdio: "inherit",
+    env: { ...withRustToolchain(), ...extraEnv },
+  });
 }
 
 function requireFile(file, hint) {
@@ -103,7 +107,18 @@ if (!portableOnly) {
   // the modern bundle into legacy).
   fs.rmSync(path.join(release, "sidecar"), { recursive: true, force: true });
   console.log(`package: building the ${channel} channel`);
-  run(process.execPath, [pnpm, "exec", "tauri", "build", "--config", configs[channel]]);
+  // getrandom 0.3/0.4 defaults to ProcessPrng (Win10+) on modern rustc, which
+  // fails to load on Windows Server 2012 R2. Force its RtlGenRandom backend
+  // for the legacy channel, then gate the produced PE on Win2012R2 imports.
+  const legacyFlags = '--cfg getrandom_backend="windows_legacy"';
+  const rustFlags = channel === "legacy"
+    ? [process.env.RUSTFLAGS, legacyFlags].filter(Boolean).join(" ")
+    : process.env.RUSTFLAGS;
+  run(process.execPath, [pnpm, "exec", "tauri", "build", "--config", configs[channel]], root,
+    rustFlags ? { RUSTFLAGS: rustFlags } : {});
+  if (channel === "legacy") {
+    run(process.execPath, [path.join(root, "scripts", "check-win2012-compat.mjs"), path.join(release, "db-studio-desktop.exe")]);
+  }
   const stagedSidecar = path.join(release, "sidecar");
   if (channel === "modern") {
     if (fs.existsSync(path.join(stagedSidecar, "node.exe"))
