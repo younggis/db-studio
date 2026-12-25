@@ -259,7 +259,10 @@ fn milvus_fields(info: &Value) -> Vec<ColumnInfo> {
                 .pointer("/params/dim")
                 .or_else(|| f.pointer("/typeParams/dim"))
                 .or_else(|| f.pointer("/elementTypeParams/dim"))
-                .and_then(Value::as_u64)
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
+                .or_else(|| f["params"].as_array().and_then(|params| {
+                    params.iter().find(|p| p["key"].as_str() == Some("dim"))
+                }).and_then(|p| p["value"].as_u64().or_else(|| p["value"].as_str().and_then(|s| s.parse().ok()))))
                 .or_else(|| dim_from_type(ty));
             let metric = info["indexes"].as_array().and_then(|indexes| {
                 indexes.iter().find(|idx| {

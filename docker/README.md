@@ -28,3 +28,25 @@ The PostGIS service is already running as `db-studio-postgis-test` on `127.0.0.1
 Oracle uses Oracle's official `database/free:latest-lite` image and the Oracle Free Use Terms and Conditions. Accept those terms before downloading or running the image. It has its own `oracle-test-data` volume and a 6 GiB memory limit. The smoke test uses the `SYSTEM` account and removes only its uniquely named test tables and view.
 
 Redis uses `redis:7-alpine` with `127.0.0.1:26379`, password authentication (`REDIS_PASSWORD`, defaulting to `dbstudio_redis_test` if unset), and a dedicated `redis-test-data` volume. Run `pnpm run test:integration:redis` (web) or `cargo test --manifest-path crates/Cargo.toml -p db-core --test redis_live -- --ignored --nocapture` (rust) against the running container; both clean up their uniquely prefixed test keys (`dbstudio_it_*`) afterward.
+
+## New engine profiles (Phase 1–4 live acceptance)
+
+Additional profiles: `pgvector` (`127.0.0.1:25434`), `neo4j` (`127.0.0.1:27687`, HTTP Cypher), `qdrant` (`127.0.0.1:26333`), `milvus` (`127.0.0.1:19530`, with `etcd-milvus` and a SeaweedFS S3 gateway on `db-studio-milvus-minio`), `tdengine` (`127.0.0.1:26041` REST / `26030` native), `clickhouse` (`127.0.0.1:28123`), `elasticsearch` (`127.0.0.1:29200`, security disabled), and `trino` (`127.0.0.1:28080`, `tpch/tiny` built in). All bind to `127.0.0.1` only.
+
+One-command live acceptance:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File docker\run-live-acceptance.ps1
+```
+
+It starts all profiles with `--wait`, then runs Web typecheck/build/all tests (`DBSTUDIO_LIVE_TESTS=1`), Rust `app-native` check, `db-core`/`storage-core` unit and contract tests, `live_docker` (legacy engines), `live_new_engines` (Neo4j/Qdrant/Milvus/TDengine/pgvector) and `app-native` binary tests (including GDAL live PostgreSQL/MySQL import-export).
+
+To run the new-engine live tests alone:
+
+```powershell
+$env:DBSTUDIO_LIVE_TESTS = "1"
+pnpm --filter @db-studio/database exec vitest run --dir src live-new-engines.test.ts
+cargo test --manifest-path crates/Cargo.toml -p db-core --test live_new_engines -- --ignored --nocapture
+```
+
+The Web live suite is gated on `DBSTUDIO_LIVE_TESTS=1`; the Rust live suite uses `#[ignore]` and `--ignored`. Both read credentials from `docker/.env`. Note that existing named volumes created with older passwords must be reset or recreated before use; the runner script does not delete volumes.

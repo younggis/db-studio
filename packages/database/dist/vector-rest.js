@@ -100,7 +100,10 @@ export class VectorRestAdapter {
             for (const field of info.fields ?? []) {
                 const key = field.name ?? field.fieldName;
                 const type = String(field.type ?? field.dataType);
-                const dim = field.params?.dim ?? field.typeParams?.dim ?? field.elementTypeParams?.dim ?? /\((\d+)\)/.exec(type)?.[1];
+                const params = Array.isArray(field.params)
+                    ? field.params.find((p) => p?.key === "dim")?.value
+                    : undefined;
+                const dim = params ?? field.params?.dim ?? field.typeParams?.dim ?? field.elementTypeParams?.dim ?? /\((\d+)\)/.exec(type)?.[1];
                 const metric = info.indexes?.find((idx) => idx.fieldName === key)?.metricType;
                 const vector = /^(Float|Float16|BFloat16)Vector/i.test(type);
                 columns.push(column(key, vector ? (dim ? "vector(" + dim + ")" : "vector") : type, metric, field.primaryKey ?? field.isPrimary));
