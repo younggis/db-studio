@@ -303,8 +303,8 @@ body.gis-page-active #gis-page-overlay-root,
   display: flex;
   flex-direction: column;
   gap: 8px;
-  height: calc(100vh - var(--sql-workbench-top, 90px) - 72px);
-  min-height: 440px;
+  height: calc(100vh - var(--sql-workbench-top, 90px) - 108px);
+  min-height: 360px;
   overflow: hidden;
 }
 .gis-exchange .gxe-action-card {
@@ -451,6 +451,7 @@ body.gis-page-active #gis-page-overlay-root,
   position: relative;
   flex: 1 1 auto;
   min-height: 0;
+  overflow: hidden;
   background: var(--ds-surface-2);
 }
 .gis-exchange .gxe-edit-svg {

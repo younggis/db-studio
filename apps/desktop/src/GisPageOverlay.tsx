@@ -12,6 +12,7 @@
 //   * The page component is memoised and has no props, so changes elsewhere
 //     never re-render it while it is hidden.
 import { memo, useEffect, useLayoutEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import ReactDOM from "react-dom/client";
 import GisExchangePage from "./GisExchangePage";
 import GisAgentPanel from "./GisAgentPanel";
@@ -66,7 +67,7 @@ function Overlay({ host }: { host: HTMLElement }) {
           <StableGisPage />
         </div>
       )}
-      <GisAgentPanel active={visible || harnessOpen} />
+      {createPortal(<GisAgentPanel active={visible || harnessOpen} />, document.body)}
     </>
   );
 }

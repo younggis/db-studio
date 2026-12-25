@@ -2807,6 +2807,90 @@ export default function SqlWorkbenchPage() {
     [columnsDefs],
   );
 
+  const openExplainAction = useCallback(async () => {
+    if (!activeConnection) { message.warning("请先选择一个数据库连接"); return; }
+    const explainSql = buildExplainSql(activeConnection.engine, sql);
+    if (!explainSql) { message.info("当前引擎或 SQL 不支持执行计划分析"); return; }
+    setExplainOpen(true);
+    setExplainLoading(true);
+    setExplainError(null);
+    setExplainPlan(null);
+    try {
+      const data = await window.dbStudio.database.query(activeConnection.id, explainSql, [], crypto.randomUUID(), { deferLargeCells: true });
+      setExplainPlan(parseExplainResult(activeConnection.engine, data));
+    } catch (cause) {
+      setExplainError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setExplainLoading(false);
+    }
+  }, [activeConnection, sql]);
+
+  const openSessionsAction = useCallback(async () => {
+    if (!activeConnection) { message.warning("请先选择一个数据库连接"); return; }
+    const listSql = buildListSessionsSql(activeConnection.engine);
+    if (!listSql) { message.info("当前引擎不支持活动会话监控"); return; }
+    setSessionOpen(true);
+    setSessionLoading(true);
+    setSessionError(null);
+    try {
+      const data = await window.dbStudio.database.query(activeConnection.id, listSql, [], crypto.randomUUID(), { deferLargeCells: true });
+      setSessionResult(data);
+    } catch (cause) {
+      setSessionError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setSessionLoading(false);
+    }
+  }, [activeConnection]);
+
+  const openSnippetsAction = useCallback(() => {
+    if (!activeConnection) { message.warning("请先选择一个数据库连接"); return; }
+    const items = getSnippetsForEngine(activeConnection.engine);
+    Modal.info({
+      title: "SQL / DSL 代码片段库",
+      width: 640,
+      className: "wb-surface",
+      okText: "关闭",
+      content: (
+        <div style={{ maxHeight: 380, overflowY: "auto", display: "grid", gap: 8 }}>
+          {items.length === 0 ? (
+            <div>当前引擎暂无内置片段。</div>
+          ) : items.map((s) => (
+            <div key={s.id} style={{ border: "1px solid var(--wb-border, #d9d9d9)", borderRadius: 6, padding: 8 }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
+                <strong>{s.title} <code style={{ fontSize: 11 }}>[{s.trigger}]</code></strong>
+                <button
+                  type="button"
+                  className="ant-btn ant-btn-sm"
+                  onClick={() => {
+                    openQuery({ title: s.title, sql: s.body });
+                    message.success(`已插入：${s.title}`);
+                  }}
+                >
+                  插入
+                </button>
+              </div>
+              <pre style={{ margin: 0, fontSize: 11, whiteSpace: "pre-wrap" }}>{s.body}</pre>
+            </div>
+          ))}
+        </div>
+      ),
+    });
+  }, [activeConnection, openQuery]);
+
+  useEffect(() => {
+    const onExplain = () => { void openExplainAction(); };
+    const onSessions = () => { void openSessionsAction(); };
+    const onSnippets = () => { openSnippetsAction(); };
+    window.addEventListener("db-studio:open-explain", onExplain);
+    window.addEventListener("db-studio:open-sessions", onSessions);
+    window.addEventListener("db-studio:open-snippets", onSnippets);
+    return () => {
+      window.removeEventListener("db-studio:open-explain", onExplain);
+      window.removeEventListener("db-studio:open-sessions", onSessions);
+      window.removeEventListener("db-studio:open-snippets", onSnippets);
+    };
+  }, [openExplainAction, openSessionsAction, openSnippetsAction]);
+
   return (
     <WbWorkbench
       className="sql-workbench wb-app sql-wb"
@@ -2929,94 +3013,6 @@ export default function SqlWorkbenchPage() {
             <WbToolButton icon={<MapPinned size={14} />} ariaLabel="空间结果预览" tooltip="空间结果预览（原始几何完整渲染）" disabled={!result} onClick={() => setSpatialOpen(true)} />
             <WbToolButton icon={<Sparkles size={14} />} label="AI 助手" onClick={() => { setAiMounted(true); setAiOpen(true); }} />
             <WbToolButton icon={<History size={14} />} label="历史" tooltip="最近查询与已收藏 SQL 预设" onClick={() => setHistoryOpen(true)} />
-            {activeConnection && buildExplainSql(activeConnection.engine, "SELECT 1") && (
-              <WbToolButton
-                icon={<ListTree size={14} />}
-                label="执行计划"
-                tooltip="查看当前 SQL 的执行计划与扫描警告"
-                disabled={!sql.trim() || busy}
-                onClick={async () => {
-                  if (!activeConnection) return;
-                  const explainSql = buildExplainSql(activeConnection.engine, sql);
-                  if (!explainSql) return;
-                  setExplainOpen(true);
-                  setExplainLoading(true);
-                  setExplainError(null);
-                  setExplainPlan(null);
-                  try {
-                    const data = await window.dbStudio.database.query(activeConnection.id, explainSql, [], crypto.randomUUID(), { deferLargeCells: true });
-                    setExplainPlan(parseExplainResult(activeConnection.engine, data));
-                  } catch (cause) {
-                    setExplainError(cause instanceof Error ? cause.message : String(cause));
-                  } finally {
-                    setExplainLoading(false);
-                  }
-                }}
-              />
-            )}
-            {activeConnection && buildListSessionsSql(activeConnection.engine) && (
-              <WbToolButton
-                icon={<Activity size={14} />}
-                label="会话"
-                tooltip="查看当前数据库活动会话与终止查询"
-                onClick={async () => {
-                  if (!activeConnection) return;
-                  const listSql = buildListSessionsSql(activeConnection.engine);
-                  if (!listSql) return;
-                  setSessionOpen(true);
-                  setSessionLoading(true);
-                  setSessionError(null);
-                  try {
-                    const data = await window.dbStudio.database.query(activeConnection.id, listSql, [], crypto.randomUUID(), { deferLargeCells: true });
-                    setSessionResult(data);
-                  } catch (cause) {
-                    setSessionError(cause instanceof Error ? cause.message : String(cause));
-                  } finally {
-                    setSessionLoading(false);
-                  }
-                }}
-              />
-            )}
-            <WbToolButton
-              icon={<Braces size={14} />}
-              label="片段"
-              tooltip="按当前引擎筛选内置 SQL / DSL 代码片段"
-              disabled={!activeConnection}
-              onClick={() => {
-                if (!activeConnection) return;
-                const items = getSnippetsForEngine(activeConnection.engine);
-                Modal.info({
-                  title: "SQL / DSL 代码片段库",
-                  width: 640,
-                  className: "wb-surface",
-                  okText: "关闭",
-                  content: (
-                    <div style={{ maxHeight: 380, overflowY: "auto", display: "grid", gap: 8 }}>
-                      {items.length === 0 ? (
-                        <div>当前引擎暂无内置片段。</div>
-                      ) : items.map((s) => (
-                        <div key={s.id} style={{ border: "1px solid var(--wb-border, #d9d9d9)", borderRadius: 6, padding: 8 }}>
-                          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 4 }}>
-                            <strong>{s.title} <code style={{ fontSize: 11 }}>[{s.trigger}]</code></strong>
-                            <button
-                              type="button"
-                              className="ant-btn ant-btn-sm"
-                              onClick={() => {
-                                openQuery({ title: s.title, sql: s.body });
-                                message.success(`已插入：${s.title}`);
-                              }}
-                            >
-                              插入
-                            </button>
-                          </div>
-                          <pre style={{ margin: 0, fontSize: 11, whiteSpace: "pre-wrap" }}>{s.body}</pre>
-                        </div>
-                      ))}
-                    </div>
-                  ),
-                });
-              }}
-            />
             <WbToolButton icon={<RotateCw size={14} />} tooltip="刷新元数据" onClick={refreshMetadata} />
           </WbToolbarGroup></span>
         </WbToolbar>

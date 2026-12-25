@@ -39,7 +39,9 @@
   left: var(--wb-sidebar-w, 258px);
   right: 0;
   bottom: var(--wb-statusbar-h, 24px);
-  z-index: 560;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
 }
 .gis-agent-root.is-standalone {
   position: relative;

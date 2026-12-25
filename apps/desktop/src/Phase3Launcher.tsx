@@ -7,7 +7,7 @@ import { createPortal } from "react-dom";
 import { useMonaco } from "@monaco-editor/react";
 import { Dropdown, type MenuProps } from "antd";
 import { WbToolButton } from "./workbench/Workbench";
-import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, ChevronDown, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";
+import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, Braces, ChevronDown, Database, DatabaseZap, GitCompareArrows, ListTree, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";
 import SpatialIndexPanel from "./SpatialIndexPanel";
 import LayerHealthPanel from "./LayerHealthPanel";
 import BackupPanel from "./BackupPanel";
@@ -109,11 +109,6 @@ export default function Phase3Launcher() {
   const moreMenuItems: MenuProps["items"] = [
     { key: "spatial-harness", icon: <Sparkles size={14} />, label: "Spatial Harness" },
     { type: "divider" },
-    { key: "er-diagram", icon: <Share2 size={14} />, label: "ER 实体关系图", disabled: !activeId || selected?.engine === "mongodb" },
-    { key: "rbac", icon: <Shield size={14} />, label: "RBAC 权限矩阵", disabled: !activeId || selected?.engine === "mongodb" },
-    { key: "extended-objects", icon: <Blocks size={14} />, label: "扩展对象", disabled: !activeId || selected?.engine === "mongodb" },
-    { key: "transaction", icon: <PlayCircle size={14} />, label: "手动事务控制", disabled: !activeId || selected?.engine === "mongodb" },
-    { type: "divider" },
     { key: "ai-settings", icon: <Settings2 size={14} />, label: "模型设置" },
     { key: "basemap-settings", icon: <MapIcon size={14} />, label: "地图配置" },
     { key: "map-print", icon: <Printer size={14} />, label: "高清出图" },
@@ -130,14 +125,6 @@ export default function Phase3Launcher() {
         useWorkspaceStore.getState().setPage("query");
       }
       window.dispatchEvent(new CustomEvent("db-studio:open-spatial-harness"));
-    } else if (key === "er-diagram") {
-      setPanel("er-diagram");
-    } else if (key === "rbac") {
-      setPanel("rbac");
-    } else if (key === "extended-objects") {
-      setPanel("extended-objects");
-    } else if (key === "transaction") {
-      setPanel("transaction");
     } else if (key === "ai-settings") {
       setPanel("ai-settings");
     } else if (key === "basemap-settings") {
@@ -178,6 +165,16 @@ export default function Phase3Launcher() {
           <WbToolButton ariaLabel="切换主题" tooltip={dark ? "切换浅色主题" : "切换深色护眼主题"} icon={dark ? <Sun size={14} /> : <Moon size={14} />} onClick={toggleTheme} />
           <WbToolButton ariaLabel="索引诊断" tooltip="查看当前连接的表空间索引建议（只展示不执行）" icon={<ScanSearch size={14} />} disabled={!activeId} onClick={openSpatialIndex} />
           <WbToolButton ariaLabel="图层体检" tooltip="选择矢量文件并做导入前体检" icon={<Activity size={14} />} onClick={() => void openLayerHealth()} />
+          </span>
+          <span className="phase3-tool-divider" aria-hidden="true" />
+          <span className="phase3-tool-group" role="group" aria-label="数据库治理">
+          <WbToolButton label="权限" ariaLabel="RBAC 权限矩阵" tooltip="管理数据库角色与表级 GRANT / REVOKE 权限" icon={<Shield size={14} />} disabled={!activeId || selected?.engine === "mongodb"} onClick={() => setPanel("rbac")} />
+          <WbToolButton label="对象" ariaLabel="扩展对象" tooltip="查看扩展、触发器、序列、自定义类型与事件" icon={<Blocks size={14} />} disabled={!activeId || selected?.engine === "mongodb"} onClick={() => setPanel("extended-objects")} />
+          <WbToolButton label="事务" ariaLabel="手动事务控制" tooltip="BEGIN / COMMIT / ROLLBACK / SAVEPOINT 手动事务面板" icon={<PlayCircle size={14} />} disabled={!activeId || selected?.engine === "mongodb"} onClick={() => setPanel("transaction")} />
+          <WbToolButton label="ER图" ariaLabel="ER 实体关系图" tooltip="查看当前 Schema 表结构与外键关系图" icon={<Share2 size={14} />} disabled={!activeId || selected?.engine === "mongodb"} onClick={() => setPanel("er-diagram")} />
+          <WbToolButton label="片段" ariaLabel="代码片段库" tooltip="SQL / DSL 常用代码片段库" icon={<Braces size={14} />} disabled={!activeId} onClick={() => window.dispatchEvent(new CustomEvent("db-studio:open-snippets"))} />
+          <WbToolButton label="会话" ariaLabel="活动会话监控" tooltip="实时会话监控与终止查询" icon={<Database size={14} />} disabled={!activeId} onClick={() => window.dispatchEvent(new CustomEvent("db-studio:open-sessions"))} />
+          <WbToolButton label="执行计划" ariaLabel="执行计划" tooltip="分析当前 SQL 的执行计划与扫描警告" icon={<ListTree size={14} />} disabled={!activeId} onClick={() => window.dispatchEvent(new CustomEvent("db-studio:open-explain"))} />
           </span>
           <span className="phase3-tool-divider" aria-hidden="true" />
           <span className="phase3-tool-group" role="group" aria-label="数据管理">
