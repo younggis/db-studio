@@ -5,7 +5,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import type { AgentModelClient, AgentRunEvent } from "./index.js";
-import { resolveGdalRuntimeEnvironment } from "@db-studio/gis";
+import { GdalService, resolveGdalRuntimeEnvironment } from "@db-studio/gis";
 import { GisAgentSessionManager } from "./session.js";
 
 const fixtureGdalBin = path.resolve(
@@ -565,5 +565,48 @@ describe.skipIf(!gdalAvailable)("GisAgentSessionManager", () => {
     expect(restored.lineage.some((node) => node.handleId === "T1" && node.tier === "T2_SPATIAL_SQL")).toBe(true);
     expect(reopened.extractCleanLineage("harness-persist", "T1").map((node) => node.handleId)).toContain("T1");
     await reopened.dispose();
+  }, 300_000);
+
+  it("normalizes projected layer preview geometry to EPSG:4326 so mixed-CRS overlays keep a sane extent", async () => {
+    const dataDirectory = path.join(root, "data-preview-crs");
+    mkdirSync(dataDirectory, { recursive: true });
+    const line = path.join(root, "preview-line.geojson");
+    writeFileSync(line, JSON.stringify({
+      type: "FeatureCollection",
+      features: [{
+        type: "Feature",
+        properties: { name: "line" },
+        geometry: { type: "LineString", coordinates: [[116, 39], [117, 40]] },
+      }],
+    }));
+    const projected = path.join(root, "preview-line-4547.gpkg");
+    const gdal = new GdalService(env);
+    await gdal.convert(line, projected, { targetCrs: "EPSG:4547", targetLayerName: "line_4547" });
+
+    const manager = new GisAgentSessionManager({ dataDirectory, env });
+    const created = await manager.createSession({ sessionId: "preview-crs", files: [line, projected] });
+    expect(created.scope.activeInputs[0]?.metadata.crsUnit).toBe("degree");
+    expect(created.scope.activeInputs[1]?.metadata.crsUnit).toBe("meter");
+
+    const preview = await manager.previewLayer("preview-crs", "L2", { limit: 5 }) as {
+      vectorPreview: { features: Array<{ geometry?: { type: string; coordinates: unknown } }> };
+    };
+    const geometry = preview.vectorPreview.features[0]?.geometry;
+    expect(geometry?.type).toBe("LineString");
+    const coordinates = geometry?.coordinates as number[][];
+    expect(coordinates.length).toBeGreaterThan(0);
+    for (const [lon, lat] of coordinates) {
+      // Must stay in the original degree region (not tens of millions of UTM metres).
+      expect(lon).toBeGreaterThan(115);
+      expect(lon).toBeLessThan(118);
+      expect(lat).toBeGreaterThan(38);
+      expect(lat).toBeLessThan(41);
+    }
+
+    // Display normalization must not change the source layer's real metadata/CRS.
+    const after = manager.getSession("preview-crs");
+    expect(after.scope.activeInputs[1]?.metadata.crsCode).toBe("EPSG:4547");
+    expect(after.scope.activeInputs[1]?.metadata.crsUnit).toBe("meter");
+    await manager.dispose();
   }, 300_000);
 });

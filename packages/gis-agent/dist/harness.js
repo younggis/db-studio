@@ -96,18 +96,37 @@ export function computeCrossLayerWarningsMap(manifests) {
         list.push(msg);
         map.set(id, list);
     };
-    for (let i = 0; i < manifests.length; i += 1) {
-        for (let j = i + 1; j < manifests.length; j += 1) {
-            const a = manifests[i];
-            const b = manifests[j];
+    // Only compare original input layers (L1, L2...); derived temp layers (T1, T2...)
+    // are intentionally reprojected intermediates and are already checked per-step when used.
+    const inputs = manifests.filter((m) => !m.handleId.startsWith("T"));
+    const byCrs = new Map();
+    for (const m of inputs) {
+        const crs = m.crs.code?.trim().toUpperCase() ?? "";
+        if (crs) {
+            const ids = byCrs.get(crs) ?? [];
+            ids.push(m.handleId);
+            byCrs.set(crs, ids);
+        }
+    }
+    if (byCrs.size > 1) {
+        const groups = [...byCrs.entries()].map(([crs, ids]) => `${ids.join("、")} (${crs})`);
+        const msg = `输入图层坐标系不一致：${groups.join(" 与 ")}，叠加分析前需先重投影对齐`;
+        for (const ids of byCrs.values()) {
+            for (const id of ids) {
+                addWarning(id, msg);
+            }
+        }
+    }
+    for (let i = 0; i < inputs.length; i += 1) {
+        for (let j = i + 1; j < inputs.length; j += 1) {
+            const a = inputs[i];
+            const b = inputs[j];
             const crsA = a.crs.code?.trim().toUpperCase() ?? "";
             const crsB = b.crs.code?.trim().toUpperCase() ?? "";
             if (crsA && crsB && crsA !== crsB) {
-                const msg = `${a.handleId} (${crsA}) 与 ${b.handleId} (${crsB}) 坐标系不一致，叠加分析前需先重投影对齐`;
-                addWarning(a.handleId, msg);
-                addWarning(b.handleId, msg);
+                continue;
             }
-            else if (a.bbox && b.bbox && !bboxesOverlap(a.bbox, b.bbox)) {
+            if (a.bbox && b.bbox && !bboxesOverlap(a.bbox, b.bbox)) {
                 const msg = `${a.handleId} 与 ${b.handleId} 空间范围（BBox）不相交，直接裁剪/求交将返回空结果`;
                 addWarning(a.handleId, msg);
                 addWarning(b.handleId, msg);

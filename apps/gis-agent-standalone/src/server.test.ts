@@ -75,6 +75,22 @@ describe("gis-agent-standalone HTTP+SSE server", () => {
     expect(upload.filename).toBe("sample.geojson");
     expect(upload.path).toContain("sample.geojson");
 
+    const uploadGroup = "up-test-tab-group-1";
+    const sidecarUploads = await Promise.all(["road.tab", "road.dat", "road.map", "road.id"].map(async (filename) =>
+      fetch(`${handle.url}/api/uploads`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ filename, contentBase64: Buffer.from(`content-${filename}`).toString("base64"), uploadGroup }),
+      }).then((r) => r.json()) as Promise<{ path: string }>));
+    expect(new Set(sidecarUploads.map((item) => path.dirname(item.path))).size).toBe(1);
+    expect(path.dirname(sidecarUploads[0]!.path)).not.toBe(path.dirname(upload.path));
+    const invalidGroup = await fetch(`${handle.url}/api/uploads`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ filename: "bad.txt", contentBase64: "eA==", uploadGroup: "../bad" }),
+    });
+    expect(invalidGroup.status).toBe(400);
+
     const session = await fetch(`${handle.url}/api/sessions`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

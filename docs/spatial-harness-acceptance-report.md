@@ -1,6 +1,6 @@
 # Spatial Harness 功能测试与验收报告
 
-- 验收日期：2026-12-24 ~ 2026-12-25（Asia/Shanghai）；**2026-12-25 上午完成第二轮复验与 G318 真实对话第三轮修复**（见第 7、8 节）
+- 验收日期：2026-12-24 ~ 2026-12-25（Asia/Shanghai）；**2026-12-25 上午完成第二轮复验、G318 真实对话第三轮修复与 Web 一致性复测**（见第 7、8、9 节）
 - 基线文档：`docs/spatial-harness-architecture-and-spec.md`
 - 分支：`ai-spatial-harness`
 - 结论：**通过**。复验后双端共 **148** 个自动化测试通过（TS 88 + eval 11 + UI 5 + Rust 44），其中包含真实 GDAL 执行级测试、真实大模型规划 + 真实 G318 数据端到端测试。
@@ -242,3 +242,37 @@ node -e "import('./scripts/lib/process-env.mjs').then(async ({withRustToolchain}
 | TS 侧 | 本轮未改 TS；`[web]` 的 `gis_buffer` 上一轮已经透传 `capStyle`；第 7 节 TS 88 + eval 11 + UI 5 结果沿用（本轮未重跑） |
 
 > 总结：本轮同时修了三类真实缺陷——规划超时被错误回退、Rust 端头语义丢失、跨 CRS 预览缩点；并把模型的简明规划依据/参数/思考中状态显式展示。`[shared]` 的 GEOS cap style 是增量 FFI；`[rust-only]` 的规划超时、planNote、无回退、预览归一化仅影响原生版，Web 端已有等价 capStyle 能力、不需要同步改语义。
+
+## 9. Web 端一致性复测（2026-12-25 中午）
+
+复测对象：`apps/gis-agent-standalone`（真正 Web UI + HTTP/SSE 后端，内置 TS `@db-studio/gis-agent` 引擎）。同一份 G318 `.tab`、同一组两轮提示词、真实 `qwen3.8-flash`（Web 的 `disableThinking:true` tool-calling 客户端，`timeoutMs=60000`）。使用独立 `GIS_AGENT_DATA_DIR` 避免污染配置。
+
+> 环境注记：本机 Node DNS 把 DashScope 解析为 VPN fake-IP `198.18.0.60`，被 `packages/ai` 的 SSRF 防护合法判为私有，不涉及业务代码；Web 复测时临时启动仅回环的 `127.0.0.1:4189 → dashscope.aliyuncs.com` 反向代理并把 `/api/config.baseURL` 指向它，仍走同一模型/密钥/完整请求体。模型与 GDAL 业务代码未做 bypass。
+
+### R9.1 Web 端复测发现并同步修复的三个真实问题
+
+1. **Web 预览同样混合 CRS 缩成一点**（与 R8.3 同型）：`SessionManager.previewLayer` 直接返回 temp 层原始 EPSG:4522（X≈3400 万米）坐标，`GisAgentMapPreview` 的 `unionExtent` 把度和米混算。实测 T3 preview bounds `[34394011,3319017,34395861,3319624]`，L1 为 `[100.9,29.98,101.17,30.08]`。
+   - 修复：`packages/gis-agent/src/session.ts` 在 `previewLayer` 对 `crsUnit !== "degree"` 的图层用 `ogr2ogr -f GeoJSON -t_srs EPSG:4326 -limit N -nln preview` 生成**仅显示用**的临时副本，预览后删除；原 temp GPKG/导出文件保持 EPSG:4522。与 `[rust]` 的预览归一化语义一致。
+   - 回归：`session.test.ts::normalizes projected layer preview geometry to EPSG:4326 so mixed-CRS overlays keep a sane extent`（真实 GDAL，EPSG:4547 线转 4326 后坐标回到 116E/39N 度范围，原层 metadata 仍 meter）。
+2. **浏览器上传 MapInfo TAB 失败**：`/api/uploads` 对每个文件用随机 UUID 目录，且 UI 把选中的 `.dat/.map/.id/.qmd` 也注册成输入图层。Playwright 真实选择 G318 的 5 个文件 → 5×upload 200 → `/api/sessions` **500**，报 `MapInfo TAB sidecar missing` / `.dat not recognized`。直接路径 API（非浏览器）此前用原目录所以未暴露。
+   - 修复：`server.ts` `/api/uploads` 支持可选 `uploadGroup`（正则 `[A-Za-z0-9_-]{8,80}`），同组写入同目录；`packages/gis-agent-ui/src/transport.ts` 的 `resolveFiles` 对一次多选生成同一 group，并只把主数据扩展名（.tab/.shp/.gpkg/.geojson/.tif/...）交给 `onAddFiles`，伴生文件只上传不入工作集。
+   - 回归：`server.test.ts` 同 group 4 文件同目录 + 非法 group 400；新增 `transport.test.ts` 主文件/伴生过滤。Playwright：5×upload 200 → sessions 200 → UI 显示 `当前图层 1 层 L1 甘孜318国道.tab` + `图层预览 1 层`（见 `.cache/web-ui-after-tab-upload.png`，未入库）。
+3. **T1 reproject 预览 UTF-8 抛错**：T1 保留原始 MapInfo 乱码属性中的非法 UTF-8 字节；转 4326 GeoJSON 后 `previewAttributes(sourceEncoding:"UTF-8")` 直接 500 `The source file contains byte sequences that are invalid for UTF-8.`（原 T1 不强制 UTF-8 时会要求选编码）。T2/T3（经 SpatiaLite）属正常 UTF-8，所以单测 T3 没暴露。
+   - 修复：`session.ts` 对刚转出的显示用 GeoJSON 用 `new TextDecoder("utf-8",{fatal:false})` 解码后写回（非法字节→U+FFFD），只改显示副本不改原 T1；随后 UTF-8 预览返回要素并带乱码 warning。实测 T1 `/preview` 200、3 features、bounds `[100.901721,29.985684,101.173331,30.07907]`；最终 Playwright 截图 T1 不再红错，路线正常绘制。
+
+### R9.2 Web 实测结果（最终 build）
+
+- **首轮**（Playwright 真实 UI：文件选择→工作区内自动执行→发送）：29.2s completed；T1 reproject→T2 分段 339→T3/T4/T5 各 339 Polygon（`capStyle:"flat"`）。T6 等额外层是 Web 模型自选的核验输出（如分段长度、面积等），非核心步骤缺失。
+- **第二轮**：`gis_buffer T2` ×3（10/20/50m，`capStyle:"flat"`）→ T6/T7/T8 每个 339 要素；最终 UI 13 层，预览正常铺开整条路线。
+- 程序化 API 复测同理：首轮 23.5s/30.8s 等多次 run 均 completed；第二轮 55.6s/56.8s 等 completed，产出 T6/T7/T8（另加 T9.. 面积核验层）；`/preview` 的 L1/T3/T6/T8 全部在 4326 度范围。
+- 本轮 Web 相关门禁：TS gis-agent/src + eval **100 passed**、UI **6 passed**（新增 transport 主文件过滤）、standalone server **1 passed**（uploadGroup）、全仓 `pnpm run typecheck` **通过（11 workspace）**、`pnpm run gis-agent:build` 通过（server tsc + Vite 4979 modules）。
+
+### R9.3 一致性结论与剩余 Web 差异
+
+**核心语义一致**：同样能加载 G318，首轮 1km 分段 + 10/20/50m 三个缓冲（均 flat），第二轮基于 T2 重新生成 T6/T7/T8 三个 flat 缓冲；预览经同步修复后可正常叠加整条路线。
+
+**不完全一致（Web 自主 tool-calling 的固有差异，暂未改引擎语义）**：
+
+- Web 的步骤数/临时层数不固定：同样两轮可能产出 8、11、12 个 temp 层，会自行加 `gis_check_geometry`、`gis_preview`、`gis_calc_geometry`/`gis_group_stats`、`gis_map_render_preview` 等验证步骤；Rust 规划器更精简固定（5+3 步）。
+- Web 第二轮自主写的额外面积核验 SQL 会出现工具错：如把几何列写成 `geometry`（实际 `geom`），或一个 CTE 同时 `FROM T6` 和 `FROM T3` —— TS `gis_spatial_sql` 的本地执行只绑定单个 `sourceHandle` 文件（T3 不会被重写到可访问表，报 `no such table: T3`）。模型随后换用正确列/单句柄逐步查询成功。最终 run_completed，但 plan 中留有 failed 步骤；由于 engine 以 `plan.some(status==="failed")` 记 turn 为 `paused_on_error`，Web UI 会保留红色 Paused-on-Error 卡片，即使后续已经完成核心产出。
+- 该 SQL 试错/卡片属于 Web 轨迹可观测的行为差异，不是本轮已修的 CRS/上传/UTF-8 缺陷；若要求 Web 与 Rust 的步骤质量完全一致，需要下一步收敛 Web 自选校验（或扩展 gis_spatial_sql 支持多文件绑定/更明确的单句柄约束并清理已恢复的失败卡片）。

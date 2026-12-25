@@ -604,13 +604,21 @@ export async function createStandaloneGisAgentServer(
       }
 
       if (pathname === "/api/uploads" && method === "POST") {
-        const body = await readJsonBody<{ filename?: string; contentBase64?: string }>(req);
+        const body = await readJsonBody<{ filename?: string; contentBase64?: string; uploadGroup?: string }>(req);
         if (!body.filename || typeof body.contentBase64 !== "string") {
           sendJson(res, 400, { error: "filename 和 contentBase64 不能为空。" });
           return;
         }
         const safeName = sanitizeFilename(body.filename);
-        const targetDir = path.join(uploadsDirectory, randomUUID());
+        // One browser multi-file selection (e.g. MapInfo .tab + .dat/.map/.id/.qmd)
+        // must share a directory so GDAL can resolve companion sidecar files.
+        // Without a group, each upload keeps its previous isolated random directory.
+        const uploadGroup = typeof body.uploadGroup === "string" ? body.uploadGroup.trim() : "";
+        if (uploadGroup && !/^[A-Za-z0-9_-]{8,80}$/.test(uploadGroup)) {
+          sendJson(res, 400, { error: "uploadGroup 格式无效。" });
+          return;
+        }
+        const targetDir = path.join(uploadsDirectory, uploadGroup || randomUUID());
         await mkdir(targetDir, { recursive: true });
         const filePath = path.join(targetDir, safeName);
         await writeFile(filePath, Buffer.from(body.contentBase64, "base64"));

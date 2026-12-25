@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { appendFile, copyFile, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { appendFile, copyFile, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { GdalService, crsUnitOf, isRasterFilePath, } from "@db-studio/gis";
 import { BuiltinTsAgentEngine } from "./engine.js";
@@ -648,27 +649,65 @@ export class GisAgentSessionManager {
                     : handle.metadata.bbox,
             };
         }
-        const preview = await this.inspector.previewAttributes(resolvedPath, {
-            sourceLayer: handle.layerName,
-            sourceEncoding: options.sourceEncoding ?? handle.metadata.encoding,
-            acceptGarbledText: options.acceptGarbledText,
-            limit,
-        });
-        return {
-            ...base,
-            kind: "vector",
-            vectorPreview: {
-                layer: preview.layer,
-                fields: preview.fields,
-                features: preview.features,
-                featureCount: preview.featureCount,
-                encoding: preview.encoding,
-                requiresUserChoice: preview.requiresUserChoice,
-                ...(preview.encodingIssue ? { encodingIssue: preview.encodingIssue } : {}),
-                warnings: preview.warnings,
-                geometrySimplified: preview.geometrySimplified ?? false,
-            },
-        };
+        // Overlay previews share one SVG map extent. After reprojection temp layers are
+        // in metre-based CRS while inputs can be degrees; mixing raw coordinates makes
+        // the union extent collapse to one pixel. Normalize non-geographic layers to
+        // EPSG:4326 for display only (limit matches preview limit; original temp layer
+        // and export remain unchanged in their real projected CRS).
+        let previewPath = resolvedPath;
+        let previewLayer = handle.layerName;
+        let previewEncoding = options.sourceEncoding ?? handle.metadata.encoding;
+        let previewTempDir;
+        try {
+            if (handle.metadata.crsUnit !== "degree") {
+                previewTempDir = await mkdtemp(path.join(tmpdir(), "dbstudio-gis-preview-crs-"));
+                previewPath = path.join(previewTempDir, "preview.geojson");
+                await this.inspector.executeOgr2Ogr([
+                    "-f", "GeoJSON",
+                    previewPath,
+                    resolvedPath,
+                    ...(handle.layerName ? [handle.layerName] : []),
+                    "-nln", "preview",
+                    "-t_srs", "EPSG:4326",
+                    "-limit", String(limit),
+                    "-lco", "RFC7946=YES",
+                ]);
+                // A reprojected layer may still carry the original MapInfo attribute
+                // bytes that are not valid UTF-8 (e.g. T1 from the G318 .tab). GDAL's
+                // GeoJSON writer keeps those bytes, which then makes previewAttributes
+                // reject the temporary file. Replace invalid sequences with U+FFFD in
+                // this display-only copy; the actual temp layer is untouched.
+                const previewBytes = await readFile(previewPath);
+                await writeFile(previewPath, new TextDecoder("utf-8", { fatal: false }).decode(previewBytes), "utf8");
+                previewLayer = "preview";
+                previewEncoding = "UTF-8";
+            }
+            const preview = await this.inspector.previewAttributes(previewPath, {
+                sourceLayer: previewLayer,
+                sourceEncoding: previewEncoding,
+                acceptGarbledText: options.acceptGarbledText,
+                limit,
+            });
+            return {
+                ...base,
+                kind: "vector",
+                vectorPreview: {
+                    layer: preview.layer,
+                    fields: preview.fields,
+                    features: preview.features,
+                    featureCount: preview.featureCount,
+                    encoding: preview.encoding,
+                    requiresUserChoice: preview.requiresUserChoice,
+                    ...(preview.encodingIssue ? { encodingIssue: preview.encodingIssue } : {}),
+                    warnings: preview.warnings,
+                    geometrySimplified: preview.geometrySimplified ?? false,
+                },
+            };
+        }
+        finally {
+            if (previewTempDir)
+                await rm(previewTempDir, { recursive: true, force: true }).catch(() => undefined);
+        }
     }
     async exportLayer(sessionId, handleId, targetPath) {
         const { handle, resolvedPath } = this.requireLayerHandle(sessionId, handleId);

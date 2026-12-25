@@ -178,6 +178,20 @@ function fileToBase64(file: File): Promise<string> {
   });
 }
 
+// Browser selection includes sidecar files (.dat/.map/.id/.dbf/.shx/.prj/...)
+// alongside the primary dataset. Upload all of them, but only register primary
+// datasets as session inputs; GDAL reads the sidecars from the shared directory.
+const PRIMARY_BROWSER_UPLOAD_EXTENSIONS = new Set([
+  ".geojson", ".json", ".gpkg", ".shp", ".kml", ".gml", ".gpx", ".tab",
+  ".mif", ".fgb", ".tif", ".tiff", ".img", ".dem", ".asc", ".vrt", ".zip",
+]);
+
+export function isPrimaryBrowserUpload(fileName: string): boolean {
+  const lower = fileName.toLowerCase();
+  const dot = lower.lastIndexOf(".");
+  return dot >= 0 && PRIMARY_BROWSER_UPLOAD_EXTENSIONS.has(lower.slice(dot));
+}
+
 /**
  * HTTP + SSE implementation of `GisAgentTransport` for the standalone web server
  * (`apps/gis-agent-standalone`) or any remote/local GIS Agent HTTP service.
@@ -281,13 +295,16 @@ export function createHttpSseGisAgentTransport(baseUrl = ""): GisAgentTransport 
     },
     resolveFiles: async (files) => {
       const uploaded: string[] = [];
+      // Keep files chosen in one browser dialog together so MapInfo/SHP sidecars
+      // (.dat/.map/.id/.dbf/.shx/.prj) can find each other after upload.
+      const uploadGroup = `up-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
       for (const file of files) {
         const contentBase64 = await fileToBase64(file);
         const result = await request<{ path: string }>("/api/uploads", {
           method: "POST",
-          body: JSON.stringify({ filename: file.name, contentBase64 }),
+          body: JSON.stringify({ filename: file.name, contentBase64, uploadGroup }),
         });
-        if (result.path) uploaded.push(result.path);
+        if (result.path && isPrimaryBrowserUpload(file.name)) uploaded.push(result.path);
       }
       return uploaded;
     },
