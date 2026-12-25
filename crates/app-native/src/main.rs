@@ -5143,7 +5143,11 @@ impl DbStudioNextApp {
                 {
                     self.toggle_drawer(RightDrawer::Automation);
                 }
-                ui.add_space(4.0);
+                ui.add_space(3.0);
+                let div_col = if self.dark_mode { Color32::from_rgb(0x3E, 0x47, 0x43) } else { Color32::from_rgb(0xCF, 0xD7, 0xD1) };
+                let (d1, _) = ui.allocate_exact_size(egui::vec2(1.0, 16.0), egui::Sense::hover());
+                ui.painter().line_segment([d1.center_top(), d1.center_bottom()], Stroke::new(1.0_f32, div_col));
+                ui.add_space(3.0);
                 let active_caps = self.active_profile().map(|p| p.engine.capabilities());
                 let can_ddl = active_caps.map(|c| c.supports_ddl_designer).unwrap_or(true);
                 let can_data_sync = active_caps.map(|c| c.supports_data_sync).unwrap_or(true);
@@ -5177,6 +5181,10 @@ impl DbStudioNextApp {
                 }).inner {
                     self.toggle_drawer(RightDrawer::Backup);
                 }
+                ui.add_space(3.0);
+                let (d2, _) = ui.allocate_exact_size(egui::vec2(1.0, 16.0), egui::Sense::hover());
+                ui.painter().line_segment([d2.center_top(), d2.center_bottom()], Stroke::new(1.0_f32, div_col));
+                ui.add_space(3.0);
                 let comm_caps = self.active_profile().map(|p| p.engine.commercial_capabilities());
                 let can_explain = comm_caps.map(|c| c.explain_mode != storage_core::ExplainMode::None).unwrap_or(false);
                 let can_monitor = comm_caps.map(|c| c.supports_session_monitor).unwrap_or(false);
@@ -5283,7 +5291,10 @@ impl DbStudioNextApp {
                         self.show_rbac_modal = !self.show_rbac_modal;
                     }
                 }
-                ui.add_space(6.0);
+                ui.add_space(3.0);
+                let (d3, _) = ui.allocate_exact_size(egui::vec2(1.0, 16.0), egui::Sense::hover());
+                ui.painter().line_segment([d3.center_top(), d3.center_bottom()], Stroke::new(1.0_f32, div_col));
+                ui.add_space(3.0);
                 if tool_btn(ui, Icon::Activity, None, fg, self.drawer == RightDrawer::LayerHealth)
                     .on_hover_text("选择矢量文件并做导入前体检")
                     .clicked()
