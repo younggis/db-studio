@@ -21,5 +21,8 @@ export const databaseEngines = [
     "oceanbase",
     "greenplum",
     "tdengine",
+    "qdrant",
+    "milvus",
+    "neo4j",
 ];
 //# sourceMappingURL=database-engines.js.map

@@ -11,6 +11,7 @@ const CONNECTION_ENV_KEYS = [
     "SQLSERVER_USER", "SQLSERVER_PASSWORD", "SQLSERVER_DATABASE", "SQLSERVER_ENCRYPT", "SQLSERVER_TRUST_SERVER_CERTIFICATE",
     "ORACLE_USER", "ORACLE_PASSWORD", "ORACLE_HOST", "ORACLE_PORT", "ORACLE_SERVICE_NAME", "ORACLE_CONNECT_STRING",
     "TDENGINE_HOST", "TDENGINE_PORT", "TDENGINE_DATABASE", "TDENGINE_USER", "TDENGINE_PASSWORD", "TDENGINE_SSL",
+    "NEO4J_HOST", "NEO4J_PORT", "NEO4J_DATABASE", "NEO4J_USER", "NEO4J_PASSWORD", "NEO4J_SSL",
     "MONGODB_URI", "MONGODB_DATABASE",
 ];
 const PROFILE_FIELDS = new Set([
@@ -72,6 +73,9 @@ export function validateConnectionOptions(value) {
             throw new Error(`${profile.engine} profiles require --host and --user.`);
         if (profile.engine === "oracle" && (!profile.passwordEnv || !profile.serviceName)) {
             throw new Error("Oracle profiles require --password-env and --service-name.");
+        }
+        if (profile.engine === "neo4j" && !profile.passwordEnv) {
+            throw new Error("Neo4j profiles require --password-env; the password is read from the environment.");
         }
     }
     return profile;
@@ -216,6 +220,17 @@ export async function environmentForConnection(name, base = process.env) {
                 TDENGINE_PASSWORD: secret(profile.passwordEnv),
                 TDENGINE_SSL: profile.ssl?.toString(),
             });
+        case "neo4j":
+            return withValues(common, {
+                NEO4J_HOST: profile.host,
+                NEO4J_PORT: profile.port?.toString(),
+                NEO4J_DATABASE: profile.database,
+                NEO4J_USER: profile.user,
+                NEO4J_PASSWORD: secret(profile.passwordEnv),
+                NEO4J_SSL: profile.ssl?.toString(),
+            });
+        case "qdrant":
+        case "milvus":
         case "clickhouse":
         case "trino":
         case "hive":

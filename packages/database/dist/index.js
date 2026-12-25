@@ -15,4 +15,6 @@ export { SshTunnelManager, fingerprintFromSsh2HostHash, normalizeSshFingerprint,
 export { GreenplumAdapter, OceanBaseAdapter } from "./distributed.js";
 export { TdengineAdapter } from "./tdengine.js";
 export { diagnoseDatabaseConnectionError, diagnoseMongoConnectionError, formatMongoUriValidationError, parseMongoUri } from "./connection-diagnostics.js";
+export { VectorRestAdapter } from "./vector-rest.js";
+export { Neo4jAdapter, escapeCypherIdentifier, graphFromCypherRows, isCypherDestructive, NEO4J_CATALOG_GROUPS, } from "./neo4j.js";
 //# sourceMappingURL=index.js.map

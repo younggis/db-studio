@@ -12,12 +12,15 @@ export declare const connectionProfileSchema: z.ZodObject<{
         hive: "hive";
         kingbase: "kingbase";
         mariadb: "mariadb";
+        milvus: "milvus";
         mongodb: "mongodb";
         mysql: "mysql";
+        neo4j: "neo4j";
         oceanbase: "oceanbase";
         opengauss: "opengauss";
         oracle: "oracle";
         postgres: "postgres";
+        qdrant: "qdrant";
         redis: "redis";
         sqlite: "sqlite";
         sqlserver: "sqlserver";
@@ -88,12 +91,15 @@ export declare const ipcArgSchemas: {
             hive: "hive";
             kingbase: "kingbase";
             mariadb: "mariadb";
+            milvus: "milvus";
             mongodb: "mongodb";
             mysql: "mysql";
+            neo4j: "neo4j";
             oceanbase: "oceanbase";
             opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
+            qdrant: "qdrant";
             redis: "redis";
             sqlite: "sqlite";
             sqlserver: "sqlserver";
@@ -156,12 +162,15 @@ export declare const ipcArgSchemas: {
             hive: "hive";
             kingbase: "kingbase";
             mariadb: "mariadb";
+            milvus: "milvus";
             mongodb: "mongodb";
             mysql: "mysql";
+            neo4j: "neo4j";
             oceanbase: "oceanbase";
             opengauss: "opengauss";
             oracle: "oracle";
             postgres: "postgres";
+            qdrant: "qdrant";
             redis: "redis";
             sqlite: "sqlite";
             sqlserver: "sqlserver";
@@ -212,6 +221,18 @@ export declare const ipcArgSchemas: {
         name: z.ZodOptional<z.ZodString>;
     }, z.core.$strict>], null>;
     readonly "connections:list": z.ZodTuple<[], null>;
+    readonly "database:vector-search": z.ZodTuple<[z.ZodString, z.ZodObject<{
+        schema: z.ZodString;
+        table: z.ZodString;
+        column: z.ZodString;
+        text: z.ZodString;
+        metric: z.ZodEnum<{
+            cosine: "cosine";
+            "inner-product": "inner-product";
+            l2: "l2";
+        }>;
+        topK: z.ZodNumber;
+    }, z.core.$strict>, z.ZodOptional<z.ZodString>], null>;
     readonly "database:query": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodObject<{
         preview: z.ZodOptional<z.ZodBoolean>;
         deferLargeCells: z.ZodOptional<z.ZodBoolean>;

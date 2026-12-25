@@ -133,6 +133,48 @@ const ENGINE_CAPABILITIES = {
         supportsServerCancel: false,
         rowCountMode: "has-more-only",
     },
+    qdrant: {
+        supportsSql: false,
+        supportsDsl: true,
+        supportsRowEdit: false,
+        supportsDdlDesigner: false,
+        supportsGisImport: false,
+        supportsGisExport: false,
+        supportsSpatialIndex: false,
+        supportsBackupSql: false,
+        supportsSchemaSync: false,
+        supportsDataSync: false,
+        supportsServerCancel: false,
+        rowCountMode: "has-more-only",
+    },
+    milvus: {
+        supportsSql: false,
+        supportsDsl: true,
+        supportsRowEdit: false,
+        supportsDdlDesigner: false,
+        supportsGisImport: false,
+        supportsGisExport: false,
+        supportsSpatialIndex: false,
+        supportsBackupSql: false,
+        supportsSchemaSync: false,
+        supportsDataSync: false,
+        supportsServerCancel: false,
+        rowCountMode: "has-more-only",
+    },
+    neo4j: {
+        supportsSql: true,
+        supportsDsl: false,
+        supportsRowEdit: false,
+        supportsDdlDesigner: false,
+        supportsGisImport: false,
+        supportsGisExport: false,
+        supportsSpatialIndex: false,
+        supportsBackupSql: false,
+        supportsSchemaSync: false,
+        supportsDataSync: false,
+        supportsServerCancel: false,
+        rowCountMode: "has-more-only",
+    },
     clickhouse: {
         supportsSql: true,
         supportsDsl: false,
@@ -245,6 +287,9 @@ const ENGINE_DISPLAY_NAMES = {
     oceanbase: "OceanBase",
     greenplum: "Greenplum",
     tdengine: "TDengine",
+    qdrant: "Qdrant",
+    milvus: "Milvus",
+    neo4j: "Neo4j",
     tidb: "TiDB",
     clickhouse: "ClickHouse",
     trino: "Trino / Presto",
@@ -269,6 +314,9 @@ const ENGINE_DEFAULT_PORTS = {
     oceanbase: 2881,
     greenplum: 5432,
     tdengine: 6041,
+    qdrant: 6333,
+    milvus: 19530,
+    neo4j: 7474,
     tidb: 4000,
     clickhouse: 8123,
     trino: 8080,
@@ -281,7 +329,11 @@ const ENGINE_DEFAULT_PORTS = {
     duckdb: null,
 };
 export function getEngineCapabilities(engine) {
-    return ENGINE_CAPABILITIES[engine];
+    return {
+        ...ENGINE_CAPABILITIES[engine],
+        supportsVectorSearch: engine === "postgres" || engine === "qdrant" || engine === "milvus",
+        supportsGraphView: engine === "neo4j",
+    };
 }
 export function getEngineDisplayName(engine) {
     return ENGINE_DISPLAY_NAMES[engine];

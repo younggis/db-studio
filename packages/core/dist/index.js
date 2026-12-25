@@ -8,7 +8,7 @@ import { join } from "node:path";
 import path from "node:path";
 import { finished, pipeline } from "node:stream/promises";
 import { writeQueryResultNdjsonStream } from "./query-ndjson.js";
-import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, ClickHouseAdapter, OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, TrinoAdapter, ElasticsearchAdapter, RedisAdapter, DuckDbAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, redisConfigFromEnvironment, duckdbConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
+import { PostgresAdapter, MariaDbAdapter, MySqlAdapter, SqliteAdapter, SqlServerAdapter, OracleAdapter, ClickHouseAdapter, VectorRestAdapter, Neo4jAdapter, OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, TrinoAdapter, ElasticsearchAdapter, RedisAdapter, DuckDbAdapter, mariaDbConfigFromEnvironment, mysqlConfigFromEnvironment, postgresConfigFromEnvironment, sqlServerConfigFromEnvironment, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler, sqliteConfigFromEnvironment, redisConfigFromEnvironment, duckdbConfigFromEnvironment, MongoDocumentAdapter, buildMongoGeoFilter, mongoConfigFromEnvironment, mongoDocumentsToGeoJson, stringifyMongoJson, parseMongoJson, buildTableUpdateStatements, buildBackupSql, splitSqlStatements, quoteIdentifier, } from "@db-studio/database";
 import { isQueryStreamCell, parseExcelWorkbook, parseTabularData, queryResultToXlsx } from "@db-studio/shared";
 import { convertTransferValue, spatialTypeOf, supportsSpatialTransfer } from "./table-transfer-conversion.js";
 import { GisOperationError, GdalService, } from "@db-studio/gis";
@@ -225,6 +225,25 @@ export class CoreService {
     }
     static fromEnvironment(env = process.env) {
         const databaseType = env.DBSTUDIO_DATABASE_TYPE?.trim().toLowerCase();
+        if (databaseType === "qdrant" || databaseType === "milvus") {
+            const key = databaseType.toUpperCase();
+            return CoreService.fromVectorConfig({
+                engine: databaseType, host: env[key + "_HOST"] ?? "127.0.0.1",
+                port: env[key + "_PORT"] ? Number(env[key + "_PORT"]) : undefined,
+                database: env[key + "_DATABASE"], user: env[key + "_USER"], password: env[key + "_PASSWORD"],
+                ssl: env[key + "_SSL"] === "true",
+            });
+        }
+        if (databaseType === "neo4j") {
+            return CoreService.fromNeo4jConfig({
+                host: env.NEO4J_HOST ?? "127.0.0.1",
+                port: env.NEO4J_PORT ? Number(env.NEO4J_PORT) : undefined,
+                database: env.NEO4J_DATABASE,
+                user: env.NEO4J_USER,
+                password: env.NEO4J_PASSWORD,
+                ssl: env.NEO4J_SSL === "true",
+            });
+        }
         if (databaseType === "tdengine") {
             return CoreService.fromTdengineConfig({
                 host: env.TDENGINE_HOST ?? "127.0.0.1", port: Number(env.TDENGINE_PORT ?? 6041),
@@ -267,6 +286,12 @@ export class CoreService {
             return new CoreService(() => new OracleAdapter(oracleConfigFromEnvironment(env)), env, false, "oracle");
         }
         return new CoreService(() => new PostgresAdapter(postgresConfigFromEnvironment(env)), env, true, "postgres");
+    }
+    static fromVectorConfig(config) {
+        return new CoreService(() => new VectorRestAdapter(config), gisRuntimeEnvironment(), false, config.engine);
+    }
+    static fromNeo4jConfig(config) {
+        return new CoreService(() => new Neo4jAdapter(config), gisRuntimeEnvironment(), false, "neo4j");
     }
     static fromTdengineConfig(config) {
         return new CoreService(() => new TdengineAdapter(config), gisRuntimeEnvironment(), false, "tdengine");
