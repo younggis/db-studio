@@ -1,0 +1,220 @@
+/* Network Diagnostics workspace — aligned token-for-token with workbench-theme.css */
+
+.netdiag-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  height: 100%;
+  min-height: 0;
+  padding: 10px 14px 14px;
+  overflow-y: auto;
+  background: var(--wb-bg-app, #f4f6f2);
+  color: var(--wb-text, #232925);
+  font-family: var(--wb-font-sans, "Segoe UI", "Microsoft YaHei", sans-serif);
+  font-size: 12px;
+}
+
+.netdiag-tabs {
+  background: var(--wb-bg-surface, #ffffff);
+  border: 1px solid var(--wb-border, #e2e7e1);
+  border-radius: var(--wb-radius, 6px);
+  padding: 2px 14px 14px;
+}
+
+/* Align Ant Design Tabs ink bar & active tab with workspace brand */
+.netdiag-tabs .ant-tabs-nav {
+  margin-bottom: 12px !important;
+}
+.netdiag-tabs .ant-tabs-nav::before {
+  border-bottom-color: var(--wb-border, #e2e7e1) !important;
+}
+.netdiag-tabs .ant-tabs-tab {
+  padding: 8px 0 !important;
+  font-size: 12.5px !important;
+  color: var(--wb-text-secondary, #515d56) !important;
+}
+.netdiag-tabs .ant-tabs-tab:hover {
+  color: var(--wb-brand, #315e87) !important;
+}
+.netdiag-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+  color: var(--wb-brand, #315e87) !important;
+  font-weight: 600 !important;
+}
+.netdiag-tabs .ant-tabs-ink-bar {
+  background: var(--wb-brand, #315e87) !important;
+  height: 2px !important;
+}
+
+/* Align Ant Design Buttons with DB Studio flat workbench style */
+.netdiag-workspace .ant-btn {
+  height: var(--wb-control-h, 26px);
+  padding: 0 10px;
+  border-radius: var(--wb-radius, 6px);
+  font-size: 12px;
+  box-shadow: none !important;
+}
+.netdiag-workspace .ant-btn-primary:not(:disabled) {
+  background: var(--wb-brand, #315e87) !important;
+  border-color: var(--wb-brand, #315e87) !important;
+  color: var(--wb-text-on-brand, #ffffff) !important;
+}
+.netdiag-workspace .ant-btn-primary:not(:disabled):hover {
+  background: var(--wb-brand-hover, #264d72) !important;
+  border-color: var(--wb-brand-hover, #264d72) !important;
+}
+.netdiag-workspace .ant-btn-default:not(.ant-btn-dangerous):not(:disabled) {
+  background: var(--wb-bg-surface, #ffffff) !important;
+  border-color: var(--wb-border-strong, #cbd3cd) !important;
+  color: var(--wb-text, #232925) !important;
+}
+.netdiag-workspace .ant-btn-default:not(.ant-btn-dangerous):not(:disabled):hover {
+  background: var(--wb-bg-hover, #edf1ed) !important;
+  border-color: var(--wb-brand, #315e87) !important;
+  color: var(--wb-brand, #315e87) !important;
+}
+.netdiag-workspace .ant-btn-dangerous:not(.ant-btn-primary):not(:disabled) {
+  background: var(--wb-bg-surface, #ffffff) !important;
+  border-color: var(--wb-danger, #f53f3f) !important;
+  color: var(--wb-danger, #f53f3f) !important;
+}
+.netdiag-workspace .ant-btn-dangerous:not(.ant-btn-primary):not(:disabled):hover {
+  background: rgba(245, 63, 63, 0.08) !important;
+}
+
+/* Inputs & Selects */
+.netdiag-workspace .ant-input,
+.netdiag-workspace .ant-input-affix-wrapper,
+.netdiag-workspace .ant-input-number,
+.netdiag-workspace .ant-select-selector {
+  border-color: var(--wb-border-strong, #cbd3cd) !important;
+  border-radius: var(--wb-radius, 6px) !important;
+  background: var(--wb-bg-surface, #ffffff) !important;
+  color: var(--wb-text, #232925) !important;
+  box-shadow: none !important;
+}
+.netdiag-workspace .ant-input:focus,
+.netdiag-workspace .ant-input-focused,
+.netdiag-workspace .ant-input-number-focused,
+.netdiag-workspace .ant-select-focused .ant-select-selector {
+  border-color: var(--wb-brand, #315e87) !important;
+  box-shadow: 0 0 0 2px var(--wb-brand-soft, #e8eff6) !important;
+}
+
+/* Cards */
+.netdiag-card {
+  border-radius: var(--wb-radius, 6px) !important;
+  border: 1px solid var(--wb-border, #e2e7e1) !important;
+  background: var(--wb-bg-surface, #ffffff) !important;
+  box-shadow: none !important;
+}
+.netdiag-card .ant-card-head {
+  min-height: 36px !important;
+  padding: 0 12px !important;
+  background: var(--wb-bg-subtle, #fafbf9) !important;
+  border-bottom: 1px solid var(--wb-border, #e2e7e1) !important;
+  font-size: 12.5px !important;
+  color: var(--wb-text, #232925) !important;
+}
+.netdiag-card .ant-card-body {
+  padding: 12px !important;
+}
+
+.netdiag-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.netdiag-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(380px, 1fr));
+  gap: 10px;
+}
+
+.netdiag-svg-chart {
+  width: 100%;
+  height: 168px;
+  display: block;
+  background: var(--wb-bg-subtle, #fafbf9);
+  border: 1px solid var(--wb-border, #e2e7e1);
+  border-radius: var(--wb-radius, 6px);
+}
+
+.netdiag-waterfall-row {
+  display: grid;
+  grid-template-columns: 112px 1fr 90px;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.netdiag-waterfall-track {
+  position: relative;
+  height: 20px;
+  background: var(--wb-bg-hover, #edf1ed);
+  border-radius: var(--wb-radius-sm, 4px);
+  overflow: hidden;
+}
+
+.netdiag-waterfall-bar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  border-radius: 3px;
+  min-width: 3px;
+}
+
+.netdiag-console {
+  font-family: var(--wb-font-mono, "JetBrains Mono", "Cascadia Mono", Consolas, monospace);
+  font-size: 12px;
+  background: #1a201f;
+  color: #e7edf4;
+  border: 1px solid var(--wb-border, #e2e7e1);
+  border-radius: var(--wb-radius, 6px);
+  padding: 10px 12px;
+  max-height: 260px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.netdiag-console-line {
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(154, 170, 188, 0.14);
+}
+
+.netdiag-webhook-split {
+  display: grid;
+  grid-template-columns: minmax(280px, 38%) 1fr;
+  gap: 10px;
+  min-height: 300px;
+}
+
+.netdiag-webhook-list {
+  border: 1px solid var(--wb-border, #e2e7e1);
+  border-radius: var(--wb-radius, 6px);
+  background: var(--wb-bg-surface, #ffffff);
+  overflow-y: auto;
+  max-height: 360px;
+}
+
+.netdiag-webhook-item {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--wb-border, #e2e7e1);
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.netdiag-webhook-item:hover {
+  background: var(--wb-bg-hover, #edf1ed);
+}
+
+.netdiag-webhook-item.active {
+  background: var(--wb-brand-soft, #e8eff6);
+}
+
+.netdiag-mono {
+  font-family: var(--wb-font-mono, "JetBrains Mono", "Cascadia Mono", Consolas, monospace);
+  font-size: 12px;
+}

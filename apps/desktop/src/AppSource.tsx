@@ -11,7 +11,7 @@ import type { DataNode } from "antd/es/tree";
 import {
   Activity, AlertCircle, ArrowLeftRight, Braces, Check, ChevronDown, CircleHelp, Clock3, Code2,
   Database, Download, FileCode2, FileInput, FileOutput, FolderTree, Globe2,
-  Layers3, Pencil, Plus, Play, RefreshCw, Save, Search, Settings2, Sparkles, Table2, TerminalSquare,
+  Layers3, Pencil, Plus, Play, Radar, RefreshCw, Save, Search, Settings2, Sparkles, Table2, TerminalSquare,
   Trash2, Upload, Wifi, X,
 } from "lucide-react";
 import type { editor as MonacoEditor, IPosition } from "monaco-editor";
@@ -40,6 +40,9 @@ const Editor = lazy(() => import("@monaco-editor/react"));
 const MongoDocumentsPage = lazy(() => import("./MongoDocumentsPage"));
 const RemoteWorkspacePage = lazy(() =>
   import("./remote/RemoteWorkspacePage").then((m) => ({ default: m.RemoteWorkspacePage })),
+);
+const NetDiagPage = lazy(() =>
+  import("./netdiag/NetDiagPage").then((m) => ({ default: m.NetDiagPage })),
 );
 const AiAssistantPanel = lazy(() => import("./AiAssistantPanel"));
 const AiSettingsModal = lazy(() => import("./AiSettingsModal"));
@@ -970,6 +973,16 @@ export default function App() {
       { key: "new-query", label: "新建 SQL 查询", onClick: () => { setPage("query"); setSql(""); } },
       { key: "search", label: "搜索数据库对象…", onClick: () => setObjectSearchOpen(true) },
       { key: "test", label: "测试连接", onClick: () => void testConnection(connection) },
+      ...(connection.host ? [
+        {
+          key: "netdiag",
+          label: "一键网络诊断",
+          onClick: () =>
+            useWorkspaceStore
+              .getState()
+              .openNetDiag(String(connection.host), Number(connection.port || 5432), connection.name, true),
+        },
+      ] : []),
       ...(connection.ssh ? [
         { type: "divider" as const },
         {
@@ -1025,7 +1038,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand-lockup"><div className="brand-mark" style={{ background: "transparent", padding: 0 }}><img src="./logo.svg" alt="DB Studio" width={24} height={24} style={{ display: "block", borderRadius: 6 }} /></div><div><strong>DB STUDIO</strong><span>DATA WORKBENCH</span></div></div>
         <div className="topbar-divider" />
-        <div className="breadcrumb"><span>Workspace</span><ChevronDown size={13} /><b>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : page === "remote" ? "远程运维 (SSH / FTP)" : "GIS 数据"}</b></div>
+        <div className="breadcrumb"><span>Workspace</span><ChevronDown size={13} /><b>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : page === "remote" ? "远程运维 (SSH / FTP)" : page === "netdiag" ? "网络诊断" : "GIS 数据"}</b></div>
         <div className="topbar-spacer" />
         <div className="topbar-actions">
           <Tooltip title="连接配置由本机系统安全存储加密"><CircleHelp size={16} className="help-icon" /></Tooltip>
@@ -1104,7 +1117,7 @@ export default function App() {
 
         <main className="workspace">
           <div className="workspace-head">
-            <div className="page-title"><div className="title-icon">{page === "query" ? <Code2 size={18} /> : page === "mongo" ? <Braces size={18} /> : page === "remote" ? <TerminalSquare size={18} /> : <Globe2 size={18} />}</div><div><Title level={4}>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : page === "remote" ? "远程运维 (SSH / FTP)" : "GIS 数据交换"}</Title><Text>{page === "query" ? "编写 SQL 并直接查看执行结果" : page === "mongo" ? "浏览 Collection，筛选并分页查看 JSON/BSON 文档" : page === "remote" ? "轻量级 SSH 终端与 SFTP / FTP(S) 文件传输" : "查看矢量文件元数据，与多种空间数据库双向交换"}</Text></div></div>
+            <div className="page-title"><div className="title-icon">{page === "query" ? <Code2 size={18} /> : page === "mongo" ? <Braces size={18} /> : page === "remote" ? <TerminalSquare size={18} /> : page === "netdiag" ? <Radar size={18} /> : <Globe2 size={18} />}</div><div><Title level={4}>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : page === "remote" ? "远程运维 (SSH / FTP)" : page === "netdiag" ? "网络诊断工具箱" : "GIS 数据交换"}</Title><Text>{page === "query" ? "编写 SQL 并直接查看执行结果" : page === "mongo" ? "浏览 Collection，筛选并分页查看 JSON/BSON 文档" : page === "remote" ? "轻量级 SSH 终端与 SFTP / FTP(S) 文件传输" : page === "netdiag" ? "TCPing / Ping、HTTP 瀑布图、DNS / TLS / CORS、端口与 Webhook 调试" : "查看矢量文件元数据，与多种空间数据库双向交换"}</Text></div></div>
             <div className="head-actions">
               <Select
                 value={activeId} placeholder="选择数据库连接" className="connection-picker" allowClear
@@ -1115,6 +1128,7 @@ export default function App() {
               <Button type={page === "gis" ? "primary" : "default"} icon={<Globe2 size={15} />} onClick={() => setPage("gis")}>GIS 交换</Button>
               <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => setPage("mongo")}>Mongo 文档</Button>
               <Button type={page === "remote" ? "primary" : "default"} icon={<TerminalSquare size={15} />} onClick={() => setPage("remote")}>远程终端/FTP</Button>
+              <Button type={page === "netdiag" ? "primary" : "default"} icon={<Radar size={15} />} onClick={() => setPage("netdiag")}>网络诊断</Button>
               {page !== "query" && <Button icon={<Sparkles size={15} />} onClick={() => openAiAssistant("generate")}>AI 助手</Button>}
             </div>
           </div>
@@ -1302,7 +1316,10 @@ export default function App() {
                 </div>
                 {queryFailure && queryFailure.connectionId === activeId && <div className="query-failure">
                   <div><b>查询失败</b><span>{queryFailure.code ? queryFailure.code + " · " : ""}{queryFailure.message}</span></div>
-                  <Button size="small" icon={<Sparkles size={13} />} onClick={() => openAiAssistant("repair")}>AI 修复</Button>
+                  <Space size={6}>
+                    {activeConnection?.host && <Button size="small" icon={<Radar size={13} />} onClick={() => useWorkspaceStore.getState().openNetDiag(String(activeConnection.host), Number(activeConnection.port || 5432), activeConnection.name, true)}>网络诊断</Button>}
+                    <Button size="small" icon={<Sparkles size={13} />} onClick={() => openAiAssistant("repair")}>AI 修复</Button>
+                  </Space>
                 </div>}
               {result ? <Suspense fallback={<Spin size="small" />}><LazyDataTable
                 size="small" className="query-table" columns={columns} dataSource={dataSource}
@@ -1312,6 +1329,10 @@ export default function App() {
           </section> : page === "remote" ? (
             <Suspense fallback={<div className="gis-loading"><Spin size="small" /> 正在加载远程运维工作区</div>}>
               <RemoteWorkspacePage />
+            </Suspense>
+          ) : page === "netdiag" ? (
+            <Suspense fallback={<div className="gis-loading"><Spin size="small" /> 正在加载网络诊断工作区</div>}>
+              <NetDiagPage prefill={useWorkspaceStore.getState().netdiagPrefill} />
             </Suspense>
           ) : page === "mongo" ? activeId && activeConnection?.engine === "mongodb"
             ? <Suspense fallback={<div className="gis-loading"><Spin size="small" /> 正在加载 MongoDB 文档页</div>}>

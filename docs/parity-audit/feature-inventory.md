@@ -287,3 +287,17 @@
 | R08 | 新建目录、重命名、递归删除确认、`chmod`（SFTP）、小文本在线编辑 | `[shared]` + `[web+rust]` | `Monaco Editor` (2 MiB) | 原生等宽编辑器 (5 MiB) | 已实现 |
 | R09 | SSH 会话内一键打开同通道 SFTP（零二次握手） | `[shared]` + `[web+rust]` | 「打开 SFTP」按钮 | 「打开 SFTP」按钮 | 已实现 |
 | R10 | 远程操作审计日志（登录/断开/上传/下载/删除/改名/改权/编辑） | `[shared]` | `storage-core` 审计日志 | `storage-core` 审计日志 | 已实现 |
+
+
+## N. 网络诊断工具箱（ReqX `netdiag` 集成）
+
+| ID | 功能点 | 归属 | `web` 版 | `rust` 版 | 状态 |
+|---|---|---|---|---|---|
+| N01 | 连通性探测：一键快速诊断（URL / `host:port`）、TCPing、ICMP Ping（系统 ping 降级）、批量端口扫描（含 DB 默认端口与端口段）、CIDR 扫描（上限 `4,096` / `128`，支持取消） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` | `netdiag_workspace.rs` | 已实现 |
+| N02 | 持续 TCPing 监测与实时延迟折线图（退出/切换自动停止） | `[shared]` + `[web+rust]` | 轻量 SVG 折线图（最近 `300` 点） | `egui_plot` 原生绘制（最近 `1,000` 点） | 已实现 |
+| N03 | HTTP 五阶段链路耗时瀑布图（DNS / TCP / TLS / TTFB / Transfer） | `[shared]` + `[web+rust]` | CSS 水平瀑布条 | `egui::Painter` 瀑布条 | 已实现 |
+| N04 | DNS 多服务器并行对比、TLS 证书链与剩余天数告警、CORS 预检诊断 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` | `netdiag_workspace.rs` | 已实现 |
+| N05 | 本机网卡/公网 IP、CIDR 子网计算、本机监听端口与进程过滤 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` | `netdiag_workspace.rs` | 已实现 |
+| N06 | UDP 文本/Hex 探测、Traceroute 逐跳流式追踪、原始 TCP 双向会话控制台 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
+| N07 | 本地 Webhook Echo Server（默认 `127.0.0.1`，可选 `0.0.0.0` 风险提示） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
+| N08 | 数据库连接右键 / 失败提示一键拉起网络诊断并预填 `host:port` | `[web+rust]` | `AppSource.tsx` + `workspaceStore.openNetDiag` | `main.rs` + `prefill_and_diagnose` | 已实现 |

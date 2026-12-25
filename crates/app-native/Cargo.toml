@@ -22,6 +22,7 @@ flate2 = "1.1"
 gis-agent = { path = "../gis-agent" }
 gis-core = { path = "../gis-core" }
 map-export = { path = "../map-export" }
+netdiag = { path = "../netdiag" }
 remote-core = { path = "../remote-core" }
 unicode-width = "0.2"
 vt100 = "0.18"
