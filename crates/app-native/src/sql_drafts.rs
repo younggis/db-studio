@@ -37,6 +37,9 @@ pub fn build_preview_sql(engine: DatabaseEngine, schema: &str, table: &str, limi
     if db_core::collections::supports(engine) {
         return db_core::collections::preview(engine, table);
     }
+    if engine == DatabaseEngine::Neo4j {
+        return db_core::neo4j::label_draft(table);
+    }
     let q = quote_qualified(engine, schema, table);
     match engine {
         DatabaseEngine::Sqlserver => format!("SELECT TOP {limit} * FROM {q};"),

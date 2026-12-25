@@ -273,8 +273,8 @@
 
 |范围|阶段|状态|
 |---|---|---|
-|[web+rust]|1 OceanBase / Greenplum / TDengine|已接入 MySQL 租户、分布策略、REST 时序目录和时间范围。双端构建通过，既有真库测试受环境阻塞，新引擎尚未连真库验证|
-|[web+rust]|1 InfluxDB|暂缓，选择器隐藏。v2 Flux 与 v3 SQL 需分别实现认证、目录、时间区间及协议测试|
-|[web+rust]|2 PostgreSQL pgvector|已接入类型识别、向量折叠/复制和配置模型的文本相似检索。双端编译通过，尚未联调真实 pgvector 与 Embedding 服务|
-|[web+rust]|3 Qdrant / Milvus|开发中。已注册向量能力与端口，已实现 Web GIS 点解析契约|
-|[web+rust]|4 Neo4j|待接入 Cypher、图谱与空间连线|
+|[web+rust]|1 OceanBase / Greenplum / TDengine|已接入 MySQL 租户、分布策略、REST 时序目录和时间范围。双端构建与模拟协议测试通过；既有真库测试受环境阻塞，新引擎尚未连真库验证|
+|[web+rust]|1 InfluxDB|暂缓，选择器隐藏。v2 Flux 与 v3 SQL 需分别实现认证、目录、时间区间及协议测试；通用半开时间区间接口已预留|
+|[web+rust]|2 PostgreSQL pgvector|已接入类型识别、向量折叠/复制和配置模型的文本相似检索。双端编译与模拟测试通过，尚未联调真实 pgvector 与 Embedding 服务|
+|[web+rust]|3 Qdrant / Milvus|已交付。Web 与 Rust 统一集合对象树、字段/维度/距离/索引目录、JSON DSL 查询、Text-to-Vector 直搜与 Geo Payload 地图投影；双端均仅模拟 HTTP 验证，未连真库|
+|[web+rust]|4 Neo4j / 图谱视图 / 空间连线|已交付。HTTP Transactional Cypher、标签/关系/属性/索引/约束目录、Cypher 高亮补全、结果图谱 Tab（Web 200 / Rust 500 节点上限与截断提示、LOD 标签、点击属性、双击一度邻居展开）与经纬度节点有向空间连线；Rust 后台线程 Barnes-Hut 四叉树力导向布局与网格拾取，复用 GPU 画布；仅模拟 HTTP 与单元测试验证，未连真 Neo4j|

@@ -25,6 +25,7 @@ pub mod export;
 pub mod graph;
 pub mod mongodb;
 pub mod monitor;
+pub mod neo4j;
 pub mod mysql;
 pub mod objects;
 pub mod opengauss_auth;
@@ -432,7 +433,7 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "Redis connection succeeded".into(),
             })
         }
-        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
+        DatabaseEngine::Neo4j => neo4j::test_connection(profile).await,
     }
 }
 
@@ -469,7 +470,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Mongodb => mongodb::list_databases(profile).await,
         DatabaseEngine::Oracle => oracle::list_schemas(profile).await,
         DatabaseEngine::Redis => redis::list_schemas_with_sni(profile, original_host.as_deref(), tunneled).await,
-        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
+        DatabaseEngine::Neo4j => neo4j::list_schemas(profile).await,
     }
 }
 
@@ -518,7 +519,7 @@ pub async fn list_tables(
         DatabaseEngine::Redis => {
             redis::list_tables_with_sni(profile, original_host.as_deref(), tunneled, &schema, limit).await
         }
-        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
+        DatabaseEngine::Neo4j => neo4j::list_tables(profile, &schema, limit).await,
     }
 }
 
@@ -568,7 +569,7 @@ pub async fn list_columns(
         DatabaseEngine::Redis => {
             redis::list_columns_with_sni(profile, original_host.as_deref(), tunneled, &schema, &table).await
         }
-        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
+        DatabaseEngine::Neo4j => neo4j::list_columns(profile, &table).await,
     }
 }
 
@@ -838,9 +839,8 @@ fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
         DatabaseEngine::Clickhouse => ["Int64", "Bool", "Float64", "String", "String"][kind].into(),
         DatabaseEngine::Sqlserver => ["BIGINT", "BIT", "FLOAT", "VARBINARY(MAX)", "NVARCHAR(MAX)"][kind].into(),
         DatabaseEngine::Oracle | DatabaseEngine::Dm8 => ["NUMBER", "NUMBER(1)", "BINARY_DOUBLE", "BLOB", "CLOB"][kind].into(),
-        DatabaseEngine::Mongodb | DatabaseEngine::Qdrant | DatabaseEngine::Milvus | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Qdrant | DatabaseEngine::Milvus | DatabaseEngine::Neo4j | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
         DatabaseEngine::Tdengine => "VARCHAR(4096)".into(),
-        _ => "TEXT".into(),
     }
 }
 
@@ -900,7 +900,7 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Redis => {
             redis::execute_query_full_with_sni(profile, original_host.as_deref(), tunneled, &sql).await
         }
-        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
+        DatabaseEngine::Neo4j => neo4j::execute_query_full(profile, &sql).await,
     }
 }
 
@@ -949,7 +949,7 @@ pub async fn execute_query(
         DatabaseEngine::Redis => {
             redis::execute_query_with_sni(profile, original_host.as_deref(), tunneled, &sql, max_rows).await
         }
-        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
+        DatabaseEngine::Neo4j => neo4j::execute_query_full(profile, &sql).await,
     }
 }
 
