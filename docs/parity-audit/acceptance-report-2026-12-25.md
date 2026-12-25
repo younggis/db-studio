@@ -49,7 +49,7 @@
 
 ## 四、已知限制与后续真库验收清单
 
-1. **真库联调尚未完成**：受本机外部服务可用性限制，OceanBase、Greenplum、TDengine、pgvector + Embedding、Qdrant、Milvus、Neo4j 均仅通过模拟 HTTP / 单元测试验证；ClickHouse/Elasticsearch/Trino 及 GDAL 真库测试受同一环境阻塞。后续需启动本地测试容器后重跑上述命令并逐项确认。
+1. **真库联调**：后续已在本地 Docker 中启动真实容器并完成双端真库验收，详见 `docs/parity-audit/live-acceptance-report-2026-12-25.md` 与 `docker/run-live-acceptance.ps1`（Neo4j/Qdrant/Milvus/TDengine/pgvector/ClickHouse/Elasticsearch/Trino 及 8 个基础引擎、GDAL 真库导入导出全部通过）。剩余未覆盖：Greenplum（无官方单节点镜像）、InfluxDB（按需求暂缓）、用户自定义 Embedding 服务联调。
 2. **InfluxDB 暂缓**：仅保留通用半开时间区间契约，未进入引擎选择器；v2 Flux 与 v3 SQL 的认证、目录、时间区间与协议测试待补齐。
 3. **能力边界**：`qdrant`/`milvus` 为 DSL 只读集合浏览与检索；`tdengine`、`neo4j` 不支持行编辑/DDL 设计器/GIS 导入导出/服务端取消；`neo4j` 写语句沿用现有只读锁与高危确认链，适配器另拦截无界 `DELETE`/`DETACH DELETE`、`DROP`、`DBMS.*`。
 4. **图谱规模阈值**：Web 200 节点、Rust 500 节点，超限显示截断提示；Rust 力导向布局在后台线程最多迭代 400 轮后停止以控制 CPU 占用，更换图结果时重新启动。
