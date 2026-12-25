@@ -110,7 +110,7 @@ if (!portableOnly) {
   // getrandom 0.3/0.4 defaults to ProcessPrng (Win10+) on modern rustc, which
   // fails to load on Windows Server 2012 R2. Force its RtlGenRandom backend
   // for the legacy channel, then gate the produced PE on Win2012R2 imports.
-  const legacyFlags = '--cfg getrandom_backend="windows_legacy"';
+  const legacyFlags = '--cfg getrandom_backend="windows_legacy" -C link-arg=/FORCE:MULTIPLE';
   const rustFlags = channel === "legacy"
     ? [process.env.RUSTFLAGS, legacyFlags].filter(Boolean).join(" ")
     : process.env.RUSTFLAGS;
