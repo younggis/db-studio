@@ -17,6 +17,7 @@ mod gpu_map;
 mod icons;
 mod map_editor;
 mod map_view;
+mod netdiag_workspace;
 mod print_layout;
 mod remote_terminal;
 mod remote_workspace;
@@ -64,6 +65,7 @@ enum WorkspaceMode {
     GisExchange,
     MongoDocuments,
     RemoteOps,
+    NetDiag,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -405,6 +407,7 @@ struct DbStudioNextApp {
     dark_mode: bool,
     workspace: WorkspaceMode,
     remote_ws: remote_workspace::RemoteWorkspaceState,
+    netdiag_ws: netdiag_workspace::NetDiagWorkspaceState,
     drawer: RightDrawer,
     modal: ActiveModal,
     status_text: String,
@@ -1178,6 +1181,7 @@ impl DbStudioNextApp {
         let startup_ms = started_at.elapsed().as_millis();
         let bi_saved_charts = load_bi_saved_charts(&store);
         let remote_ws = remote_workspace::RemoteWorkspaceState::new(rt.handle().clone());
+        let netdiag_ws = netdiag_workspace::NetDiagWorkspaceState::new(rt.handle().clone());
         let mut app = Self {
             rt,
             tx,
@@ -1186,6 +1190,7 @@ impl DbStudioNextApp {
             dark_mode: false,
             workspace: WorkspaceMode::SqlEditor,
             remote_ws,
+            netdiag_ws,
             drawer: RightDrawer::None,
             modal: ActiveModal::None,
             status_text: "就绪".into(),
@@ -1641,6 +1646,7 @@ impl DbStudioNextApp {
             WorkspaceMode::GisExchange => "GIS 交换",
             WorkspaceMode::MongoDocuments => "Mongo 文档",
             WorkspaceMode::RemoteOps => "远程终端 / FTP",
+            WorkspaceMode::NetDiag => "网络诊断工具箱",
         }
     }
 
@@ -1650,6 +1656,7 @@ impl DbStudioNextApp {
             WorkspaceMode::GisExchange => "GIS 交换",
             WorkspaceMode::MongoDocuments => "Mongo 文档",
             WorkspaceMode::RemoteOps => "远程终端/FTP",
+            WorkspaceMode::NetDiag => "网络诊断",
         }
     }
 
@@ -4596,6 +4603,7 @@ impl DbStudioNextApp {
                     if ui.button("GIS 交换").clicked() { self.workspace = WorkspaceMode::GisExchange; ui.close_menu(); }
                     if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; ui.close_menu(); }
                     if ui.button("远程终端 / FTP").clicked() { self.workspace = WorkspaceMode::RemoteOps; ui.close_menu(); }
+                    if ui.button("网络诊断工具箱").clicked() { self.workspace = WorkspaceMode::NetDiag; ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
                     if ui.button("Spatial Harness (63 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
@@ -4972,6 +4980,7 @@ impl DbStudioNextApp {
 
         let mut activate_conn: Option<String> = None;
         let mut test_conn: Option<ConnectionProfile> = None;
+        let mut netdiag_conn: Option<(String, u16)> = None;
         let mut edit_conn: Option<ConnectionProfile> = None;
         let mut delete_conn_id: Option<String> = None;
         let mut new_query_conn: Option<String> = None;
@@ -5073,6 +5082,12 @@ impl DbStudioNextApp {
                         test_conn = Some(c_clone.clone());
                         ui.close_menu();
                     }
+                    if let Some(host) = c_clone.host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        if antd_menu_item(ui, None, "一键网络诊断", None, false, dark).clicked() {
+                            netdiag_conn = Some((host.to_owned(), c_clone.port.filter(|&p| p > 0).unwrap_or(5432)));
+                            ui.close_menu();
+                        }
+                    }
                     if antd_menu_item(ui, None, "编辑连接", None, false, dark).clicked() {
                         edit_conn = Some(c_clone.clone());
                         ui.close_menu();
@@ -5094,6 +5109,10 @@ impl DbStudioNextApp {
             self.refresh_schemas_and_tables();
             self.new_sql_tab();
             self.workspace = WorkspaceMode::SqlEditor;
+        }
+        if let Some((host, port)) = netdiag_conn {
+            self.workspace = WorkspaceMode::NetDiag;
+            self.netdiag_ws.prefill_and_diagnose(host, port);
         }
         if let Some(id) = open_obj_search_for {
             self.active_conn_id = Some(id);
@@ -6182,6 +6201,7 @@ impl DbStudioNextApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (m_icon, label, target) in [
+                        (Icon::Wifi, "网络诊断", WorkspaceMode::NetDiag),
                         (Icon::Code, "远程终端/FTP", WorkspaceMode::RemoteOps),
                         (Icon::Braces, "Mongo 文档", WorkspaceMode::MongoDocuments),
                         (Icon::Layers, "GIS 交换", WorkspaceMode::GisExchange),
@@ -20367,6 +20387,17 @@ impl eframe::App for DbStudioNextApp {
                     let mono = editor_mono_font(12.5);
                     let dark = self.dark_mode;
                     self.remote_ws.render(ui, mono, dark);
+                }
+                WorkspaceMode::NetDiag => {
+                    self.render_workspace_head(
+                        ui,
+                        Icon::Wifi,
+                        "网络诊断工具箱",
+                        "TCPing / Ping、HTTP 瀑布图、DNS / TLS / CORS、端口与 Webhook 调试",
+                    );
+                    let mono = editor_mono_font(12.5);
+                    let dark = self.dark_mode;
+                    self.netdiag_ws.render(ui, mono, dark);
                 }
             });
 

@@ -4,17 +4,27 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 
-export type WorkspacePage = "query" | "mongo" | "gis" | "remote";
+export type WorkspacePage = "query" | "mongo" | "gis" | "remote" | "netdiag";
+
+export interface WorkspaceNetDiagPrefill {
+  host: string;
+  port: number;
+  label?: string;
+  autoRun?: boolean;
+  nonce: number;
+}
 
 export interface WorkspaceState {
   page: WorkspacePage;
   sql: string;
   sqlPath: string | null;
   result: import("@db-studio/shared").QueryResult | undefined;
+  netdiagPrefill: WorkspaceNetDiagPrefill | null;
   setPage: (page: WorkspacePage) => void;
   setSql: (sql: string) => void;
   setSqlPath: (path: string | null) => void;
   setResult: (result: WorkspaceState["result"]) => void;
+  openNetDiag: (host: string, port: number, label?: string, autoRun?: boolean) => void;
 }
 
 export const workspaceStore = createStore<WorkspaceState>((set) => ({
@@ -22,10 +32,16 @@ export const workspaceStore = createStore<WorkspaceState>((set) => ({
   sql: "",
   sqlPath: null,
   result: undefined,
+  netdiagPrefill: null,
   setPage: (page) => set({ page }),
   setSql: (sql) => set({ sql }),
   setSqlPath: (sqlPath) => set({ sqlPath }),
   setResult: (result) => set({ result }),
+  openNetDiag: (host, port, label, autoRun = true) =>
+    set({
+      page: "netdiag",
+      netdiagPrefill: { host, port, label, autoRun, nonce: Date.now() },
+    }),
 }));
 
 export function useWorkspaceStore<T>(selector: (state: WorkspaceState) => T): T {

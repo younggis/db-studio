@@ -17,6 +17,7 @@ pub mod commands;
 pub mod dm8_commands;
 pub mod gis_commands;
 pub mod menu;
+pub mod netdiag_commands;
 pub mod print_commands;
 pub mod remote_commands;
 pub mod sidecar;
@@ -137,6 +138,7 @@ pub fn run() {
             app.manage(sidecar);
             app.manage(print_commands::MapPrintManager::new());
             app.manage(remote_commands::RemoteState::new());
+            app.manage(netdiag_commands::NetDiagState::new());
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -256,14 +258,43 @@ pub fn run() {
             remote_commands::remote_fs_upload_dir,
             remote_commands::remote_fs_download,
             remote_commands::remote_fs_cancel_transfer,
+            netdiag_commands::netdiag_tcping,
+            netdiag_commands::netdiag_ping,
+            netdiag_commands::netdiag_host_alive,
+            netdiag_commands::netdiag_parse_targets,
+            netdiag_commands::netdiag_batch_port_scan,
+            netdiag_commands::netdiag_cidr_scan,
+            netdiag_commands::netdiag_start_monitor,
+            netdiag_commands::netdiag_stop_task,
+            netdiag_commands::netdiag_dns_lookup,
+            netdiag_commands::netdiag_dns_compare,
+            netdiag_commands::netdiag_tls_inspect,
+            netdiag_commands::netdiag_http_waterfall,
+            netdiag_commands::netdiag_cors_check,
+            netdiag_commands::netdiag_ip_info,
+            netdiag_commands::netdiag_subnet_calc,
+            netdiag_commands::netdiag_local_ports,
+            netdiag_commands::netdiag_udp_probe,
+            netdiag_commands::netdiag_traceroute,
+            netdiag_commands::netdiag_quick_diagnose,
+            netdiag_commands::netdiag_quick_diagnose_host,
+            netdiag_commands::netdiag_tcp_connect,
+            netdiag_commands::netdiag_tcp_send,
+            netdiag_commands::netdiag_tcp_close,
+            netdiag_commands::netdiag_webhook_start,
+            netdiag_commands::netdiag_webhook_stop,
+            netdiag_commands::netdiag_webhook_status,
+            netdiag_commands::netdiag_webhook_clear,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
                 let mgr = app.state::<remote_commands::RemoteState>().manager.clone();
+                let netdiag_mgr = app.state::<netdiag_commands::NetDiagState>().manager.clone();
                 tauri::async_runtime::block_on(async move {
                     mgr.close_all().await;
+                    netdiag_mgr.stop_all().await;
                 });
                 app.state::<Sidecar>().close();
             }
