@@ -6,9 +6,13 @@ rust-version = "1.82"
 description = "Pure Rust multi-database engine layer (SQLite, PostgreSQL/PostGIS, MySQL/MariaDB/Doris/StarRocks/TiDB, SQL Server, Oracle, MongoDB, ClickHouse, Trino, Elasticsearch, KingbaseES, GaussDB/openGauss) for DB Studio Next"
 license = "MIT"
 
+[features]
+default = ["duckdb-bundled"]
+duckdb-bundled = ["dep:duckdb"]
+
 [dependencies]
 chrono = { version = "0.4", features = ["serde"] }
-duckdb = { version = "1.20001.0", features = ["bundled"] }
+duckdb = { version = "1.20001.0", features = ["bundled"], optional = true }
 futures-util = "0.3"
 libloading = "0.8"
 mongodb = "3"

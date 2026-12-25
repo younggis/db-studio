@@ -11,7 +11,7 @@
 //     the canvas bitmaps survive, and the scroll position is preserved.
 //   * The page component is memoised and has no props, so changes elsewhere
 //     never re-render it while it is hidden.
-import { memo, useLayoutEffect, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import GisExchangePage from "./GisExchangePage";
 import GisAgentPanel from "./GisAgentPanel";
@@ -29,23 +29,44 @@ const StableGisPage = memo(function StableGisPage() {
 function Overlay({ host }: { host: HTMLElement }) {
   const visible = useWorkbenchPage(selectGis);
   const [mounted, setMounted] = useState(false);
+  const [harnessMounted, setHarnessMounted] = useState(false);
+  const [harnessOpen, setHarnessOpen] = useState(false);
   if (visible && !mounted) setMounted(true);
 
-  useLayoutEffect(() => {
-    host.classList.toggle("gis-overlay-mounted", mounted);
-    host.classList.toggle("gis-overlay-visible", visible);
-  }, [host, mounted, visible]);
+  useEffect(() => {
+    const onOpenHarness = () => {
+      setHarnessMounted(true);
+      setHarnessOpen(true);
+    };
+    const onHarnessOpenChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ open?: boolean }>).detail;
+      if (typeof detail?.open === "boolean") setHarnessOpen(detail.open);
+    };
+    window.addEventListener("db-studio:open-spatial-harness", onOpenHarness);
+    window.addEventListener("db-studio:spatial-harness-open-changed", onHarnessOpenChanged);
+    return () => {
+      window.removeEventListener("db-studio:open-spatial-harness", onOpenHarness);
+      window.removeEventListener("db-studio:spatial-harness-open-changed", onHarnessOpenChanged);
+    };
+  }, []);
 
-  if (!mounted) return null;
+  useLayoutEffect(() => {
+    host.classList.toggle("gis-overlay-mounted", mounted || harnessMounted);
+    host.classList.toggle("gis-overlay-visible", visible || harnessOpen);
+  }, [host, mounted, visible, harnessMounted, harnessOpen]);
+
+  if (!mounted && !harnessMounted) return null;
   return (
     <>
-      <div
-        className={`gis-exchange-overlay${visible ? "" : " is-hidden"}`}
-        aria-hidden={!visible || undefined}
-      >
-        <StableGisPage />
-      </div>
-      <GisAgentPanel active={visible} />
+      {mounted && (
+        <div
+          className={`gis-exchange-overlay${visible ? "" : " is-hidden"}`}
+          aria-hidden={!visible || undefined}
+        >
+          <StableGisPage />
+        </div>
+      )}
+      <GisAgentPanel active={visible || harnessOpen} />
     </>
   );
 }

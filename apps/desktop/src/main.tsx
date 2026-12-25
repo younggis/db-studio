@@ -39,5 +39,6 @@ mountWindowMenu();
 // roots use the same bundled React instance.
 void import("./Phase3Launcher").then(({ mountPhase3Launcher }) => mountPhase3Launcher());
 void import("./GisPageOverlay").then(({ mountGisPageOverlay }) => mountGisPageOverlay());
+void import("./RemoteNetDiagOverlay").then(({ mountRemoteNetDiagOverlay }) => mountRemoteNetDiagOverlay());
 void import("./CompiledWorkbenchBridge").then(({ mountCompiledWorkbenchBridge }) => mountCompiledWorkbenchBridge());
 void import("./SqlWorkbenchOverlay").then(({ mountSqlWorkbenchOverlay }) => mountSqlWorkbenchOverlay());

@@ -53,11 +53,11 @@ impl Palette {
             }
         } else {
             Self {
-                default: Color32::from_rgb(0x23, 0x29, 0x25), // --wb-text
-                keyword: Color32::from_rgb(0x31, 0x5E, 0x87), // --wb-brand
-                string: Color32::from_rgb(0xB4, 0x53, 0x09),  // --wb-code-string
-                number: Color32::from_rgb(0x7C, 0x3A, 0xED),  // --wb-code-number
-                comment: Color32::from_rgb(0x66, 0x73, 0x6A), // --wb-text-muted
+                default: Color32::from_rgb(0x18, 0x1D, 0x1A), // sharpened dark ink
+                keyword: Color32::from_rgb(0x1D, 0x4D, 0x7A), // deeper brand blue for sharp contrast
+                string: Color32::from_rgb(0xA3, 0x47, 0x05),  // deeper amber string
+                number: Color32::from_rgb(0x6D, 0x28, 0xD9),  // deeper violet number
+                comment: Color32::from_rgb(0x52, 0x60, 0x57), // higher-contrast muted comment
             }
         }
     }

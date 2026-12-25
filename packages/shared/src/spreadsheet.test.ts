@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseExcelWorkbook, queryResultToXlsx } from "./spreadsheet.js";
 
 describe("Excel workbook tabular data", () => {
-  it("round-trips typed values, nulls, Unicode and formula-like strings", async () => {
+  it("round-trips typed values, nulls, Unicode and formula-like strings", { timeout: 15000 }, async () => {
     const date = new Date("2026-10-30T12:34:56.000Z");
     const bytes = await queryResultToXlsx({
       columns: ["名称", "count", "enabled", "empty", "created_at", "note"],

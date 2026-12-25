@@ -884,10 +884,26 @@ export interface GisAgentPanelProps {
 export default function GisAgentPanel({ active = true, transport, mode = "drawer", onImportToDatabase }: GisAgentPanelProps) {
   const isStandalone = mode === "standalone";
   const [open, setOpen] = useState(isStandalone);
-  const [maximized, setMaximized] = useState(false);
+  const [maximized, setMaximized] = useState(true);
   const [lastSubmittedPrompt, setLastSubmittedPrompt] = useState("");
   const isPanelOpen = isStandalone || open;
   const isMaximized = !isStandalone && maximized;
+
+  useEffect(() => {
+    if (isStandalone) return;
+    window.dispatchEvent(new CustomEvent("db-studio:spatial-harness-open-changed", { detail: { open: isPanelOpen } }));
+  }, [isStandalone, isPanelOpen]);
+
+  useEffect(() => {
+    if (isStandalone) return;
+    const onOpenSpatialHarness = () => {
+      setDragPosition(null);
+      setMaximized(true);
+      setOpen(true);
+    };
+    window.addEventListener("db-studio:open-spatial-harness", onOpenSpatialHarness);
+    return () => window.removeEventListener("db-studio:open-spatial-harness", onOpenSpatialHarness);
+  }, [isStandalone]);
   const [dragPosition, setDragPosition] = useState<{ left: number; top: number } | null>(() => {
     try {
       const saved = JSON.parse(window.localStorage.getItem("dbstudio.gisAgent.position") ?? "null") as { left?: unknown; top?: unknown } | null;
@@ -1820,13 +1836,13 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
               suppressLauncherClickRef.current = false;
               return;
             }
-            setMaximized(false);
+            setMaximized(true);
             setOpen(true);
           }}
-          aria-label="打开 GIS AI 助手"
+          aria-label="打开 Spatial Harness"
         >
           <Sparkles size={16} />
-          <span>GIS AI 助手</span>
+          <span>Spatial Harness</span>
         </button>
       ) : (
         <aside className="gis-agent-panel sh-harness-panel" aria-label="Spatial Harness 工作台">
@@ -1889,7 +1905,7 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                       type="text"
                       icon={isMaximized ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                       onClick={() => setMaximized((value) => !value)}
-                      aria-label={isMaximized ? "还原 GIS AI 助手" : "最大化 GIS AI 助手"}
+                      aria-label={isMaximized ? "还原 Spatial Harness" : "最大化 Spatial Harness"}
                     />
                   </Tooltip>
                   <Button
@@ -1897,7 +1913,7 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                     type="text"
                     icon={<X size={13} />}
                     onClick={() => { setOpen(false); setMaximized(false); }}
-                    aria-label="收起 GIS AI 助手"
+                    aria-label="收起 Spatial Harness"
                   />
                 </>
               ) : null}

@@ -35,10 +35,10 @@
   pointer-events: none;
 }
 .gis-agent-root.is-maximized {
-  top: calc(var(--sql-workbench-top, 90px) + 12px);
-  left: calc(var(--wb-sidebar-w, 258px) + 12px);
-  right: 12px;
-  bottom: 48px;
+  top: var(--wb-topbar-h, 58px);
+  left: var(--wb-sidebar-w, 258px);
+  right: 0;
+  bottom: var(--wb-statusbar-h, 24px);
   z-index: 560;
 }
 .gis-agent-root.is-standalone {
@@ -97,9 +97,9 @@
   width: 100%;
   height: 100%;
   max-height: none;
-  border-radius: 12px;
+  border-radius: 0;
   border-color: var(--ga-border-strong);
-  box-shadow: 0 18px 52px rgba(25, 38, 54, 0.2);
+  box-shadow: none;
 }
 .gis-agent-root.is-standalone .gis-agent-panel {
   width: 100%;

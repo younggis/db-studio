@@ -77,20 +77,23 @@
 
 /* ---- Workspace head: fold title into the bar, drop duplicate picker ---- */
 .workspace-head {
-  min-height: 44px !important;
-  padding: 6px 16px !important;
+  display: flex !important;
+  align-items: center !important;
+  min-height: 46px !important;
+  padding: 0 16px !important;
   border-bottom: 1px solid var(--ds-line) !important;
   gap: 12px;
 }
-.workspace-head .page-title { gap: 8px; }
+.workspace-head .page-title { display: flex; align-items: center; gap: 8px; }
+.workspace-head .page-title > div { display: flex; flex-direction: column; justify-content: center; line-height: 1.25; }
 .workspace-head .title-icon {
   width: 28px; height: 28px; border-radius: 6px;
   background: var(--ds-surface-2); color: var(--ds-brand);
-  display: grid; place-items: center;
+  display: grid; place-items: center; flex: none;
 }
-.workspace-head .page-title h4 { font-size: 14px !important; font-weight: 600; color: var(--ds-ink); margin: 0; }
-.workspace-head .page-title .ant-typography:not(h4) { font-size: 11px !important; color: var(--ds-ink-3) !important; }
-.workspace-head .head-actions { gap: 6px; }
+.workspace-head .page-title h4 { font-size: 14px !important; font-weight: 600; color: var(--ds-ink); margin: 0 !important; line-height: 1.25 !important; }
+.workspace-head .page-title .ant-typography:not(h4) { font-size: 11px !important; color: var(--ds-ink-3) !important; line-height: 1.25 !important; }
+.workspace-head .head-actions { display: flex; align-items: center; gap: 6px; }
 .workspace-head .head-actions .connection-picker { display: none !important; }
 /* Mode switcher pill */
 .workspace-head .head-actions > .ant-btn:not(.ant-btn-primary) {

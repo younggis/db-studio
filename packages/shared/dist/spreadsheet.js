@@ -1,4 +1,10 @@
-import ExcelJS from "exceljs";
+let excelJsPromise = null;
+function loadExcelJs() {
+    if (!excelJsPromise) {
+        excelJsPromise = import("exceljs").then((mod) => mod.default);
+    }
+    return excelJsPromise;
+}
 const MAX_SPREADSHEET_BYTES = 50 * 1024 * 1024;
 const MAX_SPREADSHEET_EXPANDED_BYTES = 128 * 1024 * 1024;
 const MAX_SPREADSHEET_ZIP_ENTRIES = 4_096;
@@ -13,7 +19,8 @@ export async function parseExcelWorkbook(content) {
     }
     const archive = Buffer.isBuffer(content) ? content : Buffer.from(content);
     await assertSpreadsheetZipExpansionWithinLimit(archive);
-    const workbook = new ExcelJS.Workbook();
+    const ExcelJSModule = await loadExcelJs();
+    const workbook = new ExcelJSModule.Workbook();
     await workbook.xlsx.load(archive);
     const worksheet = workbook.worksheets[0];
     if (!worksheet)
@@ -213,7 +220,8 @@ async function inflateEntrySizeWithinBudget(compressedData, remainingBudget) {
 }
 export async function queryResultToXlsx(result) {
     validateSpreadsheetShape(result.columns.length, result.rows.length, "export");
-    const workbook = new ExcelJS.Workbook();
+    const ExcelJSModule = await loadExcelJs();
+    const workbook = new ExcelJSModule.Workbook();
     workbook.creator = "DB Studio";
     const worksheet = workbook.addWorksheet("Data");
     worksheet.addRow(result.columns);

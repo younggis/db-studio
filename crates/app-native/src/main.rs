@@ -4987,11 +4987,142 @@ impl DbStudioNextApp {
             ui.label(RichText::new(self.workspace_title()).size(12.0).color(muted));
 
             // Desktop Phase3Launcher.tsx exact Left->Right order:
-            // 主题 | 索引诊断 | 图层体检 || 备份 | 结构同步 | 数据同步 | 表设计 || 自动化 | 图表 | 模型设置 | 地图配置 | 审计与诊断 | 帮助(tooltip)
+            // 主题 | 索引诊断 | 图层体检 || 备份 | 结构同步 | 数据同步 | 表设计 || 自动化 | 图表 | 审计与诊断 | 更多▾ | 帮助(tooltip)
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 tool_btn(ui, Icon::Help, None, muted, false).on_hover_text(
                     "快捷键：Ctrl+Enter 执行 SQL · Ctrl+Shift+F 格式化 · Ctrl+/ 注释 · Ctrl+P 搜索对象",
+                );
+                let more_popup_id = ui.make_persistent_id("topbar_more_tools_popup");
+                let more_open = ui.memory(|m| m.is_popup_open(more_popup_id));
+                let more_active = more_open
+                    || self.drawer == RightDrawer::GisAgent
+                    || matches!(
+                        self.modal,
+                        ActiveModal::AiSettings
+                            | ActiveModal::BasemapSettings
+                            | ActiveModal::PrintLayout
+                    )
+                    || matches!(
+                        self.workspace,
+                        WorkspaceMode::RemoteOps | WorkspaceMode::NetDiag
+                    );
+                let more_galley = ui.painter().layout_no_wrap(
+                    "更多".to_string(),
+                    egui::FontId::proportional(11.0),
+                    fg,
+                );
+                let more_desired = egui::vec2(6.0 + more_galley.size().x + 3.0 + 13.0 + 6.0, 26.0);
+                let (more_rect, more_resp) =
+                    ui.allocate_exact_size(more_desired, egui::Sense::click());
+                if more_active {
+                    ui.painter().rect_filled(
+                        more_rect,
+                        CornerRadius::same(5),
+                        ui.visuals().selection.bg_fill,
+                    );
+                } else if more_resp.hovered() {
+                    ui.painter().rect_filled(
+                        more_rect,
+                        CornerRadius::same(5),
+                        ui.visuals().widgets.hovered.bg_fill,
+                    );
+                }
+                ui.painter().galley(
+                    egui::pos2(more_rect.left() + 6.0, more_rect.center().y - more_galley.size().y * 0.5),
+                    more_galley,
+                    fg,
+                );
+                let chev_rect = egui::Rect::from_min_size(
+                    egui::pos2(more_rect.right() - 19.0, more_rect.center().y - 6.5),
+                    egui::vec2(13.0, 13.0),
+                );
+                paint_icon(
+                    ui.painter(),
+                    chev_rect,
+                    if more_open { Icon::ChevronUp } else { Icon::ChevronDown },
+                    fg,
+                );
+                let more_resp = more_resp.on_hover_text(
+                    "展开更多工具（Spatial Harness、模型设置、地图配置、高清出图、远程终端/FTP、网络诊断）",
+                );
+                if more_resp.clicked() {
+                    ui.memory_mut(|m| m.toggle_popup(more_popup_id));
+                }
+                egui::popup_below_widget(
+                    ui,
+                    more_popup_id,
+                    &more_resp,
+                    egui::PopupCloseBehavior::CloseOnClickOutside,
+                    |ui| {
+                        ui.set_min_width(180.0);
+                        antd_context_menu_style(ui, self.dark_mode);
+                        if antd_menu_item(ui, Some(Icon::Sparkles), "Spatial Harness", None, false, self.dark_mode)
+                            .on_hover_text("打开 Spatial Harness 空间智能体工作台（默认最大化嵌入工作区）")
+                            .clicked()
+                        {
+                            self.agent_maximized = true;
+                            self.drawer = RightDrawer::GisAgent;
+                            save_agent_window_state(&self.store, self.agent_panel_pos, self.agent_launcher_pos, self.agent_maximized);
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        antd_menu_divider(ui, self.dark_mode);
+                        if antd_menu_item(ui, Some(Icon::Sliders), "模型设置", None, false, self.dark_mode)
+                            .on_hover_text("配置 AI 对话 / Embedding / Rerank 模型与隐私设置")
+                            .clicked()
+                        {
+                            self.modal = ActiveModal::AiSettings;
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        if antd_menu_item(ui, Some(Icon::Map), "地图配置", None, false, self.dark_mode)
+                            .on_hover_text("配置 Web 墨卡托（Google XYZ 切片）底图")
+                            .clicked()
+                        {
+                            self.modal = ActiveModal::BasemapSettings;
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        if antd_menu_item(ui, Some(Icon::MapPin), "高清出图", None, false, self.dark_mode)
+                            .on_hover_text("超大幅面高清地图配图与后台出图（支持 10,000 × 10,000 px）")
+                            .clicked()
+                        {
+                            let bm_name = self.spatial_preview_basemap.clone();
+                            let mut sql_layers = Vec::new();
+                            for tab in &self.tabs {
+                                if let Some(qr) = tab.result.as_ref() {
+                                    let geom_cols = sql_drafts::find_geometry_columns(qr);
+                                    for gcol in geom_cols {
+                                        sql_layers.push(print_layout::AvailableSqlLayer {
+                                            label: format!("{} · {}", tab.title, gcol),
+                                            geom_col: gcol,
+                                            query_result: qr.clone(),
+                                        });
+                                    }
+                                }
+                            }
+                            self.print_layout.open_global_with_sql(
+                                &self.basemaps,
+                                Some(&bm_name),
+                                sql_layers,
+                            );
+                            self.modal = ActiveModal::PrintLayout;
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        antd_menu_divider(ui, self.dark_mode);
+                        if antd_menu_item(ui, Some(Icon::Code), "远程终端/FTP", None, false, self.dark_mode)
+                            .on_hover_text("轻量级 SSH 终端与 SFTP / FTP(S) 文件传输")
+                            .clicked()
+                        {
+                            self.workspace = WorkspaceMode::RemoteOps;
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                        if antd_menu_item(ui, Some(Icon::Wifi), "网络诊断", None, false, self.dark_mode)
+                            .on_hover_text("TCPing / Ping、HTTP 瀑布图、DNS / TLS / CORS、端口与 Webhook 调试")
+                            .clicked()
+                        {
+                            self.workspace = WorkspaceMode::NetDiag;
+                            ui.memory_mut(|m| m.close_popup());
+                        }
+                    },
                 );
                 if tool_btn(ui, Icon::ShieldCheck, Some("审计与诊断"), fg, self.modal == ActiveModal::AuditDiagnostics)
                     .on_hover_text("查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包")
@@ -4999,43 +5130,6 @@ impl DbStudioNextApp {
                 {
                     self.audit_entries = self.store.load_audit_log().unwrap_or_default();
                     self.modal = ActiveModal::AuditDiagnostics;
-                }
-                if tool_btn(ui, Icon::MapPin, Some("高清出图"), fg, self.modal == ActiveModal::PrintLayout)
-                    .on_hover_text("超大幅面高清地图配图与后台出图（支持 10,000 × 10,000 px）")
-                    .clicked()
-                {
-                    let bm_name = self.spatial_preview_basemap.clone();
-                    let mut sql_layers = Vec::new();
-                    for tab in &self.tabs {
-                        if let Some(qr) = tab.result.as_ref() {
-                            let geom_cols = sql_drafts::find_geometry_columns(qr);
-                            for gcol in geom_cols {
-                                sql_layers.push(print_layout::AvailableSqlLayer {
-                                    label: format!("{} · {}", tab.title, gcol),
-                                    geom_col: gcol,
-                                    query_result: qr.clone(),
-                                });
-                            }
-                        }
-                    }
-                    self.print_layout.open_global_with_sql(
-                        &self.basemaps,
-                        Some(&bm_name),
-                        sql_layers,
-                    );
-                    self.modal = ActiveModal::PrintLayout;
-                }
-                if tool_btn(ui, Icon::Map, Some("地图配置"), fg, self.modal == ActiveModal::BasemapSettings)
-                    .on_hover_text("配置 Web 墨卡托（Google XYZ 切片）底图")
-                    .clicked()
-                {
-                    self.modal = ActiveModal::BasemapSettings;
-                }
-                if tool_btn(ui, Icon::Sliders, Some("模型设置"), fg, self.modal == ActiveModal::AiSettings)
-                    .on_hover_text("配置 AI 对话 / Embedding / Rerank 模型与隐私设置")
-                    .clicked()
-                {
-                    self.modal = ActiveModal::AiSettings;
                 }
                 if tool_btn(ui, Icon::BarChart, Some("图表"), fg, self.drawer == RightDrawer::BiCharts)
                     .on_hover_text("查询结果图表与仪表盘")
@@ -6533,48 +6627,56 @@ impl DbStudioNextApp {
         let soft_bg = if dark { Color32::from_rgb(0x26, 0x36, 0x46) } else { Color32::from_rgb(0xE8, 0xEF, 0xF6) };
 
         let head_w = ui.available_width().max(320.0);
-        ui.allocate_ui_with_layout(
-            Vec2::new(head_w, 40.0),
-            egui::Layout::left_to_right(egui::Align::Center),
-            |ui| {
-                let (badge_rect, _) = ui.allocate_exact_size(Vec2::new(28.0, 28.0), egui::Sense::hover());
-                ui.painter().rect_filled(badge_rect, CornerRadius::same(6), soft_bg);
-                paint_icon(ui.painter(), badge_rect.shrink(6.0), icon, accent);
-                ui.vertical(|ui| {
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    ui.label(RichText::new(title).strong().size(14.0));
-                    ui.label(RichText::new(subtitle).size(10.5).color(muted));
-                });
+        let head_h = 46.0_f32;
+        let (head_rect, _) = ui.allocate_exact_size(Vec2::new(head_w, head_h), egui::Sense::hover());
+        let cy = head_rect.center().y;
+        let badge_rect = egui::Rect::from_min_size(egui::pos2(head_rect.left(), cy - 14.0), Vec2::new(28.0, 28.0));
+        ui.painter().rect_filled(badge_rect, CornerRadius::same(6), soft_bg);
+        paint_icon(ui.painter(), badge_rect.shrink(6.0), icon, accent);
 
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    for (m_icon, label, target) in [
-                        (Icon::Wifi, "网络诊断", WorkspaceMode::NetDiag),
-                        (Icon::Code, "远程终端/FTP", WorkspaceMode::RemoteOps),
-                        (Icon::Braces, "Mongo 文档", WorkspaceMode::MongoDocuments),
-                        (Icon::Layers, "GIS 交换", WorkspaceMode::GisExchange),
-                        (Icon::Code, "SQL 编辑器", WorkspaceMode::SqlEditor),
-                    ] {
-                        let is_active = self.workspace == target;
-                        let text_col = if is_active { Color32::WHITE } else { muted };
-                        let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(11.5), text_col);
-                        let desired = Vec2::new(galley.size().x + 32.0, 26.0);
-                        let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
-                        let resp = resp.on_hover_text(format!("切换到{label}工作区"));
-                        if is_active {
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), accent);
-                        } else if resp.hovered() {
-                            ui.painter().rect_filled(rect, CornerRadius::same(6), ui.visuals().widgets.hovered.bg_fill);
-                        }
-                        let ir = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 6.5), Vec2::new(13.0, 13.0));
-                        paint_icon(ui.painter(), ir, m_icon, text_col);
-                        ui.painter().galley(egui::pos2(ir.right() + 5.0, rect.center().y - galley.size().y * 0.5), galley, text_col);
-                        if resp.clicked() {
-                            self.workspace = target;
-                        }
-                    }
-                });
-            },
+        let title_galley = ui.painter().layout_no_wrap(title.to_string(), FontId::proportional(14.0), if dark { Color32::from_rgb(0xEE, 0xF3, 0xF8) } else { Color32::from_rgb(0x14, 0x19, 0x16) });
+        let sub_galley = ui.painter().layout_no_wrap(subtitle.to_string(), FontId::proportional(10.5), muted);
+        let text_gap = 2.0_f32;
+        let text_total_h = title_galley.size().y + text_gap + sub_galley.size().y;
+        let text_x = badge_rect.right() + 9.0;
+        let text_y = cy - text_total_h * 0.5;
+        let title_h = title_galley.size().y;
+        ui.painter().galley(egui::pos2(text_x, text_y), title_galley, if dark { Color32::from_rgb(0xEE, 0xF3, 0xF8) } else { Color32::from_rgb(0x14, 0x19, 0x16) });
+        ui.painter().galley(egui::pos2(text_x, text_y + title_h + text_gap), sub_galley, muted);
+
+        let mut right_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(egui::Rect::from_min_max(
+                    egui::pos2(head_rect.left(), head_rect.top()),
+                    egui::pos2(head_rect.right(), head_rect.bottom()),
+                ))
+                .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
+        right_ui.horizontal(|ui| {
+            for (m_icon, label, target) in [
+                (Icon::Braces, "Mongo 文档", WorkspaceMode::MongoDocuments),
+                (Icon::Layers, "GIS 交换", WorkspaceMode::GisExchange),
+                (Icon::Code, "SQL 编辑器", WorkspaceMode::SqlEditor),
+            ] {
+                let is_active = self.workspace == target;
+                let text_col = if is_active { Color32::WHITE } else { muted };
+                let galley = ui.painter().layout_no_wrap(label.into(), FontId::proportional(12.5), text_col);
+                let desired = Vec2::new(galley.size().x + 32.0, 27.0);
+                let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click());
+                let resp = resp.on_hover_text(format!("切换到{label}工作区"));
+                if is_active {
+                    ui.painter().rect_filled(rect, CornerRadius::same(6), accent);
+                } else if resp.hovered() {
+                    ui.painter().rect_filled(rect, CornerRadius::same(6), ui.visuals().widgets.hovered.bg_fill);
+                }
+                let ir = egui::Rect::from_min_size(egui::pos2(rect.left() + 8.0, rect.center().y - 6.5), Vec2::new(13.0, 13.0));
+                paint_icon(ui.painter(), ir, m_icon, text_col);
+                ui.painter().galley(egui::pos2(ir.right() + 5.0, rect.center().y - galley.size().y * 0.5), galley, text_col);
+                if resp.clicked() {
+                    self.workspace = target;
+                }
+            }
+        });
         ui.separator();
     }
 
@@ -7430,7 +7532,7 @@ impl DbStudioNextApp {
                                     &gutter_text,
                                     0.0,
                                     egui::TextFormat {
-                                        font_id: editor_mono_font(12.0),
+                                        font_id: editor_mono_font(13.5),
                                         color: muted,
                                         line_height: Some(20.0), valign: egui::Align::Center,
                                         ..Default::default()
@@ -7469,11 +7571,11 @@ impl DbStudioNextApp {
                                 );
                                 let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
                                     let mut job = if is_redis_engine {
-                                        sql_highlight::highlight_redis_job(string, editor_mono_font(12.0), dark)
+                                        sql_highlight::highlight_redis_job(string, editor_mono_font(13.5), dark)
                                     } else if is_cypher_engine {
-                                        sql_highlight::highlight_cypher_job(string, editor_mono_font(12.0), dark)
+                                        sql_highlight::highlight_cypher_job(string, editor_mono_font(13.5), dark)
                                     } else {
-                                        sql_highlight::highlight_sql_job(string, editor_mono_font(12.0), dark)
+                                        sql_highlight::highlight_sql_job(string, editor_mono_font(13.5), dark)
                                     };
                                     if let Some((sa, sb)) = draw_cached_sel {
                                         let (bs, be) = sql_drafts::char_range_to_byte_range(string, sa, sb);
@@ -11374,7 +11476,7 @@ impl DbStudioNextApp {
             .interactable(true)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::click_and_drag());
-                let resp = resp.on_hover_text("打开 GIS AI 助手（可拖动，点击打开）");
+                let resp = resp.on_hover_text("打开 Spatial Harness（可拖动，点击默认最大化打开）");
                 let hovered = resp.hovered();
                 let fill = if resp.dragged() {
                     accent.gamma_multiply(0.95)
@@ -11387,7 +11489,7 @@ impl DbStudioNextApp {
                 ui.painter().text(
                     egui::pos2(ir.right() + 7.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
-                    "GIS AI 助手",
+                    "Spatial Harness",
                     FontId::proportional(12.0),
                     Color32::WHITE,
                 );
@@ -11413,7 +11515,7 @@ impl DbStudioNextApp {
             save_agent_window_state(&self.store, self.agent_panel_pos, self.agent_launcher_pos, self.agent_maximized);
         }
         if open_now {
-            self.agent_maximized = false;
+            self.agent_maximized = true;
             self.drawer = RightDrawer::GisAgent;
             save_agent_window_state(&self.store, self.agent_panel_pos, self.agent_launcher_pos, self.agent_maximized);
         }
@@ -11434,12 +11536,13 @@ impl DbStudioNextApp {
         let min_top = bounds_top + margin;
         let maximized = self.agent_maximized;
         let (panel_w, panel_h, cur_pos) = if maximized {
-            let right = bounds_right - margin;
-            let bottom = bounds_bottom;
+            let full_top = screen.top() + 64.0;
+            let full_bottom = screen.bottom() - 24.0;
+            let full_left = screen.left() + self.sidebar_width;
             (
-                (right - min_left).max(420.0),
-                (bottom - min_top).max(360.0),
-                egui::pos2(min_left, min_top),
+                (bounds_right - full_left).max(420.0),
+                (full_bottom - full_top).max(360.0),
+                egui::pos2(full_left, full_top),
             )
         } else {
             let w = 460.0_f32.min((bounds_right - min_left - margin).max(360.0));
@@ -11475,12 +11578,16 @@ impl DbStudioNextApp {
                 egui::Frame::new()
                     .fill(pal.surface)
                     .stroke(Stroke::new(1.0_f32, pal.border))
-                    .corner_radius(CornerRadius::same(if maximized { 12 } else { 10 }))
-                    .shadow(egui::Shadow {
-                        offset: [0, if maximized { 18 } else { 8 }],
-                        blur: if maximized { 52 } else { 24 },
-                        spread: 0,
-                        color: Color32::from_black_alpha(if dark { 120 } else { if maximized { 51 } else { 36 } }),
+                    .corner_radius(CornerRadius::same(if maximized { 0 } else { 10 }))
+                    .shadow(if maximized {
+                        egui::Shadow::NONE
+                    } else {
+                        egui::Shadow {
+                            offset: [0, 8],
+                            blur: 24,
+                            spread: 0,
+                            color: Color32::from_black_alpha(if dark { 120 } else { 36 }),
+                        }
                     })
                     .inner_margin(Margin::ZERO)
                     .show(ui, |ui| {
@@ -14153,7 +14260,7 @@ impl DbStudioNextApp {
             RightDrawer::GraphView => ("图谱视图", "GPU 图谱布局 · LOD 标签 · 属性查看 · 一度邻居展开", Icon::Activity, sp_w),
             RightDrawer::MongoAi => ("Mongo AI 助手", "自然语言生成 MongoDB Filter / Aggregate Pipeline / 2dsphere 查询", Icon::Sparkles, 480.0),
             RightDrawer::MongoIndexes => ("MongoDB 索引", "查看集合索引并创建 2dsphere 空间索引", Icon::Layers, 380.0),
-            RightDrawer::GisAgent => ("GIS AI 助手", "", Icon::Sparkles, 480.0),
+            RightDrawer::GisAgent => ("Spatial Harness", "", Icon::Sparkles, 480.0),
             RightDrawer::None => ("", "", Icon::Database, 400.0),
         };
         let drawer_kind = self.drawer;
@@ -22198,6 +22305,7 @@ fn main() -> eframe::Result<()> {
     }
     let options = eframe::NativeOptions {
         viewport,
+        multisampling: theme::UI_MSAA_SAMPLES as u16,
         ..Default::default()
     };
     eframe::run_native(

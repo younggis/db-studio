@@ -9,16 +9,16 @@
 |---|---|---|
 | A01 | 原生顶部菜单 | File(new connection/new query/exit)、Edit(format/refresh)、View(theme/SQL/GIS/Mongo)、Window(GIS AI/AI/BI/close drawer) |
 | A02 | 品牌栏 | Logo + DB STUDIO + 当前工作区面包屑 |
-| A03 | Phase3 顶部工具栏 | 顺序：主题、索引诊断、图层体检｜备份、结构同步、数据同步、表设计｜自动化、图表、模型设置、地图配置、审计诊断；含 tooltip 与无连接禁用态 |
+| A03 | Phase3 顶部工具栏与「更多 ▾」菜单 | 内联顺序：主题、索引诊断、图层体检｜备份、结构同步、数据同步、表设计｜自动化、图表、审计与诊断、更多 ▾（＋ 帮助 tooltip）；`web` 展开「更多 ▾」依次为：`Spatial Harness`｜`ER 实体关系图`、`RBAC 权限矩阵`、`扩展对象`、`手动事务控制`｜`模型设置`、`地图配置`、`高清出图`｜`远程终端/FTP`、`网络诊断`（全部已通过覆盖层或弹窗在运行态生效）；`rust` 端治理 4 项已直出顶栏，「更多 ▾」收纳 `Spatial Harness`｜`模型设置`、`地图配置`、`高清出图`｜`远程终端/FTP`、`网络诊断` |
 | A04 | 主题切换 | 浅色 / 深色护眼主题切换，全局色板、卡片、表格、语法高亮同步 |
-| A05 | 工作区切换 | SQL 编辑器 / GIS 交换 / Mongo 文档 三 Tab 靠右对齐 |
+| A05 | 工作区切换 | SQL 编辑器 / GIS 交换 / Mongo 文档 三 Tab 靠右对齐，头部高 46px 垂直居中（已移除重复的 `远程终端/FTP` 与 `网络诊断` 按钮，统一收进顶栏「更多 ▾」） |
 | A06 | 主侧栏 | 连接区与对象浏览器同栏；宽度可拖拽、分隔高度可拖拽、位置记忆 |
 | A07 | 全局底部状态栏 | 连接状态 / 当前工作区状态 |
 | A08 | Toast 消息 | 顶部悬浮；复制、导出、连接测试、只读拦截、空 SQL 等触发；自动消失 |
 | A09 | 居中确认弹窗 | 高危 SQL / 生产写入 / 删除连接 二次确认，遮罩阻挡背景操作 |
 | A10 | 通用右键菜单 | 紧凑 26px 行、分组分割线、危险项红色、快捷键右对齐 |
 | A11 | 图标体系 | Lucide 风格线性图标：Database/Moon/Sun/Clock/Archive/Map/Table/Sliders/Activity/Search 等 |
-| A12 | 滚动与字体 | Segoe UI + Microsoft YaHei；JetBrains/Cascadia/Consolas 等宽；统一细滚动条 |
+| A12 | 滚动与字体 / 渲染锐度 | Segoe UI + Microsoft YaHei；JetBrains/Cascadia/Consolas 等宽；统一细滚动条。`rust` 版额外开启 `round_text_to_pixels`、`round_rects_to_pixels`、`round_line_segments_to_pixels` 与 `feathering = false`（配合 4x MSAA）并提高边框/文字对比度 |
 
 ## B. 数据库连接管理与表单
 
@@ -183,7 +183,7 @@
 | H09 | 空间索引诊断抽屉 | 640px；只读提示；连接、Schema、表选择；开始诊断；结果表/建议；不执行写操作 |
 | H10 | 图层体检抽屉 | 选择矢量文件；显示驱动/CRS/要素数/范围；无效几何数与样本；错误态 |
 | H11 | Mongo AI 抽屉 | Find/Aggregate/2dsphere 模式、示例、生成 JSON、错误提示 |
-| H12 | GIS AI Helper | 见 K 节细项 |
+| H12 | Spatial Harness（原 GIS AI 助手） | 见 K 节细项；已收进顶栏「更多 ▾」首项并默认最大化嵌入工作区 |
 
 ## I. 弹窗与辅助工作流
 
@@ -221,12 +221,12 @@
 | J09 | GDAL/GEOS 运行时 | 自动定位 `apps/desktop/resources/gdal/bin`；缺失/失败给出明确错误 |
 | J10 | 离线/错误边界 | 网络/API 失败、权限失败、解析失败均有可读错误，不崩溃 |
 
-## K. GIS AI 助手（细项）
+## K. Spatial Harness（原 GIS AI 助手，细项）
 
 | ID | 功能点 | 期望行为 / 来源 |
 |---|---|---|
-| K01 | 启动器 | 右下角可拖动胶囊；拖动不误触打开；位置记忆 |
-| K02 | 浮窗窗口 | 520×640 右下角默认；标题栏可拖动；位置记忆；最大化/还原；关闭 |
+| K01 | 入口与启动器 | 顶栏「更多 ▾」首项 `Spatial Harness`（点击直接最大化嵌入当前工作区，支持从 SQL 编辑器等任意页面拉起）；GIS 页仍保留右下角可拖动胶囊，拖动不误触打开、位置记忆 |
+| K02 | 工作台窗口 | 默认最大化无缝铺满工作区（无外边距、直角、无阴影）；支持还原为浮窗、标题栏拖动、位置记忆、关闭 |
 | K03 | 当前工作集 | 选择文件（多选）、加载示例、关联数据库；文件清单与要素/CRS 元数据；数据库授权条目 |
 | K04 | 工作集保护 | 未选择文件仅知识问答（提问），禁止数据处理 Run；提示语明确 |
 | K05 | 输入区 | 多行提示、字数、发送指令/提问按钮、Ctrl+Enter |
@@ -277,10 +277,10 @@
 
 | ID | 功能点 | 归属 | `web` 版 | `rust` 版 | 状态 |
 |---|---|---|---|---|---|
-| R01 | 主机配置 CRUD、分组、复制、`EnvironmentTag` 警示色标 | `[shared]` + `[web+rust]` | `RemoteHostModal` | `RemoteWorkspaceState` | 已实现 |
+| R01 | 主机配置 CRUD、分组、复制、`EnvironmentTag` 警示色标 | `[shared]` + `[web+rust]` | `RemoteHostModal`（经 `RemoteNetDiagOverlay.tsx` 在运行态桌面壳子全屏挂载） | `RemoteWorkspaceState` | 已实现 |
 | R02 | 支持协议：`SSH`、`SFTP`、`FTP`、`FTPS (Explicit/Implicit)` | `[shared]` | `remote-core` + Tauri | `remote-core` | 已实现 |
 | R03 | 认证方式：密码、私钥文件/正文（含口令）、匿名 FTP | `[shared]` | 共享 `remote_hosts.json` | 共享 `remote_hosts.json` | 已实现 |
-| R04 | 多标签交互式 SSH 终端（`xterm-256color`、resize、保活、重连、搜索、清屏） | `[shared]` + `[web+rust]` | `@xterm/xterm` (5,000 行) | `vt100` + `egui::Painter` (20,000 行) | 已实现 |
+| R04 | 多标签交互式 SSH 终端（`xterm-256color`、resize、保活、重连、搜索、清屏） | `[shared]` + `[web+rust]` | `@xterm/xterm` (5,000 行)（经 `RemoteNetDiagOverlay.tsx` 挂载） | `vt100` + `egui::Painter` (20,000 行) | 已实现 |
 | R05 | 主机指纹 TOFU（首次确认 / 变更红框告警阻断） | `[shared]` + `[web+rust]` | 确认弹窗 | 确认弹窗 | 已实现 |
 | R06 | 快捷命令片段（Snippets）一键发送 | `[shared]` + `[web+rust]` | 下拉菜单 | 菜单栏 | 已实现 |
 | R07 | SFTP / FTP 文件浏览、拖拽上传、下载、进度条、取消 | `[shared]` + `[web+rust]` | `RemoteFileBrowser` | `TableBuilder` + `rfd` | 已实现 |
@@ -293,7 +293,7 @@
 
 | ID | 功能点 | 归属 | `web` 版 | `rust` 版 | 状态 |
 |---|---|---|---|---|---|
-| N01 | 连通性探测：一键快速诊断（URL / `host:port`）、TCPing、ICMP Ping（系统 ping 降级）、批量端口扫描（含 DB 默认端口与端口段）、CIDR 扫描（上限 `4,096` / `128`，支持取消） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` | `netdiag_workspace.rs` | 已实现 |
+| N01 | 连通性探测：一键快速诊断（URL / `host:port`）、TCPing、ICMP Ping（系统 ping 降级）、批量端口扫描（含 DB 默认端口与端口段）、CIDR 扫描（上限 `4,096` / `128`，支持取消） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx`（经 `RemoteNetDiagOverlay.tsx` 在运行态桌面壳子全屏挂载） | `netdiag_workspace.rs`（已优化 30px 按钮/输入框齐平、CIDR 标签、探测与监测分组分隔线） | 已实现 |
 | N02 | 持续 TCPing 监测与实时延迟折线图（退出/切换自动停止） | `[shared]` + `[web+rust]` | 轻量 SVG 折线图（最近 `300` 点） | `egui_plot` 原生绘制（最近 `1,000` 点） | 已实现 |
 | N03 | HTTP 五阶段链路耗时瀑布图（DNS / TCP / TLS / TTFB / Transfer） | `[shared]` + `[web+rust]` | CSS 水平瀑布条 | `egui::Painter` 瀑布条 | 已实现 |
 | N04 | DNS 多服务器并行对比、TLS 证书链与剩余天数告警、CORS 预检诊断 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` | `netdiag_workspace.rs` | 已实现 |
@@ -301,6 +301,22 @@
 | N06 | UDP 文本/Hex 探测、Traceroute 逐跳流式追踪、原始 TCP 双向会话控制台 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
 | N07 | 本地 Webhook Echo Server（默认 `127.0.0.1`，可选 `0.0.0.0` 风险提示） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
 | N08 | 数据库连接右键 / 失败提示一键拉起网络诊断并预填 `host:port` | `[web+rust]` | `AppSource.tsx` + `workspaceStore.openNetDiag` | `main.rs` + `prefill_and_diagnose` | 已实现 |
+
+## M. 双端未对齐 / 待补齐与有意差异化清单（2026-12-25 审计）
+
+> 规则：凡是一端已上线而另一端未补齐、仅源码壳子已接线或有意差异化的能力，均在此显式登记。
+
+| 编号 | 功能点 | 归属 | `web` 版现状 | `rust` 版现状 | 状态 / 说明 |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| M01 | 桌面主外壳接入 `远程终端/FTP` 与 `网络诊断`（原 `vendor/index-CLh2VPBN.js` 未含路由） | `[web-only]` | **已补齐**：新增 `RemoteNetDiagOverlay.tsx` 并挂载至 `apps/desktop/src/main.tsx`，从顶栏「更多 ▾」点击即可在运行态桌面壳子打开全屏 `RemoteWorkspacePage` / `NetDiagPage`（支持 Esc/返回按钮关闭；不破坏 Server 2012 R2 兼容壳子） | 已原生实现 | **已对齐**（2026-12-25 验收通过） |
+| M02 | Spatial Harness 独立打包运行 | `[web+rust]` | **已实现**：`apps/gis-agent-standalone` 可独立 `build:server` / `build:web` 并脱离桌面主程序运行 | **已补齐**：新增 `crates/spatial-harness-standalone`（可执行文件 `spatial-harness.exe`），脱离 `app-native` 独立运行并实测 `--info` 输出 63/63 工具就绪（L1: 10, L2: 46, L3: 7） | **已对齐**（2026-12-25 验收通过） |
+| M03 | 达梦 DM8 原生直连（`dmdpi.dll`） | `[rust-only]` | 连接表单隐藏 `dm8` | 原生直连已接入 | 有意差异化（依赖原生 DLL） |
+| M04 | 手动事务控制 / ER 图 / 扩展对象 / RBAC 权限矩阵独立弹窗 | `[web+rust]` | **已补齐**：新增 `ErDiagramModal.tsx`、`RbacModal.tsx`、`ExtendedObjectsModal.tsx`、`TransactionModal.tsx` 并接入 `Phase3Launcher.tsx`「更多 ▾」菜单 | 独立弹窗已全部接入 | **已对齐**（2026-12-25 验收通过） |
+| M05 | SQL / 工作区 Header 垂直居中与网络诊断按钮规范 | `[web+rust]` | `.workspace-head` 已改为 `46px` flex 垂直居中；网络诊断沿用 AntD `Button` 组件 | `render_workspace_header` 已改为 `46px` 精确中线居中；网络诊断已统一 `30px / pad_x=14` 按钮与齐平输入框、补充 CIDR 标签 | 已对齐（组件实现方式按端区分） |
+| M06 | 字体与 1px 边框渲染锐度 | `[rust-only]` | 依赖 WebView2 原生 ClearType / 灰度字体与 CSS 渲染 | 已启用 `round_text_to_pixels` + `round_rects_to_pixels` + `round_line_segments_to_pixels` + `feathering = false`（配合 4x MSAA）与增强边框/文字对比度 | 有意差异化（渲染管线不同） |
+| M07 | Windows Server 2012 R2 `legacy` 通道 | `[web-only]` | 维持 WebView2 109 + Node 18 兼容及 `chrome108` 构建目标 | 不受 WebView2 约束 | 有意差异化（平台定位不同） |
+| M08 | 双端性能 / 容量分级阈值 | `[web+rust]` | SQL 默认预览 `1,000 行 / 16 MiB`；图谱 `200` 节点；SSH 终端 `5,000` 行；监控折线 `300` 点；高清出图 `inlineGeojson ≤ 2,000 / 4 MiB`；GIS 线面编辑 `10,000` 行 | SQL / GIS 允许更高默认上限；图谱 `500` 节点；SSH 终端 `20,000` 行；监控折线 `1,000` 点；高清出图 `inlineGeojson ≤ 20,000 / 32 MiB`；GIS 全几何编辑 `100,000` 行 | 有意差异化（行为一致、阈值按端配置，超限均显式提示） |
+| M09 | `rust` 端 `Spatial Harness` 最大化与 SQL 编辑器嵌套 | `[web+rust]` | 「更多 ▾」首项打开即最大化铺满工作区（`top: var(--wb-topbar-h)` / `left: var(--wb-sidebar-w)` / `bottom: var(--wb-statusbar-h)`） | 「更多 ▾」首项打开即最大化无缝铺满右侧工作区（`margin = 0` / `corner_radius = 0`） | 已对齐 |
 
 ## 新数据库引擎与图谱（基线 7e841af）
 

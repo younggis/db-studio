@@ -67,8 +67,8 @@ pub enum Icon {
 }
 
 pub fn paint_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
-    let s = Stroke::new(1.3_f32, color);
-    let thin = Stroke::new(1.1_f32, color);
+    let s = Stroke::new(1.5_f32, color);
+    let thin = Stroke::new(1.35_f32, color);
     let cx = rect.center().x;
     let cy = rect.center().y;
     let w = rect.width();

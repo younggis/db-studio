@@ -1130,8 +1130,6 @@ export default function App() {
               <Button type={page === "query" ? "primary" : "default"} icon={<Code2 size={15} />} onClick={() => setPage("query")}>SQL 编辑器</Button>
               <Button type={page === "gis" ? "primary" : "default"} icon={<Globe2 size={15} />} onClick={() => setPage("gis")}>GIS 交换</Button>
               <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => setPage("mongo")}>Mongo 文档</Button>
-              <Button type={page === "remote" ? "primary" : "default"} icon={<TerminalSquare size={15} />} onClick={() => setPage("remote")}>远程终端/FTP</Button>
-              <Button type={page === "netdiag" ? "primary" : "default"} icon={<Radar size={15} />} onClick={() => setPage("netdiag")}>网络诊断</Button>
               {page !== "query" && <Button icon={<Sparkles size={15} />} onClick={() => openAiAssistant("generate")}>AI 助手</Button>}
             </div>
           </div>

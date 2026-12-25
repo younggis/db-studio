@@ -23,7 +23,14 @@ pub fn install_cjk_fonts(ctx: &egui::Context) {
         "C:\\Windows\\Fonts\\CascadiaMono.ttf",
         "C:\\Windows\\Fonts\\consola.ttf",
     ];
+    // Prefer modern sans-serif CJK fonts that stay sharp under egui's unhinted grayscale AA
+    // (zero binary bloat: loaded directly from system fonts when available).
     let cjk_candidates = [
+        "C:\\Windows\\Fonts\\NotoSansSC-Regular.ttf",
+        "C:\\Windows\\Fonts\\NotoSansCJK-Regular.ttc",
+        "C:\\Windows\\Fonts\\HarmonyOS_Sans_SC_Regular.ttf",
+        "C:\\Windows\\Fonts\\MiSans-Regular.ttf",
+        "C:\\Windows\\Fonts\\SarasaGothicSC-Regular.ttf",
         "C:\\Windows\\Fonts\\msyh.ttc",
         "C:\\Windows\\Fonts\\msyh.ttf",
         "C:\\Windows\\Fonts\\simhei.ttf",
@@ -104,6 +111,22 @@ pub fn editor_mono_font(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(std::sync::Arc::from("editor_mono")))
 }
 
+/// Hardware MSAA sample count shared by `eframe::NativeOptions` and `gpu_map` pipelines.
+/// Pairing 4x MSAA with `feathering = false` eliminates the soft alpha-blended halo around
+/// button backgrounds and borders while keeping rounded corners and vector icons smooth.
+pub const UI_MSAA_SAMPLES: u32 = 4;
+
+/// Enable pixel-snapped text, rectangles, and line segments so 1px card/input borders
+/// and glyphs stay crisp on Windows 1.0x–1.5x displays without sub-pixel softening.
+pub fn configure_crisp_rendering(ctx: &egui::Context) {
+    ctx.tessellation_options_mut(|opts| {
+        opts.round_text_to_pixels = true;
+        opts.round_rects_to_pixels = true;
+        opts.round_line_segments_to_pixels = true;
+        opts.feathering = false;
+    });
+}
+
 pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     let mut visuals = if dark {
         Visuals::dark()
@@ -112,9 +135,9 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     };
 
     if dark {
-        let border = Color32::from_rgb(0x35, 0x3D, 0x39);                // dark --wb-border: #353d39
-        let border_strong = Color32::from_rgb(0x50, 0x5E, 0x57);         // dark --wb-border-strong: #505e57
-        let text = Color32::from_rgb(0xE7, 0xED, 0xF4);                  // dark --wb-text: #e7edf4
+        let border = Color32::from_rgb(0x3E, 0x47, 0x43);                // crisp dark border
+        let border_strong = Color32::from_rgb(0x5A, 0x68, 0x61);         // crisp dark control border
+        let text = Color32::from_rgb(0xEE, 0xF3, 0xF8);                  // higher-contrast dark text
         visuals.panel_fill = Color32::from_rgb(0x1E, 0x24, 0x22);        // dark --wb-bg-sidebar / header
         visuals.window_fill = Color32::from_rgb(0x22, 0x28, 0x26);       // dark --wb-bg-surface
         visuals.window_stroke = Stroke::new(1.0_f32, border);
@@ -139,9 +162,9 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.selection.bg_fill = Color32::from_rgb(0x2A, 0x3B, 0x49);            // dark --wb-brand-soft: #2a3b49
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY_DARK);
     } else {
-        let border = Color32::from_rgb(0xE2, 0xE7, 0xE1);                // --wb-border: #e2e7e1
-        let input_border = Color32::from_rgb(0xCB, 0xD3, 0xCD);          // --wb-border-strong: #cbd3cd
-        let text = Color32::from_rgb(0x23, 0x29, 0x25);                  // --wb-text: #232925
+        let border = Color32::from_rgb(0xC5, 0xCF, 0xC8);                // sharpened light border for crisp 1px lines
+        let input_border = Color32::from_rgb(0xA8, 0xB5, 0xAC);          // sharpened control border
+        let text = Color32::from_rgb(0x14, 0x19, 0x16);                  // crisp high-contrast ink under grayscale AA
         visuals.panel_fill = Color32::from_rgb(0xF4, 0xF6, 0xF2);        // --wb-bg-app / sidebar / header
         visuals.window_fill = Color32::WHITE;                            // --wb-bg-surface
         visuals.window_stroke = Stroke::new(1.0_f32, border);
@@ -188,10 +211,10 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
     style.spacing.interact_size.y = 26.0;
     style.spacing.combo_height = 240.0;
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
-    style.text_styles.insert(TextStyle::Heading, FontId::new(15.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Body, FontId::new(12.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Button, FontId::new(12.0, FontFamily::Proportional));
-    style.text_styles.insert(TextStyle::Monospace, FontId::new(12.0, FontFamily::Monospace));
-    style.text_styles.insert(TextStyle::Small, FontId::new(11.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Heading, FontId::new(15.5, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Body, FontId::new(13.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Button, FontId::new(13.0, FontFamily::Proportional));
+    style.text_styles.insert(TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace));
+    style.text_styles.insert(TextStyle::Small, FontId::new(11.5, FontFamily::Proportional));
     ctx.set_style(style);
 }

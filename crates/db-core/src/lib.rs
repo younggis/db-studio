@@ -18,6 +18,7 @@ pub mod backup;
 pub mod clickhouse;
 pub mod diagnostics;
 pub mod dm8;
+#[cfg(feature = "duckdb-bundled")]
 pub mod duckdb;
 pub mod elasticsearch;
 pub mod er_model;
@@ -303,17 +304,27 @@ async fn test_connection_inner(profile: &ConnectionProfile) -> Result<Connection
             })
         }
         DatabaseEngine::Duckdb => {
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            let version = tokio::task::spawn_blocking(move || duckdb::duckdb_version(&path))
-                .await
-                .map_err(|e| DbError::Connection(e.to_string()))??;
-            Ok(ConnectionTestResult {
-                ok: true,
-                engine: DatabaseEngine::Duckdb,
-                version,
-                latency_ms: started.elapsed().as_millis() as u64,
-                message: "DuckDB connection succeeded (embedded)".into(),
-            })
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                let version = tokio::task::spawn_blocking(move || duckdb::duckdb_version(&path))
+                    .await
+                    .map_err(|e| DbError::Connection(e.to_string()))??;
+                Ok(ConnectionTestResult {
+                    ok: true,
+                    engine: DatabaseEngine::Duckdb,
+                    version,
+                    latency_ms: started.elapsed().as_millis() as u64,
+                    message: "DuckDB connection succeeded (embedded)".into(),
+                })
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                let _ = started;
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             let version = postgres::postgres_version(profile).await?;
@@ -459,10 +470,19 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
     match profile.engine {
         DatabaseEngine::Sqlite => Ok(vec!["main".into()]),
         DatabaseEngine::Duckdb => {
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || duckdb::list_schemas(&path))
-                .await
-                .map_err(|e| DbError::Query(e.to_string()))?
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                tokio::task::spawn_blocking(move || duckdb::list_schemas(&path))
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::list_schemas(profile).await
@@ -506,10 +526,19 @@ pub async fn list_tables(
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Duckdb => {
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || duckdb::list_tables(&path, &schema, limit))
-                .await
-                .map_err(|e| DbError::Query(e.to_string()))?
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                tokio::task::spawn_blocking(move || duckdb::list_tables(&path, &schema, limit))
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::list_tables(profile, &schema, limit).await
@@ -556,10 +585,19 @@ pub async fn list_columns(
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Duckdb => {
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || duckdb::list_columns(&path, &schema, &table))
-                .await
-                .map_err(|e| DbError::Query(e.to_string()))?
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                tokio::task::spawn_blocking(move || duckdb::list_columns(&path, &schema, &table))
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::list_columns(profile, &schema, &table).await
@@ -887,10 +925,19 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Duckdb => {
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || duckdb::execute_query_full(&path, &sql))
-                .await
-                .map_err(|e| DbError::Query(e.to_string()))?
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                tokio::task::spawn_blocking(move || duckdb::execute_query_full(&path, &sql))
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::execute_query_full(profile, &sql).await
@@ -936,10 +983,19 @@ pub async fn execute_query(
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
         DatabaseEngine::Duckdb => {
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || duckdb::execute_query(&path, &sql, max_rows))
-                .await
-                .map_err(|e| DbError::Query(e.to_string()))?
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                tokio::task::spawn_blocking(move || duckdb::execute_query(&path, &sql, max_rows))
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))?
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::execute_query(profile, &sql, max_rows).await

@@ -362,7 +362,7 @@ impl GpuMapResources {
             }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState { count: crate::theme::UI_MSAA_SAMPLES, ..Default::default() },
             multiview: None,
             cache: None,
         });
@@ -397,7 +397,7 @@ impl GpuMapResources {
             }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState { count: crate::theme::UI_MSAA_SAMPLES, ..Default::default() },
             multiview: None,
             cache: None,
         });
@@ -431,7 +431,7 @@ impl GpuMapResources {
             }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState { count: crate::theme::UI_MSAA_SAMPLES, ..Default::default() },
             multiview: None,
             cache: None,
         });
@@ -476,7 +476,7 @@ impl GpuMapResources {
             }),
             primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleList, ..Default::default() },
             depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
+            multisample: wgpu::MultisampleState { count: crate::theme::UI_MSAA_SAMPLES, ..Default::default() },
             multiview: None,
             cache: None,
         });

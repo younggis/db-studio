@@ -463,29 +463,38 @@ pub async fn explain_query(
             "Redis 不支持执行计划 (EXPLAIN)".into(),
         )),
         DatabaseEngine::Duckdb => {
-            let explain_sql = format!("EXPLAIN {sql}");
-            let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            let res = tokio::task::spawn_blocking(move || crate::duckdb::execute_query(&path, &explain_sql, 500))
-                .await
-                .map_err(|e| DbError::Query(e.to_string()))??;
-            let raw_text = res
-                .rows
-                .iter()
-                .map(|r| {
-                    r.values()
-                        .filter_map(serde_json::Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" | ")
+            #[cfg(feature = "duckdb-bundled")]
+            {
+                let explain_sql = format!("EXPLAIN {sql}");
+                let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
+                let res = tokio::task::spawn_blocking(move || crate::duckdb::execute_query(&path, &explain_sql, 500))
+                    .await
+                    .map_err(|e| DbError::Query(e.to_string()))??;
+                let raw_text = res
+                    .rows
+                    .iter()
+                    .map(|r| {
+                        r.values()
+                            .filter_map(serde_json::Value::as_str)
+                            .collect::<Vec<_>>()
+                            .join(" | ")
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Ok(ExplainPlan {
+                    mode: ExplainMode::TextOnly,
+                    summary: "DuckDB 文本执行计划".into(),
+                    root_nodes: Vec::new(),
+                    warnings: Vec::new(),
+                    raw_text,
                 })
-                .collect::<Vec<_>>()
-                .join("\n");
-            Ok(ExplainPlan {
-                mode: ExplainMode::TextOnly,
-                summary: "DuckDB 文本执行计划".into(),
-                root_nodes: Vec::new(),
-                warnings: Vec::new(),
-                raw_text,
-            })
+            }
+            #[cfg(not(feature = "duckdb-bundled"))]
+            {
+                Err(DbError::Unsupported(
+                    "Embedded DuckDB driver is disabled in this build (duckdb-bundled feature off).".into(),
+                ))
+            }
         }
         other => Err(DbError::Unsupported(format!(
             "{} 执行计划暂未接入",

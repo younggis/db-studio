@@ -42,7 +42,8 @@ fn nd_btn(
     height: f32,
     dark: bool,
 ) -> egui::Response {
-    antd_button_sized(ui, label, None, kind, height, 12.0, 10.0, dark)
+    let h = height.max(30.0);
+    antd_button_sized(ui, label, None, kind, h, 12.5, 14.0, dark)
 }
 
 /// 统一工作台卡片容器（与 `workbench-theme.css` `.netdiag-card` 视觉一致）。
@@ -63,7 +64,7 @@ fn nd_card(ui: &mut Ui, title: &str, dark: bool, add_contents: impl FnOnce(&mut 
                     sw: 0,
                     se: 0,
                 })
-                .inner_margin(Margin::symmetric(12, 7))
+                .inner_margin(Margin::symmetric(14, 8))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
@@ -88,9 +89,9 @@ fn nd_card(ui: &mut Ui, title: &str, dark: bool, add_contents: impl FnOnce(&mut 
                 Stroke::new(1.0_f32, pal.border),
             );
             egui::Frame::new()
-                .inner_margin(Margin::same(12))
+                .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 7.0);
+                    ui.spacing_mut().item_spacing = Vec2::new(8.0, 8.0);
                     add_contents(ui);
                 });
         });
@@ -622,8 +623,8 @@ impl NetDiagWorkspaceState {
     fn render_connectivity(&mut self, ui: &mut Ui, mono: &FontId, dark: bool, pal: AntPalette) {
         nd_card(ui, "一键快速诊断（数据库 host:port / URL）", dark, |ui| {
             ui.horizontal(|ui| {
-                nd_input(ui, &mut self.quick_target, "127.0.0.1:5432 或 https://example.com", 320.0, 26.0, dark);
-                if nd_btn(ui, if self.quick_busy { "诊断中..." } else { "开始诊断" }, BtnKind::Primary, 26.0, dark)
+                nd_input(ui, &mut self.quick_target, "127.0.0.1:5432 或 https://example.com", 320.0, 30.0, dark);
+                if nd_btn(ui, if self.quick_busy { "诊断中..." } else { "开始诊断" }, BtnKind::Primary, 30.0, dark)
                     .clicked()
                     && !self.quick_busy
                 {
@@ -654,8 +655,8 @@ impl NetDiagWorkspaceState {
 
         nd_card(ui, "无 Ping 存活探测（禁 ping / 禁 telnet 内网专用）", dark, |ui| {
             ui.horizontal_wrapped(|ui| {
-                nd_input(ui, &mut self.alive_host, "目标 IP 或域名", 240.0, 26.0, dark);
-                if nd_btn(ui, if self.alive_busy { "探测中..." } else { "无 Ping 探测" }, BtnKind::Primary, 26.0, dark).clicked() && !self.alive_busy {
+                nd_input(ui, &mut self.alive_host, "目标 IP 或域名", 240.0, 30.0, dark);
+                if nd_btn(ui, if self.alive_busy { "探测中..." } else { "无 Ping 探测" }, BtnKind::Primary, 30.0, dark).clicked() && !self.alive_busy {
                     let host = if self.alive_host.trim().is_empty() {
                         self.tcp_host.trim().to_owned()
                     } else {
@@ -696,12 +697,12 @@ impl NetDiagWorkspaceState {
         nd_card(ui, "TCPing / ICMP Ping / 持续监测（egui_plot，最近 1,000 点）", dark, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.label("主机");
-                nd_input(ui, &mut self.tcp_host, "127.0.0.1", 150.0, 26.0, dark);
+                nd_input(ui, &mut self.tcp_host, "127.0.0.1", 150.0, 30.0, dark);
                 ui.label("端口");
-                nd_input(ui, &mut self.tcp_port, "5432", 68.0, 26.0, dark);
+                nd_input(ui, &mut self.tcp_port, "5432", 68.0, 30.0, dark);
                 ui.label("次数");
-                nd_input(ui, &mut self.tcp_count, "4", 46.0, 26.0, dark);
-                if nd_btn(ui, if self.tcp_busy { "探测中..." } else { "TCPing" }, BtnKind::Primary, 26.0, dark).clicked() && !self.tcp_busy {
+                nd_input(ui, &mut self.tcp_count, "4", 46.0, 30.0, dark);
+                if nd_btn(ui, if self.tcp_busy { "探测中..." } else { "TCPing" }, BtnKind::Primary, 30.0, dark).clicked() && !self.tcp_busy {
                     let host = self.tcp_host.trim().to_owned();
                     let port = self.tcp_port.trim().parse::<u16>().unwrap_or(80);
                     let count = self.tcp_count.trim().parse::<usize>().unwrap_or(4).clamp(1, 50);
@@ -715,7 +716,7 @@ impl NetDiagWorkspaceState {
                         let _ = tx.send(NetDiagEvent::TcpPing(out));
                     });
                 }
-                if nd_btn(ui, if self.ping_busy { "Ping中..." } else { "Ping" }, BtnKind::Default, 26.0, dark).clicked() && !self.ping_busy {
+                if nd_btn(ui, if self.ping_busy { "Ping中..." } else { "Ping" }, BtnKind::Default, 30.0, dark).clicked() && !self.ping_busy {
                     let host = self.tcp_host.trim().to_owned();
                     let count = self.tcp_count.trim().parse::<usize>().unwrap_or(4).clamp(1, 50);
                     self.ping_busy = true;
@@ -725,17 +726,24 @@ impl NetDiagWorkspaceState {
                         let _ = tx.send(NetDiagEvent::Ping(res));
                     });
                 }
-                ui.label("间隔ms");
-                nd_input(ui, &mut self.monitor_interval_ms, "1000", 62.0, 26.0, dark);
+                ui.add_space(6.0);
+                let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(1.0, 18.0), egui::Sense::hover());
+                ui.painter().line_segment(
+                    [sep_rect.center_top(), sep_rect.center_bottom()],
+                    Stroke::new(1.0_f32, pal.border),
+                );
+                ui.add_space(6.0);
+                ui.label("间隔 ms");
+                nd_input(ui, &mut self.monitor_interval_ms, "1000", 62.0, 30.0, dark);
                 if let Some(id) = self.monitor_task_id.clone() {
-                    if nd_btn(ui, "停止监测", BtnKind::Danger, 26.0, dark).clicked() {
+                    if nd_btn(ui, "停止监测", BtnKind::Danger, 30.0, dark).clicked() {
                         let mgr = self.manager.clone();
                         self.monitor_task_id = None;
                         self.rt.spawn(async move {
                             mgr.stop_task(&id).await;
                         });
                     }
-                } else if nd_btn(ui, "开始监测", BtnKind::Primary, 26.0, dark).clicked() {
+                } else if nd_btn(ui, "开始监测", BtnKind::Primary, 30.0, dark).clicked() {
                     self.monitor_points.clear();
                     let host = self.tcp_host.trim().to_owned();
                     let port = self.tcp_port.trim().parse::<u16>().unwrap_or(80);
@@ -817,8 +825,8 @@ impl NetDiagWorkspaceState {
 
         nd_card(ui, "批量端口扫描（默认包含常用数据库端口）", dark, |ui| {
             ui.horizontal(|ui| {
-                nd_input(ui, &mut self.batch_input, "127.0.0.1:3306,5432,6379", 360.0, 26.0, dark);
-                if nd_btn(ui, if self.batch_busy { "扫描中..." } else { "批量扫描" }, BtnKind::Primary, 26.0, dark).clicked() && !self.batch_busy {
+                nd_input(ui, &mut self.batch_input, "127.0.0.1:3306,5432,6379", 360.0, 30.0, dark);
+                if nd_btn(ui, if self.batch_busy { "扫描中..." } else { "批量扫描" }, BtnKind::Primary, 30.0, dark).clicked() && !self.batch_busy {
                     let targets = parse_targets(&self.batch_input, DEFAULT_DB_PORTS);
                     self.batch_busy = true;
                     let tx = self.tx.clone();
@@ -843,10 +851,13 @@ impl NetDiagWorkspaceState {
         });
 
         nd_card(ui, "CIDR 网段端口扫描（上限 4,096 主机 / 128 并发）", dark, |ui| {
-            ui.horizontal(|ui| {
-                nd_input(ui, &mut self.cidr_input, "127.0.0.0/30", 160.0, 26.0, dark);
-                nd_input(ui, &mut self.cidr_port, "5432", 68.0, 26.0, dark);
-                nd_input(ui, &mut self.cidr_concurrency, "32", 52.0, 26.0, dark);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("网段");
+                nd_input(ui, &mut self.cidr_input, "127.0.0.0/30", 160.0, 30.0, dark);
+                ui.label("端口");
+                nd_input(ui, &mut self.cidr_port, "5432", 68.0, 30.0, dark);
+                ui.label("并发");
+                nd_input(ui, &mut self.cidr_concurrency, "32", 52.0, 30.0, dark);
                 if let Some(id) = self.cidr_task_id.clone() {
                     if nd_btn(ui, "停止", BtnKind::Danger, 26.0, dark).clicked() {
                         let mgr = self.manager.clone();

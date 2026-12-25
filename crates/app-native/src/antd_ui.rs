@@ -51,10 +51,10 @@ impl AntPalette {
                 surface: Color32::WHITE,
                 subtle: Color32::from_rgb(0xFA, 0xFB, 0xF9),
                 track: Color32::from_rgb(0xEE, 0xF2, 0xF6),
-                border: Color32::from_rgb(0xE2, 0xE7, 0xE1),
-                border_control: Color32::from_rgb(0xD2, 0xD9, 0xD4),
-                text: Color32::from_rgb(0x23, 0x29, 0x25),
-                text_muted: Color32::from_rgb(0x66, 0x73, 0x6A),
+                border: Color32::from_rgb(0xCF, 0xD7, 0xD1),
+                border_control: Color32::from_rgb(0xB8, 0xC3, 0xBC),
+                text: Color32::from_rgb(0x18, 0x1D, 0x1A),
+                text_muted: Color32::from_rgb(0x55, 0x62, 0x59),
                 switch_off: Color32::from_rgb(0xBF, 0xC7, 0xC2),
             }
         }
@@ -70,7 +70,7 @@ pub fn antd_input(
     password: bool,
     dark: bool,
 ) -> Response {
-    antd_input_sized(ui, value, hint, width, 26.0, 12.0, 8.0, password, dark)
+    antd_input_sized(ui, value, hint, width, 27.0, 12.5, 8.0, password, dark)
 }
 
 pub fn antd_input_sized(
@@ -122,7 +122,7 @@ pub fn antd_input_sized(
 /// AntD 16×16 rounded-square checkbox with crisp painted white checkmark.
 pub fn antd_checkbox(ui: &mut Ui, checked: &mut bool, label: &str, dark: bool) -> Response {
     let pal = AntPalette::for_theme(dark);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), pal.text);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), pal.text);
     let gap = if label.is_empty() { 0.0 } else { 7.0 };
     let desired = vec2(16.0 + gap + galley.size().x, 26.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
@@ -159,7 +159,7 @@ pub fn antd_checkbox(ui: &mut Ui, checked: &mut bool, label: &str, dark: bool) -
 /// AntD 34×18 pill toggle switch with white circular thumb.
 pub fn antd_switch(ui: &mut Ui, checked: &mut bool, label: &str, dark: bool) -> Response {
     let pal = AntPalette::for_theme(dark);
-    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), pal.text);
+    let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), pal.text);
     let gap = if label.is_empty() { 0.0 } else { 8.0 };
     let tw = 34.0_f32;
     let th = 18.0_f32;
@@ -206,7 +206,7 @@ pub fn antd_button(
     dark: bool,
 ) -> Response {
     let pad_x = if kind == BtnKind::Ghost { 8.0 } else { 10.0 };
-    antd_button_sized(ui, label, icon, kind, 26.0, 12.0, pad_x, dark)
+    antd_button_sized(ui, label, icon, kind, 27.0, 12.5, pad_x, dark)
 }
 
 pub fn antd_button_sized(
@@ -1034,7 +1034,7 @@ pub fn antd_empty_state(ui: &mut Ui, message: &str, min_height: f32, dark: bool)
         pos2(rect.center().x, rect.center().y + 18.0),
         egui::Align2::CENTER_CENTER,
         message,
-        FontId::proportional(12.0),
+        FontId::proportional(12.5),
         pal.text_muted,
     );
 }
@@ -1189,10 +1189,10 @@ pub fn antd_menu_item(
         paint_icon(ui.painter(), ir, ic, if danger { fg } else { pal.text_muted });
         x += 19.0;
     }
-    let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.0), fg);
+    let g = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), fg);
     ui.painter().galley(pos2(x, rect.center().y - g.size().y * 0.5), g, fg);
     if let Some(sc) = shortcut {
-        let sg = ui.painter().layout_no_wrap(sc.to_string(), FontId::proportional(10.5), pal.text_muted);
+        let sg = ui.painter().layout_no_wrap(sc.to_string(), FontId::proportional(11.0), pal.text_muted);
         ui.painter().galley(pos2(rect.right() - sg.size().x - 10.0, rect.center().y - sg.size().y * 0.5), sg, pal.text_muted);
     }
     resp

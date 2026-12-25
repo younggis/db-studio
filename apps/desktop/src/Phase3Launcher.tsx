@@ -5,8 +5,9 @@ import { useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { createPortal } from "react-dom";
 import { useMonaco } from "./vendor/index-SBiI3Tbs.js";
+import { Dropdown, type MenuProps } from "antd";
 import { WbToolButton } from "./workbench/Workbench";
-import { Activity, AlarmClock, ArchiveRestore, BarChart3, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, Printer, ScanSearch, Settings2, ShieldCheck, Sun, TableProperties } from "lucide-react";
+import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, ChevronDown, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";
 import SpatialIndexPanel from "./SpatialIndexPanel";
 import LayerHealthPanel from "./LayerHealthPanel";
 import BackupPanel from "./BackupPanel";
@@ -19,13 +20,18 @@ import AiSettingsModal from "./AiSettingsModal";
 import BasemapSettingsModal from "./BasemapSettingsModal";
 import MapPrintModal from "./MapPrintModal";
 import TeamDiagnosticsModal from "./TeamDiagnosticsModal";
+import ErDiagramModal from "./ErDiagramModal";
+import RbacModal from "./RbacModal";
+import ExtendedObjectsModal from "./ExtendedObjectsModal";
+import TransactionModal from "./TransactionModal";
 import type { MapPrintLaunchContext } from "./map-print-types";
 import type { DatabaseEngine } from "@db-studio/shared";
 import { subscribeRootMutations } from "./dom-watch";
 import { selectSelectedCardName, selectTopbar, useWorkbenchPage } from "./dom-watch-react";
+import { useWorkspaceStore } from "./workspace-store";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine }
-type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | "basemap-settings" | "map-print" | "team-diagnostics" | null;
+type Panel = "spatial-index" | "layer-health" | "backup" | "schema-sync" | "data-sync" | "table-designer" | "automation" | "bi" | "ai-settings" | "basemap-settings" | "map-print" | "team-diagnostics" | "er-diagram" | "rbac" | "extended-objects" | "transaction" | null;
 
 export function mountPhase3Launcher(): void {
   const host = document.createElement("div");
@@ -98,6 +104,53 @@ export default function Phase3Launcher() {
   }
 
   const openSpatialIndex = useCallback(() => { if (activeId) setPanel("spatial-index"); }, [activeId]);
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const moreMenuItems: MenuProps["items"] = [
+    { key: "spatial-harness", icon: <Sparkles size={14} />, label: "Spatial Harness" },
+    { type: "divider" },
+    { key: "er-diagram", icon: <Share2 size={14} />, label: "ER 实体关系图", disabled: !activeId || selected?.engine === "mongodb" },
+    { key: "rbac", icon: <Shield size={14} />, label: "RBAC 权限矩阵", disabled: !activeId || selected?.engine === "mongodb" },
+    { key: "extended-objects", icon: <Blocks size={14} />, label: "扩展对象", disabled: !activeId || selected?.engine === "mongodb" },
+    { key: "transaction", icon: <PlayCircle size={14} />, label: "手动事务控制", disabled: !activeId || selected?.engine === "mongodb" },
+    { type: "divider" },
+    { key: "ai-settings", icon: <Settings2 size={14} />, label: "模型设置" },
+    { key: "basemap-settings", icon: <MapIcon size={14} />, label: "地图配置" },
+    { key: "map-print", icon: <Printer size={14} />, label: "高清出图" },
+    { type: "divider" },
+    { key: "remote", icon: <TerminalSquare size={14} />, label: "远程终端/FTP" },
+    { key: "netdiag", icon: <Radar size={14} />, label: "网络诊断" },
+  ];
+
+  const handleMoreMenuClick: MenuProps["onClick"] = ({ key }) => {
+    setMoreOpen(false);
+    if (key === "spatial-harness") {
+      const current = useWorkspaceStore.getState().page;
+      if (current === "remote" || current === "netdiag") {
+        useWorkspaceStore.getState().setPage("query");
+      }
+      window.dispatchEvent(new CustomEvent("db-studio:open-spatial-harness"));
+    } else if (key === "er-diagram") {
+      setPanel("er-diagram");
+    } else if (key === "rbac") {
+      setPanel("rbac");
+    } else if (key === "extended-objects") {
+      setPanel("extended-objects");
+    } else if (key === "transaction") {
+      setPanel("transaction");
+    } else if (key === "ai-settings") {
+      setPanel("ai-settings");
+    } else if (key === "basemap-settings") {
+      setPanel("basemap-settings");
+    } else if (key === "map-print") {
+      setMapPrintContext(null);
+      setPanel("map-print");
+    } else if (key === "remote") {
+      useWorkspaceStore.getState().setPage("remote");
+    } else if (key === "netdiag") {
+      useWorkspaceStore.getState().setPage("netdiag");
+    }
+  };
 
   useEffect(() => {
     const openAiSettings = () => setPanel("ai-settings");
@@ -137,10 +190,25 @@ export default function Phase3Launcher() {
           <span className="phase3-tool-group" role="group" aria-label="自动化和分析">
           <WbToolButton label="自动化" ariaLabel="自动化调度" tooltip="定时备份与 SQL 任务" icon={<AlarmClock size={14} />} onClick={() => setPanel("automation")} />
           <WbToolButton label="图表" ariaLabel="BI 图表" tooltip="查询结果图表与仪表盘" icon={<BarChart3 size={14} />} onClick={() => setPanel("bi")} />
-          <WbToolButton label="模型设置" ariaLabel="模型设置" tooltip="配置 AI 对话 / Embedding / Rerank 模型与隐私设置" icon={<Settings2 size={14} />} onClick={() => setPanel("ai-settings")} />
-          <WbToolButton label="地图配置" ariaLabel="地图配置" tooltip="配置 Web 墨卡托（Google XYZ 切片）底图" icon={<MapIcon size={14} />} onClick={() => setPanel("basemap-settings")} />
-          <WbToolButton label="高清出图" ariaLabel="高清出图" tooltip="超大幅面高清地图配图与后台出图" icon={<Printer size={14} />} onClick={() => { setMapPrintContext(null); setPanel("map-print"); }} />
           <WbToolButton label="审计与诊断" ariaLabel="安全审计与团队配置" tooltip="查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包" icon={<ShieldCheck size={14} />} onClick={() => setPanel("team-diagnostics")} />
+          <Dropdown
+            menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
+            trigger={["click"]}
+            placement="bottomRight"
+            open={moreOpen}
+            onOpenChange={setMoreOpen}
+          >
+            <button
+              type="button"
+              title="展开更多工具（Spatial Harness、模型设置、地图配置、高清出图、远程终端/FTP、网络诊断）"
+              aria-label="更多工具"
+              aria-expanded={moreOpen}
+              className={`wb-tool-btn phase3-more-btn${moreOpen || panel === "ai-settings" || panel === "basemap-settings" || panel === "map-print" ? " is-active" : ""}`}
+            >
+              <span>更多</span>
+              <ChevronDown size={13} />
+            </button>
+          </Dropdown>
           </span>
       </nav>, topbar)}
 
@@ -214,6 +282,43 @@ export default function Phase3Launcher() {
       {panel === "team-diagnostics" && (
         <TeamDiagnosticsModal
           open
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === "er-diagram" && (
+        <ErDiagramModal
+          open
+          connectionId={activeId}
+          connectionName={selected?.name}
+          schemas={schemas}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === "rbac" && (
+        <RbacModal
+          open
+          connectionId={activeId}
+          connectionName={selected?.name}
+          engine={selected?.engine}
+          schemas={schemas}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === "extended-objects" && (
+        <ExtendedObjectsModal
+          open
+          connectionId={activeId}
+          connectionName={selected?.name}
+          engine={selected?.engine}
+          onClose={() => setPanel(null)}
+        />
+      )}
+      {panel === "transaction" && (
+        <TransactionModal
+          open
+          connectionId={activeId}
+          connectionName={selected?.name}
+          engine={selected?.engine}
           onClose={() => setPanel(null)}
         />
       )}

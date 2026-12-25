@@ -1,6 +1,14 @@
-import ExcelJS from "exceljs";
+import type ExcelJS from "exceljs";
 import type { QueryResult } from "./index.js";
 import type { TabularData } from "./format.js";
+
+let excelJsPromise: Promise<typeof ExcelJS> | null = null;
+function loadExcelJs(): Promise<typeof ExcelJS> {
+  if (!excelJsPromise) {
+    excelJsPromise = import("exceljs").then((mod) => mod.default);
+  }
+  return excelJsPromise;
+}
 
 const MAX_SPREADSHEET_BYTES = 50 * 1024 * 1024;
 const MAX_SPREADSHEET_EXPANDED_BYTES = 128 * 1024 * 1024;
@@ -18,7 +26,8 @@ export async function parseExcelWorkbook(content: Uint8Array): Promise<TabularDa
   const archive = Buffer.isBuffer(content) ? content : Buffer.from(content);
   await assertSpreadsheetZipExpansionWithinLimit(archive);
 
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJs();
+  const workbook = new ExcelJSModule.Workbook();
   await workbook.xlsx.load(archive as unknown as Parameters<typeof workbook.xlsx.load>[0]);
   const worksheet = workbook.worksheets[0];
   if (!worksheet) throw new Error("Excel workbook has no worksheets.");
@@ -248,7 +257,8 @@ async function inflateEntrySizeWithinBudget(compressedData: Buffer, remainingBud
 
 export async function queryResultToXlsx(result: QueryResult): Promise<Uint8Array> {
   validateSpreadsheetShape(result.columns.length, result.rows.length, "export");
-  const workbook = new ExcelJS.Workbook();
+  const ExcelJSModule = await loadExcelJs();
+  const workbook = new ExcelJSModule.Workbook();
   workbook.creator = "DB Studio";
   const worksheet = workbook.addWorksheet("Data");
   worksheet.addRow(result.columns);
