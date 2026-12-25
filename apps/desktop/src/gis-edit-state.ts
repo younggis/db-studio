@@ -985,7 +985,33 @@ export function addGcpAndStartMapPickState(
   state: GisEditorState,
   partial?: Partial<Omit<GroundControlPoint, "id">>,
 ): GisEditorState {
-  const { state: addedState, gcpId } = addGcpState(state, partial);
+  // Guard against rapid double-clicks on the reference image while a map pick is still pending.
+  const pendingGcp = state.georef.pickingGcpId
+    ? state.georef.gcps.find((g) => g.id === state.georef.pickingGcpId && !g.enabled)
+    : undefined;
+  if (pendingGcp) {
+    const updated = updateGcpState(state, pendingGcp.id, {
+      pixelX: partial?.pixelX ?? pendingGcp.pixelX,
+      pixelY: partial?.pixelY ?? pendingGcp.pixelY,
+      enabled: false,
+    });
+    return {
+      ...updated,
+      toolMode: "pick_gcp",
+      selectedVertex: null,
+      georef: {
+        ...updated.georef,
+        pickingGcpId: pendingGcp.id,
+        pickingImageGcpId: null,
+      },
+    };
+  }
+
+  // Keep the new GCP disabled until the user picks its real map coordinate so (0, 0) never solves/fits.
+  const { state: addedState, gcpId } = addGcpState(state, {
+    ...partial,
+    enabled: false,
+  });
   return {
     ...addedState,
     toolMode: "pick_gcp",

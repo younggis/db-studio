@@ -1,10 +1,77 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("react", () => ({
+  default: {},
+  useEffect: () => {},
+  useMemo: (fn: () => unknown) => fn(),
+  useRef: (init: unknown) => ({ current: init }),
+  useState: (init: unknown) => [typeof init === "function" ? (init as () => unknown)() : init, () => {}],
+}));
+vi.mock("react/jsx-runtime", () => ({ jsx: () => null, jsxs: () => null, Fragment: () => null }));
+vi.mock("react/jsx-dev-runtime", () => ({ jsxDEV: () => null, Fragment: () => null }));
+vi.mock("antd", () => ({
+  Alert: () => null,
+  AutoComplete: () => null,
+  Button: () => null,
+  Checkbox: () => null,
+  Divider: () => null,
+  Input: () => null,
+  InputNumber: () => null,
+  Modal: () => null,
+  Popconfirm: () => null,
+  Segmented: () => null,
+  Select: () => null,
+  Space: () => null,
+  Switch: () => null,
+  Table: () => null,
+  Tabs: () => null,
+  Tag: () => null,
+  Tooltip: () => null,
+  message: { success: () => {}, error: () => {}, warning: () => {}, info: () => {} },
+}));
+vi.mock("lucide-react", () => ({
+  CheckCircle2: () => null,
+  Database: () => null,
+  FilePlus2: () => null,
+  FileUp: () => null,
+  FolderOpen: () => null,
+  Hand: () => null,
+  Image: () => null,
+  Magnet: () => null,
+  MousePointer: () => null,
+  Move: () => null,
+  Pencil: () => null,
+  Plus: () => null,
+  Redo2: () => null,
+  RefreshCw: () => null,
+  Save: () => null,
+  SearchCode: () => null,
+  Sliders: () => null,
+  Trash2: () => null,
+  Undo2: () => null,
+  Upload: () => null,
+  Wrench: () => null,
+}));
+vi.mock("./GisEditMap", () => ({ default: () => null }));
+vi.mock("./GisGeorefPanel", () => ({ default: () => null }));
+
+import {
+  EDITOR_ENCODING_OPTIONS,
+  buildEditLoadFileOptions,
+  canSubmitVectorFilePick,
+  createInitialVectorFilePickState,
+  executeSyncEditorMutation,
+  formatDetectedEncodingSummary,
+  hasPendingEncodingChange,
+  parseVectorLoadEncodingError,
+} from "./GisEditWorkspace";
 import {
   DEFAULT_WGS84_EXTENT,
   addFeatureState,
+  addGcpAndStartMapPickState,
   addGcpState,
   adjustEdgeState,
   applyWriteBackResultState,
@@ -24,6 +91,7 @@ import {
   panEditorExtent,
   redoState,
   repairFeatureGeometry,
+  repairFeatureGeometryState,
   setReferenceImageState,
   setSnapConfigState,
   setToolModeState,
@@ -401,9 +469,227 @@ describe("apps/desktop gis-edit-state acceptance suite", () => {
     });
 
     expect(dbState.session.deletedFeatures).toHaveLength(0);
+    expect(dbState.session.undoStack).toHaveLength(0);
+    expect(dbState.session.redoStack).toHaveLength(0);
     expect(dbState.session.features.every((f) => f.state === "unchanged")).toBe(true);
     const refreshedFeat = dbState.session.features.find((f) => f.clientId === insertedClientId);
     expect(refreshedFeat?.primaryKeyValues).toEqual({ id: 3 });
     expect(refreshedFeat?.properties.id).toBe(3);
+  });
+
+  it("parses encoding errors, builds editLoadFile retry options, and gates modal submission", () => {
+    const presetValues = EDITOR_ENCODING_OPTIONS.map((o) => o.value);
+    expect(presetValues).toContain("");
+    expect(presetValues).toContain("UTF-8");
+    expect(presetValues).toContain("CP936");
+    expect(presetValues).toContain("GB18030");
+    expect(presetValues).toContain("CP950");
+    expect(presetValues).toContain("CP932");
+    expect(presetValues).toContain("ISO-8859-1");
+
+    // Structured GisEncodingBlockedError-like error
+    const structured = parseVectorLoadEncodingError(Object.assign(new Error("blocked"), {
+      code: "garbled-text-blocked",
+      encodingIssue: {
+        code: "garbled-text-blocked",
+        layer: "roads",
+        status: "irrecoverable",
+        fields: ["name"],
+        samples: [{ field: "name", before: "" }],
+        message: "Detected 1 garbled text sample(s).",
+      },
+    }));
+    expect(structured.isEncodingError).toBe(true);
+    expect(structured.isGarbledBlocked).toBe(true);
+    expect(structured.encodingIssue?.layer).toBe("roads");
+    expect(structured.encodingIssue?.samples).toHaveLength(1);
+
+    // Serialized sidecar error message (where only error.message survives IPC)
+    const serializedBlocked = parseVectorLoadEncodingError(
+      new Error("Detected 3 garbled text sample(s) containing irreversible replacement artifacts. Provide a clean source file or explicitly confirm continuing."),
+      { layer: "parcels" },
+    );
+    expect(serializedBlocked.isEncodingError).toBe(true);
+    expect(serializedBlocked.isGarbledBlocked).toBe(true);
+    expect(serializedBlocked.encodingIssue).toMatchObject({
+      code: "garbled-text-blocked",
+      layer: "parcels",
+      status: "irrecoverable",
+    });
+
+    // Uncertain source encoding error
+    const uncertain = parseVectorLoadEncodingError(
+      new Error("Source encoding is uncertain. Preview the attributes and specify --source-encoding before converting."),
+    );
+    expect(uncertain.isEncodingError).toBe(true);
+    expect(uncertain.isGarbledBlocked).toBe(false);
+    expect(uncertain.encodingIssue).toBeUndefined();
+
+    // Non-encoding error should not trigger encoding recovery modal
+    const nonEncoding = parseVectorLoadEncodingError(new Error("ENOENT: no such file or directory"));
+    expect(nonEncoding.isEncodingError).toBe(false);
+    expect(nonEncoding.isGarbledBlocked).toBe(false);
+
+    // Retry options omit blank encoding and false acceptGarbledText
+    expect(buildEditLoadFileOptions({ sourceLayer: "roads", sourceEncoding: "  ", acceptGarbledText: false })).toEqual({
+      sourceLayer: "roads",
+    });
+    expect(buildEditLoadFileOptions({ sourceLayer: "roads", sourceEncoding: " CP936 ", acceptGarbledText: true })).toEqual({
+      sourceLayer: "roads",
+      sourceEncoding: "CP936",
+      acceptGarbledText: true,
+    });
+
+    // Submission gating: blocked when encodingIssue present and neither encoding changed nor acceptGarbledText confirmed
+    const blockedState = {
+      ...createInitialVectorFilePickState(),
+      open: true,
+      filePath: "C:/data/roads.shp",
+      layers: ["roads"],
+      selectedLayer: "roads",
+      sourceEncoding: "",
+      inspectedEncoding: "",
+      acceptGarbledText: false,
+      encodingIssue: serializedBlocked.encodingIssue,
+    };
+    expect(hasPendingEncodingChange(blockedState)).toBe(false);
+    expect(canSubmitVectorFilePick(blockedState)).toBe(false);
+
+    // Switching sourceEncoding unblocks retry
+    const retryWithEncoding = { ...blockedState, sourceEncoding: "GBK" };
+    expect(hasPendingEncodingChange(retryWithEncoding)).toBe(true);
+    expect(canSubmitVectorFilePick(retryWithEncoding)).toBe(true);
+
+    // Confirming acceptGarbledText unblocks retry
+    const retryConfirmed = { ...blockedState, acceptGarbledText: true };
+    expect(canSubmitVectorFilePick(retryConfirmed)).toBe(true);
+
+    // Summary formatting
+    expect(formatDetectedEncodingSummary({
+      detectedEncoding: "CP936",
+      source: "heuristic",
+      confidence: 0.92,
+      warnings: [],
+    })).toContain("92%");
+    expect(formatDetectedEncodingSummary({
+      source: "unknown",
+      confidence: null,
+      warnings: [],
+    })).toContain("未能识别");
+  });
+
+  it("does not prematurely solve with (0,0) or corrupt viewExtent when adding 3rd GCP via addGcpAndStartMapPickState", () => {
+    let state = createNewLayerEditorState({
+      layerName: "georef_pick_test",
+      geometryType: "Polygon",
+      crs: "EPSG:4326",
+    });
+    state = setReferenceImageState(state, {
+      path: "ref.png",
+      width: 200,
+      height: 100,
+      dataUrl: "data:image/png;base64,",
+      format: "png",
+    });
+    state = addGcpState(state, { pixelX: 0, pixelY: 0, mapX: 116.3, mapY: 39.95 }).state;
+    state = addGcpState(state, { pixelX: 200, pixelY: 0, mapX: 116.5, mapY: 39.95 }).state;
+    const extentBeforeThirdImageClick = { ...state.viewExtent };
+
+    // Clicking reference image for the 3rd GCP starts map pick without a map coordinate yet.
+    state = addGcpAndStartMapPickState(state, { pixelX: 200, pixelY: 100 });
+    expect(state.toolMode).toBe("pick_gcp");
+    expect(state.georef.pickingGcpId).toBe("gcp_3");
+    expect(state.georef.solution).toBeNull();
+    expect(state.georef.hasAutoFitted).toBe(false);
+    expect(state.viewExtent).toEqual(extentBeforeThirdImageClick);
+
+    // Completing map pick solves georef and auto-fits to the true Beijing extent (not [0,0]..[116.5,40]).
+    state = assignMapPointToPickingGcpState(state, 116.5, 39.85);
+    expect(state.georef.solution).not.toBeNull();
+    expect(state.georef.hasAutoFitted).toBe(true);
+    expect(state.viewExtent.minX).toBeGreaterThan(116);
+    expect(state.viewExtent.minY).toBeGreaterThan(39);
+
+    // Rapid double-click safety: second image click while pending updates the pending GCP instead of adding a duplicate,
+    // and second map click after pickingGcpId cleared is a safe no-op.
+    const beforeDoubleClickCount = state.georef.gcps.length;
+    state = addGcpAndStartMapPickState(state, { pixelX: 10, pixelY: 10 });
+    state = addGcpAndStartMapPickState(state, { pixelX: 12, pixelY: 14 });
+    expect(state.georef.gcps).toHaveLength(beforeDoubleClickCount + 1);
+    expect(state.georef.gcps[beforeDoubleClickCount]?.pixelX).toBe(12);
+    expect(state.georef.gcps[beforeDoubleClickCount]?.pixelY).toBe(14);
+    expect(state.georef.gcps[beforeDoubleClickCount]?.enabled).toBe(false);
+
+    state = assignMapPointToPickingGcpState(state, 116.31, 39.94);
+    const afterFirstMapClick = state;
+    state = assignMapPointToPickingGcpState(state, 116.31, 39.94);
+    expect(state).toBe(afterFirstMapClick);
+  });
+
+  it("synchronously catches validation errors in executeSyncEditorMutation without corrupting state or committing", () => {
+    const initial = createNewLayerEditorState({
+      layerName: "sync_guard",
+      geometryType: "Polygon",
+      crs: "EPSG:4326",
+      fields: [{ name: "title", dataType: "String", nullable: false, defaultValue: "默认" }],
+    });
+    const withFeat = addFeatureState(initial, {
+      type: "Polygon",
+      coordinates: [[[116.3, 39.9], [116.31, 39.9], [116.31, 39.91], [116.3, 39.9]]],
+    });
+    const stateRef = { current: withFeat };
+    const committed: typeof withFeat[] = [];
+    const errors: string[] = [];
+
+    // 1. Failing schema update (reserved geometry field name)
+    const schemaFail = executeSyncEditorMutation(
+      stateRef,
+      (next) => committed.push(next),
+      (prev) => updateFieldSchemaState(prev, [{ name: "geom", dataType: "String", nullable: true }]),
+      "字段架构校验失败",
+      (msg) => errors.push(msg),
+    );
+    expect(schemaFail.ok).toBe(false);
+    expect(committed).toHaveLength(0);
+    expect(stateRef.current).toBe(withFeat);
+    expect(errors).toHaveLength(1);
+
+    // 2. Failing non-nullable attribute update
+    const attrFail = executeSyncEditorMutation(
+      stateRef,
+      (next) => committed.push(next),
+      (prev) => updateAttributesState(prev, 0, { title: null }),
+      "更新属性失败",
+      (msg) => errors.push(msg),
+    );
+    expect(attrFail.ok).toBe(false);
+    expect(committed).toHaveLength(0);
+    expect(stateRef.current).toBe(withFeat);
+    expect(errors).toHaveLength(2);
+
+    // 3. Failing geometry repair (missing feature)
+    const repairFail = executeSyncEditorMutation(
+      stateRef,
+      (next) => committed.push(next),
+      (prev) => repairFeatureGeometryState(prev, 99),
+      "自动修复几何失败",
+      (msg) => errors.push(msg),
+    );
+    expect(repairFail.ok).toBe(false);
+    expect(committed).toHaveLength(0);
+    expect(errors).toHaveLength(3);
+
+    // 4. Valid mutation commits synchronously and updates stateRef.current immediately
+    const okRes = executeSyncEditorMutation(
+      stateRef,
+      (next) => committed.push(next),
+      (prev) => updateAttributesState(prev, 0, { title: "已更新" }),
+      "更新属性失败",
+      (msg) => errors.push(msg),
+    );
+    expect(okRes.ok).toBe(true);
+    expect(committed).toHaveLength(1);
+    expect(stateRef.current.session.features[0]?.properties.title).toBe("已更新");
+    expect(errors).toHaveLength(3);
   });
 });

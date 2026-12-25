@@ -1,6 +1,6 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Button, Select, Space, Tag, message } from "antd";
-import { Check, Minus, Plus, Scan, X } from "lucide-react";
+import { Check, Layers, Minus, Plus, Scan, X } from "lucide-react";
 import {
   BASEMAPS_CHANGED_EVENT,
   computeVisibleXyzTiles,
@@ -29,17 +29,21 @@ interface GisEditMapProps {
   state: GisEditorState;
   canUndo: boolean;
   canRedo: boolean;
+  hasActiveLayer?: boolean;
+  toolbarLeft?: ReactNode;
+  footerLeft?: ReactNode;
+  emptyLayerOverlay?: ReactNode;
   onViewExtentChange: (extent: ViewExtent) => void;
   onFitLayer: () => void;
   onSelectFeature: (featureIndex: number | null) => void;
   onSelectVertex: (vertex: { partIndex: number; vertexIndex: number } | null) => void;
-  onAddFeature: (geometry: GeoJsonGeometry) => void;
-  onDeleteFeature: (featureIndex: number) => void;
-  onMoveFeature: (featureIndex: number, dx: number, dy: number) => void;
-  onMoveVertex: (featureIndex: number, partIndex: number, vertexIndex: number, newXy: [number, number]) => void;
-  onInsertVertex: (featureIndex: number, partIndex: number, segmentIndex: number, newXy: [number, number]) => void;
-  onDeleteVertex: (featureIndex: number, partIndex: number, vertexIndex: number) => void;
-  onAdjustEdge: (featureIndex: number, partIndex: number, segmentIndex: number, dx: number, dy: number) => void;
+  onAddFeature: (geometry: GeoJsonGeometry) => boolean | void;
+  onDeleteFeature: (featureIndex: number) => boolean | void;
+  onMoveFeature: (featureIndex: number, dx: number, dy: number) => boolean | void;
+  onMoveVertex: (featureIndex: number, partIndex: number, vertexIndex: number, newXy: [number, number]) => boolean | void;
+  onInsertVertex: (featureIndex: number, partIndex: number, segmentIndex: number, newXy: [number, number]) => boolean | void;
+  onDeleteVertex: (featureIndex: number, partIndex: number, vertexIndex: number) => boolean | void;
+  onAdjustEdge: (featureIndex: number, partIndex: number, segmentIndex: number, dx: number, dy: number) => boolean | void;
   onPickGcpPoint: (mapX: number, mapY: number) => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -331,6 +335,10 @@ function GisEditMap({
   state,
   canUndo,
   canRedo,
+  hasActiveLayer = true,
+  toolbarLeft,
+  footerLeft,
+  emptyLayerOverlay,
   onViewExtentChange,
   onFitLayer,
   onSelectFeature,
@@ -502,8 +510,9 @@ function GisEditMap({
         ? { type: "MultiLineString", coordinates: [points] }
         : { type: "LineString", coordinates: points };
       try {
-        onAddFeature(geom);
-        setDraftPoints([]);
+        if (onAddFeature(geom) !== false) {
+          setDraftPoints([]);
+        }
       } catch (err) {
         message.error(err instanceof Error ? err.message : "创建线要素失败");
       }
@@ -519,8 +528,9 @@ function GisEditMap({
         ? { type: "MultiPolygon", coordinates: [[ring]] }
         : { type: "Polygon", coordinates: [ring] };
       try {
-        onAddFeature(geom);
-        setDraftPoints([]);
+        if (onAddFeature(geom) !== false) {
+          setDraftPoints([]);
+        }
       } catch (err) {
         message.error(err instanceof Error ? err.message : "创建多边形失败");
       }
@@ -586,6 +596,7 @@ function GisEditMap({
     if (e.button !== 0) return;
 
     if (state.toolMode === "pick_gcp") {
+      if (!state.georef.pickingGcpId) return;
       const { point } = computeSnappedWorld(rawWorld);
       onPickGcpPoint(point[0], point[1]);
       return;
@@ -898,7 +909,11 @@ function GisEditMap({
       }
       if (state.selectedFeatureIndex !== null) {
         e.preventDefault();
-        onDeleteFeature(state.selectedFeatureIndex);
+        try {
+          onDeleteFeature(state.selectedFeatureIndex);
+        } catch (err) {
+          message.error(err instanceof Error ? err.message : "删除要素失败");
+        }
       }
     }
   }
@@ -915,7 +930,27 @@ function GisEditMap({
       data-testid="gis-edit-map"
     >
       <div className="gxe-map-topbar">
-        <Space size={4}>
+        <div className="gxe-map-topbar-left">
+          {toolbarLeft}
+          {state.toolMode === "draw" && isLineOrPoly && draftPoints.length > 0 && (
+            <Space size={4}>
+              <Button
+                size="small"
+                type="primary"
+                icon={<Check size={12} />}
+                disabled={draftPoints.length < minDrawPts}
+                onClick={() => finishDraw(draftPoints)}
+              >
+                完成 ({draftPoints.length})
+              </Button>
+              <Button size="small" icon={<X size={12} />} onClick={() => setDraftPoints([])}>
+                取消
+              </Button>
+            </Space>
+          )}
+        </div>
+
+        <div className="gxe-map-topbar-right">
           <Button
             size="small"
             icon={<Plus size={13} />}
@@ -932,45 +967,31 @@ function GisEditMap({
             size="small"
             icon={<Scan size={13} />}
             title="缩放至全图"
+            disabled={!hasActiveLayer}
             onClick={onFitLayer}
           />
-          <Tag color="blue" style={{ marginLeft: 4 }}>
-            {state.session.crs} · {state.session.geometryType}
+          <span className="gxe-basemap-picker">
+            <Layers size={13} />
+            <b>底图</b>
+            <Select
+              size="small"
+              aria-label="底图叠加"
+              value={activeBasemap?.id ?? ""}
+              onChange={(val: string) => {
+                setActiveBasemapId(val);
+                saveActiveBasemapId(val);
+              }}
+              style={{ width: 146 }}
+              options={[
+                { value: "", label: "无底图" },
+                ...basemaps.map((b) => ({ value: b.id, label: b.name })),
+              ]}
+            />
+          </span>
+          <Tag color="blue" style={{ margin: 0 }}>
+            {state.session.crs}
           </Tag>
-        </Space>
-
-        <Space size={6}>
-          {state.toolMode === "draw" && isLineOrPoly && draftPoints.length > 0 && (
-            <>
-              <Button
-                size="small"
-                type="primary"
-                icon={<Check size={12} />}
-                disabled={draftPoints.length < minDrawPts}
-                onClick={() => finishDraw(draftPoints)}
-              >
-                完成 ({draftPoints.length})
-              </Button>
-              <Button size="small" icon={<X size={12} />} onClick={() => setDraftPoints([])}>
-                取消
-              </Button>
-            </>
-          )}
-          <Select
-            size="small"
-            aria-label="底图叠加"
-            value={activeBasemap?.id ?? ""}
-            onChange={(val: string) => {
-              setActiveBasemapId(val);
-              saveActiveBasemapId(val);
-            }}
-            style={{ width: 148 }}
-            options={[
-              { value: "", label: "无底图" },
-              ...basemaps.map((b) => ({ value: b.id, label: b.name })),
-            ]}
-          />
-        </Space>
+        </div>
       </div>
 
       {isUnsupportedBasemapCrs && (
@@ -983,6 +1004,9 @@ function GisEditMap({
       )}
 
       <div ref={containerRef} className="gxe-map-canvas-wrap">
+        {!hasActiveLayer && emptyLayerOverlay && (
+          <div className="gxe-empty-layer-overlay">{emptyLayerOverlay}</div>
+        )}
         <svg
           ref={svgRef}
           className={`gxe-edit-svg tool-${state.toolMode}`}
@@ -1262,21 +1286,25 @@ function GisEditMap({
       </div>
 
       <div className="gxe-map-footer">
-        <span>
-          {state.toolMode === "draw"
-            ? isLineOrPoly
-              ? "左键落点 · 双击 / Enter /「完成」结束绘制 · Backspace 退回 · Esc 取消"
-              : "左键点击地图落点新建要素"
-            : state.toolMode === "select"
-              ? "点击选择要素 · 拖动平移要素 · Delete 删除要素"
-              : state.toolMode === "edit_vertices"
-                ? "拖动节点调整形状 · 点击线段「+」插入节点 · 选中节点按 Delete 删除"
-                : state.toolMode === "adjust_edge"
-                  ? "悬停高亮边界线段 · 拖动平移边界"
-                  : state.toolMode === "pick_gcp"
-                    ? "点击地图拾取当前控制点的地理坐标（支持捕捉）"
-                    : "左键拖动平移 · 滚轮缩放"}
-        </span>
+        <div className="gxe-map-footer-left">
+          {footerLeft ?? (
+            <span>
+              {state.toolMode === "draw"
+                ? isLineOrPoly
+                  ? "左键落点 · 双击 / Enter /「完成」结束绘制 · Backspace 退回 · Esc 取消"
+                  : "左键点击地图落点新建要素"
+                : state.toolMode === "select"
+                  ? "点击选择要素 · 拖动平移要素 · Delete 删除要素"
+                  : state.toolMode === "edit_vertices"
+                    ? "拖动节点调整形状 · 点击线段「+」插入节点 · 选中节点按 Delete 删除"
+                    : state.toolMode === "adjust_edge"
+                      ? "悬停高亮边界线段 · 拖动平移边界"
+                      : state.toolMode === "pick_gcp"
+                        ? "点击地图拾取当前控制点的地理坐标（支持捕捉）"
+                        : "左键拖动平移 · 滚轮缩放"}
+            </span>
+          )}
+        </div>
         <span className="gxe-map-coords">
           {cursorWorld ? `X ${fmtCoord(cursorWorld[0])} · Y ${fmtCoord(cursorWorld[1])}` : state.session.crs}
         </span>

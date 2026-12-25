@@ -661,6 +661,7 @@ pub struct GisEditorState {
     pub load_warnings: Vec<String>,
     pub spatial_type: String,
     pub srid: i32,
+    pub source_database: Option<String>,
     pub last_error: Option<String>,
     pub pending_viewport_fit: Option<[f64; 4]>,
     pub active_color: Color32,
@@ -705,6 +706,7 @@ impl GisEditorState {
             load_warnings: Vec::new(),
             spatial_type: "geometry".into(),
             srid,
+            source_database: None,
             last_error: None,
             pending_viewport_fit: Some(init_bounds),
             active_color: Color32::from_rgb(0x25, 0x63, 0xEB),
@@ -752,6 +754,7 @@ impl GisEditorState {
             load_warnings,
             spatial_type: spatial_type.unwrap_or_else(|| "geometry".into()),
             srid: resolved_srid,
+            source_database: None,
             last_error: None,
             pending_viewport_fit: Some(bounds),
             active_color: Color32::from_rgb(0x25, 0x63, 0xEB),
@@ -1115,6 +1118,17 @@ impl GisEditorState {
                 self.last_error = Some(s.clone());
                 s
             })?;
+        self.revision += 1;
+        self.last_error = None;
+        Ok(())
+    }
+
+    pub fn update_field_schema(&mut self, fields: Vec<EditFieldDef>) -> Result<(), String> {
+        self.session.update_field_schema(fields).map_err(|e| {
+            let s = e.to_string();
+            self.last_error = Some(s.clone());
+            s
+        })?;
         self.revision += 1;
         self.last_error = None;
         Ok(())
@@ -2092,5 +2106,22 @@ mod tests {
         assert!(ed.redo());
         assert_eq!(ed.session.features[0].state, FeatureSyncState::Updated);
         assert!(ed.validation_status.as_ref().unwrap().valid);
+    }
+
+    #[test]
+    fn encodes_rgba_to_png_bytes_roundtrip_and_rejects_bad_dims() {
+        let rgba = vec![
+            255, 0, 0, 255, 0, 255, 0, 255,
+            0, 0, 255, 255, 255, 255, 255, 255,
+        ];
+        let png = encode_rgba_to_png_bytes(2, 2, &rgba).unwrap();
+        let decoded =
+            decode_reference_image_from_bytes(&png, "roundtrip.png", MAX_REFERENCE_IMAGE_DIM)
+                .unwrap();
+        assert_eq!(decoded.width, 2);
+        assert_eq!(decoded.height, 2);
+        assert_eq!(decoded.rgba, rgba);
+
+        assert!(encode_rgba_to_png_bytes(4, 4, &rgba).is_err());
     }
 }

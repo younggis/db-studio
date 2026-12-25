@@ -79,6 +79,18 @@ describe("edit-kernel differential parity & scale probes", () => {
     }
   });
 
+  it("throws consistent finite-coordinate validation error for NaN GCPs between TS fallback and native addon", () => {
+    const badGcps = [
+      { id: "g1", pixelX: Number.NaN, pixelY: 0, mapX: 0, mapY: 0, enabled: true },
+      { id: "g2", pixelX: 10, pixelY: 0, mapX: 10, mapY: 0, enabled: true },
+      { id: "g3", pixelX: 0, pixelY: 10, mapX: 0, mapY: 10, enabled: true },
+    ];
+    expect(() => solveGeorefWithNativeFallback(badGcps, "affine", undefined, undefined, cliEnv)).toThrow(/无效坐标/);
+    if (nativeAddon) {
+      expect(() => solveGeorefWithNativeFallback(badGcps, "affine", undefined, undefined, rustEnv)).toThrow(/无效坐标/);
+    }
+  });
+
   it("matches Polynomial2 georeference and structural geometry validation between TS and Rust", () => {
     const gcps = [
       [0, 0], [100, 0], [200, 10], [10, 100], [110, 55], [195, 105], [60, 85],

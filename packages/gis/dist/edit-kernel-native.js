@@ -39,22 +39,37 @@ export function snapPointWithNativeFallback(input, env = process.env) {
     return index.snap(input.cursor, scale, config, input.excludeVertex);
 }
 export function solveGeorefWithNativeFallback(gcps, mode = "affine", imageWidth, imageHeight, env = process.env) {
+    const activeGcps = [];
+    for (const g of gcps) {
+        if (!g.enabled)
+            continue;
+        if (![g.pixelX, g.pixelY, g.mapX, g.mapY].every(Number.isFinite)) {
+            throw new Error(`控制点 ${g.id} 包含无效坐标`);
+        }
+        activeGcps.push(g);
+    }
     if (resolveGisEngineMode(env) !== "cli") {
         const addon = loadGisNativeAddon(env);
         if (addon?.solveGeorefJson) {
             return JSON.parse(addon.solveGeorefJson(JSON.stringify({
-                gcps,
+                gcps: activeGcps,
                 mode,
                 imageWidth: imageWidth !== undefined && Number.isFinite(imageWidth) ? imageWidth : null,
                 imageHeight: imageHeight !== undefined && Number.isFinite(imageHeight) ? imageHeight : null,
             })));
         }
     }
-    return solveGeoreference(gcps, mode, imageWidth, imageHeight);
+    return solveGeoreference(activeGcps, mode, imageWidth, imageHeight);
 }
 export function applyGeorefPointWithNativeFallback(solution, direction, x, y, env = process.env) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) {
         throw new Error(direction === "pixelToMap" ? "像素坐标必须为有限数值" : "地理坐标必须为有限数值");
+    }
+    if (solution.mode === "affine" && !solution.affine) {
+        throw new Error("Missing affine coefficients in GeorefSolution");
+    }
+    if (solution.mode === "polynomial2" && !solution.poly2) {
+        throw new Error("Missing poly2 coefficients in GeorefSolution");
     }
     if (resolveGisEngineMode(env) !== "cli") {
         const addon = loadGisNativeAddon(env);

@@ -264,6 +264,18 @@ enum BgEvent {
     GisOpDone(Result<String, String>),
     MigrateDone(Result<String, String>),
     GisEditLayerLoaded(Result<gis_editor::LoadedEditorData, String>),
+    GisEditVectorLayerPick {
+        path: String,
+        layers: Vec<gis_editor::VectorLayerChoice>,
+        source_encoding: String,
+    },
+    GisEditEncodingBlocked {
+        path: String,
+        layer_name: Option<String>,
+        source_encoding: String,
+        issue: gis_core::encoding::EncodingIssue,
+        warnings: Vec<String>,
+    },
     GisEditRefImageLoaded(Result<map_editor::DecodedReferenceImage, String>),
     GisEditExportDone(Result<String, String>),
     GisEditSaveNewDone(Result<db_core::spatial_edit::SaveSpatialTableResult, String>),
@@ -2006,6 +2018,46 @@ impl DbStudioNextApp {
                         }
                     }
                 }
+                BgEvent::GisEditVectorLayerPick {
+                    path,
+                    layers,
+                    source_encoding,
+                } => {
+                    self.gis_editor.busy = false;
+                    self.gis_editor.busy_label.clear();
+                    let first = layers.first().map(|l| l.name.clone()).unwrap_or_default();
+                    self.gis_editor.layer_pick_modal = gis_editor::LayerPickModalState {
+                        open: true,
+                        path,
+                        layers,
+                        selected_layer: first,
+                        source_encoding,
+                    };
+                    self.status_text = "检测到多图层矢量文件，请选择要加载的图层".into();
+                }
+                BgEvent::GisEditEncodingBlocked {
+                    path,
+                    layer_name,
+                    source_encoding,
+                    issue,
+                    warnings,
+                } => {
+                    self.gis_editor.busy = false;
+                    self.gis_editor.busy_label.clear();
+                    self.gis_editor.encoding_recovery_modal = gis_editor::EncodingRecoveryModalState {
+                        open: true,
+                        path,
+                        layer_name,
+                        attempted_encoding: source_encoding.clone(),
+                        source_encoding,
+                        accept_garbled_text: false,
+                        issue: Some(issue.clone()),
+                        warnings,
+                    };
+                    let msg = format!("打开矢量文件需要编码确认：{}", issue.message);
+                    self.status_text = msg.clone();
+                    self.push_toast(ToastKind::Warning, msg);
+                }
                 BgEvent::GisEditRefImageLoaded(res) => {
                     self.gis_editor.busy = false;
                     self.gis_editor.busy_label.clear();
@@ -2073,6 +2125,7 @@ impl DbStudioNextApp {
                             self.gis_editor.busy = false;
                             self.gis_editor.busy_label.clear();
                             let msg = format!("写回原表失败：{e}");
+                            self.gis_editor.editor.last_error = Some(msg.clone());
                             self.status_text = msg.clone();
                             self.push_toast(ToastKind::Error, msg);
                         }
@@ -3417,6 +3470,139 @@ impl DbStudioNextApp {
         self.start_gis_preview(layer_name);
     }
 
+    fn execute_gis_editor_vector_load(
+        path: &str,
+        layer_name: Option<&str>,
+        source_encoding: &str,
+        accept_garbled_text: bool,
+    ) -> BgEvent {
+        let layers = layer_name.map(|l| vec![l.to_string()]).unwrap_or_default();
+        match prepare_gis_encoding(path, source_encoding, layers, accept_garbled_text, false) {
+            Err(GisEncodingError::Blocked { issue, warnings }) => {
+                BgEvent::GisEditEncodingBlocked {
+                    path: path.to_string(),
+                    layer_name: layer_name.map(str::to_string),
+                    source_encoding: source_encoding.to_string(),
+                    issue,
+                    warnings,
+                }
+            }
+            Err(GisEncodingError::Other(e)) => {
+                BgEvent::GisEditLayerLoaded(Err(format!("准备矢量文件编码失败: {e}")))
+            }
+            Ok(prep) => {
+                let gdal_path = prep.prepared.path.display().to_string();
+                let open_opts = prep.prepared.open_options.clone();
+                let env = prep.prepared.env.clone();
+                let mut warnings = prep.warnings;
+                if let Some(ref issue) = prep.issue {
+                    if !warnings.iter().any(|w| w == &issue.message) {
+                        warnings.push(issue.message.clone());
+                    }
+                }
+                let enc_opt = (!source_encoding.trim().is_empty())
+                    .then(|| source_encoding.trim().to_string());
+                let out = gis_editor::load_vector_file_for_editor(
+                    path,
+                    &gdal_path,
+                    open_opts,
+                    env,
+                    None,
+                    enc_opt,
+                    layer_name,
+                    warnings,
+                );
+                cleanup_prepared_copy(&prep.prepared, std::path::Path::new(path));
+                BgEvent::GisEditLayerLoaded(out)
+            }
+        }
+    }
+
+    fn spawn_gis_editor_inspect_and_load(&mut self, path: String, source_encoding: String) {
+        self.gis_editor.busy = true;
+        self.gis_editor.busy_label = "正在检视矢量文件图层…".into();
+        let tx = self.tx.clone();
+        self.rt.spawn_blocking(move || {
+            let inspect_res = match prepare_gis_encoding(&path, &source_encoding, Vec::new(), true, true) {
+                Ok(prep) => {
+                    let gdal_path = prep.prepared.path.display().to_string();
+                    let open_options = prep.prepared.open_options.clone();
+                    let env = prep.prepared.env.clone();
+                    let r = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                        path: gdal_path,
+                        open_options,
+                        gdal_bin: None,
+                        env,
+                    });
+                    cleanup_prepared_copy(&prep.prepared, std::path::Path::new(&path));
+                    r
+                }
+                Err(_) => gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                    path: path.clone(),
+                    open_options: Vec::new(),
+                    gdal_bin: None,
+                    env: BTreeMap::new(),
+                }),
+            };
+
+            let inspect = match inspect_res {
+                Ok(info) => info,
+                Err(e) => {
+                    let _ = tx.send(BgEvent::GisEditLayerLoaded(Err(format!("读取矢量文件失败: {e}"))));
+                    return;
+                }
+            };
+
+            let geom_layers: Vec<gis_editor::VectorLayerChoice> = inspect
+                .layers
+                .iter()
+                .filter(|l| l.geometry_type.is_some())
+                .map(|l| gis_editor::VectorLayerChoice {
+                    name: l.name.clone(),
+                    geometry_type: l.geometry_type.clone(),
+                    feature_count: l.feature_count,
+                })
+                .collect();
+            let candidate_layers = if geom_layers.is_empty() {
+                inspect
+                    .layers
+                    .iter()
+                    .map(|l| gis_editor::VectorLayerChoice {
+                        name: l.name.clone(),
+                        geometry_type: l.geometry_type.clone(),
+                        feature_count: l.feature_count,
+                    })
+                    .collect()
+            } else {
+                geom_layers
+            };
+
+            if candidate_layers.is_empty() {
+                let _ = tx.send(BgEvent::GisEditLayerLoaded(Err(
+                    "矢量文件中未包含任何图层".to_string(),
+                )));
+                return;
+            }
+            if candidate_layers.len() > 1 {
+                let _ = tx.send(BgEvent::GisEditVectorLayerPick {
+                    path,
+                    layers: candidate_layers,
+                    source_encoding,
+                });
+                return;
+            }
+
+            let single_layer = candidate_layers[0].name.clone();
+            let ev = Self::execute_gis_editor_vector_load(
+                &path,
+                Some(&single_layer),
+                &source_encoding,
+                false,
+            );
+            let _ = tx.send(ev);
+        });
+    }
+
     fn dispatch_gis_editor_action(&mut self, action: gis_editor::GisEditorAction) {
         match action {
             gis_editor::GisEditorAction::None => {}
@@ -3426,7 +3612,7 @@ impl DbStudioNextApp {
                     msg,
                 );
             }
-            gis_editor::GisEditorAction::OpenVectorFile => {
+            gis_editor::GisEditorAction::OpenVectorFile { source_encoding } => {
                 let Some(p) = rfd::FileDialog::new()
                     .add_filter(
                         "矢量文件",
@@ -3440,41 +3626,38 @@ impl DbStudioNextApp {
                 else {
                     return;
                 };
-                let path = p.display().to_string();
+                self.spawn_gis_editor_inspect_and_load(
+                    p.display().to_string(),
+                    source_encoding.unwrap_or_default(),
+                );
+            }
+            gis_editor::GisEditorAction::OpenVectorFolder { source_encoding } => {
+                let Some(d) = rfd::FileDialog::new().pick_folder() else {
+                    return;
+                };
+                self.spawn_gis_editor_inspect_and_load(
+                    d.display().to_string(),
+                    source_encoding.unwrap_or_default(),
+                );
+            }
+            gis_editor::GisEditorAction::LoadVectorFile {
+                path,
+                layer_name,
+                source_encoding,
+                accept_garbled_text,
+            } => {
                 self.gis_editor.busy = true;
                 self.gis_editor.busy_label = "正在加载矢量文件…".into();
                 let tx = self.tx.clone();
-                let enc_override = self.gis_encoding.clone();
-                let accept = self.gis_accept_garbled_text;
+                let enc = source_encoding.unwrap_or_default();
                 self.rt.spawn_blocking(move || {
-                    let res = match prepare_gis_encoding(&path, &enc_override, Vec::new(), accept, true) {
-                        Ok(prep) => {
-                            let gdal_path = prep.prepared.path.display().to_string();
-                            let open_opts = prep.prepared.open_options.clone();
-                            let env = prep.prepared.env.clone();
-                            let out = gis_editor::load_vector_file_for_editor(
-                                &path,
-                                &gdal_path,
-                                open_opts,
-                                env,
-                                None,
-                                (!enc_override.trim().is_empty()).then(|| enc_override.trim().to_string()),
-                                prep.warnings,
-                            );
-                            cleanup_prepared_copy(&prep.prepared, std::path::Path::new(&path));
-                            out
-                        }
-                        Err(_) => gis_editor::load_vector_file_for_editor(
-                            &path,
-                            &path,
-                            Vec::new(),
-                            BTreeMap::new(),
-                            None,
-                            None,
-                            Vec::new(),
-                        ),
-                    };
-                    let _ = tx.send(BgEvent::GisEditLayerLoaded(res));
+                    let ev = Self::execute_gis_editor_vector_load(
+                        &path,
+                        layer_name.as_deref(),
+                        &enc,
+                        accept_garbled_text,
+                    );
+                    let _ = tx.send(ev);
                 });
             }
             gis_editor::GisEditorAction::LoadDbTable {
@@ -3490,6 +3673,7 @@ impl DbStudioNextApp {
                 self.gis_editor.busy_label = format!("正在加载数据表 {table}…");
                 let tx = self.tx.clone();
                 let conn_id = profile.id.clone();
+                let source_db = profile.database.clone();
                 self.rt.spawn(async move {
                     let res = db_core::spatial_edit::load_spatial_table(
                         &profile,
@@ -3500,7 +3684,11 @@ impl DbStudioNextApp {
                     )
                     .await
                     .map_err(|e| e.to_string())
-                    .and_then(|loaded| gis_editor::load_db_layer_into_editor_data(&conn_id, loaded));
+                    .and_then(|loaded| {
+                        let mut data = gis_editor::load_db_layer_into_editor_data(&conn_id, loaded)?;
+                        data.source_database = source_db;
+                        Ok(data)
+                    });
                     let _ = tx.send(BgEvent::GisEditLayerLoaded(res));
                 });
             }
@@ -3516,6 +3704,7 @@ impl DbStudioNextApp {
                 self.gis_editor.busy_label = "正在执行 SQL 查询并加载空间图层…".into();
                 let tx = self.tx.clone();
                 let conn_id = profile.id.clone();
+                let source_db = profile.database.clone();
                 self.rt.spawn(async move {
                     let res = db_core::spatial_edit::load_spatial_query(
                         &profile,
@@ -3525,12 +3714,17 @@ impl DbStudioNextApp {
                     )
                     .await
                     .map_err(|e| e.to_string())
-                    .and_then(|loaded| gis_editor::load_db_layer_into_editor_data(&conn_id, loaded));
+                    .and_then(|loaded| {
+                        let mut data = gis_editor::load_db_layer_into_editor_data(&conn_id, loaded)?;
+                        data.source_database = source_db;
+                        Ok(data)
+                    });
                     let _ = tx.send(BgEvent::GisEditLayerLoaded(res));
                 });
             }
             gis_editor::GisEditorAction::ExportVectorFile {
                 output_path,
+                target_layer_name,
                 target_crs,
                 target_encoding,
             } => {
@@ -3543,7 +3737,7 @@ impl DbStudioNextApp {
                         &session,
                         &output_path,
                         None,
-                        None,
+                        target_layer_name.as_deref(),
                         Some(&session.crs),
                         target_crs.as_deref(),
                         target_encoding.as_deref(),
@@ -3555,6 +3749,8 @@ impl DbStudioNextApp {
                 });
             }
             gis_editor::GisEditorAction::SaveAsNewDbTable {
+                connection_id,
+                database,
                 schema,
                 table,
                 geometry_column,
@@ -3562,10 +3758,20 @@ impl DbStudioNextApp {
                 create_spatial_index,
                 overwrite,
             } => {
-                let Some(profile) = self.effective_profile() else {
-                    self.push_toast(ToastKind::Warning, "请先选择数据库连接");
-                    return;
+                let mut profile = match connection_id
+                    .as_deref()
+                    .and_then(|cid| self.connections.iter().find(|c| c.id == cid).cloned())
+                    .or_else(|| self.effective_profile())
+                {
+                    Some(p) => p,
+                    None => {
+                        self.push_toast(ToastKind::Warning, "请先选择目标数据库连接");
+                        return;
+                    }
                 };
+                if let Some(db) = database.filter(|d| !d.trim().is_empty()) {
+                    profile.database = Some(db);
+                }
                 let req = self.gis_editor.build_save_new_request(
                     schema,
                     table.clone(),
@@ -3575,7 +3781,7 @@ impl DbStudioNextApp {
                     overwrite,
                 );
                 self.gis_editor.busy = true;
-                self.gis_editor.busy_label = format!("正在另存为新表 {table}…");
+                self.gis_editor.busy_label = format!("正在另存为新表 {} · {table}…", profile.name);
                 let tx = self.tx.clone();
                 self.rt.spawn(async move {
                     let res = db_core::spatial_edit::save_layer_as_new_table(&profile, &req)
@@ -3585,13 +3791,24 @@ impl DbStudioNextApp {
                 });
             }
             gis_editor::GisEditorAction::WriteBackDb => {
-                let Some(profile) = self.effective_profile() else {
-                    self.push_toast(ToastKind::Warning, "请先选择数据库连接");
-                    return;
+                let profile = match gis_editor::resolve_write_back_profile(
+                    &self.connections,
+                    &self.gis_editor.editor.session,
+                    self.gis_editor.editor.source_database.as_deref(),
+                ) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        self.gis_editor.editor.last_error = Some(e.clone());
+                        self.status_text = e.clone();
+                        self.push_toast(ToastKind::Error, e);
+                        return;
+                    }
                 };
                 let req = match self.gis_editor.build_write_back_request() {
                     Ok(r) => r,
                     Err(e) => {
+                        self.gis_editor.editor.last_error = Some(e.clone());
+                        self.status_text = e.clone();
                         self.push_toast(ToastKind::Warning, e);
                         return;
                     }
@@ -9757,6 +9974,7 @@ impl DbStudioNextApp {
                         ui,
                         &egui_ctx,
                         &mut self.gis_editor,
+                        &self.connections,
                         active_prof.as_ref(),
                         &active_sch,
                         &table_names,
@@ -21255,6 +21473,36 @@ mod encoding_integration_tests {
         .expect("layer-scoped prepare");
         assert!(prep.summary.contains("UTF-8"), "summary={}", prep.summary);
         prep.prepared.cleanup();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gis_editor_vector_load_surfaces_encoding_blocked_instead_of_swallowing() {
+        let dir = test_dir("editor-enc-blocked");
+        let csv = dir.join("garbled.csv");
+        // Write UTF-8 bytes containing irreversible mojibake markers ("锟斤拷" / "ï¿½")
+        std::fs::write(&csv, "name,city,x,y\r\n\"锟斤拷\",\"ï¿½\",116.4,39.9\r\n").unwrap();
+        let path_str = csv.to_str().unwrap();
+
+        match DbStudioNextApp::execute_gis_editor_vector_load(path_str, None, "", false) {
+            BgEvent::GisEditEncodingBlocked {
+                path,
+                issue,
+                ..
+            } => {
+                assert_eq!(path, path_str);
+                assert_eq!(issue.status, "irrecoverable");
+            }
+            other => panic!("expected GisEditEncodingBlocked, got {:?}", std::mem::discriminant(&other)),
+        }
+
+        // Confirming accept_garbled_text=true unblocks encoding prep (proceeding to GDAL load)
+        match DbStudioNextApp::execute_gis_editor_vector_load(path_str, None, "", true) {
+            BgEvent::GisEditEncodingBlocked { .. } => {
+                panic!("accept_garbled_text=true should not return GisEditEncodingBlocked");
+            }
+            _ => {}
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

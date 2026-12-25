@@ -865,6 +865,92 @@ fn field_type_sql(engine: DatabaseEngine, ft: SpatialFieldType, width: Option<u3
     }
 }
 
+fn save_field_type_sql(engine: DatabaseEngine, f: &SpatialEditFieldDef) -> String {
+    let base = field_type_sql(engine, f.data_type, f.width);
+    if f.primary_key && f.data_type == SpatialFieldType::String {
+        match engine {
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb if base == "TEXT" => {
+                return "VARCHAR(255)".into();
+            }
+            DatabaseEngine::Sqlserver if base == "NVARCHAR(MAX)" => {
+                return "NVARCHAR(255)".into();
+            }
+            _ => {}
+        }
+    }
+    base
+}
+
+fn append_save_field_defs(
+    engine: DatabaseEngine,
+    fields: &[SpatialEditFieldDef],
+    col_defs: &mut Vec<String>,
+) -> Vec<String> {
+    let pk_count = fields.iter().filter(|f| f.primary_key).count();
+    let single_pk = pk_count == 1;
+    let mut col_types = Vec::with_capacity(fields.len());
+    for f in fields {
+        let q = quote_ident(engine, &f.name);
+        let ty = save_field_type_sql(engine, f);
+        col_types.push(ty.clone());
+        let pk_suffix = if f.primary_key && single_pk {
+            " PRIMARY KEY"
+        } else {
+            ""
+        };
+        let null_suffix = if f.primary_key && !single_pk {
+            " NOT NULL"
+        } else if f.nullable || f.primary_key {
+            ""
+        } else {
+            " NOT NULL"
+        };
+        col_defs.push(format!("{q} {ty}{pk_suffix}{null_suffix}"));
+    }
+    col_types
+}
+
+fn append_composite_pk_constraint(
+    engine: DatabaseEngine,
+    fields: &[SpatialEditFieldDef],
+    col_defs: &mut Vec<String>,
+) {
+    let pk_cols: Vec<String> = fields
+        .iter()
+        .filter(|f| f.primary_key)
+        .map(|f| quote_ident(engine, &f.name))
+        .collect();
+    if pk_cols.len() > 1 {
+        col_defs.push(format!("PRIMARY KEY ({})", pk_cols.join(", ")));
+    }
+}
+
+fn resolve_query_geometry_column(
+    col_names: &[String],
+    detected_geom_cols: Vec<String>,
+    geom_col_opt: Option<&str>,
+) -> Result<(String, Vec<String>)> {
+    if let Some(req_col) = geom_col_opt {
+        let resolved = col_names
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(req_col))
+            .cloned()
+            .ok_or_else(|| DbError::Query(format!("查询结果中不存在几何列 '{req_col}'。")))?;
+        let mut available = detected_geom_cols;
+        if !available.iter().any(|n| n.eq_ignore_ascii_case(&resolved)) {
+            available.push(resolved.clone());
+        }
+        return Ok((resolved, available));
+    }
+    if detected_geom_cols.is_empty() {
+        return Err(DbError::Query(
+            "SQL 查询结果中未检测到有效的空间几何列。".into(),
+        ));
+    }
+    let first = detected_geom_cols[0].clone();
+    Ok((first, detected_geom_cols))
+}
+
 fn is_pg_spatial_type(data_type: &str) -> bool {
     let t = data_type.trim().to_ascii_lowercase();
     t == "geometry" || t == "geography" || t == "user-defined"
@@ -2294,37 +2380,22 @@ fn sqlite_load_spatial_query(
         raw_rows.push(row_cells);
     }
 
-    let mut available_geom_cols: Vec<String> = col_names
+    let mut detected_geom_cols: Vec<String> = col_names
         .iter()
         .enumerate()
         .filter(|(i, _)| geom_hits[*i] > 0)
         .map(|(_, name)| name.clone())
         .collect();
-    if available_geom_cols.is_empty() {
+    if detected_geom_cols.is_empty() && geom_col_opt.is_none() {
         for name in &col_names {
             let l = name.to_ascii_lowercase();
             if l == "geom" || l == "geometry" || l == "wkb_geometry" || l == "the_geom" || l == "shape" {
-                available_geom_cols.push(name.clone());
+                detected_geom_cols.push(name.clone());
             }
         }
     }
-    if available_geom_cols.is_empty() {
-        return Err(DbError::Query(
-            "SQL 查询结果中未检测到有效的空间几何列。".into(),
-        ));
-    }
-
-    let geom_col = match geom_col_opt {
-        Some(c) if col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) => col_names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case(c))
-            .cloned()
-            .unwrap(),
-        Some(c) => {
-            return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。")));
-        }
-        None => available_geom_cols[0].clone(),
-    };
+    let (geom_col, available_geom_cols) =
+        resolve_query_geometry_column(&col_names, detected_geom_cols, geom_col_opt)?;
     let geom_idx = col_names.iter().position(|n| n == &geom_col).unwrap();
 
     let mut detected_srid = None;
@@ -2535,19 +2606,10 @@ fn sqlite_save_new_table(path: &str, req: &SaveSpatialTableRequest) -> Result<Sa
     if !has_pk_or_fid {
         col_defs.push("\"fid\" INTEGER PRIMARY KEY AUTOINCREMENT".to_string());
     }
-    for f in &req.fields {
-        let q = quote_ident(DatabaseEngine::Sqlite, &f.name);
-        let ty = field_type_sql(DatabaseEngine::Sqlite, f.data_type, f.width);
-        let pk_suffix = if f.primary_key && req.fields.iter().filter(|x| x.primary_key).count() == 1 {
-            " PRIMARY KEY"
-        } else {
-            ""
-        };
-        let null_suffix = if f.nullable || f.primary_key { "" } else { " NOT NULL" };
-        col_defs.push(format!("{q} {ty}{pk_suffix}{null_suffix}"));
-    }
+    append_save_field_defs(DatabaseEngine::Sqlite, &req.fields, &mut col_defs);
     let q_geom = quote_ident(DatabaseEngine::Sqlite, &req.geometry_column);
     col_defs.push(format!("{q_geom} BLOB"));
+    append_composite_pk_constraint(DatabaseEngine::Sqlite, &req.fields, &mut col_defs);
 
     let q_table = quote_ident(DatabaseEngine::Sqlite, &req.table);
     tx.execute(&format!("CREATE TABLE {q_table} ({})", col_defs.join(", ")), [])?;
@@ -3122,21 +3184,24 @@ async fn pg_load_spatial_query(
         })
         .collect();
 
-    let mut available_geom_cols: Vec<String> =
+    if let Some(c) = geom_col_opt {
+        if !col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) {
+            return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。")));
+        }
+    }
+
+    let available_geom_cols: Vec<String> =
         typed_geom_cols.iter().map(|(n, _)| n.clone()).collect();
 
-    if !available_geom_cols.is_empty() {
-        let geom_col = match geom_col_opt {
-            Some(c) if col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) => col_names
+    if !available_geom_cols.is_empty()
+        && geom_col_opt.is_none_or(|c| {
+            available_geom_cols
                 .iter()
-                .find(|n| n.eq_ignore_ascii_case(c))
-                .cloned()
-                .unwrap(),
-            Some(c) => {
-                return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。")));
-            }
-            None => available_geom_cols[0].clone(),
-        };
+                .any(|n| n.eq_ignore_ascii_case(c))
+        })
+    {
+        let (geom_col, available_geom_cols) =
+            resolve_query_geometry_column(&col_names, available_geom_cols, geom_col_opt)?;
         let spatial_type = typed_geom_cols
             .iter()
             .find(|(n, _)| n == &geom_col)
@@ -3316,26 +3381,14 @@ async fn pg_load_spatial_query(
         decoded_rows.push(cells);
     }
 
-    available_geom_cols = col_names
+    let detected_geom_cols: Vec<String> = col_names
         .iter()
         .enumerate()
         .filter(|(i, _)| geom_hits[*i] > 0)
         .map(|(_, c)| c.clone())
         .collect();
-    if available_geom_cols.is_empty() {
-        return Err(DbError::Query(
-            "SQL 查询结果中未检测到有效的空间几何列。".into(),
-        ));
-    }
-    let geom_col = match geom_col_opt {
-        Some(c) if col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) => col_names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case(c))
-            .cloned()
-            .unwrap(),
-        Some(c) => return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。"))),
-        None => available_geom_cols[0].clone(),
-    };
+    let (geom_col, available_geom_cols) =
+        resolve_query_geometry_column(&col_names, detected_geom_cols, geom_col_opt)?;
     let geom_idx = col_names.iter().position(|n| n == &geom_col).unwrap();
     let fields: Vec<SpatialEditFieldDef> = col_names
         .iter()
@@ -3472,19 +3525,7 @@ async fn pg_save_new_table(
     if !has_pk_or_fid {
         col_defs.push("\"fid\" BIGSERIAL PRIMARY KEY".to_string());
     }
-    let mut col_pg_types: Vec<String> = Vec::with_capacity(req.fields.len());
-    for f in &req.fields {
-        let q = quote_ident(profile.engine, &f.name);
-        let ty = field_type_sql(profile.engine, f.data_type, f.width);
-        col_pg_types.push(ty.clone());
-        let pk_suffix = if f.primary_key && req.fields.iter().filter(|x| x.primary_key).count() == 1 {
-            " PRIMARY KEY"
-        } else {
-            ""
-        };
-        let null_suffix = if f.nullable || f.primary_key { "" } else { " NOT NULL" };
-        col_defs.push(format!("{q} {ty}{pk_suffix}{null_suffix}"));
-    }
+    let col_pg_types = append_save_field_defs(profile.engine, &req.fields, &mut col_defs);
     let spatial_type = req.spatial_type.as_deref().unwrap_or("geometry");
     let q_geom = quote_ident(profile.engine, &req.geometry_column);
     let geom_col_def = if spatial_type == "geography" {
@@ -3493,6 +3534,7 @@ async fn pg_save_new_table(
         format!("{q_geom} geometry(Geometry, {})", req.srid)
     };
     col_defs.push(geom_col_def);
+    append_composite_pk_constraint(profile.engine, &req.fields, &mut col_defs);
 
     tx.batch_execute(&format!("CREATE TABLE {q_table} ({})", col_defs.join(", ")))
         .await?;
@@ -4103,17 +4145,36 @@ async fn mysql_load_spatial_query(
         "SELECT * FROM ({cleaned_sql}) AS _dbstudio_src LIMIT {}",
         limit + 1
     );
-    let rows: Vec<mysql_async::Row> = conn
-        .query(&wrapped)
+    let mut result = conn
+        .query_iter(&wrapped)
         .await
         .map_err(|e| DbError::Query(e.to_string()))?;
+    let col_names: Vec<String> = crate::unique_columns(
+        result
+            .columns()
+            .as_ref()
+            .map(|cols| cols.iter().map(|c| c.name_str().to_string()).collect())
+            .unwrap_or_default(),
+    );
+    let is_geom_col_type: Vec<bool> = result
+        .columns()
+        .as_ref()
+        .map(|cols| {
+            cols.iter()
+                .map(|c| c.column_type() == mysql_async::consts::ColumnType::MYSQL_TYPE_GEOMETRY)
+                .collect()
+        })
+        .unwrap_or_default();
+    let rows: Vec<mysql_async::Row> = result
+        .collect()
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?;
+    drop(result);
 
-    if rows.is_empty() {
+    if col_names.is_empty() {
         drop(conn);
         let _ = pool.disconnect().await;
-        return Err(DbError::Query(
-            "查询返回 0 行，无法从 MySQL 查询结果推断空间列。".into(),
-        ));
+        return Err(DbError::Query("查询未返回任何列。".into()));
     }
 
     let truncated = rows.len() > limit;
@@ -4128,15 +4189,6 @@ async fn mysql_load_spatial_query(
     } else {
         0
     };
-
-    let raw_cols = rows[0].columns_ref();
-    let col_names: Vec<String> = crate::unique_columns(
-        raw_cols.iter().map(|c| c.name_str().to_string()).collect(),
-    );
-    let is_geom_col_type: Vec<bool> = raw_cols
-        .iter()
-        .map(|c| c.column_type() == mysql_async::consts::ColumnType::MYSQL_TYPE_GEOMETRY)
-        .collect();
 
     drop(conn);
     let _ = pool.disconnect().await;
@@ -4166,27 +4218,14 @@ async fn mysql_load_spatial_query(
         decoded_rows.push(cells);
     }
 
-    let available_geom_cols: Vec<String> = col_names
+    let detected_geom_cols: Vec<String> = col_names
         .iter()
         .enumerate()
         .filter(|(i, _)| is_geom_col_type[*i] || geom_hits[*i] > 0)
         .map(|(_, n)| n.clone())
         .collect();
-    if available_geom_cols.is_empty() {
-        return Err(DbError::Query(
-            "SQL 查询结果中未检测到有效的空间几何列。".into(),
-        ));
-    }
-
-    let geom_col = match geom_col_opt {
-        Some(c) if col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) => col_names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case(c))
-            .cloned()
-            .unwrap(),
-        Some(c) => return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。"))),
-        None => available_geom_cols[0].clone(),
-    };
+    let (geom_col, available_geom_cols) =
+        resolve_query_geometry_column(&col_names, detected_geom_cols, geom_col_opt)?;
     let geom_idx = col_names.iter().position(|n| n == &geom_col).unwrap();
 
     let mut detected_srid = None;
@@ -4292,17 +4331,7 @@ async fn mysql_save_new_table(
     if !has_pk_or_fid {
         col_defs.push("`fid` BIGINT AUTO_INCREMENT PRIMARY KEY".to_string());
     }
-    for f in &req.fields {
-        let q = quote_ident(profile.engine, &f.name);
-        let ty = field_type_sql(profile.engine, f.data_type, f.width);
-        let pk_suffix = if f.primary_key && req.fields.iter().filter(|x| x.primary_key).count() == 1 {
-            " PRIMARY KEY"
-        } else {
-            ""
-        };
-        let null_suffix = if f.nullable || f.primary_key { "" } else { " NOT NULL" };
-        col_defs.push(format!("{q} {ty}{pk_suffix}{null_suffix}"));
-    }
+    append_save_field_defs(profile.engine, &req.fields, &mut col_defs);
     let q_geom = quote_ident(profile.engine, &req.geometry_column);
     let geom_def = if req.create_spatial_index {
         if profile.engine == DatabaseEngine::Mariadb {
@@ -4316,6 +4345,7 @@ async fn mysql_save_new_table(
         format!("{q_geom} GEOMETRY NULL")
     };
     col_defs.push(geom_def);
+    append_composite_pk_constraint(profile.engine, &req.fields, &mut col_defs);
 
     conn.query_drop(&format!("CREATE TABLE {q_table} ({})", col_defs.join(", ")))
         .await
@@ -4909,6 +4939,16 @@ async fn sqlserver_load_spatial_query(
         }
     }
 
+    let described_col_names: Vec<String> =
+        crate::unique_columns(described.iter().map(|(n, _)| n.clone()).collect());
+    if let Some(c) = geom_col_opt {
+        if !described_col_names.is_empty()
+            && !described_col_names.iter().any(|n| n.eq_ignore_ascii_case(c))
+        {
+            return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。")));
+        }
+    }
+
     let typed_geom_cols: Vec<(String, String)> = described
         .iter()
         .filter(|(_, st)| {
@@ -4918,19 +4958,18 @@ async fn sqlserver_load_spatial_query(
         .cloned()
         .collect();
 
-    if !typed_geom_cols.is_empty() {
-        let col_names: Vec<String> = described.iter().map(|(n, _)| n.clone()).collect();
+    if !typed_geom_cols.is_empty()
+        && geom_col_opt.is_none_or(|c| {
+            typed_geom_cols
+                .iter()
+                .any(|(n, _)| n.eq_ignore_ascii_case(c))
+        })
+    {
+        let col_names = described_col_names.clone();
         let available_geom_cols: Vec<String> =
             typed_geom_cols.iter().map(|(n, _)| n.clone()).collect();
-        let geom_col = match geom_col_opt {
-            Some(c) if col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) => col_names
-                .iter()
-                .find(|n| n.eq_ignore_ascii_case(c))
-                .cloned()
-                .unwrap(),
-            Some(c) => return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。"))),
-            None => available_geom_cols[0].clone(),
-        };
+        let (geom_col, available_geom_cols) =
+            resolve_query_geometry_column(&col_names, available_geom_cols, geom_col_opt)?;
         let spatial_type = if typed_geom_cols
             .iter()
             .find(|(n, _)| n == &geom_col)
@@ -5061,9 +5100,11 @@ async fn sqlserver_load_spatial_query(
         .await
         .map_err(|e| DbError::Query(e.to_string()))?;
     let col_names: Vec<String> = crate::unique_columns(
-        rows.first()
-            .map(|r| r.columns().iter().map(|c| c.name().to_string()).collect())
-            .unwrap_or_default(),
+        if let Some(first_row) = rows.first() {
+            first_row.columns().iter().map(|c| c.name().to_string()).collect()
+        } else {
+            described_col_names
+        },
     );
     if col_names.is_empty() {
         return Err(DbError::Query("查询未返回任何列。".into()));
@@ -5101,26 +5142,14 @@ async fn sqlserver_load_spatial_query(
         }
         decoded_rows.push(cells);
     }
-    let available_geom_cols: Vec<String> = col_names
+    let detected_geom_cols: Vec<String> = col_names
         .iter()
         .enumerate()
         .filter(|(i, _)| geom_hits[*i] > 0)
         .map(|(_, n)| n.clone())
         .collect();
-    if available_geom_cols.is_empty() {
-        return Err(DbError::Query(
-            "SQL 查询结果中未检测到有效的空间几何列。".into(),
-        ));
-    }
-    let geom_col = match geom_col_opt {
-        Some(c) if col_names.iter().any(|n| n.eq_ignore_ascii_case(c)) => col_names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case(c))
-            .cloned()
-            .unwrap(),
-        Some(c) => return Err(DbError::Query(format!("查询结果中不存在几何列 '{c}'。"))),
-        None => available_geom_cols[0].clone(),
-    };
+    let (geom_col, available_geom_cols) =
+        resolve_query_geometry_column(&col_names, detected_geom_cols, geom_col_opt)?;
     let geom_idx = col_names.iter().position(|n| n == &geom_col).unwrap();
 
     let mut detected_srid = None;
@@ -5228,20 +5257,11 @@ async fn sqlserver_save_new_table(
         if !has_pk_or_fid {
             col_defs.push("[fid] BIGINT IDENTITY(1,1) PRIMARY KEY".to_string());
         }
-        for f in &req.fields {
-            let q = quote_ident(profile.engine, &f.name);
-            let ty = field_type_sql(profile.engine, f.data_type, f.width);
-            let pk_suffix = if f.primary_key && req.fields.iter().filter(|x| x.primary_key).count() == 1 {
-                " PRIMARY KEY"
-            } else {
-                ""
-            };
-            let null_suffix = if f.nullable || f.primary_key { "" } else { " NOT NULL" };
-            col_defs.push(format!("{q} {ty}{pk_suffix}{null_suffix}"));
-        }
+        append_save_field_defs(profile.engine, &req.fields, &mut col_defs);
         let spatial_type = req.spatial_type.as_deref().unwrap_or("geometry");
         let q_geom = quote_ident(profile.engine, &req.geometry_column);
         col_defs.push(format!("{q_geom} {spatial_type} NULL"));
+        append_composite_pk_constraint(profile.engine, &req.fields, &mut col_defs);
         client
             .simple_query(&format!("CREATE TABLE {q_table} ({})", col_defs.join(", ")))
             .await
@@ -5808,7 +5828,7 @@ async fn oracle_load_spatial_query(
         return Err(DbError::Query("查询未返回任何列。".into()));
     }
 
-    let mut sdo_cols: Vec<String> = probe
+    let sdo_cols: Vec<String> = probe
         .columns
         .iter()
         .enumerate()
@@ -5822,15 +5842,11 @@ async fn oracle_load_spatial_query(
         }
     }
 
-    if !sdo_cols.is_empty() {
-        let geom_col = match geom_col_opt {
-            Some(c) => col_names
-                .iter()
-                .find(|n| n.eq_ignore_ascii_case(c))
-                .cloned()
-                .unwrap(),
-            None => sdo_cols[0].clone(),
-        };
+    if !sdo_cols.is_empty()
+        && geom_col_opt.is_none_or(|c| sdo_cols.iter().any(|n| n.eq_ignore_ascii_case(c)))
+    {
+        let (geom_col, sdo_cols) =
+            resolve_query_geometry_column(&col_names, sdo_cols, geom_col_opt)?;
         let attr_names: Vec<String> = col_names
             .iter()
             .filter(|n| n.as_str() != geom_col)
@@ -5980,25 +5996,14 @@ async fn oracle_load_spatial_query(
         decoded_rows.push(cells);
     }
 
-    sdo_cols = col_names
+    let detected_geom_cols: Vec<String> = col_names
         .iter()
         .enumerate()
         .filter(|(i, _)| geom_hits[*i] > 0)
         .map(|(_, n)| n.clone())
         .collect();
-    if sdo_cols.is_empty() {
-        return Err(DbError::Query(
-            "SQL 查询结果中未检测到有效的空间几何列。".into(),
-        ));
-    }
-    let geom_col = match geom_col_opt {
-        Some(c) => col_names
-            .iter()
-            .find(|n| n.eq_ignore_ascii_case(c))
-            .cloned()
-            .unwrap(),
-        None => sdo_cols[0].clone(),
-    };
+    let (geom_col, sdo_cols) =
+        resolve_query_geometry_column(&col_names, detected_geom_cols, geom_col_opt)?;
     let geom_idx = col_names.iter().position(|n| n == &geom_col).unwrap();
 
     let mut detected_srid = None;
@@ -6098,19 +6103,10 @@ async fn oracle_save_new_table(
     if !has_pk_or_fid {
         col_defs.push("\"FID\" NUMBER(19) GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY".to_string());
     }
-    for f in &req.fields {
-        let q = quote_ident(profile.engine, &f.name);
-        let ty = field_type_sql(profile.engine, f.data_type, f.width);
-        let pk_suffix = if f.primary_key && req.fields.iter().filter(|x| x.primary_key).count() == 1 {
-            " PRIMARY KEY"
-        } else {
-            ""
-        };
-        let null_suffix = if f.nullable || f.primary_key { "" } else { " NOT NULL" };
-        col_defs.push(format!("{q} {ty}{pk_suffix}{null_suffix}"));
-    }
+    append_save_field_defs(profile.engine, &req.fields, &mut col_defs);
     let q_geom = quote_ident(profile.engine, &req.geometry_column);
     col_defs.push(format!("{q_geom} MDSYS.SDO_GEOMETRY"));
+    append_composite_pk_constraint(profile.engine, &req.fields, &mut col_defs);
 
     conn.execute(&format!("CREATE TABLE {q_table} ({})", col_defs.join(", ")), &[])
         .await
@@ -6633,6 +6629,127 @@ mod tests {
         assert_eq!(reloaded.omitted_rows, 1);
         assert_eq!(reloaded.features[0].properties.get("name"), Some(&json!("AlphaUpdated")));
 
+        // All-NULL geometry rows with explicit geometry_column should still succeed
+        let all_null_q = load_spatial_query(
+            &profile,
+            "SELECT fid, name, NULL AS custom_geom FROM parks",
+            Some("CUSTOM_GEOM"),
+            100,
+        )
+        .await
+        .unwrap();
+        assert_eq!(all_null_q.geometry_column, "custom_geom");
+        assert_eq!(all_null_q.features.len(), 2);
+        assert!(all_null_q.features.iter().all(|f| f.geometry.is_none()));
+
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn composite_pk_ddl_helpers_cover_all_five_dialects() {
+        let fields = vec![
+            SpatialEditFieldDef {
+                name: "region_code".into(),
+                data_type: SpatialFieldType::String,
+                nullable: true, // PK must still emit NOT NULL
+                default_value: None,
+                width: None, // unconstrained string PK
+                primary_key: true,
+                auto_generated: false,
+            },
+            SpatialEditFieldDef {
+                name: "item_id".into(),
+                data_type: SpatialFieldType::Integer,
+                nullable: false,
+                default_value: None,
+                width: None,
+                primary_key: true,
+                auto_generated: false,
+            },
+            SpatialEditFieldDef {
+                name: "label".into(),
+                data_type: SpatialFieldType::String,
+                nullable: true,
+                default_value: None,
+                width: None,
+                primary_key: false,
+                auto_generated: false,
+            },
+        ];
+
+        for (engine, expected_cols, expected_pk) in [
+            (
+                DatabaseEngine::Sqlite,
+                vec![
+                    "\"region_code\" TEXT NOT NULL",
+                    "\"item_id\" INTEGER NOT NULL",
+                    "\"label\" TEXT",
+                ],
+                "PRIMARY KEY (\"region_code\", \"item_id\")",
+            ),
+            (
+                DatabaseEngine::Postgres,
+                vec![
+                    "\"region_code\" TEXT NOT NULL",
+                    "\"item_id\" INTEGER NOT NULL",
+                    "\"label\" TEXT",
+                ],
+                "PRIMARY KEY (\"region_code\", \"item_id\")",
+            ),
+            (
+                DatabaseEngine::Mysql,
+                vec![
+                    "`region_code` VARCHAR(255) NOT NULL",
+                    "`item_id` INT NOT NULL",
+                    "`label` TEXT",
+                ],
+                "PRIMARY KEY (`region_code`, `item_id`)",
+            ),
+            (
+                DatabaseEngine::Mariadb,
+                vec![
+                    "`region_code` VARCHAR(255) NOT NULL",
+                    "`item_id` INT NOT NULL",
+                    "`label` TEXT",
+                ],
+                "PRIMARY KEY (`region_code`, `item_id`)",
+            ),
+            (
+                DatabaseEngine::Sqlserver,
+                vec![
+                    "[region_code] NVARCHAR(255) NOT NULL",
+                    "[item_id] INT NOT NULL",
+                    "[label] NVARCHAR(MAX)",
+                ],
+                "PRIMARY KEY ([region_code], [item_id])",
+            ),
+            (
+                DatabaseEngine::Oracle,
+                vec![
+                    "\"region_code\" VARCHAR2(4000) NOT NULL",
+                    "\"item_id\" NUMBER(10) NOT NULL",
+                    "\"label\" VARCHAR2(4000)",
+                ],
+                "PRIMARY KEY (\"region_code\", \"item_id\")",
+            ),
+        ] {
+            let mut col_defs = Vec::new();
+            append_save_field_defs(engine, &fields, &mut col_defs);
+            assert_eq!(col_defs, expected_cols, "engine={engine:?}");
+            append_composite_pk_constraint(engine, &fields, &mut col_defs);
+            assert_eq!(col_defs.last().unwrap(), expected_pk, "engine={engine:?}");
+        }
+    }
+
+    #[test]
+    fn resolve_query_geometry_column_handles_explicit_zero_hit_and_errors() {
+        let cols = vec!["id".into(), "name".into(), "my_shape".into()];
+        let (geom_col, available) =
+            resolve_query_geometry_column(&cols, vec![], Some("MY_SHAPE")).unwrap();
+        assert_eq!(geom_col, "my_shape");
+        assert_eq!(available, vec!["my_shape"]);
+
+        assert!(resolve_query_geometry_column(&cols, vec![], Some("missing")).is_err());
+        assert!(resolve_query_geometry_column(&cols, vec![], None).is_err());
     }
 }

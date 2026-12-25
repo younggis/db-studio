@@ -4,6 +4,7 @@ import { type DatabaseEngine } from "@db-studio/shared";
 import type { EditFieldDef, GisEditExportLayerInput, GisEditFeatureInput, GisEditLayerPayload, GisEditReferenceImagePayload, GisEditSaveDbNewResult, GisEditWriteBackResult } from "@db-studio/shared/ipc-contracts";
 export declare function geojsonToWkb(geom: Record<string, unknown>): Buffer;
 export declare function validateReadonlySpatialQuery(sql: string): string;
+export declare function resolveOracleDefaultSchema(adapter: DatabaseAdapter): Promise<string>;
 export declare function editLoadFile(gis: GdalService, file: string, options?: {
     sourceLayer?: string;
     sourceEncoding?: string;

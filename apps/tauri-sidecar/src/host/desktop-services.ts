@@ -943,6 +943,22 @@ function createDm8CoreAdapter(connection) {
     };
 }
 
+const SUPPORTED_SPATIAL_EDIT_ENGINES = new Set([
+    "postgres",
+    "kingbase",
+    "opengauss",
+    "sqlite",
+    "mysql",
+    "mariadb",
+    "sqlserver",
+    "oracle",
+]);
+function assertSupportedSpatialEngine(engine) {
+    if (!engine || !SUPPORTED_SPATIAL_EDIT_ENGINES.has(engine)) {
+        throw new Error(`数据库引擎 '${engine ?? "unknown"}' 不支持空间图层编辑（仅支持 PostgreSQL/PostGIS/Kingbase/openGauss、SQLite/SpatiaLite/GeoPackage、MySQL/MariaDB、SQL Server、Oracle）。`);
+    }
+}
+
 function coreFor(connection) {
     if (connection.engine === "dm8") {
         return createDm8CoreAdapter(connection);
@@ -3375,10 +3391,12 @@ function registerHandlers() {
     });
     ipcMain.handle("gis:edit-load-db-table", async (_event, id, input) => {
         const connection = await connectionFor(id);
+        assertSupportedSpatialEngine(connection.engine);
         return coreFor(connection).editLoadDbTable(input);
     });
     ipcMain.handle("gis:edit-load-db-query", async (_event, id, input) => {
         const connection = await connectionFor(id);
+        assertSupportedSpatialEngine(connection.engine);
         return coreFor(connection).editLoadDbQuery(input);
     });
     ipcMain.handle("gis:edit-export-file", async (_event, input) => {
@@ -3386,10 +3404,12 @@ function registerHandlers() {
     });
     ipcMain.handle("gis:edit-save-db-new", async (_event, id, input) => {
         const connection = await connectionFor(id);
+        assertSupportedSpatialEngine(connection.engine);
         return coreFor(connection).editSaveDbNew(input);
     });
     ipcMain.handle("gis:edit-write-db-back", async (_event, id, input) => {
         const connection = await connectionFor(id);
+        assertSupportedSpatialEngine(connection.engine);
         return coreFor(connection).editWriteDbBack(input);
     });
     ipcMain.handle("gis:edit-load-reference-image", async (_event, filePath, options = {}) => {

@@ -55,6 +55,7 @@ export default function GisGeorefPanel({
   const [imgTool, setImgTool] = useState<"pick" | "pan">("pick");
   const [imgView, setImgView] = useState<ImageViewBox | null>(null);
   const [cursorPixel, setCursorPixel] = useState<{ x: number; y: number } | null>(null);
+  const [nudgeStep, setNudgeStep] = useState<number>(0.0005);
   const svgRef = useRef<SVGSVGElement | null>(null);
   const panRef = useRef<{
     pointerId: number;
@@ -353,6 +354,49 @@ export default function GisGeorefPanel({
           </Button>
         </Space>
       </div>
+
+      {georef.gcps.length > 0 && (
+        <Space wrap size={6} style={{ marginBottom: 6, fontSize: 11 }}>
+          <span style={{ color: "var(--ds-ink-3)" }}>微调平移:</span>
+          <InputNumber
+            size="small"
+            min={0.000001}
+            step={0.0001}
+            value={nudgeStep}
+            onChange={(v) => { if (typeof v === "number" && Number.isFinite(v) && v > 0) setNudgeStep(v); }}
+            style={{ width: 92 }}
+            title="微调步长（当前地图坐标单位）"
+          />
+          <Button
+            size="small"
+            title="整体左移"
+            onClick={() => georef.gcps.filter((g) => g.enabled).forEach((g) => onUpdateGcp(g.id, { mapX: g.mapX - nudgeStep }))}
+          >
+            ←
+          </Button>
+          <Button
+            size="small"
+            title="整体右移"
+            onClick={() => georef.gcps.filter((g) => g.enabled).forEach((g) => onUpdateGcp(g.id, { mapX: g.mapX + nudgeStep }))}
+          >
+            →
+          </Button>
+          <Button
+            size="small"
+            title="整体上移"
+            onClick={() => georef.gcps.filter((g) => g.enabled).forEach((g) => onUpdateGcp(g.id, { mapY: g.mapY + nudgeStep }))}
+          >
+            ↑
+          </Button>
+          <Button
+            size="small"
+            title="整体下移"
+            onClick={() => georef.gcps.filter((g) => g.enabled).forEach((g) => onUpdateGcp(g.id, { mapY: g.mapY - nudgeStep }))}
+          >
+            ↓
+          </Button>
+        </Space>
+      )}
 
       {georef.error && (
         <Alert type="warning" showIcon message={georef.error} style={{ marginBottom: 8 }} />

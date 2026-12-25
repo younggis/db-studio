@@ -50,6 +50,7 @@
     "test:integration:sqlite-ai-permissions": "pnpm --filter @db-studio/database build && pnpm --filter @db-studio/core build && node tests/integration/sqlite-ai-read-only-file-smoke.mjs",
     "test:integration:ai-sql-dialects": "pnpm build && node tests/integration/ai-sql-dialects-smoke.mjs",
     "test:integration:ai-sql-repair": "pnpm build && node tests/integration/ai-sql-repair-smoke.mjs",
+    "test:integration:gis-edit": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/gis build && pnpm --filter @db-studio/core build && node tests/integration/gis-edit-roundtrip.mjs",
     "test:integration:gis-encoding": "node tests/integration/gis-encoding-smoke.mjs",
     "test:integration:gis-utf8-tail-repair": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/gis build && pnpm --filter @db-studio/ai build && pnpm --filter @db-studio/core build && pnpm --filter @db-studio/cli build && node tests/integration/gis-utf8-tail-repair-postgis-smoke.mjs",
     "test:integration:gis-neutral-tab-encoding-matrix": "pnpm --filter @db-studio/shared build && pnpm --filter @db-studio/database build && pnpm --filter @db-studio/gis build && pnpm --filter @db-studio/ai build && pnpm --filter @db-studio/core build && pnpm --filter @db-studio/cli build && node tests/integration/gis-neutral-tab-postgis-encoding-matrix-smoke.mjs",

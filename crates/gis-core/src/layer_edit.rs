@@ -502,6 +502,11 @@ impl EditLayerSession {
         !self.redo_stack.is_empty()
     }
 
+    pub fn clear_history(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
     fn push_undo(&mut self, cmd: UndoCommand) {
         if self.undo_stack.len() >= MAX_UNDO_STEPS {
             self.undo_stack.remove(0);
@@ -1598,7 +1603,12 @@ fn build_geojson_crs(crs: &str) -> Option<Value> {
     }))
 }
 
-pub fn serialize_edited_layer_to_geojson(session: &EditLayerSession) -> Result<String> {
+fn serialize_edited_layer_to_geojson_ex(
+    session: &EditLayerSession,
+    layer_name: &str,
+    crs: &str,
+    china_shift: Option<(crate::china_crs::ChinaCrsKind, crate::china_crs::ChinaCrsKind)>,
+) -> Result<String> {
     let mut features_json = Vec::with_capacity(session.features.len());
     for feat in &session.features {
         if feat.state == FeatureSyncState::Deleted {
@@ -1613,30 +1623,43 @@ pub fn serialize_edited_layer_to_geojson(session: &EditLayerSession) -> Result<S
                 .unwrap_or(Value::Null);
             props.insert(field.name.clone(), val);
         }
+        let mut geom = feat.geometry.clone().unwrap_or(Value::Null);
+        if let Some((from_kind, to_kind)) = china_shift {
+            if from_kind != to_kind && !geom.is_null() {
+                crate::china_crs::transform_geojson_geometry_in_place(
+                    &mut geom, from_kind, to_kind,
+                );
+            }
+        }
         let mut obj = Map::new();
         obj.insert("type".into(), json!("Feature"));
         if let Some(fid) = feat.fid {
             obj.insert("id".into(), json!(fid));
         }
         obj.insert("properties".into(), Value::Object(props));
-        obj.insert(
-            "geometry".into(),
-            feat.geometry.clone().unwrap_or(Value::Null),
-        );
+        obj.insert("geometry".into(), geom);
         features_json.push(Value::Object(obj));
     }
 
     let mut fc = Map::new();
     fc.insert("type".into(), json!("FeatureCollection"));
-    fc.insert("name".into(), json!(session.layer_name));
-    if let Some(crs_obj) = build_geojson_crs(&session.crs) {
+    fc.insert("name".into(), json!(layer_name));
+    if let Some(crs_obj) = build_geojson_crs(crs) {
         fc.insert("crs".into(), crs_obj);
     }
     fc.insert("features".into(), Value::Array(features_json));
     Ok(serde_json::to_string_pretty(&Value::Object(fc))?)
 }
 
-fn serialize_prototype_geojson_for_empty(session: &EditLayerSession) -> Result<String> {
+pub fn serialize_edited_layer_to_geojson(session: &EditLayerSession) -> Result<String> {
+    serialize_edited_layer_to_geojson_ex(session, &session.layer_name, &session.crs, None)
+}
+
+fn serialize_prototype_geojson_for_empty_ex(
+    session: &EditLayerSession,
+    layer_name: &str,
+    crs: &str,
+) -> Result<String> {
     let mut props = Map::new();
     for field in &session.fields {
         props.insert(field.name.clone(), prototype_value_for(field));
@@ -1648,12 +1671,56 @@ fn serialize_prototype_geojson_for_empty(session: &EditLayerSession) -> Result<S
     });
     let mut fc = Map::new();
     fc.insert("type".into(), json!("FeatureCollection"));
-    fc.insert("name".into(), json!(session.layer_name));
-    if let Some(crs_obj) = build_geojson_crs(&session.crs) {
+    fc.insert("name".into(), json!(layer_name));
+    if let Some(crs_obj) = build_geojson_crs(crs) {
         fc.insert("crs".into(), crs_obj);
     }
     fc.insert("features".into(), json!([feat]));
     Ok(serde_json::to_string(&Value::Object(fc))?)
+}
+
+fn parse_china_custom_crs(crs: &str) -> Option<crate::china_crs::ChinaCrsKind> {
+    let trimmed = crs.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let stripped = lower.strip_prefix("epsg:").unwrap_or(&lower).trim();
+    if matches!(
+        stripped,
+        "gcj02" | "gcj-02" | "gcj_02" | "gcj 02" | "mars" | "火星" | "火星坐标系"
+    ) {
+        return Some(crate::china_crs::ChinaCrsKind::GCJ02);
+    }
+    if matches!(
+        stripped,
+        "bd09" | "bd-09" | "bd_09" | "bd 09" | "bd09ll" | "bd-09ll" | "bd_09ll" | "bd 09ll"
+            | "baidu" | "百度" | "百度坐标系"
+    ) {
+        return Some(crate::china_crs::ChinaCrsKind::BD09);
+    }
+    None
+}
+
+fn is_wgs84_like_crs(crs: &str) -> bool {
+    let lower = crs.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "epsg:4326"
+            | "epsg:4490"
+            | "wgs84"
+            | "wgs-84"
+            | "wgs_84"
+            | "wgs 84"
+            | "cgcs2000"
+            | "cgcs-2000"
+            | "cgcs_2000"
+            | "cgcs 2000"
+            | "crs84"
+            | "crs:84"
+            | "ogc:crs84"
+            | "ogc:crs:84"
+    )
 }
 
 pub fn gdal_driver_for_output_path(output_path: &Path) -> Option<&'static str> {
@@ -1725,12 +1792,58 @@ pub fn export_edited_layer_to_file(
         .filter(|s| !s.is_empty())
         .unwrap_or(&session.layer_name);
 
-    // Direct GeoJSON fast path when no reprojection or custom encoding is needed and non-empty
-    if driver == "GeoJSON"
-        && target_crs.map(str::trim).filter(|s| !s.is_empty()).is_none()
-        && target_encoding.map(str::trim).filter(|s| !s.is_empty()).is_none()
-    {
-        let text = serialize_edited_layer_to_geojson(session)?;
+    let effective_src_crs = source_crs
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&session.crs)
+        .trim();
+    let effective_target_crs = target_crs.map(str::trim).filter(|s| !s.is_empty());
+
+    let src_custom = parse_china_custom_crs(effective_src_crs);
+    let dst_custom = effective_target_crs.and_then(parse_china_custom_crs);
+    let china_plan = if src_custom.is_some() || dst_custom.is_some() {
+        let from_kind = src_custom.unwrap_or(crate::china_crs::ChinaCrsKind::WGS84);
+        let to_kind = dst_custom.unwrap_or_else(|| {
+            if effective_target_crs.is_some() {
+                crate::china_crs::ChinaCrsKind::WGS84
+            } else {
+                from_kind
+            }
+        });
+        let pre_reproject_to_wgs84 = src_custom.is_none()
+            && !effective_src_crs.is_empty()
+            && !is_wgs84_like_crs(effective_src_crs);
+        let post_target_crs = if dst_custom.is_some() {
+            None
+        } else {
+            effective_target_crs.filter(|t| !t.eq_ignore_ascii_case("EPSG:4326"))
+        };
+        Some((from_kind, to_kind, pre_reproject_to_wgs84, post_target_crs))
+    } else {
+        None
+    };
+
+    let has_target_encoding = target_encoding
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .is_some();
+
+    // Direct GeoJSON fast path when no GDAL reprojection or custom encoding is needed
+    let can_fast_geojson = driver == "GeoJSON"
+        && !has_target_encoding
+        && match china_plan {
+            Some((_, _, pre_reproject, post_target)) => {
+                !pre_reproject && post_target.is_none()
+            }
+            None => effective_target_crs.is_none(),
+        };
+    if can_fast_geojson {
+        let (geojson_crs, china_shift) = match china_plan {
+            Some((from_kind, to_kind, _, _)) => ("EPSG:4326", Some((from_kind, to_kind))),
+            None => (effective_src_crs, None),
+        };
+        let text =
+            serialize_edited_layer_to_geojson_ex(session, layer_name, geojson_crs, china_shift)?;
         std::fs::write(out_path, text.as_bytes())?;
         return Ok(ExportEditedLayerResult {
             output_path: output_path.to_string(),
@@ -1739,7 +1852,7 @@ pub fn export_edited_layer_to_file(
         });
     }
 
-    // Stage into a unique temporary GeoJSON file (or prototype GeoJSON + `-where 1=0` for 0-feature schema preservation)
+    // Stage into a unique temporary directory (or prototype GeoJSON + `-where 1=0` for 0-feature schema preservation)
     let tmp_dir = std::env::temp_dir().join(format!(
         "dbstudio-edit-export-{}-{}",
         std::process::id(),
@@ -1749,56 +1862,130 @@ pub fn export_edited_layer_to_file(
             .unwrap_or(0)
     ));
     std::fs::create_dir_all(&tmp_dir)?;
-    let staged_path = tmp_dir.join("staged.geojson");
 
-    let geojson_payload = if active_count == 0 {
-        serialize_prototype_geojson_for_empty(session)?
-    } else {
-        serialize_edited_layer_to_geojson(session)?
-    };
-    std::fs::write(&staged_path, geojson_payload.as_bytes())?;
+    let run_export = || -> Result<()> {
+        let staged_path = tmp_dir.join("staged.geojson");
+        let (input_for_final, final_src_crs, final_target_crs) =
+            if let Some((from_kind, to_kind, pre_reproject, post_target)) = china_plan {
+                if active_count == 0 {
+                    let proto = serialize_prototype_geojson_for_empty_ex(
+                        session,
+                        layer_name,
+                        "EPSG:4326",
+                    )?;
+                    std::fs::write(&staged_path, proto.as_bytes())?;
+                    (staged_path, "EPSG:4326".to_string(), post_target)
+                } else if pre_reproject {
+                    let raw_payload = serialize_edited_layer_to_geojson_ex(
+                        session,
+                        layer_name,
+                        effective_src_crs,
+                        None,
+                    )?;
+                    std::fs::write(&staged_path, raw_payload.as_bytes())?;
+                    let wgs84_seq = tmp_dir.join("wgs84.geojsonl");
+                    let shifted_seq = tmp_dir.join("shifted.geojsonl");
+                    gdal_vector_translate(&GdalVectorTranslateRequest {
+                        input_path: staged_path.to_string_lossy().into_owned(),
+                        output_path: wgs84_seq.to_string_lossy().into_owned(),
+                        open_options: Vec::new(),
+                        args: vec![
+                            "-f".to_string(),
+                            "GeoJSONSeq".to_string(),
+                            "-s_srs".to_string(),
+                            effective_src_crs.to_string(),
+                            "-t_srs".to_string(),
+                            "EPSG:4326".to_string(),
+                            "-overwrite".to_string(),
+                        ],
+                        gdal_bin: gdal_bin.map(str::to_string),
+                        env: Default::default(),
+                    })?;
+                    if from_kind != to_kind {
+                        crate::china_crs::transform_geojsonseq_file(
+                            &wgs84_seq,
+                            &shifted_seq,
+                            from_kind,
+                            to_kind,
+                        )?;
+                        (shifted_seq, "EPSG:4326".to_string(), post_target)
+                    } else {
+                        (wgs84_seq, "EPSG:4326".to_string(), post_target)
+                    }
+                } else {
+                    let payload = serialize_edited_layer_to_geojson_ex(
+                        session,
+                        layer_name,
+                        "EPSG:4326",
+                        Some((from_kind, to_kind)),
+                    )?;
+                    std::fs::write(&staged_path, payload.as_bytes())?;
+                    (staged_path, "EPSG:4326".to_string(), post_target)
+                }
+            } else {
+                let geojson_payload = if active_count == 0 {
+                    serialize_prototype_geojson_for_empty_ex(
+                        session,
+                        layer_name,
+                        effective_src_crs,
+                    )?
+                } else {
+                    serialize_edited_layer_to_geojson_ex(
+                        session,
+                        layer_name,
+                        effective_src_crs,
+                        None,
+                    )?
+                };
+                std::fs::write(&staged_path, geojson_payload.as_bytes())?;
+                (staged_path, effective_src_crs.to_string(), effective_target_crs)
+            };
 
-    let mut args = vec![
-        "-f".to_string(),
-        driver.to_string(),
-        "-nln".to_string(),
-        layer_name.to_string(),
-        "-nlt".to_string(),
-        session.geometry_type.as_ogr_nlt().to_string(),
-        "-overwrite".to_string(),
-    ];
+        let mut args = vec![
+            "-f".to_string(),
+            driver.to_string(),
+            "-nln".to_string(),
+            layer_name.to_string(),
+            "-nlt".to_string(),
+            session.geometry_type.as_ogr_nlt().to_string(),
+            "-overwrite".to_string(),
+        ];
 
-    let effective_src_crs = source_crs
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&session.crs);
-    if !effective_src_crs.is_empty() {
-        args.push("-a_srs".to_string());
-        args.push(effective_src_crs.to_string());
-    }
-    if let Some(t_crs) = target_crs.map(str::trim).filter(|s| !s.is_empty()) {
-        args.push("-t_srs".to_string());
-        args.push(t_crs.to_string());
-    }
-    if active_count == 0 {
-        args.push("-where".to_string());
-        args.push("1=0".to_string());
-    }
-    if let Some(enc) = target_encoding.map(str::trim).filter(|s| !s.is_empty()) {
-        if driver == "ESRI Shapefile" {
-            args.push("-lco".to_string());
-            args.push(format!("ENCODING={enc}"));
+        // GDAL forbids passing -a_srs together with -t_srs / -s_srs.
+        if let Some(t_crs) = final_target_crs {
+            if !final_src_crs.is_empty() {
+                args.push("-s_srs".to_string());
+                args.push(final_src_crs);
+            }
+            args.push("-t_srs".to_string());
+            args.push(t_crs.to_string());
+        } else if !final_src_crs.is_empty() {
+            args.push("-a_srs".to_string());
+            args.push(final_src_crs);
         }
-    }
 
-    let res = gdal_vector_translate(&GdalVectorTranslateRequest {
-        input_path: staged_path.to_string_lossy().into_owned(),
-        output_path: output_path.to_string(),
-        open_options: Vec::new(),
-        args,
-        gdal_bin: gdal_bin.map(str::to_string),
-        env: Default::default(),
-    });
+        if active_count == 0 {
+            args.push("-where".to_string());
+            args.push("1=0".to_string());
+        }
+        if let Some(enc) = target_encoding.map(str::trim).filter(|s| !s.is_empty()) {
+            if driver == "ESRI Shapefile" {
+                args.push("-lco".to_string());
+                args.push(format!("ENCODING={enc}"));
+            }
+        }
+
+        gdal_vector_translate(&GdalVectorTranslateRequest {
+            input_path: input_for_final.to_string_lossy().into_owned(),
+            output_path: output_path.to_string(),
+            open_options: Vec::new(),
+            args,
+            gdal_bin: gdal_bin.map(str::to_string),
+            env: Default::default(),
+        })
+    };
+
+    let res = run_export();
     let _ = std::fs::remove_dir_all(&tmp_dir);
     res?;
 
@@ -1989,5 +2176,135 @@ mod tests {
         let res2 = validate_edit_geometry(&unclosed, Some(EditGeometryType::Polygon));
         assert!(!res2.valid);
         assert!(res2.reasons.iter().any(|r| r.contains("闭合")));
+    }
+
+    #[test]
+    fn clear_history_clears_undo_and_redo_without_mutating_state() {
+        let loaded = vec![EditFeature {
+            client_id: "orig_1".into(),
+            fid: Some(1),
+            primary_key_values: Some({
+                let mut m = Map::new();
+                m.insert("id".into(), json!(1));
+                m
+            }),
+            geometry: Some(json!({
+                "type": "Point",
+                "coordinates": [10.0, 20.0]
+            })),
+            properties: {
+                let mut m = Map::new();
+                m.insert("name".into(), json!("点A"));
+                m.insert("score".into(), json!(5.0));
+                m
+            },
+            state: FeatureSyncState::Unchanged,
+        }];
+        let mut session = EditLayerSession::from_loaded(
+            "points",
+            EditGeometryType::Point,
+            "EPSG:4326",
+            sample_fields(),
+            EditSourceKind::DatabaseTable {
+                connection_id: "conn1".into(),
+                schema: "public".into(),
+                table: "points".into(),
+                geometry_column: "geom".into(),
+                primary_keys: vec!["id".into()],
+                srid: Some(4326),
+            },
+            loaded,
+        )
+        .unwrap();
+
+        session.move_feature(0, 1.5, -2.5).unwrap();
+        let added_idx = session
+            .add_feature(json!({ "type": "Point", "coordinates": [30.0, 40.0] }), None)
+            .unwrap();
+        assert_eq!(added_idx, 1);
+        session.delete_feature(0).unwrap();
+
+        assert!(session.undo());
+        assert!(session.can_undo());
+        assert!(session.can_redo());
+
+        let expected_features = session.features.clone();
+        let expected_fields = session.fields.clone();
+        let expected_source = session.source.clone();
+        let expected_deleted = session.deleted_features.clone();
+
+        session.clear_history();
+
+        assert!(!session.can_undo());
+        assert!(!session.can_redo());
+        assert!(!session.undo());
+        assert!(!session.redo());
+        assert_eq!(session.features, expected_features);
+        assert_eq!(session.fields, expected_fields);
+        assert_eq!(session.source, expected_source);
+        assert_eq!(session.deleted_features, expected_deleted);
+    }
+
+    #[test]
+    fn export_geojson_fast_path_applies_china_crs_and_target_layer_name() {
+        assert_eq!(
+            parse_china_custom_crs("EPSG:GCJ02"),
+            Some(crate::china_crs::ChinaCrsKind::GCJ02)
+        );
+        assert_eq!(
+            parse_china_custom_crs("bd-09"),
+            Some(crate::china_crs::ChinaCrsKind::BD09)
+        );
+        assert!(is_wgs84_like_crs("EPSG:4490"));
+
+        let mut session = EditLayerSession::new_layer(
+            "orig_layer",
+            EditGeometryType::Point,
+            "EPSG:4326",
+            sample_fields(),
+        )
+        .unwrap();
+        session
+            .add_feature(
+                json!({ "type": "Point", "coordinates": [116.397428, 39.90923] }),
+                None,
+            )
+            .unwrap();
+
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "dbstudio-layer-edit-geojson-fast-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let out_path = tmp_dir.join("shifted.geojson");
+
+        let res = export_edited_layer_to_file(
+            &session,
+            &out_path.to_string_lossy(),
+            None,
+            Some("renamed_layer"),
+            Some("EPSG:4326"),
+            Some("EPSG:GCJ02"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(res.feature_count, 1);
+
+        let parsed: Value =
+            serde_json::from_str(&std::fs::read_to_string(&out_path).unwrap()).unwrap();
+        assert_eq!(parsed["name"], json!("renamed_layer"));
+        assert_eq!(
+            parsed["crs"]["properties"]["name"],
+            json!("urn:ogc:def:crs:EPSG::4326")
+        );
+        let coords = parsed["features"][0]["geometry"]["coordinates"]
+            .as_array()
+            .unwrap();
+        let (exp_x, exp_y) = crate::china_crs::wgs84_to_gcj02(116.397428, 39.90923);
+        assert!((coords[0].as_f64().unwrap() - exp_x).abs() < 1e-9);
+        assert!((coords[1].as_f64().unwrap() - exp_y).abs() < 1e-9);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

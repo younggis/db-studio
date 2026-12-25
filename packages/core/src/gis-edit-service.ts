@@ -26,6 +26,7 @@ import {
   parseWktGeometry,
   type ColumnInfo,
   type DatabaseEngine,
+  type QueryResult,
 } from "@db-studio/shared";
 import type {
   EditFieldDataType,
@@ -540,6 +541,34 @@ function computeBbox(features: GisEditFeatureInput[]): [number, number, number, 
   return Number.isFinite(minX) ? [minX, minY, maxX, maxY] : null;
 }
 
+function decodeOracleProjectedGeometry(
+  row: Record<string, unknown>,
+  wkbAlias: string,
+  sridAlias: string,
+  gtypeAlias: string,
+  verticesAlias: string,
+): { decoded: { geometry: Record<string, unknown>; srid: number | null } | null; rowSrid: number | null } {
+  const rawWkb = row[wkbAlias];
+  const rawWkbBytes = rawWkb instanceof Uint8Array
+    ? rawWkb
+    : (rawWkb && typeof rawWkb === "object" && (rawWkb as { type?: unknown }).type === "Buffer" && Array.isArray((rawWkb as { data?: unknown }).data))
+      ? Buffer.from((rawWkb as { data: number[] }).data)
+      : null;
+  let decoded: { geometry: Record<string, unknown>; srid: number | null } | null = null;
+  if (rawWkbBytes) {
+    const gtype = Number(row[gtypeAlias] ?? 2001);
+    const dim = Math.trunc(gtype / 1000);
+    const wkbBuf = dim === 2
+      ? Buffer.from(rawWkbBytes)
+      : Buffer.from(oracleSdo2dWkbToDimensionalWkb(rawWkbBytes, gtype, String(row[verticesAlias] ?? "[]")));
+    decoded = decodeBufferGeometry(wkbBuf);
+  } else {
+    decoded = decodeSpatialCell(rawWkb);
+  }
+  const rowSrid = row[sridAlias] != null ? Number(row[sridAlias]) : null;
+  return { decoded, rowSrid };
+}
+
 // ============================================================================
 // SQL Read-Only Query Validation & SQL Server ORDER BY Handling
 // ============================================================================
@@ -827,6 +856,31 @@ function stripSqlServerTopLevelOrderBy(sql: string): string {
 // 1. Load Vector File into Editor Session
 // ============================================================================
 
+function isReservedGeometryFieldName(name: string): boolean {
+  const lower = name.trim().toLowerCase();
+  return lower === "geom" || lower === "geometry";
+}
+
+export async function resolveOracleDefaultSchema(adapter: DatabaseAdapter): Promise<string> {
+  const configUser = (adapter as { config?: { user?: unknown } }).config?.user;
+  if (typeof configUser === "string" && configUser.trim()) {
+    return configUser.trim().toUpperCase();
+  }
+  try {
+    const res = await adapter.query(`SELECT SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') AS "schema" FROM DUAL`);
+    const row = res.rows[0] as Record<string, unknown> | undefined;
+    const raw = row?.schema ?? row?.SCHEMA ?? (row ? Object.values(row)[0] : undefined);
+    if (typeof raw === "string" && raw.trim()) {
+      return raw.trim().toUpperCase();
+    }
+  } catch {
+    // Fall back to environment or SYSTEM if CURRENT_SCHEMA query is unavailable.
+  }
+  const envUser = process.env.DBSTUDIO_ORACLE_USER?.trim() || process.env.ORACLE_USER?.trim();
+  if (envUser) return envUser.toUpperCase();
+  return "SYSTEM";
+}
+
 export async function editLoadFile(
   gis: GdalService,
   file: string,
@@ -865,12 +919,14 @@ export async function editLoadFile(
     const omittedRows = truncated ? rawFeatures.length - limit : 0;
     const slice = truncated ? rawFeatures.slice(0, limit) : rawFeatures;
 
-    const fields: EditFieldDef[] = layer.fields.map((f) => ({
-      name: f.name,
-      dataType: mapOgrFieldType(f.type),
-      nullable: f.nullable !== false,
-      ...(f.width && f.width > 0 ? { width: f.width } : {}),
-    }));
+    const fields: EditFieldDef[] = layer.fields
+      .filter((f) => !isReservedGeometryFieldName(f.name))
+      .map((f) => ({
+        name: f.name,
+        dataType: mapOgrFieldType(f.type),
+        nullable: f.nullable !== false,
+        ...(f.width && f.width > 0 ? { width: f.width } : {}),
+      }));
 
     const features: GisEditFeatureInput[] = slice.map((feat, idx) => {
       const fidVal = typeof feat.id === "number" && Number.isSafeInteger(feat.id) ? feat.id : null;
@@ -881,7 +937,7 @@ export async function editLoadFile(
         props[f.name] = Object.hasOwn(srcProps, f.name) ? srcProps[f.name] : null;
       }
       for (const [k, v] of Object.entries(srcProps)) {
-        if (!Object.hasOwn(props, k)) props[k] = v;
+        if (!isReservedGeometryFieldName(k) && !Object.hasOwn(props, k)) props[k] = v;
       }
       return {
         clientId: `feat_${idx + 1}`,
@@ -1003,7 +1059,15 @@ export async function editLoadDbTable(
 ): Promise<GisEditLayerPayload> {
   const engine = assertSupportedSpatialEngine(rawEngine);
   const schema = input.schema?.trim()
-    || (engine === "sqlite" ? "main" : engine === "sqlserver" ? "dbo" : isPgFamily(engine) ? "public" : "");
+    || (engine === "sqlite"
+      ? "main"
+      : engine === "sqlserver"
+        ? "dbo"
+        : isPgFamily(engine)
+          ? "public"
+          : engine === "oracle"
+            ? await resolveOracleDefaultSchema(adapter)
+            : "");
   const table = input.table.trim();
   if (!table) throw new Error("表名不能为空。");
 
@@ -1011,9 +1075,11 @@ export async function editLoadDbTable(
   if (!tableInfo) {
     throw new Error(`未找到表 '${schema ? `${schema}.${table}` : table}'。`);
   }
-  const columns = (await adapter.getTableColumns(table, schema || undefined))
+  const resolvedSchema = tableInfo.schema?.trim() || schema;
+  const resolvedTable = tableInfo.name?.trim() || table;
+  const columns = (await adapter.getTableColumns(resolvedTable, resolvedSchema || undefined))
     .sort((a, b) => a.ordinalPosition - b.ordinalPosition);
-  if (columns.length === 0) throw new Error(`表 '${table}' 未读取到任何字段。`);
+  if (columns.length === 0) throw new Error(`表 '${resolvedTable}' 未读取到任何字段。`);
 
   let availableGeomCols: string[] = [];
   if (isPgFamily(engine)) {
@@ -1028,7 +1094,7 @@ export async function editLoadDbTable(
     try {
       const gpkgCols = await adapter.query(
         "SELECT column_name FROM gpkg_geometry_columns WHERE lower(table_name) = lower(?)",
-        [table],
+        [resolvedTable],
       );
       availableGeomCols = gpkgCols.rows.map((r) => String(r.column_name));
     } catch { /* ignore */ }
@@ -1036,7 +1102,7 @@ export async function editLoadDbTable(
       try {
         const spCols = await adapter.query(
           "SELECT f_geometry_column FROM geometry_columns WHERE lower(f_table_name) = lower(?)",
-          [table],
+          [resolvedTable],
         );
         availableGeomCols = spCols.rows.map((r) => String(r.f_geometry_column));
       } catch { /* ignore */ }
@@ -1049,18 +1115,18 @@ export async function editLoadDbTable(
   }
 
   if (availableGeomCols.length === 0) {
-    throw new Error(`表 '${table}' 未检测到空间几何列。`);
+    throw new Error(`表 '${resolvedTable}' 未检测到空间几何列。`);
   }
 
   const geomCol = input.geometryColumn
     ? (columns.find((c) => c.name.toLowerCase() === input.geometryColumn!.toLowerCase())?.name
-      ?? (() => { throw new Error(`表 '${table}' 中不存在几何列 '${input.geometryColumn}'。`); })())
+      ?? (() => { throw new Error(`表 '${resolvedTable}' 中不存在几何列 '${input.geometryColumn}'。`); })())
     : availableGeomCols[0]!;
   const geomColDef = columns.find((c) => c.name === geomCol)!;
   const spatialType: "geometry" | "geography" =
     geomColDef.dataType.trim().toLowerCase() === "geography" ? "geography" : "geometry";
 
-  const autoCols = await detectAutoGeneratedColumns(adapter, engine, schema, table, columns);
+  const autoCols = await detectAutoGeneratedColumns(adapter, engine, resolvedSchema, resolvedTable, columns);
   const primaryKeys = columns.filter((c) => c.primaryKey).map((c) => c.name);
   const fields: EditFieldDef[] = columns
     .filter((c) => c.name !== geomCol)
@@ -1085,7 +1151,7 @@ export async function editLoadDbTable(
     try {
       const gpkgType = await adapter.query(
         "SELECT geometry_type_name FROM gpkg_geometry_columns WHERE lower(table_name) = lower(?) AND lower(column_name) = lower(?) LIMIT 1",
-        [table, geomCol],
+        [resolvedTable, geomCol],
       );
       if (gpkgType.rows[0]?.geometry_type_name) declaredGeomType = String(gpkgType.rows[0].geometry_type_name);
     } catch { /* ignore */ }
@@ -1093,7 +1159,7 @@ export async function editLoadDbTable(
       try {
         const spType = await adapter.query(
           "SELECT geometry_type FROM geometry_columns WHERE lower(f_table_name) = lower(?) AND lower(f_geometry_column) = lower(?) LIMIT 1",
-          [table, geomCol],
+          [resolvedTable, geomCol],
         );
         const code = Number(spType.rows[0]?.geometry_type);
         if (code === 1 || code === 4) declaredGeomType = "Point";
@@ -1104,7 +1170,7 @@ export async function editLoadDbTable(
     try {
       const pgType = await adapter.query(
         "SELECT type FROM geometry_columns WHERE f_table_schema = $1 AND f_table_name = $2 AND f_geometry_column = $3 LIMIT 1",
-        [schema, table, geomCol],
+        [resolvedSchema, resolvedTable, geomCol],
       );
       if (pgType.rows[0]?.type && !/^geometry$/i.test(String(pgType.rows[0].type))) {
         declaredGeomType = String(pgType.rows[0].type);
@@ -1118,9 +1184,9 @@ export async function editLoadDbTable(
       ? defaultWebEditLimit(declaredGeomType)
       : 100_000;
   const attrCols = fields.map((f) => f.name);
-  const qualified = schema && engine !== "sqlite"
-    ? `${quoteIdentifier(engine, schema)}.${quoteIdentifier(engine, table)}`
-    : quoteIdentifier(engine, table);
+  const qualified = resolvedSchema && engine !== "sqlite"
+    ? `${quoteIdentifier(engine, resolvedSchema)}.${quoteIdentifier(engine, resolvedTable)}`
+    : quoteIdentifier(engine, resolvedTable);
 
   const axisOrder = engine === "mysql" ? await detectMySqlAxisOrder(adapter, engine) : false;
   const wkbAlias = "__dbstudio_geom_wkb";
@@ -1190,24 +1256,9 @@ export async function editLoadDbTable(
     if (engine === "sqlite") {
       decoded = decodeSpatialCell(row[geomCol]);
     } else if (engine === "oracle") {
-      const rawWkb = row[wkbAlias];
-      const rawWkbBytes = rawWkb instanceof Uint8Array
-        ? rawWkb
-        : (rawWkb && typeof rawWkb === "object" && (rawWkb as { type?: unknown }).type === "Buffer" && Array.isArray((rawWkb as { data?: unknown }).data))
-          ? Buffer.from((rawWkb as { data: number[] }).data)
-          : null;
-      if (rawWkbBytes) {
-        const gtype = Number(row[gtypeAlias] ?? 2001);
-        const dim = Math.trunc(gtype / 1000);
-        const wkbBuf = dim === 2
-          ? Buffer.from(rawWkbBytes)
-          : Buffer.from(oracleSdo2dWkbToDimensionalWkb(rawWkbBytes, gtype, String(row[verticesAlias] ?? "[]")));
-        decoded = decodeBufferGeometry(wkbBuf);
-      } else {
-        decoded = decodeSpatialCell(rawWkb);
-      }
-      const rowSrid = row[sridAlias] != null ? Number(row[sridAlias]) : null;
-      if (detectedSrid === null && rowSrid && rowSrid > 0) detectedSrid = rowSrid;
+      const projected = decodeOracleProjectedGeometry(row, wkbAlias, sridAlias, gtypeAlias, verticesAlias);
+      decoded = projected.decoded;
+      if (detectedSrid === null && projected.rowSrid && projected.rowSrid > 0) detectedSrid = projected.rowSrid;
     } else {
       decoded = decodeSpatialCell(row[wkbAlias]);
       const rowSrid = row[sridAlias] != null ? Number(row[sridAlias]) : null;
@@ -1248,11 +1299,11 @@ export async function editLoadDbTable(
   const srid = detectedSrid ?? 4326;
   const warnings: string[] = [];
   if (truncated) {
-    warnings.push(`表 '${table}' 记录数超过 Web 端编辑上限 ${limit}，已截断省略 ${omittedRows} 行。`);
+    warnings.push(`表 '${resolvedTable}' 记录数超过 Web 端编辑上限 ${limit}，已截断省略 ${omittedRows} 行。`);
   }
   return {
     sourceKind: "database_table",
-    name: table,
+    name: resolvedTable,
     geometryType: inferGeometryTypeFromFeatures(features, effectiveGeomType),
     crs: srid > 0 ? `EPSG:${srid}` : "EPSG:4326",
     srid,
@@ -1262,8 +1313,8 @@ export async function editLoadDbTable(
     geometryColumn: geomCol,
     availableGeometryColumns: availableGeomCols,
     spatialType,
-    schema,
-    table,
+    schema: resolvedSchema,
+    table: resolvedTable,
     truncated,
     omittedRows,
     warnings,
@@ -1372,6 +1423,111 @@ export async function editLoadDbQuery(
   }
 
   const queryOptions = engine === "oracle" ? { materializeLobs: true } : undefined;
+  const gtypeAlias = "__dbstudio_geom_gtype";
+  const verticesAlias = "__dbstudio_geom_vertices";
+
+  if (engine === "oracle") {
+    let probe: QueryResult | undefined;
+    try {
+      probe = await adapter.query(
+        `SELECT * FROM (${subquery}) WHERE ROWNUM <= 0`,
+        parameters,
+        queryOptions,
+      );
+    } catch {
+      // Fall back to direct query if metadata probe is unsupported
+    }
+
+    if (probe && probe.columns.length > 0) {
+      const sdoCols = (probe.columnMetadata ?? [])
+        .filter((c) => /SDO_GEOMETRY|OBJECT/i.test(String(c.dataType ?? "")))
+        .map((c) => c.name);
+      const requestedCol = input.geometryColumn
+        ? (probe.columns.find((c) => c.toLowerCase() === input.geometryColumn!.toLowerCase())
+          ?? (() => { throw new Error(`查询结果中不存在几何列 '${input.geometryColumn}'。`); })())
+        : undefined;
+      const useSdoProjection = sdoCols.length > 0
+        && (!requestedCol || sdoCols.some((c) => c.toLowerCase() === requestedCol.toLowerCase()));
+
+      if (useSdoProjection) {
+        const geomCol = requestedCol
+          ? sdoCols.find((c) => c.toLowerCase() === requestedCol.toLowerCase())!
+          : sdoCols[0]!;
+        const attrCols = probe.columns.filter((c) => c !== geomCol);
+        const alias = "dbstudio_src";
+        const exprs = attrCols.map((c) => `${alias}.${quoteIdentifier(engine, c)}`);
+        const srcG = `${alias}.${quoteIdentifier(engine, geomCol)}`;
+        exprs.push(
+          `CASE WHEN ${srcG} IS NULL THEN NULL `
+          + `WHEN TRUNC(${srcG}.SDO_GTYPE / 1000) = 2 THEN MDSYS.SDO_UTIL.TO_WKBGEOMETRY(${srcG}) `
+          + `ELSE MDSYS.SDO_UTIL.TO_WKBGEOMETRY(MDSYS.SDO_CS.MAKE_2D(${srcG})) END AS ${quoteIdentifier(engine, wkbAlias)}`,
+        );
+        exprs.push(`CASE WHEN ${srcG} IS NULL THEN NULL ELSE ${srcG}.SDO_SRID END AS ${quoteIdentifier(engine, sridAlias)}`);
+        exprs.push(`CASE WHEN ${srcG} IS NULL THEN NULL ELSE ${srcG}.SDO_GTYPE END AS ${quoteIdentifier(engine, gtypeAlias)}`);
+        exprs.push(
+          `CASE WHEN ${srcG} IS NULL OR TRUNC(${srcG}.SDO_GTYPE / 1000) = 2 THEN NULL ELSE `
+          + `(SELECT JSON_ARRAYAGG(JSON_OBJECT('x' VALUE vertex.x, 'y' VALUE vertex.y, 'z' VALUE vertex.z, 'w' VALUE vertex.w) `
+          + `ORDER BY vertex.id RETURNING CLOB) FROM TABLE(MDSYS.SDO_UTIL.GETVERTICES(${srcG})) vertex) END AS ${quoteIdentifier(engine, verticesAlias)}`,
+        );
+        const projSql = `SELECT ${exprs.join(", ")} FROM (${subquery}) ${alias} WHERE ROWNUM <= ${limit + 1}`;
+        const res = await adapter.query(projSql, parameters, queryOptions);
+        await materializeOracleRowLobs(res.rows);
+        const truncated = res.rows.length > limit;
+        let omittedRows = 0;
+        if (truncated) {
+          try {
+            const cnt = await adapter.query(`SELECT COUNT(*) AS total FROM (${subquery})`, parameters, queryOptions);
+            const total = Number(cnt.rows[0]?.total ?? cnt.rows[0]?.TOTAL ?? res.rows.length);
+            omittedRows = Math.max(1, total - limit);
+          } catch {
+            omittedRows = 1;
+          }
+        }
+        const slice = truncated ? res.rows.slice(0, limit) : res.rows;
+        let detectedSrid: number | null = null;
+        const propRows: Array<Record<string, unknown>> = [];
+        const features: GisEditFeatureInput[] = slice.map((row, idx) => {
+          const props: Record<string, unknown> = {};
+          for (const col of attrCols) props[col] = sanitizeJsonProp(row[col]);
+          propRows.push(props);
+          const { decoded, rowSrid } = decodeOracleProjectedGeometry(
+            row,
+            wkbAlias,
+            sridAlias,
+            gtypeAlias,
+            verticesAlias,
+          );
+          if (detectedSrid === null && rowSrid && rowSrid > 0) detectedSrid = rowSrid;
+          if (detectedSrid === null && decoded?.srid && decoded.srid > 0) detectedSrid = decoded.srid;
+          return {
+            clientId: `feat_${idx + 1}`,
+            geometry: decoded?.geometry ?? null,
+            properties: props,
+          };
+        });
+        const fields = inferEditFieldsFromRows(probe.columns, geomCol, propRows);
+        const srid = detectedSrid ?? 4326;
+        return {
+          sourceKind: "database_query",
+          name: "query_result",
+          geometryType: inferGeometryTypeFromFeatures(features, "Point"),
+          crs: `EPSG:${srid}`,
+          srid,
+          fields,
+          features,
+          primaryKeys: [],
+          geometryColumn: geomCol,
+          availableGeometryColumns: sdoCols,
+          spatialType: "geometry",
+          sql: cleanedSql,
+          truncated,
+          omittedRows,
+          warnings: truncated ? [`查询结果超过 Web 端编辑上限 ${limit}，已截断省略 ${omittedRows} 行。`] : [],
+        };
+      }
+    }
+  }
+
   const res = await adapter.query(wrappedSql, parameters, queryOptions);
   if (res.columns.length === 0) throw new Error("SQL 查询未返回任何列。");
   if (engine === "oracle") {
@@ -1407,20 +1563,25 @@ export async function editLoadDbQuery(
     decodedPerRow.push(rowDec);
   }
 
+  const requestedGeomCol = input.geometryColumn
+    ? (res.columns.find((c) => c.toLowerCase() === input.geometryColumn!.toLowerCase())
+      ?? (() => { throw new Error(`查询结果中不存在几何列 '${input.geometryColumn}'。`); })())
+    : undefined;
+
   let availableGeomCols = res.columns.filter((col) => (geomHits.get(col) ?? 0) > 0);
   if (availableGeomCols.length === 0) {
     availableGeomCols = res.columns.filter((col) =>
       /^(?:geom|geometry|wkb_geometry|the_geom|shape)$/i.test(col) || col.toLowerCase().includes("geom"),
     );
   }
+  if (availableGeomCols.length === 0 && requestedGeomCol) {
+    availableGeomCols = [requestedGeomCol];
+  }
   if (availableGeomCols.length === 0) {
     throw new Error("SQL 查询结果中未检测到有效的空间几何列。");
   }
 
-  const geomCol = input.geometryColumn
-    ? (res.columns.find((c) => c.toLowerCase() === input.geometryColumn!.toLowerCase())
-      ?? (() => { throw new Error(`查询结果中不存在几何列 '${input.geometryColumn}'。`); })())
-    : availableGeomCols[0]!;
+  const geomCol = requestedGeomCol ?? availableGeomCols[0]!;
 
   let detectedSrid: number | null = null;
   const propRows: Array<Record<string, unknown>> = [];
@@ -1552,11 +1713,19 @@ async function stageEmptySchemaGeoPackage(
         [`EPSG:${srid}`, srid, srid],
       );
     }
+    const hasFid = layer.fields.some((f) => f.name.trim().toLowerCase() === "fid");
     const tableName = layer.name;
     const cols = [
-      `"fid" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL`,
+      ...(!hasFid ? [`"fid" INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL`] : []),
       `"geom" BLOB`,
-      ...layer.fields.map((f) => `"${f.name.replaceAll('"', '""')}" ${fieldTypeToSql("sqlite", f.dataType, f.width)}`),
+      ...layer.fields.map((f) => {
+        const quoted = `"${f.name.replaceAll('"', '""')}"`;
+        const sqlType = fieldTypeToSql("sqlite", f.dataType, f.width);
+        if (f.name.trim().toLowerCase() === "fid" && sqlType === "INTEGER") {
+          return `${quoted} INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL`;
+        }
+        return `${quoted} ${sqlType}`;
+      }),
     ];
     await db.query(`CREATE TABLE "${tableName.replaceAll('"', '""')}" (${cols.join(", ")})`);
     await db.query(
@@ -1676,7 +1845,15 @@ export async function editSaveDbNew(
   }
 
   const schema = input.schema?.trim()
-    || (engine === "sqlite" ? "main" : engine === "sqlserver" ? "dbo" : isPgFamily(engine) ? "public" : "");
+    || (engine === "sqlite"
+      ? "main"
+      : engine === "sqlserver"
+        ? "dbo"
+        : isPgFamily(engine)
+          ? "public"
+          : engine === "oracle"
+            ? await resolveOracleDefaultSchema(adapter)
+            : "");
   const table = engine === "oracle" ? input.table.trim().toUpperCase() : input.table.trim();
   const oracleOwner = engine === "oracle" ? schema.toUpperCase() : schema;
   const geomCol = input.geometryColumn?.trim() || "geom";
@@ -1706,12 +1883,17 @@ export async function editSaveDbNew(
     else if (engine === "sqlserver") colDefs.push(`[fid] BIGINT IDENTITY(1,1) PRIMARY KEY`);
     else if (engine === "oracle") colDefs.push(`"FID" NUMBER(19) GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`);
   }
-  const singlePk = input.layer.fields.filter((f) => f.primaryKey).length === 1;
+  const pkFields = input.layer.fields.filter((f) => f.primaryKey);
+  const singlePk = pkFields.length === 1;
   for (const f of input.layer.fields) {
     const q = quoteIdentifier(engine, f.name);
-    const ty = fieldTypeToSql(engine, f.dataType, f.width);
+    const ty = f.primaryKey && (engine === "mysql" || engine === "mariadb") && f.dataType === "string" && !(f.width && f.width > 0)
+      ? "VARCHAR(255)"
+      : f.primaryKey && engine === "sqlserver" && f.dataType === "string" && !(f.width && f.width > 0)
+        ? "NVARCHAR(255)"
+        : fieldTypeToSql(engine, f.dataType, f.width);
     const pk = f.primaryKey && singlePk ? " PRIMARY KEY" : "";
-    const nn = f.nullable || f.primaryKey ? "" : " NOT NULL";
+    const nn = f.nullable && !(f.primaryKey && !singlePk) ? "" : " NOT NULL";
     colDefs.push(`${q} ${ty}${pk}${nn}`);
   }
   if (engine === "sqlite") colDefs.push(`${qGeom} BLOB`);
@@ -1722,6 +1904,11 @@ export async function editSaveDbNew(
     else colDefs.push(`${qGeom} GEOMETRY NULL`);
   } else if (engine === "sqlserver") colDefs.push(`${qGeom} geometry NULL`);
   else if (engine === "oracle") colDefs.push(`${qGeom} MDSYS.SDO_GEOMETRY`);
+
+  if (pkFields.length > 1) {
+    const pkCols = pkFields.map((f) => quoteIdentifier(engine, f.name)).join(", ");
+    colDefs.push(`PRIMARY KEY (${pkCols})`);
+  }
 
   const statements: TransactionDmlStatement[] = [];
   const sqliteStorage = engine === "sqlite"
@@ -2008,7 +2195,15 @@ export async function editWriteDbBack(
   }
 
   const schema = input.schema.trim()
-    || (engine === "sqlite" ? "main" : engine === "sqlserver" ? "dbo" : isPgFamily(engine) ? "public" : "");
+    || (engine === "sqlite"
+      ? "main"
+      : engine === "sqlserver"
+        ? "dbo"
+        : isPgFamily(engine)
+          ? "public"
+          : engine === "oracle"
+            ? await resolveOracleDefaultSchema(adapter)
+            : "");
   const table = input.table.trim();
   const qualified = schema && engine !== "sqlite"
     ? `${quoteIdentifier(engine, schema)}.${quoteIdentifier(engine, table)}`
