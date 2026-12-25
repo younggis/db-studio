@@ -11,6 +11,8 @@ export { clearGdalCapabilityCache, probeGdalSpatialCapabilities, resolveGdalRunt
 import { getGisNativeStatus, loadGisNativeAddon, resetGisNativeCache, resolveGisEngineMode, type GisEngineMode, type GisNativeAddon, type GisNativeEngineInfo, type GisNativeStatus } from "./native.js";
 export { getGisNativeStatus, loadGisNativeAddon, resetGisNativeCache, resolveGisEngineMode, type GisEngineMode, type GisNativeAddon, type GisNativeEngineInfo, type GisNativeStatus, };
 export * from "./analysis/index.js";
+export * from "./edit-kernel.js";
+export * from "./edit-kernel-native.js";
 export interface GisFieldInfo {
     name: string;
     type: string;
@@ -180,6 +182,10 @@ export interface GisConversionOptions extends GisCrsOptions, GisOutputFormatOpti
     spatialFilter?: GisSpatialExtent;
     makeValid?: boolean;
     replaceIncompleteUtf8Tails?: boolean;
+    /** Optional OGR attribute filter (-where), e.g. "1=0" for schema-only empty export. */
+    where?: string;
+    /** Optional OGR target geometry type override (-nlt), e.g. "POINT" / "POLYGON". */
+    geometryType?: string;
 }
 export interface GisExportOptions extends GisCrsOptions, GisOutputFormatOptions {
     targetEncoding?: string;

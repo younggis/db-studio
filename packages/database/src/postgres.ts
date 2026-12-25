@@ -1,7 +1,7 @@
 import { uniqueColumns, resultRow } from "./result-columns.js";
 import { Pool, Query, types as pgTypes, type PoolClient, type PoolConfig, type QueryResult as PgQueryResult } from "pg";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo, type TlsCaCertificate, type TlsMode } from "@db-studio/shared";
-import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, batchBufferedQueryResult, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 import { QueryPreview } from "./query-preview.js";
 
 // Preserve raw PostgreSQL date/timestamp text (Navicat-style `YYYY-MM-DD HH:mm:ss`)
@@ -358,6 +358,45 @@ export class PostgresAdapter implements DatabaseAdapter {
         results.push({
           columns: [],
           rows: [],
+          rowCount,
+          command: result.command,
+        });
+      }
+      await client.query("COMMIT");
+      return results;
+    } catch (error) {
+      await client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
+  async executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]> {
+    if (statements.length === 0) return [];
+    const client = await this.pool.connect();
+    const results: QueryResult[] = [];
+    try {
+      await client.query("BEGIN");
+      for (const statement of statements) {
+        const result = await client.query({
+          text: statement.sql,
+          values: statement.parameters,
+          rowMode: "array",
+        });
+        const fields = Array.isArray(result.fields) ? result.fields : [];
+        const columns = uniqueColumns(fields.map((field) => field.name));
+        const rawRows = Array.isArray(result.rows) ? result.rows : [];
+        const rows = rawRows.map((row) => resultRow(columns, row));
+        const rowCount = result.rowCount ?? rows.length;
+        if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+          throw new Error(
+            `Expected ${statement.expectedRowCount} affected row(s) in transaction, but got ${rowCount}; rolled back.`,
+          );
+        }
+        results.push({
+          columns,
+          rows: rows as Record<string, unknown>[],
           rowCount,
           command: result.command,
         });

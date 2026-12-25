@@ -83,6 +83,35 @@ import { decodeGeoPackageGeometry, encodeGeoPackageGeometry, importColumnTypeFro
 import { oracleSdo2dWkbToDimensionalWkb } from "./oracle-gis-wkb.js";
 
 export { GisOperationError } from "@db-studio/gis";
+export {
+  editExportFile,
+  editLoadDbQuery,
+  editLoadDbTable,
+  editLoadFile,
+  editLoadReferenceImage,
+  editSaveDbNew,
+  editWriteDbBack,
+  geojsonToWkb,
+  validateReadonlySpatialQuery,
+} from "./gis-edit-service.js";
+import {
+  editExportFile as runEditExportFile,
+  editLoadDbQuery as runEditLoadDbQuery,
+  editLoadDbTable as runEditLoadDbTable,
+  editLoadFile as runEditLoadFile,
+  editLoadReferenceImage as runEditLoadReferenceImage,
+  editSaveDbNew as runEditSaveDbNew,
+  editWriteDbBack as runEditWriteDbBack,
+} from "./gis-edit-service.js";
+import type {
+  EditFieldDef,
+  GisEditExportLayerInput,
+  GisEditFeatureInput,
+  GisEditLayerPayload,
+  GisEditReferenceImagePayload,
+  GisEditSaveDbNewResult,
+  GisEditWriteBackResult,
+} from "@db-studio/shared/ipc-contracts";
 export { spatialIndexCapability, assertSpatialIndexSupported, type SpatialIndexCapability } from "./spatial-index-capability.js";
 export { createDecisionLedger, needsUserDecision, type EncodingCandidate, type EncodingDecision, type DecisionLedger } from "./encoding-decision.js";
 export { spatialFilterPredicate, validateExtent } from "./spatial-filter-sql.js";
@@ -3526,6 +3555,78 @@ export class CoreService {
       options,
       operationOptions,
     );
+  }
+
+  editLoadFile(
+    file: string,
+    options?: { sourceLayer?: string; sourceEncoding?: string; acceptGarbledText?: boolean; limit?: number },
+  ): Promise<GisEditLayerPayload> {
+    return runEditLoadFile(this.gis, file, options);
+  }
+
+  editLoadDbTable(input: {
+    schema?: string;
+    table: string;
+    geometryColumn?: string;
+    limit?: number;
+  }): Promise<GisEditLayerPayload> {
+    return this.withDatabase((adapter) => runEditLoadDbTable(adapter, this.engine ?? "postgres", input));
+  }
+
+  editLoadDbQuery(input: {
+    sql: string;
+    parameters?: unknown[];
+    geometryColumn?: string;
+    limit?: number;
+  }): Promise<GisEditLayerPayload> {
+    return this.withDatabase((adapter) => runEditLoadDbQuery(adapter, this.engine ?? "postgres", input));
+  }
+
+  editExportFile(input: {
+    layer: GisEditExportLayerInput;
+    outputPath: string;
+    targetLayerName?: string;
+    sourceCrs?: string;
+    targetCrs?: string;
+    targetEncoding?: string;
+  }): Promise<{ ok: true; dataset: GisDatasetInfo }> {
+    return runEditExportFile(this.gis, input);
+  }
+
+  editSaveDbNew(input: {
+    schema?: string;
+    table: string;
+    geometryColumn?: string;
+    srid?: number;
+    createSpatialIndex?: boolean;
+    overwrite?: boolean;
+    layer: GisEditExportLayerInput;
+  }): Promise<GisEditSaveDbNewResult> {
+    return this.withDatabase((adapter) =>
+      runEditSaveDbNew(adapter, this.engine ?? "postgres", this.sqliteDatabasePath, input));
+  }
+
+  editWriteDbBack(input: {
+    schema: string;
+    table: string;
+    geometryColumn: string;
+    srid: number;
+    spatialType?: "geometry" | "geography";
+    primaryKeys: string[];
+    fields: EditFieldDef[];
+    inserts: GisEditFeatureInput[];
+    updates: GisEditFeatureInput[];
+    deletes: Array<{ primaryKeyValues: Record<string, unknown> }>;
+  }): Promise<GisEditWriteBackResult> {
+    return this.withDatabase((adapter) =>
+      runEditWriteDbBack(adapter, this.engine ?? "postgres", this.sqliteDatabasePath, input));
+  }
+
+  editLoadReferenceImage(
+    filePath: string,
+    options?: { maxDimension?: number },
+  ): Promise<GisEditReferenceImagePayload> {
+    return runEditLoadReferenceImage(this.gis, filePath, options);
   }
 
   getGdalRuntimeStatus(): GdalRuntimeStatus {

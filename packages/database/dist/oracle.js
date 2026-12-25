@@ -224,7 +224,9 @@ export class OracleAdapter {
             throwIfQueryAborted(signal);
             const executeOptions = options.fetchTypeHandler
                 ? { fetchTypeHandler: options.fetchTypeHandler }
-                : {};
+                : options.materializeLobs
+                    ? { fetchTypeHandler: oracleTransferFetchTypeHandler }
+                    : {};
             const collect = options.preview || options.rowCollector;
             const fetchRows = options.preview && !options.rowCollector ? 256 : 32;
             const result = await connection.execute(statement, parameters, {
@@ -292,11 +294,18 @@ export class OracleAdapter {
             const rowCount = result.rowsAffected ?? (resultSet ? streamedRows : rows.length);
             const command = statement.trimStart().split(/\s+/, 1)[0]?.toUpperCase();
             const affectedRows = result.rowsAffected !== undefined && rows.length === 0 ? result.rowsAffected : undefined;
+            const columnMetadata = !resultSet && result.metaData?.some((col) => col.dbType === oracledb.DB_TYPE_OBJECT || /SDO_GEOMETRY/i.test(String(col.dbTypeName ?? "")))
+                ? result.metaData.map((col) => ({
+                    name: col.name,
+                    dataType: col.dbTypeName ? String(col.dbTypeName) : col.dbType === oracledb.DB_TYPE_OBJECT ? "SDO_GEOMETRY" : undefined,
+                }))
+                : undefined;
             return {
                 columns: columns ?? Object.keys(rows[0] ?? {}),
                 rows,
                 rowCount,
                 command,
+                ...(columnMetadata ? { columnMetadata } : {}),
                 ...(preview.omissions ? { preview: preview.omissions } : {}),
                 metrics: {
                     startTime,
@@ -414,6 +423,82 @@ export class OracleAdapter {
                     rows,
                     rowCount,
                     command: "UPDATE",
+                });
+            }
+            await connection.commit();
+            return results;
+        }
+        catch (error) {
+            await connection.rollback().catch(() => undefined);
+            throw error;
+        }
+    }
+    async executeTransactionStatements(statements) {
+        if (statements.length === 0)
+            return [];
+        const connection = await this.connect();
+        const results = [];
+        try {
+            for (const statement of statements) {
+                const sqlText = removeTrailingSemicolon(statement.sql);
+                const rawParams = statement.parameters;
+                const binds = (rawParams.length === 1
+                    && rawParams[0] !== null
+                    && typeof rawParams[0] === "object"
+                    && !Array.isArray(rawParams[0])
+                    && !(rawParams[0] instanceof Uint8Array)
+                    && !(rawParams[0] instanceof Date)
+                    ? Object.fromEntries(Object.entries(rawParams[0]).map(([k, v]) => {
+                        if (v && typeof v === "object" && "__oracleBindOut" in v) {
+                            const kind = v.__oracleBindOut;
+                            return [k, { dir: oracledb.BIND_OUT, type: kind === "string" ? oracledb.STRING : oracledb.NUMBER }];
+                        }
+                        if (v instanceof Uint8Array && !Buffer.isBuffer(v)) {
+                            return [k, Buffer.from(v)];
+                        }
+                        return [k, v];
+                    }))
+                    : rawParams.map((v) => {
+                        if (v && typeof v === "object" && "__oracleBindOut" in v) {
+                            const kind = v.__oracleBindOut;
+                            return { dir: oracledb.BIND_OUT, type: kind === "string" ? oracledb.STRING : oracledb.NUMBER };
+                        }
+                        if (v instanceof Uint8Array && !Buffer.isBuffer(v)) {
+                            return Buffer.from(v);
+                        }
+                        return v;
+                    }));
+                const result = await connection.execute(sqlText, binds, {
+                    outFormat: oracledb.OUT_FORMAT_OBJECT,
+                    autoCommit: false,
+                });
+                let rows = (result.rows ?? []);
+                if (rows.length === 0 && result.outBinds) {
+                    const outBinds = result.outBinds;
+                    if (Array.isArray(outBinds)) {
+                        const obj = {};
+                        outBinds.forEach((val, idx) => {
+                            obj[`out_${idx}`] = Array.isArray(val) ? val[0] : val;
+                        });
+                        rows = [obj];
+                    }
+                    else {
+                        const obj = {};
+                        for (const [k, val] of Object.entries(outBinds)) {
+                            obj[k] = Array.isArray(val) ? val[0] : val;
+                        }
+                        rows = [obj];
+                    }
+                }
+                const rowCount = result.rowsAffected ?? rows.length;
+                if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+                    throw new Error(`Expected ${statement.expectedRowCount} affected row(s) in Oracle transaction, but got ${rowCount}; rolled back.`);
+                }
+                results.push({
+                    columns: result.metaData?.map((column) => column.name) ?? Object.keys(rows[0] ?? {}),
+                    rows,
+                    rowCount,
+                    command: sqlText.trimStart().split(/\s+/, 1)[0]?.toUpperCase(),
                 });
             }
             await connection.commit();

@@ -28,6 +28,13 @@ export declare function mongoDocumentsToGeoJson(documents: MongoDocument[], geom
     type: "FeatureCollection";
     features: MongoDocument[];
 };
+export interface ParsedMongoUri {
+    protocol: "mongodb:" | "mongodb+srv:";
+    hosts: string[];
+    hostList: string;
+    database?: string;
+}
+export declare function parseMongoUri(rawUri: string): ParsedMongoUri;
 export declare function mongoConfigFromEnvironment(env?: NodeJS.ProcessEnv): MongoConnectionConfig;
 export declare class MongoDocumentAdapter {
     private readonly config;

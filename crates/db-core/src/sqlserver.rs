@@ -10,7 +10,7 @@ use tokio_util::compat::{Compat, TokioAsyncWriteCompatExt};
 
 use crate::{ColumnInfo, DbError, QueryPreviewMeta, QueryResult, Result, TableInfo, PREVIEW_MAX_BYTES};
 
-async fn connect_sqlserver(profile: &ConnectionProfile) -> Result<Client<Compat<TcpStream>>> {
+pub(crate) async fn connect_sqlserver(profile: &ConnectionProfile) -> Result<Client<Compat<TcpStream>>> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
     let port = profile.port.unwrap_or(1433);
     let user = profile.user.as_deref().unwrap_or("sa");
@@ -179,6 +179,28 @@ pub async fn list_columns(
     table: &str,
 ) -> Result<Vec<ColumnInfo>> {
     let mut client = connect_sqlserver(profile).await?;
+    let pk_stream = client
+        .query(
+            "SELECT c.name \
+             FROM sys.indexes i \
+             INNER JOIN sys.index_columns ic ON i.object_id = ic.object_id AND i.index_id = ic.index_id \
+             INNER JOIN sys.columns c ON ic.object_id = c.object_id AND ic.column_id = c.column_id \
+             INNER JOIN sys.tables t ON i.object_id = t.object_id \
+             INNER JOIN sys.schemas s ON t.schema_id = s.schema_id \
+             WHERE i.is_primary_key = 1 AND s.name = @P1 AND t.name = @P2",
+            &[&schema, &table],
+        )
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?;
+    let pk_rows = pk_stream
+        .into_first_result()
+        .await
+        .map_err(|e| DbError::Query(e.to_string()))?;
+    let pk_cols: std::collections::HashSet<String> = pk_rows
+        .into_iter()
+        .filter_map(|r| r.try_get::<&str, _>(0).ok().flatten().map(|s| s.to_string()))
+        .collect();
+
     let stream = client
         .query(
             "SELECT COLUMN_NAME, DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT \
@@ -194,12 +216,16 @@ pub async fn list_columns(
         .map_err(|e| DbError::Query(e.to_string()))?;
     Ok(rows
         .into_iter()
-        .map(|r| ColumnInfo {
-            name: r.try_get::<&str, _>(0).ok().flatten().unwrap_or("").to_string(),
-            data_type: r.try_get::<&str, _>(1).ok().flatten().unwrap_or("").to_string(),
-            nullable: r.try_get::<&str, _>(2).ok().flatten().unwrap_or("YES") == "YES",
-            primary_key: false,
-            default_value: r.try_get::<&str, _>(3).ok().flatten().map(|s| s.to_string()),
+        .map(|r| {
+            let name = r.try_get::<&str, _>(0).ok().flatten().unwrap_or("").to_string();
+            let primary_key = pk_cols.contains(&name);
+            ColumnInfo {
+                name,
+                data_type: r.try_get::<&str, _>(1).ok().flatten().unwrap_or("").to_string(),
+                nullable: r.try_get::<&str, _>(2).ok().flatten().unwrap_or("YES") == "YES",
+                primary_key,
+                default_value: r.try_get::<&str, _>(3).ok().flatten().map(|s| s.to_string()),
+            }
         })
         .collect())
 }

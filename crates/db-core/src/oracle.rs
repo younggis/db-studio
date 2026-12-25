@@ -10,7 +10,7 @@ use storage_core::ConnectionProfile;
 
 use crate::{ColumnInfo, DbError, QueryPreviewMeta, QueryResult, Result, TableInfo, PREVIEW_MAX_BYTES};
 
-async fn connect_oracle(profile: &ConnectionProfile) -> Result<Connection> {
+pub(crate) async fn connect_oracle(profile: &ConnectionProfile) -> Result<Connection> {
     let host = profile.host.as_deref().unwrap_or("127.0.0.1");
     let port = profile.port.unwrap_or(1521);
     let service = profile
@@ -113,13 +113,23 @@ pub async fn list_columns(
     table: &str,
 ) -> Result<Vec<ColumnInfo>> {
     let conn = connect_oracle(profile).await?;
-    let owner = schema.trim().to_ascii_uppercase();
-    let tbl = table.trim().to_ascii_uppercase();
+    let owner = schema.trim().to_ascii_uppercase().replace('\'', "''");
+    let tbl = table.trim().to_ascii_uppercase().replace('\'', "''");
     let sql = format!(
-        "SELECT column_name, data_type, nullable, data_default \
-         FROM all_tab_columns \
-         WHERE owner = '{owner}' AND table_name = '{tbl}' \
-         ORDER BY column_id"
+        "SELECT c.column_name, c.data_type, c.nullable, c.data_default, \
+                CASE WHEN EXISTS ( \
+                  SELECT 1 \
+                  FROM all_constraints pk \
+                  JOIN all_cons_columns pkc \
+                    ON pkc.owner = pk.owner AND pkc.constraint_name = pk.constraint_name \
+                   AND pkc.table_name = pk.table_name \
+                  WHERE pk.constraint_type = 'P' \
+                    AND pk.owner = c.owner AND pk.table_name = c.table_name \
+                    AND pkc.column_name = c.column_name \
+                ) THEN 1 ELSE 0 END AS is_pk \
+         FROM all_tab_columns c \
+         WHERE c.owner = '{owner}' AND c.table_name = '{tbl}' \
+         ORDER BY c.column_id"
     );
     let res = conn
         .query(&sql, &[])
@@ -132,7 +142,7 @@ pub async fn list_columns(
             name: r.get_string(0).unwrap_or("").to_string(),
             data_type: r.get_string(1).unwrap_or("").to_string(),
             nullable: r.get_string(2).unwrap_or("Y") == "Y",
-            primary_key: false,
+            primary_key: r.get_i64(4).unwrap_or(0) == 1,
             default_value: r.get_string(3).map(|s| s.to_string()),
         })
         .collect())

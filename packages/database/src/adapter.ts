@@ -134,11 +134,19 @@ export function isTableListTruncated(returned: number, limit: number): boolean {
   return limit > 0 && returned >= limit;
 }
 
+export interface TransactionDmlStatement {
+  sql: string;
+  parameters: unknown[];
+  expectedRowCount?: number;
+  returning?: boolean;
+}
+
 export interface DatabaseAdapter {
   testConnection(): Promise<{ database: string; serverVersion: string }>;
   query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
   queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncIterable<QueryResultBatch>;
   updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
+  executeTransactionStatements?(statements: TransactionDmlStatement[]): Promise<QueryResult[]>;
   listDatabases(): Promise<string[]>;
   listSchemas(): Promise<string[]>;
   listTables(schema?: string, options?: { limit?: number }): Promise<TableInfo[]>;
@@ -188,6 +196,7 @@ export interface QueryExecutionOptions {
   signal?: AbortSignal;
   preview?: boolean;
   deferLargeCells?: boolean;
+  materializeLobs?: boolean;
   rowCollector?: { add(row: Record<string, unknown>): void; reset(): void; fields?: readonly string[] };
 }
 

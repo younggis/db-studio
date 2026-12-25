@@ -16,6 +16,7 @@
 
 pub mod backup;
 pub mod clickhouse;
+pub mod diagnostics;
 pub mod dm8;
 pub mod duckdb;
 pub mod elasticsearch;
@@ -34,6 +35,7 @@ pub mod rbac;
 pub mod redis;
 pub mod schema_diff;
 pub mod session;
+pub mod spatial_edit;
 pub mod sqlite;
 pub mod sqlserver;
 pub mod ssh_tunnel;
@@ -253,6 +255,17 @@ pub struct ConnectionTestResult {
 
 /// Tests connectivity for any supported database profile.
 pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTestResult> {
+    match test_connection_inner(profile).await {
+        Ok(res) => Ok(res),
+        Err(DbError::Unsupported(msg)) => Err(DbError::Unsupported(msg)),
+        Err(err) => {
+            let diagnosed = diagnostics::diagnose_connection_error(profile, &err.to_string()).await;
+            Err(DbError::Connection(diagnosed))
+        }
+    }
+}
+
+async fn test_connection_inner(profile: &ConnectionProfile) -> Result<ConnectionTestResult> {
     let started = Instant::now();
     let original_host = profile.host.clone();
     let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);

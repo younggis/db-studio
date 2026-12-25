@@ -36,6 +36,11 @@ export interface GisNativeAddon {
   // Batch 2 & 3
   batchWkbToGeoJsonAsync?(requestJson: string): Promise<string>;
   exportRowsToFileAsync?(requestJson: string): Promise<string>;
+  // GIS Exchange Layer Editing, Georeferencing & Snapping
+  snapPointJson?(requestJson: string): string;
+  solveGeorefJson?(requestJson: string): string;
+  applyGeorefPointJson?(requestJson: string): string;
+  validateEditGeometryJson?(requestJson: string): string;
 }
 
 export interface GisNativeStatus {

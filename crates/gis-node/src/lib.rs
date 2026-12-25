@@ -20,6 +20,9 @@ use gis_core::gdal_ffi::{
     GdalInspectRequest, GdalPreviewRequest, GdalScanDimensionsRequest, GdalVectorTranslateRequest,
     RasterExtractPointsRequest, RasterReclassifyRequest,
 };
+use gis_core::georef::{apply_georef_point_json, solve_georef_json};
+use gis_core::layer_edit::validate_edit_geometry_json;
+use gis_core::snapping::snap_point_json;
 use gis_core::spatial_ops::{
     geos_single_layer_op, geos_spatial_filter, GeosSingleLayerOpRequest, GeosSpatialFilterRequest,
 };
@@ -320,6 +323,56 @@ unsafe extern "C" fn export_rows_to_file_async(
     })
 }
 
+unsafe extern "C" fn snap_point_sync(env: napi_env, info: napi_callback_info) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    match snap_point_json(&raw) {
+        Ok(json) => create_js_string(env, &json),
+        Err(e) => throw_js_error(env, &e.to_string()),
+    }
+}
+
+unsafe extern "C" fn solve_georef_sync(env: napi_env, info: napi_callback_info) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    match solve_georef_json(&raw) {
+        Ok(json) => create_js_string(env, &json),
+        Err(e) => throw_js_error(env, &e.to_string()),
+    }
+}
+
+unsafe extern "C" fn apply_georef_point_sync(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    match apply_georef_point_json(&raw) {
+        Ok(json) => create_js_string(env, &json),
+        Err(e) => throw_js_error(env, &e.to_string()),
+    }
+}
+
+unsafe extern "C" fn validate_edit_geometry_sync(
+    env: napi_env,
+    info: napi_callback_info,
+) -> napi_value {
+    let raw = match get_single_string_arg(env, info) {
+        Ok(s) => s,
+        Err(e) => return throw_js_error(env, &e),
+    };
+    match validate_edit_geometry_json(&raw) {
+        Ok(json) => create_js_string(env, &json),
+        Err(e) => throw_js_error(env, &e.to_string()),
+    }
+}
+
 #[no_mangle]
 pub unsafe extern "C" fn napi_register_module_v1(
     env: napi_env,
@@ -406,6 +459,15 @@ pub unsafe extern "C" fn napi_register_module_v1(
         exports,
         "exportRowsToFileAsync",
         export_rows_to_file_async,
+    );
+    export_fn(env, exports, "snapPointJson", snap_point_sync);
+    export_fn(env, exports, "solveGeorefJson", solve_georef_sync);
+    export_fn(env, exports, "applyGeorefPointJson", apply_georef_point_sync);
+    export_fn(
+        env,
+        exports,
+        "validateEditGeometryJson",
+        validate_edit_geometry_sync,
     );
     exports
 }

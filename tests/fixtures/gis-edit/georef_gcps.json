@@ -1,0 +1,245 @@
+{
+  "image": "georef_grid_200x100.png",
+  "imageWidth": 200,
+  "imageHeight": 100,
+  "crs": "EPSG:4326",
+  "extent": [
+    116.3,
+    39.9,
+    116.4,
+    39.95
+  ],
+  "exactAffine": {
+    "description": "Exact axis-aligned affine: lon = 116.30 + 0.0005*u, lat = 39.95 - 0.0005*v",
+    "coeffs": {
+      "a": [
+        116.3,
+        0.0005,
+        0.0
+      ],
+      "b": [
+        39.95,
+        0.0,
+        -0.0005
+      ]
+    },
+    "gcps": [
+      {
+        "id": "gcp-1",
+        "pixelX": 20.0,
+        "pixelY": 20.0,
+        "mapX": 116.31,
+        "mapY": 39.94,
+        "enabled": true
+      },
+      {
+        "id": "gcp-2",
+        "pixelX": 180.0,
+        "pixelY": 20.0,
+        "mapX": 116.39,
+        "mapY": 39.94,
+        "enabled": true
+      },
+      {
+        "id": "gcp-3",
+        "pixelX": 180.0,
+        "pixelY": 80.0,
+        "mapX": 116.39,
+        "mapY": 39.91,
+        "enabled": true
+      },
+      {
+        "id": "gcp-4",
+        "pixelX": 20.0,
+        "pixelY": 80.0,
+        "mapX": 116.31,
+        "mapY": 39.91,
+        "enabled": true
+      }
+    ],
+    "expectedImageCorners": {
+      "topLeft": [
+        116.3,
+        39.95
+      ],
+      "topRight": [
+        116.4,
+        39.95
+      ],
+      "bottomRight": [
+        116.4,
+        39.9
+      ],
+      "bottomLeft": [
+        116.3,
+        39.9
+      ]
+    },
+    "expectedTestPoints": [
+      {
+        "label": "origin",
+        "pixelX": 0.0,
+        "pixelY": 0.0,
+        "expectedMapX": 116.3,
+        "expectedMapY": 39.95
+      },
+      {
+        "label": "center",
+        "pixelX": 100.0,
+        "pixelY": 50.0,
+        "expectedMapX": 116.35,
+        "expectedMapY": 39.925
+      },
+      {
+        "label": "interior",
+        "pixelX": 60.0,
+        "pixelY": 40.0,
+        "expectedMapX": 116.33,
+        "expectedMapY": 39.93
+      },
+      {
+        "label": "bottom_right",
+        "pixelX": 200.0,
+        "pixelY": 100.0,
+        "expectedMapX": 116.4,
+        "expectedMapY": 39.9
+      }
+    ],
+    "tolerance": 1e-06,
+    "expectedMaxRms": 1e-09
+  },
+  "rotatedAffine": {
+    "description": "Exact rotated/sheared affine: lon = 116.30 + 0.00048*u + 0.00004*v, lat = 39.95 + 0.00003*u - 0.00049*v",
+    "coeffs": {
+      "a": [
+        116.3,
+        0.00048,
+        4e-05
+      ],
+      "b": [
+        39.95,
+        3e-05,
+        -0.00049
+      ]
+    },
+    "gcps": [
+      {
+        "id": "rot-1",
+        "pixelX": 20.0,
+        "pixelY": 20.0,
+        "mapX": 116.3104,
+        "mapY": 39.9408,
+        "enabled": true
+      },
+      {
+        "id": "rot-2",
+        "pixelX": 180.0,
+        "pixelY": 20.0,
+        "mapX": 116.3872,
+        "mapY": 39.9456,
+        "enabled": true
+      },
+      {
+        "id": "rot-3",
+        "pixelX": 180.0,
+        "pixelY": 80.0,
+        "mapX": 116.3896,
+        "mapY": 39.9162,
+        "enabled": true
+      },
+      {
+        "id": "rot-4",
+        "pixelX": 20.0,
+        "pixelY": 80.0,
+        "mapX": 116.3128,
+        "mapY": 39.9114,
+        "enabled": true
+      }
+    ],
+    "expectedTestPoints": [
+      {
+        "label": "center",
+        "pixelX": 100.0,
+        "pixelY": 50.0,
+        "expectedMapX": 116.35,
+        "expectedMapY": 39.9285
+      }
+    ],
+    "tolerance": 1e-06,
+    "expectedMaxRms": 1e-09
+  },
+  "perturbedAffine": {
+    "description": "Slightly perturbed GCPs (~0.1 px error) verifying least-squares RMS and tolerance bounds",
+    "gcps": [
+      {
+        "id": "p-1",
+        "pixelX": 20.0,
+        "pixelY": 20.0,
+        "mapX": 116.31005,
+        "mapY": 39.93995,
+        "enabled": true
+      },
+      {
+        "id": "p-2",
+        "pixelX": 180.0,
+        "pixelY": 20.0,
+        "mapX": 116.38995,
+        "mapY": 39.94005,
+        "enabled": true
+      },
+      {
+        "id": "p-3",
+        "pixelX": 180.0,
+        "pixelY": 80.0,
+        "mapX": 116.39005,
+        "mapY": 39.90995,
+        "enabled": true
+      },
+      {
+        "id": "p-4",
+        "pixelX": 20.0,
+        "pixelY": 80.0,
+        "mapX": 116.30995,
+        "mapY": 39.91005,
+        "enabled": true
+      }
+    ],
+    "expectedTestPoints": [
+      {
+        "label": "center",
+        "pixelX": 100.0,
+        "pixelY": 50.0,
+        "expectedMapX": 116.35,
+        "expectedMapY": 39.925
+      }
+    ],
+    "tolerance": 0.00025,
+    "expectedMaxRms": 0.0002
+  },
+  "collinearGcps": [
+    {
+      "id": "col-1",
+      "pixelX": 20.0,
+      "pixelY": 20.0,
+      "mapX": 116.31,
+      "mapY": 39.94,
+      "enabled": true
+    },
+    {
+      "id": "col-2",
+      "pixelX": 100.0,
+      "pixelY": 20.0,
+      "mapX": 116.35,
+      "mapY": 39.94,
+      "enabled": true
+    },
+    {
+      "id": "col-3",
+      "pixelX": 180.0,
+      "pixelY": 20.0,
+      "mapX": 116.39,
+      "mapY": 39.94,
+      "enabled": true
+    }
+  ]
+}

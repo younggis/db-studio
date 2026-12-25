@@ -164,17 +164,17 @@ function parsePolygon(cursor, littleEndian, hasZ, hasM) {
 /**
  * Parse a Multi* or GeometryCollection
  */
-function parseCollection(cursor, collectionType, depth, maxDepth) {
+function parseCollection(cursor, littleEndian, collectionType, depth, maxDepth) {
     if (depth > maxDepth) {
         throw new Error(`Geometry nested too deeply (max depth: ${maxDepth})`);
     }
-    const numGeometries = cursor.readUInt32(cursor.readUInt8() === ByteOrder.LittleEndian);
+    const numGeometries = cursor.readUInt32(littleEndian);
     const geometries = [];
     for (let i = 0; i < numGeometries; i++) {
         geometries.push(parseGeometry(cursor, depth + 1, maxDepth).geometry);
     }
     if (collectionType === 'GeometryCollection') {
-        return { type: 'GeometryCollection', coordinates: geometries };
+        return { type: 'GeometryCollection', geometries };
     }
     // For Multi* types, extract coordinates arrays
     const coordinates = geometries.map(g => g.coordinates);
@@ -210,16 +210,16 @@ function parseGeometry(cursor, depth = 0, maxDepth = 32) {
             geometry = parsePolygon(cursor, littleEndian, hasZ, hasM);
             break;
         case WkbGeometryType.MultiPoint:
-            geometry = parseCollection(cursor, 'MultiPoint', depth, maxDepth);
+            geometry = parseCollection(cursor, littleEndian, 'MultiPoint', depth, maxDepth);
             break;
         case WkbGeometryType.MultiLineString:
-            geometry = parseCollection(cursor, 'MultiLineString', depth, maxDepth);
+            geometry = parseCollection(cursor, littleEndian, 'MultiLineString', depth, maxDepth);
             break;
         case WkbGeometryType.MultiPolygon:
-            geometry = parseCollection(cursor, 'MultiPolygon', depth, maxDepth);
+            geometry = parseCollection(cursor, littleEndian, 'MultiPolygon', depth, maxDepth);
             break;
         case WkbGeometryType.GeometryCollection:
-            geometry = parseCollection(cursor, 'GeometryCollection', depth, maxDepth);
+            geometry = parseCollection(cursor, littleEndian, 'GeometryCollection', depth, maxDepth);
             break;
         default:
             throw new Error(`Unsupported WKB geometry type: ${baseType}`);

@@ -249,6 +249,25 @@ impl MapCanvasState {
         }
     }
 
+    pub fn fit_bounds(&mut self, bounds: [f64; 4], viewport: Vec2) {
+        let [min_x, min_y, max_x, max_y] = bounds;
+        if !min_x.is_finite() || !min_y.is_finite() || !max_x.is_finite() || !max_y.is_finite() {
+            return;
+        }
+        self.center_x = 0.5 * (min_x + max_x);
+        self.center_y = 0.5 * (min_y + max_y);
+        let dx = (max_x - min_x).abs().max(1e-6);
+        let dy = (max_y - min_y).abs().max(1e-6);
+        let sx = (viewport.x.max(64.0) as f64 * 0.84) / dx;
+        let sy = (viewport.y.max(64.0) as f64 * 0.84) / dy;
+        self.scale = sx.min(sy).clamp(1e-6, 1e8);
+    }
+
+    #[allow(dead_code)]
+    pub fn invalidate_layer_cache(&mut self) {
+        self.layer_cache.clear();
+    }
+
     #[inline]
     fn to_screen(&self, rect: Rect, wx: f64, wy: f64) -> Pos2 {
         let cx = rect.center().x as f64;
@@ -1669,6 +1688,649 @@ fn render_map_canvas_inner(
         Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(BRAND_SKY.r(), BRAND_SKY.g(), BRAND_SKY.b(), 80)),
         egui::StrokeKind::Inside,
     );
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BasemapCrs {
+    Epsg4326,
+    Epsg3857,
+    Disabled,
+}
+
+pub fn detect_basemap_crs(crs: &str) -> BasemapCrs {
+    match crate::map_editor::detect_editor_crs_kind(crs) {
+        crate::map_editor::EditorCrsKind::Geographic4326 => BasemapCrs::Epsg4326,
+        crate::map_editor::EditorCrsKind::WebMercator3857 => BasemapCrs::Epsg3857,
+        crate::map_editor::EditorCrsKind::OtherProjected => BasemapCrs::Disabled,
+    }
+}
+
+const MERCATOR_M_RADIUS: f64 = 6_378_137.0;
+const MERCATOR_M_LIMIT: f64 = 20_037_508.342_789_244;
+
+#[inline]
+fn mercator_to_lon_lat(mx: f64, my: f64) -> (f64, f64) {
+    let lon = (mx / MERCATOR_M_RADIUS).to_degrees().clamp(-180.0, 180.0);
+    let lat = (2.0 * (my / MERCATOR_M_RADIUS).exp().atan() - std::f64::consts::FRAC_PI_2)
+        .to_degrees()
+        .clamp(-85.051_128_78, 85.051_128_78);
+    (lon, lat)
+}
+
+#[inline]
+fn lon_lat_to_mercator(lon: f64, lat: f64) -> (f64, f64) {
+    let clamped = lat.clamp(-85.051_128_78, 85.051_128_78);
+    let mx = (lon.to_radians() * MERCATOR_M_RADIUS).clamp(-MERCATOR_M_LIMIT, MERCATOR_M_LIMIT);
+    let my = ((std::f64::consts::FRAC_PI_4 + 0.5 * clamped.to_radians()).tan().ln() * MERCATOR_M_RADIUS)
+        .clamp(-MERCATOR_M_LIMIT, MERCATOR_M_LIMIT);
+    (mx, my)
+}
+
+fn render_basemap_tiles_with_crs(
+    painter: &egui::Painter,
+    rect: Rect,
+    state: &MapCanvasState,
+    spec: BasemapSpec<'_>,
+    crs: BasemapCrs,
+    cache: &mut TileCache,
+    rt: &tokio::runtime::Runtime,
+) {
+    let tpl = spec.url_template;
+    if tpl.trim().is_empty() || crs == BasemapCrs::Disabled {
+        return;
+    }
+    let max_z = (spec.max_zoom as i32).clamp(1, 19);
+    let min_z = (spec.min_zoom as i32).clamp(1, max_z);
+    let tl_w = state.to_world(rect, rect.left_top());
+    let br_w = state.to_world(rect, rect.right_bottom());
+
+    let (z, tl_ll, br_ll) = match crs {
+        BasemapCrs::Epsg4326 => {
+            if state.center_x.abs() > 180.0 || state.center_y.abs() > 85.5 {
+                return;
+            }
+            let z = ((state.scale * 360.0 / 256.0).log2().round() as i32).clamp(min_z, max_z) as u32;
+            (
+                z,
+                (tl_w[0].clamp(-180.0, 180.0), tl_w[1].clamp(-85.05, 85.05)),
+                (br_w[0].clamp(-180.0, 180.0), br_w[1].clamp(-85.05, 85.05)),
+            )
+        }
+        BasemapCrs::Epsg3857 => {
+            let z = ((state.scale * (2.0 * MERCATOR_M_LIMIT) / 256.0).log2().round() as i32)
+                .clamp(min_z, max_z) as u32;
+            (
+                z,
+                mercator_to_lon_lat(tl_w[0], tl_w[1]),
+                mercator_to_lon_lat(br_w[0], br_w[1]),
+            )
+        }
+        BasemapCrs::Disabled => return,
+    };
+
+    let n = (1u32 << z).max(1);
+    let (tx0, ty0) = lon_lat_to_tile_f(tl_ll.0, tl_ll.1, z);
+    let (tx1, ty1) = lon_lat_to_tile_f(br_ll.0, br_ll.1, z);
+    let x_min = (tx0.min(tx1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+    let x_max = (tx0.max(tx1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+    let y_min = (ty0.min(ty1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+    let y_max = (ty0.max(ty1).floor() as i64).clamp(0, n as i64 - 1) as u32;
+    let subdomains: Vec<&str> = spec
+        .subdomains
+        .split(',')
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let opacity = spec.opacity.clamp(0.05, 1.0);
+    let tint = Color32::from_white_alpha((opacity * 255.0).round().clamp(0.0, 255.0) as u8);
+    let mut drawn = 0usize;
+    'tiles: for ty in y_min..=y_max {
+        for tx in x_min..=x_max {
+            if drawn >= 48 {
+                break 'tiles;
+            }
+            drawn += 1;
+            let (lon_w, lat_n) = tile_xy_to_lon_lat(tx, ty, z);
+            let (lon_e, lat_s) = tile_xy_to_lon_lat(tx + 1, ty + 1, z);
+            let (p_tl, p_br) = match crs {
+                BasemapCrs::Epsg4326 => (
+                    state.to_screen(rect, lon_w, lat_n),
+                    state.to_screen(rect, lon_e, lat_s),
+                ),
+                BasemapCrs::Epsg3857 => {
+                    let (mx_w, my_n) = lon_lat_to_mercator(lon_w, lat_n);
+                    let (mx_e, my_s) = lon_lat_to_mercator(lon_e, lat_s);
+                    (
+                        state.to_screen(rect, mx_w, my_n),
+                        state.to_screen(rect, mx_e, my_s),
+                    )
+                }
+                BasemapCrs::Disabled => unreachable!(),
+            };
+            let tile_rect = Rect::from_min_max(p_tl, p_br);
+            let key: TileKey = (tpl.to_string(), z, tx, ty);
+            if let Some(tex) = cache.textures.get(&key) {
+                painter.image(
+                    tex.id(),
+                    tile_rect,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    tint,
+                );
+            } else {
+                let sub = if subdomains.is_empty() {
+                    ["a", "b", "c"][(tx as usize + ty as usize) % 3]
+                } else {
+                    subdomains[(tx as usize + ty as usize) % subdomains.len()]
+                };
+                let url = tpl
+                    .replace("{z}", &z.to_string())
+                    .replace("{x}", &tx.to_string())
+                    .replace("{y}", &ty.to_string())
+                    .replace("{s}", sub);
+                cache.request_tile(key, url, rt);
+            }
+        }
+    }
+}
+
+pub struct ReferenceOverlay<'a> {
+    pub texture_id: egui::TextureId,
+    pub image_width: f64,
+    pub image_height: f64,
+    pub solution: &'a gis_core::georef::GeorefSolution,
+    pub opacity: f32,
+}
+
+fn render_reference_overlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    state: &MapCanvasState,
+    overlay: &ReferenceOverlay<'_>,
+) {
+    if overlay.image_width <= 0.0 || overlay.image_height <= 0.0 {
+        return;
+    }
+    let grid: usize = match overlay.solution.mode {
+        gis_core::georef::GeorefTransformMode::Affine => 1,
+        gis_core::georef::GeorefTransformMode::Polynomial2 => 8,
+    };
+    let alpha = (overlay.opacity.clamp(0.05, 1.0) * 255.0).round() as u8;
+    let tint = Color32::from_white_alpha(alpha);
+    let mut mesh = egui::Mesh::with_texture(overlay.texture_id);
+    let cols = grid + 1;
+    for j in 0..=grid {
+        let v_frac = j as f64 / grid as f64;
+        let py = v_frac * overlay.image_height;
+        for i in 0..=grid {
+            let u_frac = i as f64 / grid as f64;
+            let px = u_frac * overlay.image_width;
+            let Ok([wx, wy]) = gis_core::georef::pixel_to_map(overlay.solution, px, py) else {
+                return;
+            };
+            if !wx.is_finite() || !wy.is_finite() {
+                return;
+            }
+            let pos = state.to_screen(rect, wx, wy);
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos,
+                uv: Pos2::new(u_frac as f32, v_frac as f32),
+                color: tint,
+            });
+        }
+    }
+    for j in 0..grid {
+        for i in 0..grid {
+            let tl = (j * cols + i) as u32;
+            let tr = tl + 1;
+            let bl = ((j + 1) * cols + i) as u32;
+            let br = bl + 1;
+            mesh.add_triangle(tl, tr, br);
+            mesh.add_triangle(tl, br, bl);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+pub struct EditorCanvasOverlay<'a> {
+    pub edit_revision: u64,
+    pub selected_feature_idx: Option<usize>,
+    pub selected_vertex: Option<(usize, usize)>,
+    pub show_vertices: bool,
+    pub show_midpoints: bool,
+    pub sketch_points: &'a [[f64; 2]],
+    pub is_polygon: bool,
+    pub drag_preview_geometry: Option<&'a Value>,
+    pub gcps: &'a [gis_core::georef::GroundControlPoint],
+    pub last_snap: Option<&'a gis_core::snapping::SnapResult>,
+    pub allow_left_drag_pan: bool,
+    pub drag_captured: bool,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct EditorCanvasEvents {
+    pub scale_px_per_world: f64,
+    #[allow(dead_code)]
+    pub viewport: Vec2,
+    pub hover_world: Option<[f64; 2]>,
+    pub clicked_world: Option<[f64; 2]>,
+    pub double_clicked: bool,
+    pub secondary_clicked_world: Option<[f64; 2]>,
+    pub dragged_world: Option<[f64; 2]>,
+    pub drag_stopped_world: Option<[f64; 2]>,
+}
+
+pub fn render_map_canvas_editor(
+    ui: &mut egui::Ui,
+    state: &mut MapCanvasState,
+    layers: &[MapLayer],
+    height: f32,
+    basemap: Option<BasemapSpec<'_>>,
+    basemap_crs: BasemapCrs,
+    tile_cache: &mut TileCache,
+    rt: &tokio::runtime::Runtime,
+    reference_overlay: Option<ReferenceOverlay<'_>>,
+    overlay: EditorCanvasOverlay<'_>,
+    mut on_drag_start: impl FnMut([f64; 2], f64) -> bool,
+) -> EditorCanvasEvents {
+    let desired = Vec2::new(ui.available_width(), height.max(240.0));
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let painter = ui.painter_at(rect);
+
+    let bg = if ui.visuals().dark_mode {
+        Color32::from_rgb(0x29, 0x2F, 0x2D)
+    } else {
+        Color32::from_rgb(0xFA, 0xFB, 0xF9)
+    };
+    let grid_color = if ui.visuals().dark_mode {
+        Color32::from_rgb(0x35, 0x3D, 0x39)
+    } else {
+        Color32::from_rgb(0xE2, 0xE7, 0xE1)
+    };
+    painter.rect_filled(rect, 0.0, bg);
+    let step = 64.0_f32;
+    let mut gx = rect.left();
+    while gx < rect.right() {
+        painter.line_segment([Pos2::new(gx, rect.top()), Pos2::new(gx, rect.bottom())], Stroke::new(1.0_f32, grid_color));
+        gx += step;
+    }
+    let mut gy = rect.top();
+    while gy < rect.bottom() {
+        painter.line_segment([Pos2::new(rect.left(), gy), Pos2::new(rect.right(), gy)], Stroke::new(1.0_f32, grid_color));
+        gy += step;
+    }
+
+    // 1. XYZ basemap tiles (when CRS is 4326/4490/3857)
+    if let Some(spec) = basemap {
+        render_basemap_tiles_with_crs(&painter, rect, state, spec, basemap_crs, tile_cache, rt);
+    }
+
+    // 2. Georeferenced ReferenceOverlay (strictly above basemap tiles and below editable vector layers)
+    if let Some(ref ref_ov) = reference_overlay {
+        render_reference_overlay(&painter, rect, state, ref_ov);
+    }
+
+    // Sync cached geometry & GPU buffers (mixing edit_revision so vertex edits always rebuild!)
+    state.layer_cache.retain(|&idx, _| idx < layers.len());
+    for (li, layer) in layers.iter().enumerate() {
+        if !layer.visible {
+            continue;
+        }
+        let fp = layer_fingerprint(layer) ^ overlay.edit_revision.wrapping_mul(0x9e3779b97f4a7c15);
+        let needs_rebuild = state
+            .layer_cache
+            .get(&li)
+            .map(|c| c.fingerprint != fp)
+            .unwrap_or(true);
+        if needs_rebuild {
+            state.layer_cache.insert(li, build_cached_layer(layer, fp));
+        }
+    }
+
+    // Pointer interaction: wheel zoom, middle-drag pan, and tool drag dispatch
+    let mut events = EditorCanvasEvents {
+        scale_px_per_world: state.scale,
+        viewport: rect.size(),
+        ..Default::default()
+    };
+
+    let mut just_captured = false;
+    if response.drag_started_by(egui::PointerButton::Primary) {
+        let press_pos = ui
+            .input(|i| i.pointer.press_origin())
+            .or_else(|| response.hover_pos())
+            .unwrap_or(rect.center());
+        let start_world = state.to_world(rect, press_pos);
+        just_captured = on_drag_start(start_world, state.scale);
+    }
+
+    let is_dragging_editor = overlay.drag_captured || just_captured;
+    if response.dragged_by(egui::PointerButton::Middle)
+        || (response.dragged_by(egui::PointerButton::Primary)
+            && !is_dragging_editor
+            && overlay.allow_left_drag_pan)
+    {
+        let delta = response.drag_delta();
+        state.center_x -= delta.x as f64 / state.scale;
+        state.center_y += delta.y as f64 / state.scale;
+    } else if response.dragged_by(egui::PointerButton::Primary) && is_dragging_editor {
+        if let Some(pos) = response.hover_pos().or_else(|| response.interact_pointer_pos()) {
+            events.dragged_world = Some(state.to_world(rect, pos));
+        }
+    }
+
+    if response.drag_stopped_by(egui::PointerButton::Primary) && is_dragging_editor {
+        if let Some(pos) = response.hover_pos().or_else(|| response.interact_pointer_pos()) {
+            events.drag_stopped_world = Some(state.to_world(rect, pos));
+        }
+    }
+
+    if let Some(hover) = response.hover_pos() {
+        let world = state.to_world(rect, hover);
+        state.hover_world = Some(world);
+        events.hover_world = Some(world);
+        if response.hovered() {
+            let scroll = ui.input_mut(|i| {
+                let dy = i.smooth_scroll_delta.y;
+                if dy != 0.0 || i.raw_scroll_delta.y != 0.0 {
+                    i.smooth_scroll_delta = Vec2::ZERO;
+                    i.raw_scroll_delta = Vec2::ZERO;
+                }
+                dy
+            });
+            if scroll != 0.0 {
+                let factor = (1.0 + (scroll as f64 * 0.0025)).clamp(0.7, 1.4);
+                state.scale = (state.scale * factor).clamp(1e-6, 1e8);
+                let after = state.to_world(rect, hover);
+                state.center_x += world[0] - after[0];
+                state.center_y += world[1] - after[1];
+                events.scale_px_per_world = state.scale;
+            }
+        }
+        if response.double_clicked() {
+            events.double_clicked = true;
+        } else if response.clicked() {
+            events.clicked_world = Some(world);
+        }
+        if response.secondary_clicked() {
+            events.secondary_clicked_world = Some(world);
+        }
+    }
+
+    let tl_w = state.to_world(rect, rect.left_top() - Vec2::splat(16.0));
+    let br_w = state.to_world(rect, rect.right_bottom() + Vec2::splat(16.0));
+    let view_bbox = [
+        tl_w[0].min(br_w[0]),
+        tl_w[1].min(br_w[1]),
+        tl_w[0].max(br_w[0]),
+        tl_w[1].max(br_w[1]),
+    ];
+
+    // 3. Editable vector layers via GPU (`wgpu`)
+    let mut gpu_entries: Vec<GpuMapLayerEntry> = Vec::new();
+    for (li, layer) in layers.iter().enumerate() {
+        if !layer.visible {
+            continue;
+        }
+        let Some(cached) = state.layer_cache.get(&li) else {
+            continue;
+        };
+        if !cached.gpu_data.is_empty() {
+            gpu_entries.push(GpuMapLayerEntry {
+                slot: li,
+                data: Arc::clone(&cached.gpu_data),
+            });
+        }
+    }
+    if !gpu_entries.is_empty() {
+        let callback = GpuMapCallback {
+            canvas_id: (state as *const MapCanvasState as usize) as u64,
+            center_x: state.center_x,
+            center_y: state.center_y,
+            scale: state.scale,
+            viewport: [rect.width(), rect.height()],
+            layers: gpu_entries,
+        };
+        painter.add(gpu_map::make_gpu_map_shape(rect, callback));
+    }
+
+    // 4. Selected feature highlight + vertex handles + segment midpoint handles
+    let mut fill_mesh = egui::Mesh::default();
+    if let Some(fi) = overlay.selected_feature_idx {
+        if let Some(feat) = state.layer_cache.get(&0).and_then(|c| c.features.get(fi)) {
+            draw_cached_feature(
+                &painter,
+                &mut fill_mesh,
+                state,
+                rect,
+                view_bbox,
+                feat,
+                Color32::from_rgb(0xF5, 0x9E, 0x0B),
+                true,
+            );
+            if !fill_mesh.is_empty() {
+                painter.add(egui::Shape::mesh(std::mem::take(&mut fill_mesh)));
+            }
+        }
+        if overlay.show_vertices {
+            if let Some(geom) = overlay
+                .drag_preview_geometry
+                .or_else(|| layers.first().and_then(|l| l.geometries.get(fi)))
+            {
+                let parts = crate::map_editor::extract_editable_parts(geom);
+                for part in &parts {
+                    if !part.is_point && part.coords.len() >= 2 && overlay.show_midpoints {
+                        for seg_idx in 0..(part.coords.len() - 1) {
+                            let a = state.to_screen(rect, part.coords[seg_idx][0], part.coords[seg_idx][1]);
+                            let b = state.to_screen(rect, part.coords[seg_idx + 1][0], part.coords[seg_idx + 1][1]);
+                            if a.distance(b) >= 16.0 {
+                                let mid = Pos2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
+                                painter.circle_filled(mid, 5.0, Color32::from_rgba_unmultiplied(255, 255, 255, 220));
+                                painter.circle_stroke(mid, 5.0, Stroke::new(1.1_f32, Color32::from_rgb(0x02, 0x84, 0xC7)));
+                                painter.line_segment([mid + Vec2::new(-2.5, 0.0), mid + Vec2::new(2.5, 0.0)], Stroke::new(1.2_f32, Color32::from_rgb(0x02, 0x84, 0xC7)));
+                                painter.line_segment([mid + Vec2::new(0.0, -2.5), mid + Vec2::new(0.0, 2.5)], Stroke::new(1.2_f32, Color32::from_rgb(0x02, 0x84, 0xC7)));
+                            }
+                        }
+                    }
+                    let count = if part.is_closed_ring && part.coords.len() >= 2 {
+                        part.coords.len() - 1
+                    } else {
+                        part.coords.len()
+                    };
+                    for v_idx in 0..count {
+                        let [wx, wy] = part.coords[v_idx];
+                        let sp = state.to_screen(rect, wx, wy);
+                        let is_sel_v = overlay.selected_vertex == Some((part.part_index, v_idx));
+                        let size = if is_sel_v { 8.5 } else { 6.5 };
+                        let vr = Rect::from_center_size(sp, Vec2::splat(size));
+                        painter.rect_filled(
+                            vr,
+                            1.5,
+                            if is_sel_v { Color32::from_rgb(0xF5, 0x9E, 0x0B) } else { Color32::WHITE },
+                        );
+                        painter.rect_stroke(
+                            vr,
+                            1.5,
+                            Stroke::new(1.6_f32, if is_sel_v { Color32::WHITE } else { Color32::from_rgb(0x1D, 0x4E, 0xD8) }),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // 5. Active drag preview geometry (dashed outline)
+    if let Some(preview_geom) = overlay.drag_preview_geometry {
+        let parts = crate::map_editor::extract_editable_parts(preview_geom);
+        let stroke = Stroke::new(2.0_f32, Color32::from_rgb(0x06, 0xB6, 0xD4));
+        for part in &parts {
+            if part.is_point {
+                if let Some(&[wx, wy]) = part.coords.first() {
+                    let sp = state.to_screen(rect, wx, wy);
+                    painter.circle_stroke(sp, 6.0, stroke);
+                }
+            } else {
+                let spts: Vec<Pos2> = part.coords.iter().map(|p| state.to_screen(rect, p[0], p[1])).collect();
+                draw_dashed_segments(&painter, &spts, false, stroke);
+            }
+        }
+    }
+
+    // 6. Rubber-band sketch
+    if !overlay.sketch_points.is_empty() {
+        let sketch_stroke = Stroke::new(2.0_f32, Color32::from_rgb(0x02, 0x84, 0xC7));
+        let sketch_dash = Stroke::new(1.6_f32, Color32::from_rgb(0x38, 0xBD, 0xF8));
+        let mut spts: Vec<Pos2> = overlay
+            .sketch_points
+            .iter()
+            .map(|p| state.to_screen(rect, p[0], p[1]))
+            .collect();
+        draw_segments_spike_free(&painter, &spts, false, sketch_stroke);
+        let cursor_world = overlay
+            .last_snap
+            .filter(|s| s.snapped)
+            .map(|s| s.point)
+            .or(events.hover_world);
+        if let Some(cw) = cursor_world {
+            let c_pos = state.to_screen(rect, cw[0], cw[1]);
+            if let Some(&last_pos) = spts.last() {
+                draw_dashed_segments(&painter, &[last_pos, c_pos], false, sketch_dash);
+            }
+            if overlay.is_polygon && spts.len() >= 2 {
+                draw_dashed_segments(&painter, &[c_pos, spts[0]], false, sketch_dash);
+                spts.push(c_pos);
+                let fill = Color32::from_rgba_unmultiplied(0x38, 0xBD, 0xF8, 36);
+                let tris = triangulate_ear_clip(&spts);
+                if !tris.is_empty() {
+                    let mut mesh = egui::Mesh::default();
+                    for &pos in &spts {
+                        mesh.vertices.push(egui::epaint::Vertex { pos, uv: egui::epaint::WHITE_UV, color: fill });
+                    }
+                    for [a, b, c] in tris {
+                        mesh.add_triangle(a, b, c);
+                    }
+                    painter.add(egui::Shape::mesh(mesh));
+                }
+            }
+        }
+        for p in overlay.sketch_points {
+            let sp = state.to_screen(rect, p[0], p[1]);
+            painter.circle_filled(sp, 4.0, Color32::from_rgb(0x02, 0x84, 0xC7));
+            painter.circle_stroke(sp, 4.0, Stroke::new(1.5_f32, Color32::WHITE));
+        }
+    }
+
+    // 7. Georeferencing GCP markers on map
+    for gcp in overlay.gcps {
+        let sp = state.to_screen(rect, gcp.map_x, gcp.map_y);
+        if rect.expand(24.0).contains(sp) {
+            let col = if gcp.enabled {
+                Color32::from_rgb(0x10, 0xB9, 0x81)
+            } else {
+                Color32::from_rgb(0x94, 0xA3, 0xB8)
+            };
+            painter.line_segment([sp + Vec2::new(-7.0, 0.0), sp + Vec2::new(7.0, 0.0)], Stroke::new(1.5_f32, col));
+            painter.line_segment([sp + Vec2::new(0.0, -7.0), sp + Vec2::new(0.0, 7.0)], Stroke::new(1.5_f32, col));
+            painter.circle_stroke(sp, 4.5, Stroke::new(1.5_f32, col));
+            painter.text(
+                sp + Vec2::new(8.0, -8.0),
+                egui::Align2::LEFT_BOTTOM,
+                &gcp.id,
+                egui::FontId::proportional(10.5),
+                col,
+            );
+        }
+    }
+
+    // 8. ArcMap-style Snap Target Indicator (Square + "端点", Circle + "顶点", Diamond + "边")
+    if let Some(snap) = overlay.last_snap {
+        if snap.snapped {
+            if let Some(kind) = snap.kind {
+                let sp = state.to_screen(rect, snap.point[0], snap.point[1]);
+                let snap_col = Color32::from_rgb(0x00, 0xE5, 0xFF);
+                let halo_stroke = Stroke::new(3.4_f32, Color32::from_rgba_unmultiplied(15, 23, 42, 210));
+                let main_stroke = Stroke::new(1.8_f32, snap_col);
+                let label = match kind {
+                    gis_core::snapping::SnapKind::Endpoint => {
+                        let r = Rect::from_center_size(sp, Vec2::splat(10.0));
+                        painter.rect_stroke(r, 1.0, halo_stroke, egui::StrokeKind::Middle);
+                        painter.rect_stroke(r, 1.0, main_stroke, egui::StrokeKind::Middle);
+                        "端点"
+                    }
+                    gis_core::snapping::SnapKind::Vertex => {
+                        painter.circle_stroke(sp, 5.5, halo_stroke);
+                        painter.circle_stroke(sp, 5.5, main_stroke);
+                        "顶点"
+                    }
+                    gis_core::snapping::SnapKind::Edge => {
+                        let d = 6.5_f32;
+                        let pts = vec![
+                            sp + Vec2::new(0.0, -d),
+                            sp + Vec2::new(d, 0.0),
+                            sp + Vec2::new(0.0, d),
+                            sp + Vec2::new(-d, 0.0),
+                            sp + Vec2::new(0.0, -d),
+                        ];
+                        painter.add(egui::Shape::line(pts.clone(), halo_stroke));
+                        painter.add(egui::Shape::line(pts, main_stroke));
+                        "边"
+                    }
+                };
+                let badge_rect = Rect::from_min_size(sp + Vec2::new(10.0, -20.0), Vec2::new(34.0, 17.0));
+                painter.rect_filled(badge_rect, 3.0, Color32::from_rgba_unmultiplied(15, 23, 42, 215));
+                painter.rect_stroke(badge_rect, 3.0, Stroke::new(1.0_f32, snap_col), egui::StrokeKind::Inside);
+                painter.text(
+                    badge_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    egui::FontId::proportional(10.0),
+                    snap_col,
+                );
+            }
+        }
+    }
+
+    // 9. Editor HUD
+    let mut hud = String::new();
+    if let Some([lx, ly]) = events.hover_world.or(state.hover_world) {
+        hud.push_str(&format!("{lx:.5}, {ly:.5}"));
+    }
+    if let Some(snap) = overlay.last_snap {
+        if snap.snapped {
+            if let Some(k) = snap.kind {
+                let k_txt = match k {
+                    gis_core::snapping::SnapKind::Endpoint => "捕捉: 端点",
+                    gis_core::snapping::SnapKind::Vertex => "捕捉: 顶点",
+                    gis_core::snapping::SnapKind::Edge => "捕捉: 边",
+                };
+                hud.push_str(&format!("  |  {k_txt}"));
+            }
+        }
+    }
+    if !hud.is_empty() {
+        let hud_w = (hud.chars().count() as f32 * 7.2 + 24.0).clamp(180.0, (rect.width() - 16.0).max(180.0));
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(rect.left() + 8.0, rect.bottom() - 28.0), Vec2::new(hud_w, 22.0)),
+            4.0,
+            Color32::from_rgba_unmultiplied(15, 23, 42, 195),
+        );
+        painter.text(
+            Pos2::new(rect.left() + 14.0, rect.bottom() - 17.0),
+            egui::Align2::LEFT_CENTER,
+            hud,
+            egui::FontId::monospace(11.0),
+            Color32::WHITE,
+        );
+    }
+
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(BRAND_SKY.r(), BRAND_SKY.g(), BRAND_SKY.b(), 80)),
+        egui::StrokeKind::Inside,
+    );
+
+    events
 }
 
 #[cfg(test)]

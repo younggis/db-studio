@@ -1,5 +1,5 @@
 import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
+import { type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 export interface SqlServerConnectionConfig {
     server?: string;
     port?: number;
@@ -25,6 +25,7 @@ export declare class SqlServerAdapter implements DatabaseAdapter {
     query(statement: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
     queryStream(statement: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
+    executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
     listTables(schema?: string, options?: {

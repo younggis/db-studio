@@ -4,7 +4,7 @@ import sql from "mssql";
 import type { config as MssqlConfig, ConnectionPool, IResult } from "mssql";
 import { QueryPreview } from "./query-preview.js";
 import { isQueryStreamCell, isSpatialTransferValue, type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamCell, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions } from "./adapter.js";
+import { assertSingleRowAffected, buildCreateTableStatement, buildTableTransferPageQuery, groupForeignKeyRows, groupTableIndexRows, normalizeTableListLimit, queryStreamBatchSize, throwIfQueryAborted, throwIfQueryStreamAborted, validateUpdateStatements, type DatabaseAdapter, type ImportTableColumn, type QueryExecutionOptions, type TableIndexMetadataRow, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 
 export interface SqlServerConnectionConfig {
   server?: string;
@@ -267,6 +267,32 @@ export class SqlServerAdapter implements DatabaseAdapter {
         bindParameters(request, statement.parameters);
         const result = queryResult(await request.query(statement.sql), statement.sql);
         assertSingleRowAffected(result.rowCount);
+        results.push(result);
+      }
+      await transaction.commit();
+      return results;
+    } catch (error) {
+      await transaction.rollback().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  async executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]> {
+    if (statements.length === 0) return [];
+    const transaction = new sql.Transaction(await this.connect());
+    const results: QueryResult[] = [];
+    await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+    try {
+      for (const statement of statements) {
+        const request = new sql.Request(transaction);
+        bindParameters(request, statement.parameters);
+        Object.assign(request, { arrayRowMode: true });
+        const result = queryResult(await request.query(statement.sql), statement.sql);
+        if (statement.expectedRowCount !== undefined && result.rowCount !== statement.expectedRowCount) {
+          throw new Error(
+            `Expected ${statement.expectedRowCount} affected row(s) in SQL Server transaction, but got ${result.rowCount}; rolled back.`,
+          );
+        }
         results.push(result);
       }
       await transaction.commit();

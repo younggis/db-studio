@@ -6,7 +6,8 @@
  */
 export interface GeoJSONGeometry {
     type: string;
-    coordinates: any;
+    coordinates?: any;
+    geometries?: GeoJSONGeometry[];
     bbox?: [number, number, number, number];
 }
 export interface WkbParseOptions {

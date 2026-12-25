@@ -273,6 +273,53 @@ pub fn highlight_redis_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob
     job
 }
 
+/// Applies a selection background color over `byte_range` without altering syntax colors.
+pub fn apply_selection_background(
+    job: &mut LayoutJob,
+    byte_range: std::ops::Range<usize>,
+    bg: Color32,
+) {
+    let text_len = job.text.len();
+    let sel_start = byte_range.start.min(text_len);
+    let sel_end = byte_range.end.min(text_len);
+    if sel_start >= sel_end {
+        return;
+    }
+
+    let old_sections = std::mem::take(&mut job.sections);
+    let mut new_sections = Vec::with_capacity(old_sections.len() + 2);
+    for section in old_sections {
+        let s = section.byte_range.start;
+        let e = section.byte_range.end;
+        if e <= sel_start || s >= sel_end {
+            new_sections.push(section);
+            continue;
+        }
+        if s < sel_start {
+            new_sections.push(egui::text::LayoutSection {
+                leading_space: section.leading_space,
+                byte_range: s..sel_start,
+                format: section.format.clone(),
+            });
+        }
+        let mut mid_fmt = section.format.clone();
+        mid_fmt.background = bg;
+        new_sections.push(egui::text::LayoutSection {
+            leading_space: if s < sel_start { 0.0 } else { section.leading_space },
+            byte_range: s.max(sel_start)..e.min(sel_end),
+            format: mid_fmt,
+        });
+        if e > sel_end {
+            new_sections.push(egui::text::LayoutSection {
+                leading_space: 0.0,
+                byte_range: sel_end..e,
+                format: section.format,
+            });
+        }
+    }
+    job.sections = new_sections;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -291,5 +338,23 @@ mod tests {
         let job = highlight_redis_job(script, FontId::monospace(12.0), true);
         assert_eq!(job.text, script);
         assert!(job.sections.len() >= 6);
+    }
+
+    #[test]
+    fn applies_selection_background_across_sections() {
+        let sql = "SELECT id FROM roads";
+        let mut job = highlight_sql_job(sql, FontId::monospace(12.0), false);
+        let bg = Color32::from_rgba_unmultiplied(0x16, 0x77, 0xFF, 56);
+        apply_selection_background(&mut job, 3..14, bg);
+        assert_eq!(job.text, sql);
+        let covered: Vec<_> = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == bg)
+            .map(|s| s.byte_range.clone())
+            .collect();
+        assert!(!covered.is_empty());
+        assert_eq!(covered.first().unwrap().start, 3);
+        assert_eq!(covered.last().unwrap().end, 14);
     }
 }

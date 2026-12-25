@@ -1,5 +1,5 @@
 import { type ColumnInfo, type DatabaseFunctionInfo, type ParameterizedSqlStatement, type QueryResult, type QueryResultBatch, type QueryStreamOptions, type TableInfo } from "@db-studio/shared";
-import { type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions } from "./adapter.js";
+import { type ImportTableColumn, type QueryExecutionOptions, type TableTransferReadOptions, type TransactionDmlStatement } from "./adapter.js";
 export interface SqliteConnectionConfig {
     path: string;
     readOnly?: boolean;
@@ -15,6 +15,7 @@ export declare class SqliteAdapter {
     query(sql: string, parameters?: unknown[], options?: QueryExecutionOptions): Promise<QueryResult>;
     queryStream(sql: string, parameters?: unknown[], options?: QueryStreamOptions): AsyncGenerator<QueryResultBatch>;
     updateRows(statements: ParameterizedSqlStatement[]): Promise<QueryResult[]>;
+    executeTransactionStatements(statements: TransactionDmlStatement[]): Promise<QueryResult[]>;
     listDatabases(): Promise<string[]>;
     listSchemas(): Promise<string[]>;
     listTables(schema?: string, options?: {

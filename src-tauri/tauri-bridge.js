@@ -343,6 +343,13 @@
         export: "gis:export",
         convert: "gis:convert",
         cancel: "gis:cancel",
+        editLoadFile: "gis:edit-load-file",
+        editLoadDbTable: "gis:edit-load-db-table",
+        editLoadDbQuery: "gis:edit-load-db-query",
+        editExportFile: "gis:edit-export-file",
+        editSaveDbNew: "gis:edit-save-db-new",
+        editWriteDbBack: "gis:edit-write-db-back",
+        editLoadReferenceImage: "gis:edit-load-reference-image",
       }),
       nativeEngineInfo: function () {
         return tauriInvoke("gis_native_engine_info", {});
@@ -400,6 +407,7 @@
         saveSql: "files:save-sql",
         saveResult: "files:save-result",
         openVector: "files:open-vector",
+        openImage: "files:open-image",
         openGisFiles: "files:open-gis-files",
         openVectorDirectory: "files:open-vector-directory",
         saveVector: "files:save-vector",

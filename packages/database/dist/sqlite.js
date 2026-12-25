@@ -197,6 +197,46 @@ export class SqliteAdapter {
             throw error;
         }
     }
+    async executeTransactionStatements(statements) {
+        if (statements.length === 0)
+            return [];
+        this.database.exec("BEGIN IMMEDIATE");
+        const results = [];
+        try {
+            for (const statement of statements) {
+                const prepared = this.database.prepare(statement.sql);
+                const bindings = normalizeParameters(statement.parameters);
+                const columns = uniqueColumns(prepared.columns().map((column) => column.name));
+                const command = sqliteCommand(statement.sql);
+                if (columns.length > 0) {
+                    prepared.setReturnArrays(true);
+                    const rows = prepared.all(...bindings).map((row) => resultRow(columns, row));
+                    const rowCount = rows.length;
+                    if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+                        throw new Error(`Expected ${statement.expectedRowCount} row(s) in SQLite transaction, but got ${rowCount}; rolled back.`);
+                    }
+                    results.push({ columns, rows, rowCount, command });
+                }
+                else {
+                    const result = prepared.run(...bindings);
+                    const rowCount = Number(result.changes);
+                    if (statement.expectedRowCount !== undefined && rowCount !== statement.expectedRowCount) {
+                        throw new Error(`Expected ${statement.expectedRowCount} affected row(s) in SQLite transaction, but got ${rowCount}; rolled back.`);
+                    }
+                    results.push({ columns: [], rows: [], rowCount, command });
+                }
+            }
+            this.database.exec("COMMIT");
+            return results;
+        }
+        catch (error) {
+            try {
+                this.database.exec("ROLLBACK");
+            }
+            catch { /* Preserve the transaction error. */ }
+            throw error;
+        }
+    }
     async listDatabases() {
         const rows = this.database.prepare("PRAGMA database_list").all();
         return rows.map((row) => row.name);

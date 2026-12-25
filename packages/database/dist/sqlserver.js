@@ -260,6 +260,31 @@ export class SqlServerAdapter {
             throw error;
         }
     }
+    async executeTransactionStatements(statements) {
+        if (statements.length === 0)
+            return [];
+        const transaction = new sql.Transaction(await this.connect());
+        const results = [];
+        await transaction.begin(sql.ISOLATION_LEVEL.READ_COMMITTED);
+        try {
+            for (const statement of statements) {
+                const request = new sql.Request(transaction);
+                bindParameters(request, statement.parameters);
+                Object.assign(request, { arrayRowMode: true });
+                const result = queryResult(await request.query(statement.sql), statement.sql);
+                if (statement.expectedRowCount !== undefined && result.rowCount !== statement.expectedRowCount) {
+                    throw new Error(`Expected ${statement.expectedRowCount} affected row(s) in SQL Server transaction, but got ${result.rowCount}; rolled back.`);
+                }
+                results.push(result);
+            }
+            await transaction.commit();
+            return results;
+        }
+        catch (error) {
+            await transaction.rollback().catch(() => undefined);
+            throw error;
+        }
+    }
     async listDatabases() {
         const result = await (await this.connect()).request().query("SELECT name FROM sys.databases WHERE state = 0 AND database_id > 0 ORDER BY name");
         return result.recordset.map((row) => row.name);

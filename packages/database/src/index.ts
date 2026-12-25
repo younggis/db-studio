@@ -11,6 +11,13 @@ export {
 } from "./mysql.js";
 export type { MySqlConnectionConfig } from "./mysql.js";
 export {
+  diagnoseDatabaseConnectionError,
+  diagnoseMongoConnectionError,
+  formatMongoUriValidationError,
+  probeTcpHost,
+} from "./connection-diagnostics.js";
+export type { DiagnosticTarget, TcpProbeResult, TcpProbeStatus } from "./connection-diagnostics.js";
+export {
   MongoDocumentAdapter,
   buildMongoGeoFilter,
   geoJsonToMongoDocuments,
@@ -18,9 +25,10 @@ export {
   mongoConfigFromEnvironment,
   parseMongoEjson,
   parseMongoJson,
+  parseMongoUri,
   stringifyMongoJson,
 } from "./mongodb.js";
-export type { MongoConnectionConfig, MongoDocument, MongoFindOptions, MongoGeoRelation, MongoIndexMetadata } from "./mongodb.js";
+export type { MongoConnectionConfig, MongoDocument, MongoFindOptions, MongoGeoRelation, MongoIndexMetadata, ParsedMongoUri } from "./mongodb.js";
 export { SqlServerAdapter, sqlServerConfigFromEnvironment } from "./sqlserver.js";
 export type { SqlServerConnectionConfig } from "./sqlserver.js";
 export { OracleAdapter, normalizeWkbForOracleSdo, oracleConfigFromEnvironment, oracleTransferFetchTypeHandler } from "./oracle.js";
