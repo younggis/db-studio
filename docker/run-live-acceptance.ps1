@@ -1,5 +1,8 @@
 # Live Docker acceptance runner for DB Studio new engines and graph views.
 # Usage: powershell -ExecutionPolicy Bypass -File docker\run-live-acceptance.ps1
+# OceanBase CE (6 GiB) conflicts with Oracle Free (6 GiB) in the same Docker VM;
+# run with -IncludeOceanBase to verify OceanBase separately (Oracle is stopped during that check).
+param([switch]$IncludeOceanBase)
 $ErrorActionPreference = "Continue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Set-Location $root
@@ -53,6 +56,21 @@ foreach ($c in $commands) {
   }
 }
 Write-Host "`n=== SUMMARY ===" -ForegroundColor Cyan
+if ($IncludeOceanBase) {
+  Write-Host "`n=== OceanBase live check (pauses Oracle to free memory) ===" -ForegroundColor Cyan
+  docker stop db-studio-oracle-test
+  docker compose --env-file docker/.env -f docker/compose.yaml --profile oceanbase --wait --wait-timeout 600 up -d
+  & $cargo test --offline --manifest-path crates/Cargo.toml -p db-core --test live_new_engines -- --ignored live_oceanbase_tenant_and_sql --nocapture
+  if ($LASTEXITCODE -ne 0) { $failed += "rust live oceanbase" }
+  $env:DBSTUDIO_LIVE_TESTS = "1"
+  $env:DBSTUDIO_OB_LIVE_TESTS = "1"
+  pnpm --filter @db-studio/database exec vitest run --dir src live-new-engines.test.ts -t OceanBase
+  if ($LASTEXITCODE -ne 0) { $failed += "web live oceanbase" }
+  Remove-Item Env:DBSTUDIO_OB_LIVE_TESTS -ErrorAction SilentlyContinue
+  docker stop db-studio-oceanbase-test
+  docker start db-studio-oracle-test
+}
+
 if ($failed.Count -eq 0) {
   Write-Host "ALL LIVE ACCEPTANCE CHECKS PASSED" -ForegroundColor Green
 } else {

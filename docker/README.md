@@ -31,7 +31,7 @@ Redis uses `redis:7-alpine` with `127.0.0.1:26379`, password authentication (`RE
 
 ## New engine profiles (Phase 1–4 live acceptance)
 
-Additional profiles: `pgvector` (`127.0.0.1:25434`), `neo4j` (`127.0.0.1:27687`, HTTP Cypher), `qdrant` (`127.0.0.1:26333`), `milvus` (`127.0.0.1:19530`, with `etcd-milvus` and a SeaweedFS S3 gateway on `db-studio-milvus-minio`), `tdengine` (`127.0.0.1:26041` REST / `26030` native), `clickhouse` (`127.0.0.1:28123`), `elasticsearch` (`127.0.0.1:29200`, security disabled), and `trino` (`127.0.0.1:28080`, `tpch/tiny` built in). All bind to `127.0.0.1` only.
+Additional profiles: `oceanbase` (`127.0.0.1:2881`, OceanBase CE 4.3.5-lts, ~6 GiB; conflicts with Oracle Free in the same Docker VM — run with `-IncludeOceanBase`), `pgvector` (`127.0.0.1:25434`), `neo4j` (`127.0.0.1:27687`, HTTP Cypher), `qdrant` (`127.0.0.1:26333`), `milvus` (`127.0.0.1:19530`, with `etcd-milvus` and a SeaweedFS S3 gateway on `db-studio-milvus-minio`), `tdengine` (`127.0.0.1:26041` REST / `26030` native), `clickhouse` (`127.0.0.1:28123`), `elasticsearch` (`127.0.0.1:29200`, security disabled), and `trino` (`127.0.0.1:28080`, `tpch/tiny` built in). All bind to `127.0.0.1` only.
 
 One-command live acceptance:
 

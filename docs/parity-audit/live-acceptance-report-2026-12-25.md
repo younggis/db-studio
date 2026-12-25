@@ -18,6 +18,7 @@
 | mysql / mariadb | MySQL 8.4 / MariaDB 11.4 | 23306 / 23307 |
 | mongodb / sqlserver / oracle | Mongo 7 / SQL Server 2022 / Oracle 26ai Free | 27018 / 21433 / 21521 |
 | redis | Redis 7 | 26379 |
+| oceanbase | OceanBase CE 4.3.5-lts（mini 模式，默认 6 GiB） | 2881 |
 | pgvector | pgvector/pgvector:pg16 | 25434 |
 | neo4j | Neo4j 5.26 Community（HTTP Transactional Cypher） | 27687 / 27688 |
 | qdrant | Qdrant v1.12.1 | 26333 |
@@ -25,7 +26,7 @@
 | tdengine | TDengine 3.3.2.0（taosAdapter REST） | 26041 / 26030 |
 | clickhouse / elasticsearch / trino | ClickHouse 24.8 / ES 8.15.3（关闭安全）/ Trino 435（tpch.tiny） | 28123 / 29200 / 28080 |
 
-说明：`minio/minio` 镜像在公共仓库已不可用，Milvus 的对象存储改用 `chrislusf/seaweedfs` 的 S3 网关（`db-studio-milvus-minio`），行为已由 Milvus 真库建集合/插入/向量检索验证。凭据保存在被忽略的 `docker/.env`。
+说明：`minio/minio` 镜像在公共仓库已不可用，Milvus 的对象存储改用 `chrislusf/seaweedfs` 的 S3 网关（`db-studio-milvus-minio`），行为已由 Milvus 真库建集合/插入/向量检索验证。OceanBase CE 默认 6 GiB 内存与 Oracle Free 的 6 GiB 上限在同一 Docker VM 中冲突，因此 OceanBase 与 Oracle 不能同时运行；OceanBase 已单独启动并完成 Web/Rust 双端真库验收（`DBSTUDIO_OB_LIVE_TESTS=1` 或 `run-live-acceptance.ps1 -IncludeOceanBase`），验收后已停止 OceanBase 并恢复其余容器。凭据保存在被忽略的 `docker/.env`。
 
 ## 三、真库测试发现并修复的问题
 
@@ -41,12 +42,13 @@
 |---|---|
 | `pnpm run typecheck` | 通过（11/11 项目） |
 | `pnpm run build` | 通过（11/11 项目） |
-| `$env:DBSTUDIO_LIVE_TESTS='1'; pnpm --recursive --sort --if-present --no-bail run test` | **946 passed、6 skipped（CLI 既有跳过）、0 failed** |
+| `$env:DBSTUDIO_LIVE_TESTS='1'; pnpm --recursive --sort --if-present --no-bail run test` | **946 passed、7 skipped（CLI 既有 6 跳过 + 内存互斥的 OceanBase 门控 1）、0 failed** |
+| `$env:DBSTUDIO_OB_LIVE_TESTS='1'` + OceanBase 容器 | Web OceanBase 真库用例 1 passed；Rust `live_oceanbase_tenant_and_sql` 1 passed |
 | `cargo check --manifest-path crates/Cargo.toml -p app-native` | 通过 |
 | `cargo test --manifest-path crates/Cargo.toml -p db-core --lib` | **57 passed、0 failed** |
 | `cargo test --manifest-path crates/Cargo.toml -p storage-core` | **6 + 1（契约）passed** |
 | `cargo test --manifest-path crates/Cargo.toml -p db-core --test live_docker -- --ignored --nocapture` | **1 passed**（SQLite/PG/PostGIS/MySQL/MariaDB/SQLServer/MongoDB/Oracle 全链路） |
-| `cargo test --manifest-path crates/Cargo.toml -p db-core --test live_new_engines -- --ignored --nocapture` | **3 passed**（Neo4j 图与空间边；Qdrant+Milvus 集合与 Geo；TDengine+pgvector） |
+| `cargo test --manifest-path crates/Cargo.toml -p db-core --test live_new_engines -- --ignored --nocapture` | **4 passed**（OceanBase 按门控跳过或单独运行；Neo4j 图与空间边；Qdrant+Milvus 集合与 Geo；TDengine+pgvector） |
 | `cargo test --manifest-path crates/Cargo.toml -p app-native --bin db-studio-next` | **75 passed、0 failed**（含 5 项 GDAL 真库 PG/MySQL 导入导出） |
 
 注：F: 盘剩余空间不足，Rust 验证使用 `CARGO_TARGET_DIR=D:\cargo-target-dbconnect`。
@@ -54,8 +56,8 @@
 ## 五、自行验收方式
 
 ```powershell
-# 一键启动全部测试容器并执行双端构建与真库验收
-powershell -ExecutionPolicy Bypass -File docker\run-live-acceptance.ps1
+# 一键启动全部测试容器并执行双端构建与真库验收（含 OceanBase 独立检查）
+powershell -ExecutionPolicy Bypass -File docker\run-live-acceptance.ps1 -IncludeOceanBase
 
 # 或单独运行新增真库测试
 $env:DBSTUDIO_LIVE_TESTS = "1"
@@ -67,6 +69,7 @@ cargo test --manifest-path crates/Cargo.toml -p db-core --test live_new_engines 
 
 ## 六、剩余未覆盖
 
+- **OceanBase**：已在真实 CE 4.3.5 容器完成双端验收，但与 Oracle Free 内存互斥，需通过 `-IncludeOceanBase` 单独运行。
 - **Greenplum**：Docker Hub 无官方单节点镜像，需提供镜像或集群环境后补充真库验证；当前为模拟协议与契约验证。
 - **InfluxDB**：按原始需求暂缓，未进入引擎选择器，仅预留半开时间区间接口。
 - **pgvector + Embedding 联调**：真库 SQL 排序已验证；自然语言到向量的 Embedding 服务联调仍依赖用户配置的模型服务。

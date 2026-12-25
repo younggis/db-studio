@@ -5,6 +5,7 @@ import { Neo4jAdapter } from "./neo4j.js";
 import { VectorRestAdapter } from "./vector-rest.js";
 import { TdengineAdapter } from "./tdengine.js";
 import { PostgresAdapter } from "./postgres.js";
+import { OceanBaseAdapter } from "./distributed.js";
 
 function dockerEnv(): Record<string, string> {
   const map: Record<string, string> = {};
@@ -120,6 +121,16 @@ describe.runIf(runLive)("live Docker acceptance for new engines", () => {
         ] }),
       });
       expect(await inserted.json()).toMatchObject({ code: 0 });
+      // Wait for the collection to finish loading after container startup.
+      for (let i = 0; i < 30; i++) {
+        const state = await (await fetch(`${base}/collections/get_load_state`, {
+          method: "POST", headers,
+          body: JSON.stringify({ collectionName: name }),
+        })).json();
+        if (state.data?.loadState === "LoadStateLoaded" || state.data?.state === "LoadStateLoaded") break;
+        await fetch(`${base}/collections/load`, { method: "POST", headers, body: JSON.stringify({ collectionName: name }) });
+        await new Promise((r) => setTimeout(r, 500));
+      }
 
       const milvus = new VectorRestAdapter({ engine: "milvus", host: "127.0.0.1", port: Number(env.MILVUS_PORT ?? 19530) });
       expect((await milvus.testConnection()).serverVersion).toContain("Milvus");
@@ -160,6 +171,34 @@ describe.runIf(runLive)("live Docker acceptance for new engines", () => {
       expect(res.rows.length).toBe(2);
     } finally {
       await adminRaw.query("DROP DATABASE IF EXISTS dbstudio_live");
+    }
+  }, 30000);
+
+  it.runIf(process.env.DBSTUDIO_OB_LIVE_TESTS === "1")("OceanBase: MySQL tenant login, tenant catalog and bounded SQL", async () => {
+    const tenant = env.DBSTUDIO_OB_TENANT ?? "dbstudio";
+    const ob = new OceanBaseAdapter({
+      host: "127.0.0.1",
+      port: Number(env.OCEANBASE_PORT ?? 2881),
+      // Single-node OceanBase CE accepts user@tenant; user@tenant#cluster is also supported by the adapter.
+      user: `root@${tenant}`,
+      password: env.DBSTUDIO_OB_PASSWORD ?? "",
+      database: env.DBSTUDIO_OB_DATABASE ?? "dbstudio_test",
+    });
+    const info = await ob.testConnection();
+    expect(info.serverVersion).toContain("OceanBase");
+    const tenants = await ob.listTenants();
+    expect(tenants.some((t) => t.name === tenant)).toBe(true);
+
+    await ob.query("CREATE TABLE IF NOT EXISTS dbstudio_live_ob (id INT PRIMARY KEY, name VARCHAR(64))");
+    try {
+      await ob.query("INSERT INTO dbstudio_live_ob VALUES (1, 'alpha'), (2, 'beta')");
+      expect((await ob.listTables("dbstudio_test")).some((t) => t.name === "dbstudio_live_ob")).toBe(true);
+      expect((await ob.getTableColumns("dbstudio_live_ob", "dbstudio_test")).some((c) => c.name === "name")).toBe(true);
+      const res = await ob.query("SELECT id, name FROM dbstudio_live_ob ORDER BY id", [], { preview: true });
+      expect(res.rows).toHaveLength(2);
+      expect(res.rows[0]?.name).toBe("alpha");
+    } finally {
+      await ob.query("DROP TABLE IF EXISTS dbstudio_live_ob");
     }
   }, 30000);
 

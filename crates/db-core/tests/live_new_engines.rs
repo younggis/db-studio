@@ -160,6 +160,17 @@ async fn live_qdrant_and_milvus_collections_and_geo() {
             {"id": 2, "embedding": [0.9, 0.1, 0.1], "name": "Beijing", "lat": 39.9, "lon": 116.4},
         ]})).send().await.unwrap();
     assert_eq!(inserted.json::<serde_json::Value>().await.unwrap()["code"], 0);
+    for _ in 0..30 {
+        let state = client.post(format!("{mbase}/collections/get_load_state"))
+            .json(&json!({"collectionName": name})).send().await.unwrap()
+            .json::<serde_json::Value>().await.unwrap();
+        if state["data"]["loadState"] == "LoadStateLoaded" || state["data"]["state"] == "LoadStateLoaded" {
+            break;
+        }
+        client.post(format!("{mbase}/collections/load"))
+            .json(&json!({"collectionName": name})).send().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
     assert!(db_core::test_connection(&milvus).await.unwrap().ok);
     assert!(db_core::list_tables(&milvus, "Collections", 20).await.unwrap().iter().any(|t| t.name == name));
     let cols = db_core::list_columns(&milvus, "Collections", name).await.unwrap();
@@ -170,6 +181,41 @@ async fn live_qdrant_and_milvus_collections_and_geo() {
     assert!(qr.rows.iter().any(|r| r.get("geometry").and_then(|v| v.as_str()) == Some("POINT (121.5 31.2)")));
     client.post(format!("{mbase}/collections/drop"))
         .json(&json!({"collectionName": name})).send().await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "requires local Docker db-studio-* containers"]
+async fn live_oceanbase_tenant_and_sql() {
+    // OceanBase CE needs ~6 GiB, which conflicts with Oracle Free in the same Docker VM.
+    if std::env::var("DBSTUDIO_OB_LIVE_TESTS").as_deref() != Ok("1") {
+        eprintln!("skipping OceanBase live check (set DBSTUDIO_OB_LIVE_TESTS=1 with OceanBase container running)");
+        return;
+    }
+    let env = load_docker_env();
+    let tenant = env_val(&env, "DBSTUDIO_OB_TENANT", "dbstudio");
+    let ob = profile(
+        "oceanbase-live", DatabaseEngine::Oceanbase, "127.0.0.1",
+        env_val(&env, "OCEANBASE_PORT", "2881").parse().unwrap(),
+        Some(&env_val(&env, "DBSTUDIO_OB_DATABASE", "dbstudio_test")),
+        Some(&format!("root@{tenant}")),
+        Some(&env_val(&env, "DBSTUDIO_OB_PASSWORD", "dbstudio_local_test")),
+    );
+    let test = db_core::test_connection(&ob).await.expect("oceanbase live test_connection");
+    assert!(test.ok && test.version.contains("OceanBase"));
+    let schemas = db_core::list_schemas(&ob).await.expect("oceanbase databases");
+    assert!(schemas.iter().any(|s| s == "dbstudio_test"));
+    db_core::execute_query(&ob, "CREATE TABLE IF NOT EXISTS dbstudio_rust_ob (id INT PRIMARY KEY, name VARCHAR(64))", 10)
+        .await.expect("create oceanbase table");
+    db_core::execute_query(&ob, "INSERT INTO dbstudio_rust_ob VALUES (1, 'alpha'), (2, 'beta')", 10)
+        .await.expect("insert oceanbase rows");
+    let tables = db_core::list_tables(&ob, "dbstudio_test", 20).await.expect("oceanbase tables");
+    assert!(tables.iter().any(|t| t.name == "dbstudio_rust_ob"));
+    let qr = db_core::execute_query(&ob, "SELECT id, name FROM dbstudio_rust_ob ORDER BY id", 10)
+        .await.expect("oceanbase select");
+    assert_eq!(qr.row_count, 2);
+    assert_eq!(qr.rows[0]["name"], "alpha");
+    db_core::execute_query(&ob, "DROP TABLE IF EXISTS dbstudio_rust_ob", 10)
+        .await.expect("drop oceanbase table");
 }
 
 #[tokio::test]

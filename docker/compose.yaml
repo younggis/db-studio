@@ -157,6 +157,27 @@ services:
       retries: 12
     restart: "no"
 
+  oceanbase:
+    image: oceanbase/oceanbase-ce:4.3.5-lts
+    profiles: [oceanbase]
+    container_name: db-studio-oceanbase-test
+    environment:
+      OB_ROOT_PASSWORD: ${OB_ROOT_PASSWORD:-dbstudio_local_test}
+      OB_CLUSTER_NAME: dbstudio
+      OB_TENANT_NAME: ${DBSTUDIO_OB_TENANT:-dbstudio}
+      OB_TENANT_PASSWORD: ${DBSTUDIO_OB_PASSWORD:-dbstudio_local_test}
+      OB_DATABASE: ${DBSTUDIO_OB_DATABASE:-dbstudio_test}
+      EXIT_WHILE_ERROR: "false"
+    ports:
+      - "127.0.0.1:${OCEANBASE_PORT:-2881}:2881"
+    healthcheck:
+      test: [CMD-SHELL, "obclient -h127.0.0.1 -P2881 -uroot@sys -p\"$${OB_ROOT_PASSWORD}\" -e 'SELECT 1' >/dev/null 2>&1 || true"]
+      interval: 15s
+      timeout: 5s
+      retries: 40
+      start_period: 90s
+    restart: "no"
+
   pgvector:
     image: pgvector/pgvector:pg16
     profiles: [pgvector]
