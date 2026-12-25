@@ -17,6 +17,7 @@ import {
   OracleAdapter,
   ClickHouseAdapter,
   VectorRestAdapter, type VectorConfig,
+  Neo4jAdapter, type Neo4jConfig,
   OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, type TdengineConnectionConfig,
   TrinoAdapter,
   ElasticsearchAdapter,
@@ -319,6 +320,16 @@ export class CoreService {
         ssl: env[key + "_SSL"] === "true",
       });
     }
+    if (databaseType === "neo4j") {
+      return CoreService.fromNeo4jConfig({
+        host: env.NEO4J_HOST ?? "127.0.0.1",
+        port: env.NEO4J_PORT ? Number(env.NEO4J_PORT) : undefined,
+        database: env.NEO4J_DATABASE,
+        user: env.NEO4J_USER,
+        password: env.NEO4J_PASSWORD,
+        ssl: env.NEO4J_SSL === "true",
+      });
+    }
     if (databaseType === "tdengine") {
       return CoreService.fromTdengineConfig({
         host: env.TDENGINE_HOST ?? "127.0.0.1", port: Number(env.TDENGINE_PORT ?? 6041),
@@ -370,6 +381,10 @@ export class CoreService {
 
   static fromVectorConfig(config: VectorConfig): CoreService {
     return new CoreService(() => new VectorRestAdapter(config), gisRuntimeEnvironment(), false, config.engine);
+  }
+
+  static fromNeo4jConfig(config: Neo4jConfig): CoreService {
+    return new CoreService(() => new Neo4jAdapter(config), gisRuntimeEnvironment(), false, "neo4j");
   }
 
   static fromTdengineConfig(config: TdengineConnectionConfig): CoreService {

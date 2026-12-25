@@ -1,3 +1,5 @@
+import type { DatabaseEngine } from "@db-studio/shared";
+
 export type ConnectionEnvironment = "default" | "dev" | "staging" | "prod";
 
 export interface ConnectionSafetyProfile {
@@ -137,7 +139,53 @@ function stripSqlLiteralsAndComments(sql: string): string {
   return out;
 }
 
-export function analyzeDangerousSql(sql: string): DangerousSqlAnalysis {
+function analyzeDangerousCypher(source: string): DangerousSqlAnalysis {
+  // Cypher uses `//` line comments; keep `/* ... */` and quoted literals intact.
+  const cleaned = source
+    .replace(/\/\/[^\n]*/g, " ")
+    .replace(/\/\*[\s\S]*?\*\//g, " ")
+    .replace(/'(?:\\.|''|[^'])*'/g, " '' ")
+    .replace(/"(?:\\.|""|[^"])*"/g, ' "" ');
+  const reasons: string[] = [];
+  let isWriteOrDdl = false;
+  let critical = false;
+  for (const raw of cleaned.split(";")) {
+    const upper = raw.replace(/\s+/g, " ").trim().toUpperCase();
+    if (!upper) continue;
+    if (/\b(?:CREATE|MERGE|SET|REMOVE|DELETE|DETACH|DROP|LOAD\s+CSV)\b/.test(upper)
+      || (/\bCALL\s+DBMS\./.test(upper)
+        && !/\bCALL\s+DBMS\.(?:COMPONENTS|INFO|LISTCONFIG|CLIENTCONFIG|LISTTRANSACTIONS)\b/.test(upper))) {
+      isWriteOrDdl = true;
+    }
+    const bounded = /\bWHERE\b/.test(upper) || /\{[^}]*\}/.test(upper);
+    if (/\bDETACH\s+DELETE\b/.test(upper) && !bounded) {
+      reasons.push("包含无条件 DETACH DELETE，将删除节点及其全部关系");
+      critical = true;
+    } else if (/\bDELETE\b/.test(upper) && !bounded) {
+      reasons.push("包含无条件 DELETE，将删除所有匹配的节点或关系");
+      critical = true;
+    }
+    if (/\bDROP\s+(?:DATABASE|INDEX|CONSTRAINT|NODE\s+KEY)\b/.test(upper)) {
+      reasons.push("包含 DROP 数据库/索引/约束语句");
+      critical = true;
+    }
+    if (/\bCALL\s+DBMS\./.test(upper)
+      && !/\bCALL\s+DBMS\.(?:COMPONENTS|INFO|LISTCONFIG|CLIENTCONFIG|LISTTRANSACTIONS)\b/.test(upper)) {
+      reasons.push("包含 DBMS 管理过程调用");
+      critical = true;
+    }
+  }
+  const uniqueReasons = [...new Set(reasons)];
+  return {
+    dangerous: uniqueReasons.length > 0,
+    isWriteOrDdl,
+    reasons: uniqueReasons,
+    severity: critical ? "critical" : isWriteOrDdl ? "warning" : "safe",
+  };
+}
+
+export function analyzeDangerousSql(sql: string, engine?: DatabaseEngine): DangerousSqlAnalysis {
+  if (engine === "neo4j") return analyzeDangerousCypher(sql);
   const cleaned = stripSqlLiteralsAndComments(sql);
   const statements = cleaned
     .split(";")

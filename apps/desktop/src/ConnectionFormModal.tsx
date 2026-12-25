@@ -84,7 +84,7 @@ function draftProfile(values: ConnectionValues): Partial<ConnectionProfile> & { 
  * user cannot diagnose.
  */
 function normalizeTlsValues(values: ConnectionValues): ConnectionValues {
-  if (values.engine === "tdengine" || isCollectionEngine(values.engine)) {
+  if (values.engine === "tdengine" || values.engine === "neo4j" || isCollectionEngine(values.engine)) {
     return { ...values, tlsMode: values.ssl ? "verify-full" : "disable", tlsCaCertificates: undefined };
   }
   const mode = values.tlsMode ?? "disable";
@@ -185,7 +185,7 @@ export default function ConnectionFormModal({
   // The compiled shell still passes its original engine list. Merge here so
   // reconstructed and legacy shells use the same labels and port defaults.
   const engines = useMemo(() => [...new Set<DatabaseEngine>([
-    ...desktopEngines, "oceanbase", "greenplum", "tdengine", "qdrant", "milvus",
+    ...desktopEngines, "oceanbase", "greenplum", "tdengine", "qdrant", "milvus", "neo4j",
   ])], [desktopEngines]);
   const [form] = Form.useForm<ConnectionValues>();
   const initialValues = useMemo(() => initialConnectionValues(editingConnection), [editingConnection]);
@@ -243,6 +243,9 @@ export default function ConnectionFormModal({
       }
       if (isCollectionEngine(changed.engine)) {
         form.setFieldsValue({ user: "", database: changed.engine === "milvus" ? "default" : "", password: "" });
+      }
+      if (changed.engine === "neo4j") {
+        form.setFieldsValue({ database: "neo4j", user: "neo4j", password: "" });
       }
       if (changed.engine === "oracle") form.setFieldValue("database", "FREEPDB1");
       if (changed.engine === "dm8") form.setFieldValue("database", "DAMENG");
@@ -359,18 +362,18 @@ export default function ConnectionFormModal({
                 {engine !== "qdrant" && <div className="form-grid">
                   <Form.Item
                     name="database"
-                    label={isOracle ? "服务名" : "默认数据库"}
+                    label={isOracle ? "服务名" : engine === "neo4j" ? "数据库" : "默认数据库"}
                     rules={isPostgres || isOracle ? [{ required: true }] : []}
                   >
-                    <Input placeholder={isOracle ? "FREEPDB1" : isPostgres ? "postgres" : "留空以选择数据库"} />
+                    <Input placeholder={isOracle ? "FREEPDB1" : isPostgres ? "postgres" : engine === "neo4j" ? "neo4j" : "留空以选择数据库"} />
                   </Form.Item>
-                  <Form.Item name="user" label={engine === "oceanbase" ? "用户名（MySQL 租户）" : "用户名"} rules={collection ? [] : [{ required: true }]}>
-                    <Input placeholder={engine === "milvus" ? "使用 Token 时留空" : engine === "oceanbase" ? "user@tenant#cluster" : isPostgres ? "postgres" : isOracle ? "SYSTEM 或普通用户" : "数据库用户"} />
+                  <Form.Item name="user" label={engine === "oceanbase" ? "用户名（MySQL 租户）" : engine === "neo4j" ? "用户名（Basic 认证）" : "用户名"} rules={collection ? [] : [{ required: true }]}>
+                    <Input placeholder={engine === "milvus" ? "使用 Token 时留空" : engine === "oceanbase" ? "user@tenant#cluster" : isPostgres ? "postgres" : isOracle ? "SYSTEM 或普通用户" : engine === "neo4j" ? "neo4j" : "数据库用户"} />
                   </Form.Item>
                 </div>}
                 <Form.Item
                   name="password"
-                  label={<span>{engine === "qdrant" ? "API Key" : engine === "milvus" ? "Token 或密码" : "密码"} <Text type="secondary">· 留空保留现有密码</Text></span>}
+                  label={<span>{engine === "qdrant" ? "API Key" : engine === "milvus" ? "Token 或密码" : engine === "neo4j" ? "密码（Basic 认证）" : "密码"} <Text type="secondary">· 留空保留现有密码</Text></span>}
                   rules={(engine === "oracle" || engine === "sqlserver") && !editingConnection?.hasPassword ? [{ required: true }] : []}
                 >
                   <Input.Password
@@ -379,8 +382,8 @@ export default function ConnectionFormModal({
                   />
                 </Form.Item>
 
-                {(engine === "tdengine" || collection) && (
-                  <Form.Item name="ssl" valuePropName="checked" extra="连接 REST 服务。关闭 HTTPS 时，认证信息将以明文传输。">
+                {(engine === "tdengine" || engine === "neo4j" || collection) && (
+                  <Form.Item name="ssl" valuePropName="checked" extra={engine === "neo4j" ? "连接 HTTP Transactional Cypher 端点。关闭 HTTPS 时，Basic 认证凭据将以明文传输。" : "连接 REST 服务。关闭 HTTPS 时，认证信息将以明文传输。"}>
                     <Checkbox>使用 HTTPS 并验证服务证书</Checkbox>
                   </Form.Item>
                 )}

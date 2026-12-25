@@ -106,6 +106,7 @@ export function buildDuplicateTableSql(
   if (engine === "tdengine") throw new Error("TDengine 不支持此复制表模板。");
   if (engine === "redis") throw new Error("Redis keys cannot be duplicated via SQL CREATE TABLE.");
   if (engine === "duckdb") throw new Error("DuckDB CLI bridge does not support table duplication in this editor.");
+  if (engine === "neo4j") throw new Error("Neo4j 标签不支持 SQL 复制表模板；请使用 Cypher。");
   const source = quoteQualifiedTable(engine, schema, sourceName);
   const target = quoteQualifiedTable(engine, schema, targetName);
   switch (engine) {
@@ -224,6 +225,7 @@ export function buildTableMaintenanceDrafts(
     case "tdengine":
     case "qdrant":
     case "milvus":
+    case "neo4j":
       return [];
   }
 }

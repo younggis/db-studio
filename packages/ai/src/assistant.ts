@@ -32,6 +32,7 @@ function dialectLabel(engine: SqlAssistantContext["engine"]): string {
     tdengine: "TDengine time-series SQL",
     qdrant: "Qdrant JSON",
     milvus: "Milvus JSON",
+    neo4j: "Neo4j Cypher",
     mariadb: "MariaDB",
     sqlserver: "SQL Server / T-SQL",
     oracle: "Oracle",

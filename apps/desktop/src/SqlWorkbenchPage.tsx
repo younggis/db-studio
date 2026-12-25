@@ -1,4 +1,6 @@
 import { collectionQuery, hasCollectionGeometry, isCollectionEngine } from "./collection-browser";
+import GraphView from "./GraphView";
+import { buildLabelPreviewCypher, buildRelationshipPreviewCypher, graphSpatialQueryResult } from "./graph-view";
 // Source-ized SQL workspace built entirely from the shared Workbench primitives.
 // Mounted by SqlWorkbenchOverlay over the compiled .query-workspace; reuses the
 // same window.dbStudio IPC so query/AI/history behaviour is unchanged.
@@ -34,6 +36,7 @@ import {
   formatSelectionAsJson,
   formatSelectionAsInsert,
   formatSelectionWithHeaders,
+  graphSpatialEdges,
   calculateSelectionStats,
   isDeferredCellValue,
   isMvtPreviewValue,
@@ -282,6 +285,28 @@ export default function SqlWorkbenchPage() {
   const connectionId = databaseScope?.id ?? profileId;
   const activeConnection = connections.find((c) => c.id === profileId);
   const collection = isCollectionEngine(activeConnection?.engine);
+  const graphEngine = activeConnection ? getEngineCapabilities(activeConnection.engine).supportsGraphView : false;
+  const [graphCatalog, setGraphCatalog] = useState<{
+    labels: TableInfo[];
+    relationshipTypes: TableInfo[];
+    propertyKeys: TableInfo[];
+    indexes: TableInfo[];
+    constraints: TableInfo[];
+  }>();
+  useEffect(() => {
+    if (!graphEngine || !connectionId) {
+      setGraphCatalog(undefined);
+      return;
+    }
+    let cancelled = false;
+    const groups = ["Labels", "Relationship Types", "Property Keys", "Indexes", "Constraints"] as const;
+    void Promise.all(groups.map((group) =>
+      window.dbStudio.database.tables(connectionId, group).catch(() => [] as TableInfo[]),
+    )).then(([labels, relationshipTypes, propertyKeys, indexes, constraints]) => {
+      if (!cancelled) setGraphCatalog({ labels, relationshipTypes, propertyKeys, indexes, constraints });
+    });
+    return () => { cancelled = true; };
+  }, [graphEngine, connectionId, metadataRevision]);
   const defaultDatabase = activeConnection?.database || activeConnection?.path?.split(/[\\/]/).pop() || "默认数据库";
   const databaseLabel = databaseScope?.name ?? defaultDatabase;
   const databaseKey = `db:${profileId}:${databaseLabel}`;
@@ -300,6 +325,20 @@ export default function SqlWorkbenchPage() {
   const activeStatementResult = queryResults[activeResultIndex];
   const result = activeStatementResult ? activeStatementResult.result : activeQuery?.result;
   const geoMatches = useMemo(() => collection && hasCollectionGeometry(result), [collection, result]);
+  const hasGraphResult = graphEngine && Boolean(result?.graph?.nodes.length);
+  const graphSpatial = useMemo(
+    () => hasGraphResult ? graphSpatialEdges(result?.graph) : undefined,
+    [hasGraphResult, result?.graph],
+  );
+  const graphSpatialResult = useMemo(
+    () => graphSpatial && (graphSpatial.points.length || graphSpatial.lines.length)
+      ? graphSpatialQueryResult(graphSpatial) : undefined,
+    [graphSpatial],
+  );
+  const [graphOpen, setGraphOpen] = useState(false);
+  useEffect(() => {
+    if (!hasGraphResult) setGraphOpen(false);
+  }, [hasGraphResult]);
   const busy = activeQuery?.busy ?? false;
   const activeStartedAt = activeQuery?.startedAt;
   const progressText = activeQuery?.progressText;
@@ -823,7 +862,26 @@ export default function SqlWorkbenchPage() {
           title: name,
           icon: <Database size={13} />,
           isLeaf: false,
-          children: name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
+          children: name === databaseLabel && graphEngine
+            ? (["Labels", "Relationship Types", "Property Keys", "Indexes", "Constraints"] as const).map((group) => {
+              const items = graphCatalog?.[group === "Labels" ? "labels"
+                : group === "Relationship Types" ? "relationshipTypes"
+                  : group === "Property Keys" ? "propertyKeys"
+                    : group === "Indexes" ? "indexes" : "constraints"] ?? [];
+              return {
+                key: `obj:${connectionId}:${group}`,
+                title: `${group} (${items.length})`,
+                graphGroup: true,
+                isLeaf: false,
+                children: items.map((item) => ({
+                  key: `${connectionId}:${group}.${item.name}`,
+                  title: item.comment ? `${item.name} · ${item.comment}` : item.name,
+                  isLeaf: true,
+                  selectable: false,
+                })),
+              };
+            })
+            : name === databaseLabel ? [...new Set([...schemas, ...(schema ? [schema] : [])])].map((name) => {
             const tablesLoaded = tableMetadata?.id === connectionId && tableMetadata.schema === name;
             const functionsLoaded = functionMetadata?.id === connectionId && functionMetadata.schema === name;
             const objects = name === schema ? [
@@ -863,7 +921,7 @@ export default function SqlWorkbenchPage() {
         };
       }),
     }];
-  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix, databaseSchemas, collection]);
+  }, [connectionId, profileId, schema, schemas, tables, functions, tableMetadata, functionMetadata, activeConnection?.name, databaseNames, databaseLabel, schemaPrefix, databaseSchemas, collection, graphEngine, graphCatalog]);
 
   async function inspect(table: TableInfo) {
     if (!connectionId) return;
@@ -906,7 +964,7 @@ export default function SqlWorkbenchPage() {
     if (queryTabs.some((tab) => tab.id === queryId && tab.busy)) return;
     const safetyTargetId = profileId || connectionId;
     const safety = getConnectionSafety(safetyTargetId);
-    const danger = analyzeDangerousSql(sqlText);
+    const danger = analyzeDangerousSql(sqlText, activeConnection?.engine);
     if (safety.readOnly && danger.isWriteOrDdl) {
       message.error("当前连接已开启「只读保护锁」，禁止执行写入或 DDL 语句。");
       appendAuditLog({
@@ -1308,6 +1366,35 @@ export default function SqlWorkbenchPage() {
       key: itemKey, label,
       onClick: () => { void navigator.clipboard.writeText(value).catch((cause) => message.error(String(cause))); },
     });
+    if (graphEngine) {
+      const prefix = `${connectionId}:`;
+      const dot = key.indexOf(".", prefix.length);
+      const group = dot > prefix.length ? key.slice(prefix.length, dot) : "";
+      const name = dot > prefix.length ? key.slice(dot + 1) : "";
+      if (group === "Labels" && name) {
+        const draft = buildLabelPreviewCypher(name);
+        return [
+          { key: "cypher", label: "新建 Cypher 查询", onClick: () => openQuery({ title: name, sql: draft }) },
+          { key: "preview", label: "预览前 25 个节点", onClick: () => {
+            const id = openQuery({ title: name, sql: draft });
+            void runQuery(draft, id);
+          } },
+          copy("复制标签名", name), refresh,
+        ];
+      }
+      if (group === "Relationship Types" && name) {
+        const draft = buildRelationshipPreviewCypher(name);
+        return [
+          { key: "cypher", label: "新建 Cypher 关系查询", onClick: () => openQuery({ title: name, sql: draft }) },
+          copy("复制关系类型", name), refresh,
+        ];
+      }
+      if (name) return [copy("复制对象名", name), refresh];
+      return [
+        { key: "cypher", label: "新建 Cypher 查询", onClick: () => openQuery({ title: "Cypher 查询", sql: "MATCH (n) RETURN n LIMIT 25" }) },
+        refresh,
+      ];
+    }
     if (collection) {
       const item = tables.find(t => key === connectionId + ":" + (t.schema || schema) + "." + t.name);
       if (!item) return [
@@ -2659,11 +2746,23 @@ export default function SqlWorkbenchPage() {
   const handleEditorRun = useCallback(() => editorHandlersRef.current.onRun(), []);
   const handleEditorFormat = useCallback(() => editorHandlersRef.current.onFormat(), []);
   const handleEditorSave = useCallback(() => editorHandlersRef.current.onSave(), []);
+  const handleExpandGraphNode = useCallback(async (_elementId: string, cypher: string) => {
+    if (!connectionId) return undefined;
+    const expanded = await window.dbStudio.database.query(connectionId, cypher);
+    return expanded.graph;
+  }, [connectionId]);
 
   const connectionNameMap = useMemo(() => new Map(connections.map((c) => [c.id, c.name])), [connections]);
   const inspectorRows = useMemo(() => columns.map((c) => ({ ...c, key: c.name })), [columns]);
 
   const completionItems = useMemo<SqlCompletionSuggestion[]>(() => {
+    if (graphEngine) {
+      return [
+        ...(graphCatalog?.labels ?? []).map((item) => ({ label: item.name, kind: "table" as const, detail: "Label" })),
+        ...(graphCatalog?.relationshipTypes ?? []).map((item) => ({ label: item.name, kind: "table" as const, detail: "关系类型" })),
+        ...(graphCatalog?.propertyKeys ?? []).map((item) => ({ label: item.name, kind: "column" as const, detail: "属性" })),
+      ];
+    }
     const items: SqlCompletionSuggestion[] = [];
     for (const table of tables) {
       items.push({ label: table.name, kind: "table", detail: table.type === "view" ? "视图" : (table.schema || schema || "表") });
@@ -2675,7 +2774,7 @@ export default function SqlWorkbenchPage() {
       items.push({ label: fn.name, kind: "function", detail: fn.schema || "函数" });
     }
     return items;
-  }, [tables, columns, functions, schema]);
+  }, [tables, columns, functions, schema, graphEngine, graphCatalog]);
 
   useEffect(() => {
     setResultFilter("");
@@ -3004,8 +3103,9 @@ export default function SqlWorkbenchPage() {
               onFormat={handleEditorFormat}
               onSave={handleEditorSave}
               completionItems={completionItems}
-              placeholder={collection ? collectionQuery(tables[0]?.name ?? "collection") : "SELECT * FROM table"}
-              ariaLabel={collection ? "JSON 查询编辑器" : "SQL 编辑器"}
+              dialect={graphEngine ? "cypher" : "sql"}
+              placeholder={graphEngine ? "MATCH (n) RETURN n LIMIT 25" : collection ? collectionQuery(tables[0]?.name ?? "collection") : "SELECT * FROM table"}
+              ariaLabel={graphEngine ? "Cypher 编辑器" : collection ? "JSON 查询编辑器" : "SQL 编辑器"}
             />
           </div>
         </section>
@@ -3071,9 +3171,20 @@ export default function SqlWorkbenchPage() {
             ) : (
               <span>查询结果</span>
             )}
-            {geoMatches && <button type="button" className="wb-result-tab" onClick={() => setSpatialOpen(true)}>
+            {(geoMatches || graphSpatialResult) && <button type="button" className="wb-result-tab" onClick={() => setSpatialOpen(true)}>
               地图预览
             </button>}
+            {hasGraphResult && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={graphOpen}
+                className={`wb-result-tab${graphOpen ? " is-active" : ""}`}
+                onClick={() => setGraphOpen((open) => !open)}
+              >
+                图谱
+              </button>
+            )}
             {result && result.rows.length > 0 && (
               <div className="wb-result-filter-wrap">
                 <button
@@ -3146,19 +3257,23 @@ export default function SqlWorkbenchPage() {
               {result.preview.hasMore ? "还有更多记录，未统计总数。" : `已省略 ${result.preview.omittedRows} 行。`}已省略 {result.preview.omittedCells} 个大字段。复制和网格导出仅包含预览，完整数据请使用查询导出。
             </div>}
             {error && <div className="wb-error">{error}</div>}
-            <div
-              className="wb-results-table-host"
-              style={totalResultTableWidth > 0 ? { ["--wb-result-table-width" as string]: `${totalResultTableWidth}px` } : undefined}
-            >
-              <WbDataTable
-                rowKey="key"
-                tableLayout="fixed"
-                columns={columnsDefs}
-                dataSource={filteredRows}
-                pagination={filteredRows.length > 100 ? RESULT_PAGINATION : false}
-                size="small"
-              />
-            </div>
+            {graphOpen && result?.graph ? (
+              <GraphView graph={result.graph} onExpandNode={handleExpandGraphNode} />
+            ) : (
+              <div
+                className="wb-results-table-host"
+                style={totalResultTableWidth > 0 ? { ["--wb-result-table-width" as string]: `${totalResultTableWidth}px` } : undefined}
+              >
+                <WbDataTable
+                  rowKey="key"
+                  tableLayout="fixed"
+                  columns={columnsDefs}
+                  dataSource={filteredRows}
+                  pagination={filteredRows.length > 100 ? RESULT_PAGINATION : false}
+                  size="small"
+                />
+              </div>
+            )}
             {tabContextMenu && (() => {
         const targetIndex = queryTabs.findIndex((tab) => tab.id === tabContextMenu.tabId);
         const targetTab = targetIndex >= 0 ? queryTabs[targetIndex] : undefined;
@@ -3440,7 +3555,7 @@ export default function SqlWorkbenchPage() {
         <SpatialResultPanel
           open={spatialOpen}
           scoreLabels={geoMatches}
-          result={result}
+          result={graphSpatialResult ?? result}
           sql={sql}
           connectionId={connectionId}
           executedSql={activeStatementResult?.sql ?? activeQuery?.executedSql ?? sql}

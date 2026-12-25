@@ -11,7 +11,7 @@ import {
   undoEditorHistory,
   type EditorHistoryState,
 } from "./sql-editor-history";
-import { HIGHLIGHT_KEYWORDS, tokenizeSqlIncremental, type HighlightLineCache } from "./sql-highlight";
+import { CYPHER_KEYWORDS, HIGHLIGHT_KEYWORDS, tokenizeSqlIncremental, type HighlightLineCache, type QueryDialect } from "./sql-highlight";
 
 export type { SqlCompletionSuggestion };
 
@@ -35,6 +35,21 @@ const STATIC_COMPLETION_ITEMS: SqlCompletionSuggestion[] = [
   ...Array.from(HIGHLIGHT_KEYWORDS, (kw) => ({ label: kw, kind: "keyword" as const })),
 ];
 
+export const CYPHER_COMPLETION_ITEMS: SqlCompletionSuggestion[] = [
+  ...[
+    "MATCH", "OPTIONAL MATCH", "WHERE", "RETURN", "WITH", "AS", "ORDER BY", "SKIP", "LIMIT",
+    "CREATE", "MERGE", "ON CREATE SET", "ON MATCH SET", "SET", "REMOVE", "DELETE", "DETACH DELETE",
+    "UNWIND", "CALL", "YIELD", "DISTINCT", "UNION", "CASE", "WHEN", "THEN", "ELSE", "END",
+    "NOT", "AND", "OR", "XOR", "IN", "IS NULL", "IS NOT NULL", "STARTS WITH", "ENDS WITH", "CONTAINS",
+    "SHOW INDEXES", "SHOW CONSTRAINTS", "SHOW DATABASES",
+  ].map((label) => ({ label, kind: "keyword" as const })),
+  ...[
+    "elementId", "id", "labels", "type", "properties", "keys", "nodes", "relationships",
+    "point", "distance", "coalesce", "collect", "count", "sum", "avg", "min", "max",
+    "toString", "toInteger", "toFloat", "size", "head", "last", "range", "exists",
+  ].map((label) => ({ label, kind: "function" as const, detail: "Cypher" })),
+];
+
 const COMPLETION_KIND_LABEL: Record<SqlCompletionSuggestion["kind"], string> = {
   table: "表",
   column: "列",
@@ -51,6 +66,7 @@ interface SqlCodeEditorProps {
   onFormat?: () => void;
   onSave?: () => void;
   completionItems?: SqlCompletionSuggestion[];
+  dialect?: QueryDialect;
   placeholder?: string;
   ariaLabel?: string;
 }
@@ -64,6 +80,7 @@ function SqlCodeEditor({
   onFormat,
   onSave,
   completionItems = [],
+  dialect = "sql",
   placeholder = "SELECT * FROM table",
   ariaLabel = "SQL 编辑器",
 }: SqlCodeEditorProps) {
@@ -241,7 +258,7 @@ function SqlCodeEditor({
   const highlightCacheRef = useRef<HighlightLineCache | null>(null);
 
   const highlightedNodes = useMemo(() => {
-    const cache = tokenizeSqlIncremental(highlightSource, highlightCacheRef.current);
+    const cache = tokenizeSqlIncremental(highlightSource, highlightCacheRef.current, dialect);
     highlightCacheRef.current = cache;
     const nodes: ReactNode[] = [];
     const lines = cache.lines;
@@ -263,11 +280,11 @@ function SqlCodeEditor({
     }
     if (highlightSource.endsWith("\n")) nodes.push(" ");
     return nodes;
-  }, [highlightSource]);
+  }, [highlightSource, dialect]);
 
   const completionIndex = useMemo(
-    () => buildCompletionIndex(completionItems, STATIC_COMPLETION_ITEMS),
-    [completionItems],
+    () => buildCompletionIndex(completionItems, dialect === "cypher" ? CYPHER_COMPLETION_ITEMS : STATIC_COMPLETION_ITEMS),
+    [completionItems, dialect],
   );
 
   const completionMatches = useMemo<SqlCompletionSuggestion[]>(() => {

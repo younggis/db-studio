@@ -1,4 +1,5 @@
 import { databaseEngines } from "./database-engines.js";
+import type { QueryResultGraph } from "./graph.js";
 export { schemaTableKey } from "./schema-table-key.js";
 export { databaseEngines };
 export {

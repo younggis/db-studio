@@ -76,3 +76,7 @@ export { GreenplumAdapter, OceanBaseAdapter } from "./distributed.js";
 export { TdengineAdapter, type TdengineConnectionConfig } from "./tdengine.js";
 export { diagnoseDatabaseConnectionError, diagnoseMongoConnectionError, formatMongoUriValidationError, parseMongoUri } from "./connection-diagnostics.js";
 export { VectorRestAdapter, type VectorConfig } from "./vector-rest.js";
+export {
+  Neo4jAdapter, escapeCypherIdentifier, graphFromCypherRows, isCypherDestructive,
+  NEO4J_CATALOG_GROUPS, type Neo4jCatalogGroup, type Neo4jConfig, type Neo4jIndexInfo,
+} from "./neo4j.js";

@@ -75,6 +75,7 @@ const desktopEngines = new Set([
     "greenplum",
     "oceanbase",
     "qdrant", "milvus",
+    "neo4j",
     "tdengine",
     "sqlserver",
     "oracle",
@@ -831,6 +832,7 @@ function defaultPortForEngine(engine) {
         case "oceanbase": return 2881;
         case "qdrant": return 6333;
         case "milvus": return 19530;
+        case "neo4j": return 7474;
         case "tdengine": return 6041;
         case "tidb": return 4000;
         case "clickhouse": return 8123;
@@ -981,6 +983,16 @@ function coreFor(connection) {
             engine: connection.engine, host: connection.host ?? "127.0.0.1",
             port: connection.port, user: connection.user, password: connection.password, database: connection.database,
             ssl: ["require", "verify-ca", "verify-full"].includes(connection.tlsMode) || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "neo4j") {
+        return CoreService.fromNeo4jConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 7474,
+            user: connection.user ?? "neo4j",
+            password: connection.password,
+            database: connection.database || "neo4j",
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
         });
     }
     if (connection.engine === "tdengine") {
@@ -1609,7 +1621,8 @@ function registerHandlers() {
                             : connection.engine === "sqlserver" ? "dbo"
                                 : connection.engine === "oracle" ? connection.user?.toUpperCase() ?? availableSchemas[0]
                                     : connection.engine === "elasticsearch" ? "indices"
-                                        : connection.engine === "redis" ? "0"
+                                        : connection.engine === "neo4j" ? "Labels"
+                                            : connection.engine === "redis" ? "0"
                                             : "public";
             const fallbackSchema = (schemaInput && availableSchemas.includes(schemaInput) ? schemaInput : defaultSchema) ?? availableSchemas[0] ?? "";
             let selectedSchemas = [fallbackSchema];

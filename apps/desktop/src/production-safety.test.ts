@@ -37,4 +37,17 @@ describe("production-safety analyzeDangerousSql", () => {
     expect(updAll.dangerous).toBe(true);
     expect(updAll.severity).toBe("critical");
   });
+
+  it("gates unsafe Cypher statements while keeping bounded MATCH/RETURN read-only", () => {
+    const readOnly = analyzeDangerousSql("MATCH (n:Person) RETURN n LIMIT 25", "neo4j");
+    expect(readOnly).toMatchObject({ dangerous: false, isWriteOrDdl: false, severity: "safe" });
+    const commentOnly = analyzeDangerousSql("// DETACH DELETE n\nMATCH (n) RETURN n", "neo4j");
+    expect(commentOnly.isWriteOrDdl).toBe(false);
+    const deleteAll = analyzeDangerousSql("MATCH (n) DETACH DELETE n", "neo4j");
+    expect(deleteAll).toMatchObject({ dangerous: true, severity: "critical" });
+    const bounded = analyzeDangerousSql("MATCH (n:Person {id: 1}) DELETE n", "neo4j");
+    expect(bounded).toMatchObject({ dangerous: false, isWriteOrDdl: true, severity: "warning" });
+    const drop = analyzeDangerousSql("DROP INDEX person_name", "neo4j");
+    expect(drop.severity).toBe("critical");
+  });
 });
