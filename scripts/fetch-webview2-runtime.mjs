@@ -22,6 +22,7 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -66,6 +67,17 @@ function resolveArchive() {
   );
   const matches = [...page.matchAll(pattern)].map((match) => match[0]);
   if (matches.length === 0) {
+    // Microsoft keeps only the latest fixed-version series on its download page.
+    // The 109 x64 cabinet is still required for Windows Server 2012 R2; use a
+    // Microsoft Authenticode-signed archived copy pinned by SHA-256.
+    const archived109 =
+      "https://github.com/westinyang/WebView2RuntimeArchive/releases/download/109.0.1518.78/Microsoft.WebView2.FixedVersionRuntime.109.0.1518.78.x64.cab";
+    if (REQUIRED_SERIES === "109") {
+      return {
+        url: archived109,
+        publishedDigest: "7622281cf83de1a35e3a471f432f7a897d65f0a7d3975df08512b7b253dd45c7",
+      };
+    }
     fail(
       `the download page offers no ${REQUIRED_SERIES} x64 fixed runtime. ` +
         `Microsoft publishes only the current series there; fetch the archive manually ` +
@@ -100,7 +112,8 @@ const { url, publishedDigest } = process.env.DBSTUDIO_WEBVIEW2_URL
   : resolveArchive();
 
 const fileName = url.split("/").pop();
-const archive = path.join(destination, fileName);
+// Keep the cabinet outside the destination so `expand` never collides with its own output.
+const archive = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "webview2-cab-")), fileName);
 console.log(`webview2-runtime: downloading ${fileName}`);
 curl(["--output", archive, url]);
 
@@ -119,10 +132,26 @@ if (expected) {
 // The fixed runtime ships as a cabinet that has to be expanded. `expand`
 // is part of Windows and needs no extra tooling.
 console.log("webview2-runtime: expanding");
-const expand = spawnSync("expand", [archive, `-F:${destination}`], { stdio: "inherit" });
+const expand = spawnSync("expand", ["-R", archive, "-F:*", destination], { stdio: "inherit" });
 if (expand.status !== 0) fail("expanding the cabinet failed");
 
-fs.rmSync(archive, { force: true });
+// Some cabinet builds nest all files under a single version-named folder.
+// Flatten it so msedgewebview2.exe lives directly in webview2-runtime.
+const rootExe = path.join(destination, "msedgewebview2.exe");
+if (!fs.existsSync(rootExe)) {
+  const nested = fs.readdirSync(destination, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => path.join(destination, entry.name))
+    .find((dir) => fs.existsSync(path.join(dir, "msedgewebview2.exe")));
+  if (!nested) fail("expanded cabinet has no msedgewebview2.exe");
+  for (const entry of fs.readdirSync(nested)) {
+    fs.renameSync(path.join(nested, entry), path.join(destination, entry));
+  }
+  fs.rmSync(nested, { recursive: true, force: true });
+}
+if (!fs.existsSync(rootExe)) fail("expanded cabinet has no msedgewebview2.exe");
+
+fs.rmSync(path.dirname(archive), { recursive: true, force: true });
 fs.writeFileSync(
   path.join(destination, ".version"),
   `${REQUIRED_SERIES} (${digest})\n`,
