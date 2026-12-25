@@ -85,6 +85,7 @@ const desktopEngines = [
   "elasticsearch",
   "mongodb",
   "redis",
+  "neo4j",
 ] as const;
 const gisFieldTypeOptions: Array<{ value: GisFieldTargetType | ""; label: string }> = [
   { value: "", label: "保留源类型" },
@@ -115,6 +116,7 @@ const engineLabels: Record<(typeof desktopEngines)[number], string> = {
   sqlserver: "SQL Server",
   oracle: "Oracle Database",
   dm8: "达梦 DM8",
+  neo4j: "Neo4j",
 };
 const defaultPorts: Record<Exclude<(typeof desktopEngines)[number], "sqlite" | "duckdb">, number> = {
   postgres: 5432,
@@ -133,6 +135,7 @@ const defaultPorts: Record<Exclude<(typeof desktopEngines)[number], "sqlite" | "
   sqlserver: 1433,
   oracle: 1521,
   dm8: 5236,
+  neo4j: 7474,
 };
 
 const { Text, Title } = Typography;

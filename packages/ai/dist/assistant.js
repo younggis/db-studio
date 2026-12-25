@@ -23,6 +23,12 @@ function dialectLabel(engine) {
     const names = {
         postgres: "PostgreSQL / PostGIS",
         mysql: "MySQL",
+        oceanbase: "OceanBase (MySQL tenant)",
+        greenplum: "Greenplum (PostgreSQL-compatible SQL)",
+        tdengine: "TDengine time-series SQL",
+        qdrant: "Qdrant JSON",
+        milvus: "Milvus JSON",
+        neo4j: "Neo4j Cypher",
         mariadb: "MariaDB",
         sqlserver: "SQL Server / T-SQL",
         oracle: "Oracle",

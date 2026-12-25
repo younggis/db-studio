@@ -301,3 +301,15 @@
 | N06 | UDP 文本/Hex 探测、Traceroute 逐跳流式追踪、原始 TCP 双向会话控制台 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
 | N07 | 本地 Webhook Echo Server（默认 `127.0.0.1`，可选 `0.0.0.0` 风险提示） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
 | N08 | 数据库连接右键 / 失败提示一键拉起网络诊断并预填 `host:port` | `[web+rust]` | `AppSource.tsx` + `workspaceStore.openNetDiag` | `main.rs` + `prefill_and_diagnose` | 已实现 |
+
+## 新数据库引擎与图谱（基线 7e841af）
+
+|范围|阶段|状态|
+|---|---|---|
+|[web+rust]|1 OceanBase / Greenplum / TDengine|已接入 MySQL 租户、分布策略、REST 时序目录和时间范围。OceanBase（CE 4.3.5-lts）与 TDengine（3.3.2.0）已通过本地 Docker 双端真库验收；Greenplum 因无官方单节点镜像仍为模拟协议验证|
+|[web+rust]|1 InfluxDB|暂缓，选择器隐藏。v2 Flux 与 v3 SQL 需分别实现认证、目录、时间区间及协议测试；通用半开时间区间接口已预留|
+|[web+rust]|2 PostgreSQL pgvector|已接入类型识别、向量折叠/复制和配置模型的文本相似检索。真实 pgvector 向量列检测与排序检索已通过本地 Docker 双端验收；自定义 Embedding 服务联调依赖用户配置|
+|[web+rust]|3 Qdrant / Milvus|已交付。Web 与 Rust 统一集合对象树、字段/维度/距离/索引目录、JSON DSL 查询、Text-to-Vector 直搜与 Geo Payload 地图投影；已通过本地 Docker 真库验收（Qdrant v1.12.1、Milvus v2.5.4），并修复 Milvus `params` 数组维度解析|
+|[web+rust]|4 Neo4j / 图谱视图 / 空间连线|已交付。HTTP Transactional Cypher、标签/关系/属性/索引/约束目录、Cypher 高亮补全、结果图谱 Tab（Web 200 / Rust 500 节点上限与截断提示、LOD 标签、点击属性、双击一度邻居展开）与经纬度节点有向空间连线；Rust 后台线程 Barnes-Hut 四叉树力导向布局与网格拾取，复用 GPU 画布；已通过 Neo4j 5.26 真库双端验收|
+
+真库容器、验收命令与结果详见 `docs/parity-audit/live-acceptance-report-2026-12-25.md` 与 `docker/run-live-acceptance.ps1`。

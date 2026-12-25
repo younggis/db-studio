@@ -1,4 +1,5 @@
 import { databaseEngines } from "./database-engines.js";
+import type { QueryResultGraph } from "./graph.js";
 export { schemaTableKey } from "./schema-table-key.js";
 export { databaseEngines };
 export { getEngineCapabilities, getEngineDefaultPort, getEngineDisplayName, type EngineCapabilities, type RowCountMode, } from "./engine-capabilities.js";
@@ -102,6 +103,8 @@ export interface QueryResult {
     resultId?: string;
     /** True when large cell payloads (e.g. geometries/blobs) were deferred in the initial table payload. */
     deferredLargeValues?: boolean;
+    /** Optional normalized graph payload for graph-capable engines (e.g. Neo4j). */
+    graph?: QueryResultGraph;
 }
 export interface QueryResultBatch {
     columns: string[];
@@ -134,7 +137,12 @@ export interface TableRowChange {
     primaryKeyValues: Record<string, unknown>;
     values: Record<string, unknown>;
 }
+export { buildTimeRangeSql } from "./time-range.js";
+export { GRAPH_RUST_NODE_LIMIT, GRAPH_WEB_NODE_LIMIT, graphSpatialEdges, normalizeGraphResult, type GraphEdge, type GraphNode, type GraphSpatialEdges, type GraphSpatialLine, type GraphSpatialPoint, type QueryResultGraph, } from "./graph.js";
 export interface TableInfo {
+    timeSeriesKind?: "stable" | "child" | "normal";
+    stableName?: string;
+    distribution?: string;
     schema: string;
     name: string;
     type: "table" | "view";
@@ -219,4 +227,6 @@ export interface ConnectionSummary {
     database?: string;
     path?: string;
 }
+export { buildPgvectorQuery, pgvectorDimensions, type PgvectorSearchInput, type VectorMetric } from "./pgvector.js";
+export { vectorPayloadPoint } from "./vector-payload.js";
 //# sourceMappingURL=index.d.ts.map

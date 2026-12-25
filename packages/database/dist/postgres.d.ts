@@ -19,6 +19,7 @@ export interface PostgresConnectionConfig extends Omit<PoolConfig, "password"> {
 export declare function postgresSslOption(tlsMode: TlsMode | undefined, caCertificates: TlsCaCertificate[] | undefined): PoolConfig["ssl"];
 export declare function postgresConfigFromEnvironment(env?: NodeJS.ProcessEnv): PostgresConnectionConfig;
 export declare class PostgresAdapter implements DatabaseAdapter {
+    protected get legacyCatalog(): boolean;
     private readonly pool;
     private streamCursorSequence;
     constructor(config: PostgresConnectionConfig);

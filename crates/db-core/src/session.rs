@@ -161,22 +161,26 @@ impl PinnedSessionManager {
                     }
                     let rc = out_rows.len();
                     QueryResult {
+                        vector_columns: Vec::new(),
                         columns,
                         rows: out_rows,
                         row_count: rc,
                         duration_ms: started.elapsed().as_millis() as u64,
                         command: format!("SELECT {rc}"),
                         preview: None,
+                        graph: None,
                     }
                 } else {
                     let affected = conn.execute(trimmed, [])?;
                     QueryResult {
+                        vector_columns: Vec::new(),
                         columns: Vec::new(),
                         rows: Vec::new(),
                         row_count: affected,
                         duration_ms: started.elapsed().as_millis() as u64,
                         command: format!("OK ({affected})"),
                         preview: None,
+                        graph: None,
                     }
                 }
             }
@@ -336,12 +340,12 @@ impl AsyncPinnedSessionManager {
         }
 
         let backend = match profile.engine {
-            DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+            DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
                 let client = crate::postgres::connect_pg(profile).await?;
                 client.batch_execute("BEGIN").await?;
                 AsyncSessionBackend::Postgres(client)
             }
-            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => {
+            DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
                 let (pool, mut conn) = crate::mysql::connect_mysql(profile).await?;
                 use mysql_async::prelude::Queryable;
                 conn.query_drop("SET autocommit = 0")
@@ -413,12 +417,14 @@ impl AsyncPinnedSessionManager {
                 }
                 let rc = if columns.is_empty() { affected } else { out_rows.len() };
                 QueryResult {
+                    vector_columns: Vec::new(),
                     columns,
                     rows: out_rows,
                     row_count: rc,
                     duration_ms: started.elapsed().as_millis() as u64,
                     command: "OK".into(),
                     preview: None,
+                    graph: None,
                 }
             }
             AsyncSessionBackend::Mysql(_pool, conn) => {
@@ -451,12 +457,14 @@ impl AsyncPinnedSessionManager {
                 }
                 let rc = out_rows.len();
                 QueryResult {
+                    vector_columns: Vec::new(),
                     columns,
                     rows: out_rows,
                     row_count: rc,
                     duration_ms: started.elapsed().as_millis() as u64,
                     command: "OK".into(),
                     preview: None,
+                    graph: None,
                 }
             }
         };

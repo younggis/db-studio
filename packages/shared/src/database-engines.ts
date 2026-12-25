@@ -18,4 +18,10 @@ export const databaseEngines = [
   "dm8",
   "redis",
   "duckdb",
+  "oceanbase",
+  "greenplum",
+  "tdengine",
+  "qdrant",
+  "milvus",
+  "neo4j",
 ] as const;

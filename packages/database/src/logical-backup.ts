@@ -26,8 +26,8 @@ export function sqlLiteral(value: unknown, engine: DatabaseEngine): string {
   if (value instanceof Date) return "'" + value.toISOString().replaceAll("'", "''") + "'";
   if (value instanceof Uint8Array) {
     const hex = Buffer.from(value).toString("hex");
-    if (engine === "postgres") return `'\\x${hex}'`;
-    if (engine === "mysql" || engine === "mariadb") return `X'${hex}'`;
+    if (engine === "postgres" || engine === "greenplum") return `'\\x${hex}'`;
+    if (engine === "mysql" || engine === "oceanbase" || engine === "mariadb") return `X'${hex}'`;
     if (engine === "oracle") return `HEXTORAW('${hex}')`;
     if (engine === "sqlserver") return `0x${hex}`;
     return `X'${hex}'`;

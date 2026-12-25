@@ -26,6 +26,19 @@ export const HIGHLIGHT_KEYWORDS = new Set([
   "GEOGRAPHY",
 ]);
 
+export const CYPHER_KEYWORDS = new Set([
+  "MATCH", "OPTIONAL", "WHERE", "RETURN", "WITH", "AS", "AND", "OR", "XOR", "NOT",
+  "IN", "IS", "NULL", "TRUE", "FALSE", "ORDER", "BY", "ASC", "DESC", "SKIP", "LIMIT",
+  "CREATE", "MERGE", "ON", "SET", "REMOVE", "DELETE", "DETACH", "UNWIND", "CALL",
+  "YIELD", "DISTINCT", "CASE", "WHEN", "THEN", "ELSE", "END", "USING", "INDEX",
+  "SCAN", "CONSTRAINT", "DROP", "EXISTS", "COUNT", "ANY", "ALL", "NONE", "SINGLE",
+  "STARTS", "ENDS", "CONTAINS", "SHORTESTPATH", "ALLSHORTESTPATHS", "FOREACH",
+  "UNION", "LOAD", "CSV", "FROM", "HEADERS", "FIELDTERMINATOR", "SHOW", "DATABASES",
+  "INDEXES", "CONSTRAINTS", "POINT", "DISTANCE",
+]);
+
+export type QueryDialect = "sql" | "cypher";
+
 export interface HighlightSpan {
   type: "plain" | "keyword" | "function" | "string" | "ident" | "number" | "comment" | "operator";
   text: string;
@@ -77,7 +90,7 @@ function isIdentPart(code: number): boolean {
   return isIdentStart(code) || isDigit(code) || code === 36; // $
 }
 
-function isOperator(code: number): boolean {
+function isOperator(code: number, cypher = false): boolean {
   switch (code) {
     case 61: // =
     case 60: // <
@@ -95,12 +108,22 @@ function isOperator(code: number): boolean {
     case 46: // .
     case 58: // :
       return true;
+    case 91: // [
+    case 93: // ]
+    case 123: // {
+    case 125: // }
+    case 124: // |
+    case 126: // ~
+    case 94: // ^
+      return cypher;
     default:
       return false;
   }
 }
 
-export function tokenizeSqlLine(line: string, startState: LexState): HighlightLineEntry {
+export function tokenizeSqlLine(line: string, startState: LexState, dialect: QueryDialect = "sql"): HighlightLineEntry {
+  const cypher = dialect === "cypher";
+  const keywords = cypher ? CYPHER_KEYWORDS : HIGHLIGHT_KEYWORDS;
   const spans: HighlightSpan[] = [];
   const n = line.length;
   let i = 0;
@@ -152,8 +175,8 @@ export function tokenizeSqlLine(line: string, startState: LexState): HighlightLi
 
     const code = line.charCodeAt(i);
 
-    // Line comment --
-    if (code === 45 && line.charCodeAt(i + 1) === 45) {
+    // Line comment: `--` in SQL, `//` in Cypher.
+    if (cypher ? (code === 47 && line.charCodeAt(i + 1) === 47) : (code === 45 && line.charCodeAt(i + 1) === 45)) {
       push("comment", line.slice(i));
       i = n;
       continue;
@@ -229,9 +252,9 @@ export function tokenizeSqlLine(line: string, startState: LexState): HighlightLi
       while (k < n && (line.charCodeAt(k) === 32 || line.charCodeAt(k) === 9)) k += 1;
       const isCall = line.charCodeAt(k) === 40; // '('
       const upper = word.toUpperCase();
-      if (isCall && !HIGHLIGHT_KEYWORDS.has(upper)) {
+      if (isCall && !keywords.has(upper)) {
         push("function", word);
-      } else if (HIGHLIGHT_KEYWORDS.has(upper)) {
+      } else if (keywords.has(upper)) {
         push("keyword", word);
       } else {
         push("plain", word);
@@ -241,7 +264,7 @@ export function tokenizeSqlLine(line: string, startState: LexState): HighlightLi
     }
 
     // Operator
-    if (isOperator(code)) {
+    if (isOperator(code, cypher)) {
       push("operator", line[i]!);
       i += 1;
       continue;
@@ -253,7 +276,7 @@ export function tokenizeSqlLine(line: string, startState: LexState): HighlightLi
       const next = line.charCodeAt(j);
       if (
         next === 45 || next === 47 || next === 39 || next === 34 || next === 96
-        || isDigit(next) || isIdentStart(next) || isOperator(next)
+        || isDigit(next) || isIdentStart(next) || isOperator(next, cypher)
       ) {
         break;
       }
@@ -269,6 +292,7 @@ export function tokenizeSqlLine(line: string, startState: LexState): HighlightLi
 export function tokenizeSqlIncremental(
   source: string,
   prevCache: HighlightLineCache | null,
+  dialect: QueryDialect = "sql",
 ): HighlightLineCache {
   const normalized = source.includes("\r") ? source.replace(/\r\n?/g, "\n") : source;
   if (normalized.length > HIGHLIGHT_MAX_CHARS) {
@@ -285,10 +309,10 @@ export function tokenizeSqlIncremental(
 
   for (let index = 0; index < rawLines.length; index++) {
     const text = rawLines[index]!;
-    const key: string = `${state}\0${text}`;
+    const key: string = `${dialect}\0${state}\0${text}`;
     let entry: HighlightLineEntry | undefined = prevByKey?.get(key) ?? nextByKey.get(key);
     if (!entry) {
-      entry = tokenizeSqlLine(text, state);
+      entry = tokenizeSqlLine(text, state, dialect);
     }
     nextByKey.set(key, entry);
     lines[index] = entry;

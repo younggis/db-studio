@@ -11,6 +11,14 @@ const validConnection = {
 };
 
 describe("IPC argument contracts", () => {
+  it("validates semantic searches before sending text to the embedding provider", () => {
+    const input = { schema: "public", table: "notes", column: "embedding", text: "sample", metric: "cosine", topK: 5 };
+    expect(validateIpcArgs("database:vector-search", ["id", input, "op"])).toBeUndefined();
+    for (const invalid of [{ topK: 0 }, { metric: "raw" }, { text: " " }, { sql: "extra" }]) {
+      expect(validateIpcArgs("database:vector-search", ["id", { ...input, ...invalid }, "op"])).toBeDefined();
+    }
+  });
+
   it("defines a schema for every high-risk channel", () => {
     const channels = Object.keys(ipcArgSchemas);
     expect(channels.length).toBeGreaterThanOrEqual(18);

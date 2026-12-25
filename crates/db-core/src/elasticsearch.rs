@@ -115,6 +115,9 @@ pub async fn list_tables(profile: &ConnectionProfile, limit: usize) -> Result<Ve
             table_type: "index".into(),
             estimated_rows: est,
             geometry_columns: Vec::new(),
+            distribution: None,
+            time_series_kind: None,
+            stable_name: None,
         });
     }
     out.sort_by(|a, b| a.name.cmp(&b.name));
@@ -272,6 +275,7 @@ async fn execute_sql(
     }
     let row_count = out_rows.len();
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows: out_rows,
         row_count,
@@ -286,6 +290,7 @@ async fn execute_sql(
         } else {
             None
         },
+        graph: None,
     })
 }
 
@@ -372,6 +377,7 @@ pub async fn execute_dsl(
 
     let row_count = rows.len();
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns: col_set,
         rows,
         row_count,
@@ -386,6 +392,7 @@ pub async fn execute_dsl(
         } else {
             None
         },
+        graph: None,
     })
 }
 

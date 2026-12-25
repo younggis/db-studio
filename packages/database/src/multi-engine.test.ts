@@ -75,7 +75,7 @@ describe("web multi-engine adapters", () => {
     } finally {
       await ch.query(`DROP TABLE IF EXISTS default.${tbl}`);
     }
-  });
+  }, 30000);
 
   it("runs Elasticsearch live round-trip against local Docker container", async () => {
     const es = new ElasticsearchAdapter({
@@ -143,7 +143,7 @@ describe("web multi-engine adapters", () => {
     } finally {
       await fetch(`http://127.0.0.1:${process.env.ELASTICSEARCH_PORT ?? 29200}/${idx}`, { method: "DELETE" }).catch(() => {});
     }
-  });
+  }, 30000);
 
   it("runs Trino live round-trip and HasMoreOnly early cancel against local Docker container", async () => {
     const tr = new TrinoAdapter({
@@ -171,5 +171,5 @@ describe("web multi-engine adapters", () => {
     const orders = await tr.query("SELECT orderkey, totalprice FROM tpch.tiny.orders", [], { preview: true });
     expect(orders.rows).toHaveLength(1000);
     expect(orders.preview?.hasMore).toBe(true);
-  });
+  }, 30000);
 });

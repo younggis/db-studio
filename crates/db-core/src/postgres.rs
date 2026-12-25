@@ -223,6 +223,61 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
     Ok(rows.into_iter().map(|r| r.get::<_, String>(0)).collect())
 }
 
+// GP6+ exposes the complete clause. GP4/5 only have the ordered attrnums
+// array. Fetch all policies in one round-trip rather than one per table.
+async fn greenplum_policies(client: &Client, schema: &str) -> std::collections::HashMap<String, String> {
+    let modern = "SELECT c.relname::text, pg_catalog.pg_get_table_distributedby(c.oid) \
+                  FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+                  WHERE n.nspname=$1 AND c.relkind='r'";
+    if let Ok(rows) = client.query(modern, &[&schema]).await {
+        return rows.into_iter().filter_map(|r| {
+            let clause = r.try_get::<_, String>(1).ok()?;
+            let clause = clause.trim().trim_end_matches(';');
+            if !clause.starts_with("DISTRIBUTED ") || clause == "DISTRIBUTED BY ()" { return None; }
+            Some((r.get(0), clause.into()))
+        }).collect();
+    }
+    // Avoid LATERAL, WITH ORDINALITY and correlated series on legacy GP.
+    let legacy = "SELECT c.relname::text, p.attrnums, a.attnum, a.attname::text \
+                  FROM pg_catalog.gp_distribution_policy p JOIN pg_catalog.pg_class c ON c.oid=p.localoid \
+                  JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+                  LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid=c.oid AND a.attnum=ANY(p.attrnums) AND NOT a.attisdropped \
+                  WHERE n.nspname=$1 AND c.relkind='r'";
+    let Ok(rows) = client.query(legacy, &[&schema]).await else {
+        return Default::default();
+    };
+    let mut policies = std::collections::HashMap::new();
+    for row in rows {
+        let Ok(keys) = row.try_get::<_, Option<Vec<i16>>>(1) else { continue };
+        let (_, names) = policies.entry(row.get::<_, String>(0))
+            .or_insert_with(|| (keys.unwrap_or_default(), std::collections::HashMap::new()));
+        if let Some(num) = row.get::<_, Option<i16>>(2) {
+            names.insert(num, row.get::<_, String>(3));
+        }
+    }
+    policies.into_iter().filter_map(|(name, (keys, names))| {
+        Some((name, legacy_distribution(&keys, &names)?))
+    }).collect()
+}
+
+fn legacy_distribution(keys: &[i16], names: &std::collections::HashMap<i16, String>) -> Option<String> {
+    if keys.is_empty() {
+        return Some("DISTRIBUTED RANDOMLY".into());
+    }
+    let columns = keys.iter().map(|k| {
+        names.get(k).map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
+    }).collect::<Option<Vec<_>>>()?;
+    Some(format!("DISTRIBUTED BY ({})", columns.join(", ")))
+}
+
+#[test]
+fn greenplum_legacy_keys_preserve_order_and_unknowns() {
+    let names = [(1, "a".into()), (2, "b\"c".into())].into_iter().collect();
+    assert_eq!(legacy_distribution(&[2, 1], &names).unwrap(), "DISTRIBUTED BY (\"b\"\"c\", \"a\")");
+    assert_eq!(legacy_distribution(&[], &names).unwrap(), "DISTRIBUTED RANDOMLY");
+    assert_eq!(legacy_distribution(&[3], &names), None);
+}
+
 pub async fn list_tables(
     profile: &ConnectionProfile,
     schema: &str,
@@ -236,6 +291,11 @@ pub async fn list_tables(
             &[&schema, &(limit as i64)],
         )
         .await?;
+    let mut policies = if profile.engine == storage_core::DatabaseEngine::Greenplum {
+        greenplum_policies(&client, schema).await
+    } else {
+        Default::default()
+    };
     Ok(rows
         .into_iter()
         .map(|r| {
@@ -250,6 +310,9 @@ pub async fn list_tables(
                 },
                 estimated_rows: None,
                 geometry_columns: Vec::new(),
+                distribution: policies.remove(r.get::<_, &str>(0)),
+                time_series_kind: None,
+                stable_name: None,
             }
         })
         .collect())
@@ -277,7 +340,12 @@ pub async fn list_columns(
 
     let rows = client
         .query(
-            "SELECT column_name, data_type, is_nullable, column_default \
+            "SELECT column_name, CASE WHEN udt_name = 'vector' THEN \
+                COALESCE((SELECT pg_catalog.format_type(a.atttypid,a.atttypmod) \
+                    FROM pg_catalog.pg_attribute a JOIN pg_catalog.pg_class c ON c.oid=a.attrelid \
+                    JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace \
+                    WHERE n.nspname=$1 AND c.relname=$2 AND a.attname=columns.column_name), 'vector') \
+                ELSE data_type END, is_nullable, column_default \
              FROM information_schema.columns \
              WHERE table_schema = $1 AND table_name = $2 \
              ORDER BY ordinal_position",
@@ -405,7 +473,22 @@ async fn execute_query_inner(
         }
     }
 
+    // The simple protocol deliberately returns text and column names only.
+    // Describe a potential vector query without executing it a second time.
+    let mut vector_columns = Vec::new();
+    if profile.engine == storage_core::DatabaseEngine::Postgres
+        && out_rows.iter().any(|r| r.values().any(|v| v.as_str().is_some_and(|s| s.starts_with('['))))
+    {
+        if let Ok(statement) = client.prepare(trimmed).await {
+            for (column, name) in statement.columns().iter().zip(&columns) {
+                if column.type_().name() == "vector" {
+                    vector_columns.push(name.clone());
+                }
+            }
+        }
+    }
     Ok(QueryResult {
+        vector_columns,
         columns,
         row_count: out_rows.len() + omitted_rows,
         rows: out_rows,
@@ -424,5 +507,6 @@ async fn execute_query_inner(
         } else {
             None
         },
+        graph: None,
     })
 }

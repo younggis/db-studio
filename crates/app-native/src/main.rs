@@ -14,6 +14,7 @@ mod bi_chart;
 mod gis_editor;
 mod gis_exchange;
 mod gpu_map;
+mod graph_view;
 mod icons;
 mod map_editor;
 mod map_view;
@@ -29,9 +30,11 @@ mod team_bundle;
 mod sql_format;
 mod sql_highlight;
 mod theme;
+mod vector_search;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use chrono::Utc;
@@ -83,6 +86,7 @@ enum RightDrawer {
     IndexDiagnostic,
     LayerHealth,
     SpatialPreview,
+    GraphView,
     MongoAi,
     MongoIndexes,
 }
@@ -239,6 +243,7 @@ enum HistoryTagKind {
 #[derive(Debug)]
 enum BgEvent {
     QueryDone { tab_id: String, results: Vec<StatementResult> },
+    GraphExpanded(Result<db_core::graph::QueryResultGraph, String>),
     MongoDone(Result<QueryResult, String>),
     MongoDocActionDone { ok: bool, message: String },
     SchemasLoaded { conn_id: String, schemas: Result<Vec<String>, String> },
@@ -477,6 +482,7 @@ struct DbStudioNextApp {
     table_filter: String,
     selected_table: Option<String>,
     selected_columns: Vec<ColumnInfo>,
+    vector_search: Option<vector_search::Search>,
     editing_conn_id: Option<String>,
     obj_search_query: String,
     cell_inspector: Option<(usize, String, String)>,
@@ -518,6 +524,17 @@ struct DbStudioNextApp {
     spatial_preview_srids: Vec<Option<u32>>,
     spatial_preview_geometry_class: spatial_preview::SpatialGeometryClass,
     spatial_preview_notice: Option<String>,
+    graph_sim: Option<Arc<Mutex<graph_view::GraphSimulation>>>,
+    graph_worker: Option<std::thread::JoinHandle<()>>,
+    graph_positions: Vec<graph_view::Vec2>,
+    graph_iteration: usize,
+    graph_pick: graph_view::PickGrid,
+    graph_selected: Option<usize>,
+    graph_selected_edge: Option<usize>,
+    graph_zoom: f32,
+    graph_pan: graph_view::Vec2,
+    graph_notice: Option<String>,
+    graph_spatial_lines: bool,
     mvt_is_active: bool,
     mvt_layers_available: Vec<String>,
     mvt_layer_filter: String,
@@ -1255,6 +1272,7 @@ impl DbStudioNextApp {
             table_filter: String::new(),
             selected_table: None,
             selected_columns: Vec::new(),
+            vector_search: None,
             editing_conn_id: None,
             obj_search_query: String::new(),
             cell_inspector: None,
@@ -1294,6 +1312,17 @@ impl DbStudioNextApp {
             spatial_preview_srids: Vec::new(),
             spatial_preview_geometry_class: spatial_preview::SpatialGeometryClass::Mixed,
             spatial_preview_notice: None,
+            graph_sim: None,
+            graph_worker: None,
+            graph_positions: Vec::new(),
+            graph_iteration: 0,
+            graph_pick: graph_view::PickGrid::new(graph_view::GRAPH_GRID_CELL),
+            graph_selected: None,
+            graph_selected_edge: None,
+            graph_zoom: 1.0,
+            graph_pan: graph_view::Vec2::default(),
+            graph_notice: None,
+            graph_spatial_lines: false,
             mvt_is_active: false,
             mvt_layers_available: Vec::new(),
             mvt_layer_filter: String::new(),
@@ -1586,7 +1615,7 @@ impl DbStudioNextApp {
     fn default_schema(profile: &ConnectionProfile) -> String {
         match profile.engine {
             DatabaseEngine::Sqlite | DatabaseEngine::Duckdb => "main".into(),
-            DatabaseEngine::Postgres | DatabaseEngine::Kingbase => "public".into(),
+            DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Greenplum => "public".into(),
             DatabaseEngine::Opengauss => {
                 profile.user.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "public".into())
             }
@@ -1596,6 +1625,8 @@ impl DbStudioNextApp {
             | DatabaseEngine::Doris
             | DatabaseEngine::Starrocks
             | DatabaseEngine::Tidb
+            | DatabaseEngine::Oceanbase
+            | DatabaseEngine::Tdengine
             | DatabaseEngine::Mongodb => {
                 profile.database.clone().unwrap_or_else(|| "information_schema".into())
             }
@@ -1612,6 +1643,8 @@ impl DbStudioNextApp {
             DatabaseEngine::Hive => {
                 profile.database.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "default".into())
             }
+            DatabaseEngine::Qdrant | DatabaseEngine::Milvus => "Collections".into(),
+            DatabaseEngine::Neo4j => profile.database.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "neo4j".into()),
             DatabaseEngine::Elasticsearch => "indices".into(),
             DatabaseEngine::Oracle | DatabaseEngine::Dm8 => {
                 profile.user.clone().unwrap_or_else(|| "SYSTEM".into()).to_ascii_uppercase()
@@ -1668,6 +1701,8 @@ impl DbStudioNextApp {
                     self.running_query_aborts.remove(&tab_id);
                     let conn_name = self.active_profile().map(|p| p.name.clone()).unwrap_or_else(|| "SQLite".into());
                     let conn_id = self.active_conn_id.clone().unwrap_or_default();
+                    let active_tab_id = self.tabs.get(self.active_tab_idx).map(|t| t.id.clone());
+                    let mut graph_update: Option<db_core::graph::QueryResultGraph> = None;
                     if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == tab_id) {
                         tab.running = false;
                         tab.results = results;
@@ -1722,7 +1757,13 @@ impl DbStudioNextApp {
                                 }
                             }
                             tab.select_result(0);
+                            if active_tab_id.as_deref() == Some(tab_id.as_str()) {
+                                graph_update = tab.result.as_ref().and_then(|qr| qr.graph.clone());
+                            }
                         }
+                    }
+                    if let Some(graph) = graph_update {
+                        self.load_graph_from_graph(&graph);
                     }
                     if self.drawer == RightDrawer::SpatialPreview {
                         let is_active = self.tabs.get(self.active_tab_idx).map(|t| t.id == tab_id).unwrap_or(false);
@@ -1731,6 +1772,10 @@ impl DbStudioNextApp {
                         }
                     }
                 }
+                BgEvent::GraphExpanded(res) => match res {
+                    Ok(graph) => self.merge_graph_expansion(graph),
+                    Err(e) => self.status_text = format!("展开一度邻居失败：{e}"),
+                },
                 BgEvent::MongoDone(res) => {
                     self.mongo_busy = false;
                     match res {
@@ -2930,6 +2975,12 @@ impl DbStudioNextApp {
             return;
         }
 
+        // The vector transport exposes only fixed read-only endpoints. Do not
+        // split JSON filters on SQL semicolons or classify them as writes.
+        if db_core::collections::supports(profile.engine) {
+            self.execute_sql_statements_now(profile, tab_id, vec![sql_source], is_selection);
+            return;
+        }
         let stmts = sql_drafts::split_sql_statements(&sql_source);
         if stmts.is_empty() {
             let msg = "请输入要执行的 SQL 语句";
@@ -3085,7 +3136,7 @@ impl DbStudioNextApp {
         let tx = self.tx.clone();
         let conn_id = profile.id.clone();
         let Some(sql) = sql_drafts::build_list_databases_sql(profile.engine) else {
-            if profile.engine == DatabaseEngine::Redis {
+            if matches!(profile.engine, DatabaseEngine::Redis | DatabaseEngine::Tdengine) {
                 self.rt.spawn(async move {
                     let res = db_core::list_schemas(&profile).await.map_err(|e| e.to_string());
                     let _ = tx.send(BgEvent::DatabasesLoaded { conn_id, databases: res });
@@ -3332,10 +3383,11 @@ impl DbStudioNextApp {
     }
 
     fn load_columns(&mut self, table: String) {
-        let Some(profile) = self.active_profile().cloned() else { return };
+        let Some(profile) = self.effective_profile() else { return };
         let tx = self.tx.clone();
         let schema = self.current_schema();
         self.selected_table = Some(table.clone());
+        self.selected_columns.clear();
         self.rt.spawn(async move {
             let res = db_core::list_columns(&profile, &schema, &table)
                 .await
@@ -4422,6 +4474,239 @@ impl DbStudioNextApp {
         self.drawer = RightDrawer::SpatialPreview;
     }
 
+    fn load_graph_from_graph(&mut self, graph: &db_core::graph::QueryResultGraph) {
+            let sim = graph_view::GraphSimulation::new(graph.clone());
+            self.graph_positions = sim.positions.clone();
+            self.graph_iteration = 0;
+            self.graph_pick.rebuild(&self.graph_positions);
+            self.graph_selected = None;
+            self.graph_selected_edge = None;
+            self.graph_zoom = 1.0;
+            self.graph_pan = graph_view::Vec2::default();
+            self.graph_notice = graph.truncated.then(|| {
+                format!("图谱超过 Rust 端 {} 节点上限，已截断显示", graph_view::GRAPH_RUST_NODE_LIMIT)
+            });
+            let shared = Arc::new(Mutex::new(sim));
+            self.graph_worker = Some(graph_view::GraphSimulation::spawn_worker(Arc::clone(&shared)));
+            self.graph_sim = Some(shared);
+    }
+
+    fn render_graph_view_body(&mut self, ui: &mut egui::Ui, cw: f32, dark: bool) {
+        let mut expanded_node: Option<String> = None;
+        if let Some(arc) = self.graph_sim.as_ref() {
+            if let Ok(sim) = arc.lock() {
+                if sim.iteration() != self.graph_iteration {
+                    self.graph_positions = sim.positions.clone();
+                    self.graph_iteration = sim.iteration();
+                    self.graph_pick.rebuild(&self.graph_positions);
+                }
+            }
+        }
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("节点 {} · 边 {}", self.graph_positions.len(), self.graph_sim.as_ref().and_then(|a| a.lock().ok()).map(|s| s.graph.edges.len()).unwrap_or(0))).size(11.5).strong());
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("重置视图").clicked() {
+                    self.graph_zoom = 1.0;
+                    self.graph_pan = graph_view::Vec2::default();
+                    self.graph_selected = None;
+                    self.graph_selected_edge = None;
+                }
+                if ui.selectable_label(self.graph_spatial_lines, "空间连线").on_hover_text("按经纬度节点渲染带方向的地图连线").clicked() {
+                    self.graph_spatial_lines = !self.graph_spatial_lines;
+                }
+                if ui.small_button("−").clicked() { self.graph_zoom = (self.graph_zoom * 0.82).clamp(0.35, 2.5); }
+                ui.label(format!("{:.0}%", self.graph_zoom * 100.0));
+                if ui.small_button("+").clicked() { self.graph_zoom = (self.graph_zoom * 1.22).clamp(0.35, 2.5); }
+            });
+        });
+        if let Some(notice) = &self.graph_notice {
+            ui.colored_label(BRAND_DANGER, notice);
+        }
+        ui.add_space(4.0);
+        let canvas_h = (ui.available_height() - if self.graph_selected.is_some() || self.graph_selected_edge.is_some() { 170.0 } else { 0.0 }).max(240.0);
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(cw.max(320.0), canvas_h), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 4.0, if dark { Color32::from_rgb(0x18, 0x20, 0x1E) } else { Color32::from_rgb(0xF7, 0xFA, 0xF8) });
+        let resp = ui.interact(rect, egui::Id::new("graph_view_canvas"), egui::Sense::click_and_drag());
+        let zoom = self.graph_zoom;
+        let scroll = ui.input(|i| i.raw_scroll_delta.y);
+        if scroll.abs() > 0.01 {
+            self.graph_zoom = (zoom * (1.0 + scroll * -0.0012)).clamp(0.35, 2.5);
+        }
+        if resp.dragged() {
+            self.graph_pan.x += resp.drag_delta().x;
+            self.graph_pan.y += resp.drag_delta().y;
+        }
+        if let (Some(pos), Some(sim_arc)) = (resp.interact_pointer_pos(), self.graph_sim.as_ref()) {
+            let world = graph_view::Vec2 {
+                x: (pos.x - rect.center().x - self.graph_pan.x) / zoom,
+                y: (pos.y - rect.center().y - self.graph_pan.y) / zoom,
+            };
+            let picked = self.graph_pick.pick(&self.graph_positions, world.x, world.y, 12.0 / zoom);
+            if resp.clicked() || resp.double_clicked() {
+                self.graph_selected = picked;
+                self.graph_selected_edge = None;
+                if let (true, Some(idx), Ok(sim)) = (resp.double_clicked(), picked, sim_arc.lock()) {
+                    if let Some(node) = sim.graph.nodes.get(idx) {
+                        expanded_node = Some(node.id.clone());
+                    }
+                }
+                if picked.is_none() {
+                    if let Ok(sim) = sim_arc.lock() {
+                        for (ei, edge) in sim.graph.edges.iter().enumerate() {
+                            if let (Some(a), Some(b)) = (sim.graph.nodes.iter().position(|n| n.id == edge.source), sim.graph.nodes.iter().position(|n| n.id == edge.target)) {
+                                let (p, q) = (self.graph_positions[a], self.graph_positions[b]);
+                                let dx = q.x - p.x;
+                                let dy = q.y - p.y;
+                                let len2 = dx * dx + dy * dy;
+                                let t = if len2 > 1e-6 { (((world.x - p.x) * dx + (world.y - p.y) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                                let dist = ((world.x - (p.x + t * dx)).powi(2) + (world.y - (p.y + t * dy)).powi(2)).sqrt();
+                                if dist <= 8.0 / zoom {
+                                    self.graph_selected_edge = Some(ei);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let (Some(sim_arc), Some(graph)) = (self.graph_sim.as_ref(), self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).and_then(|qr| qr.graph.as_ref())) {
+            let degrees = graph_view::degree_map(&graph.edges);
+            let mut marked = graph.clone();
+            if let Some(idx) = self.graph_selected {
+                if let Some(node) = marked.nodes.get_mut(idx) {
+                    node.labels.push("__selected".into());
+                }
+            }
+            let layer = graph_view::gpu_graph_layer(&marked, &self.graph_positions, zoom);
+            ui.painter().add(gpu_map::make_gpu_map_shape(rect, gpu_map::GpuMapCallback {
+                canvas_id: graph_view::GRAPH_CANVAS_ID,
+                center_x: -self.graph_pan.x as f64 / zoom as f64,
+                center_y: -self.graph_pan.y as f64 / zoom as f64,
+                scale: zoom as f64,
+                viewport: [rect.width(), rect.height()],
+                layers: vec![gpu_map::GpuMapLayerEntry { slot: 0, data: Arc::new(layer) }],
+            }));
+            // LOD labels rendered with egui text on top of the GPU layer.
+            for (idx, node) in graph.nodes.iter().enumerate() {
+                let degree = degrees.get(&node.id).copied().unwrap_or(0);
+                if !graph_view::label_visible(zoom, graph.nodes.len(), degree) {
+                    continue;
+                }
+                let p = self.graph_positions[idx];
+                let screen = egui::pos2(rect.center().x + p.x * zoom + self.graph_pan.x, rect.center().y + p.y * zoom + self.graph_pan.y);
+                if rect.contains(screen) {
+                    let label = node.labels.first().map(String::as_str).unwrap_or(node.id.as_str());
+                    ui.painter().text(screen + Vec2::new(9.0, 0.0), egui::Align2::LEFT_CENTER, label, FontId::proportional(10.5), if dark { Color32::from_rgb(0xD8, 0xE4, 0xEE) } else { Color32::from_rgb(0x23, 0x29, 0x25) });
+                }
+            }
+            let _ = sim_arc;
+            if self.graph_spatial_lines {
+                let (points, lines) = db_core::graph::graph_spatial_lines(graph);
+                if !points.is_empty() {
+                    let min_lon = points.iter().map(|p| p.lon).fold(f64::INFINITY, f64::min);
+                    let max_lon = points.iter().map(|p| p.lon).fold(f64::NEG_INFINITY, f64::max);
+                    let min_lat = points.iter().map(|p| p.lat).fold(f64::INFINITY, f64::min);
+                    let max_lat = points.iter().map(|p| p.lat).fold(f64::NEG_INFINITY, f64::max);
+                    let span_lon = (max_lon - min_lon).max(0.01);
+                    let span_lat = (max_lat - min_lat).max(0.01);
+                    let project = |lon: f64, lat: f64| -> egui::Pos2 {
+                        let x = (rect.left() as f64 + 32.0 + ((lon - min_lon) / span_lon) * (rect.width() as f64 - 64.0)) as f32;
+                        let y = (rect.bottom() as f64 - 32.0 - ((lat - min_lat) / span_lat) * (rect.height() as f64 - 64.0)) as f32;
+                        egui::pos2(x, y)
+                    };
+                    for line in &lines {
+                        let a = project(line.from.0, line.from.1);
+                        let b = project(line.to.0, line.to.1);
+                        ui.painter().line_segment([a, b], Stroke::new(1.8_f32, BRAND_SKY));
+                        let dir = (b - a).normalized();
+                        let tip = b - dir * 9.0;
+                        let perp = egui::vec2(-dir.y, dir.x) * 4.0;
+                        ui.painter().add(egui::Shape::convex_polygon(vec![b, tip + perp, tip - perp], BRAND_SKY, Stroke::NONE));
+                    }
+                    for point in &points {
+                        ui.painter().circle_filled(project(point.lon, point.lat), 4.5, BRAND_EMERALD);
+                    }
+                }
+                ui.label(RichText::new(format!("空间连线：{} 个地理节点 / {} 条有向边", points.len(), lines.len())).size(10.5));
+            }
+            if let Some(edge_idx) = self.graph_selected_edge {
+                if let Some(edge) = graph.edges.get(edge_idx) {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("边 {} · {}", edge.source, edge.target));
+                        ui.label(format!("类型: {}", if edge.kind.is_empty() { "(无)" } else { &edge.kind }));
+                    });
+                    ui.monospace(serde_json::to_string_pretty(&edge.properties).unwrap_or_default());
+                }
+            } else if let Some(node_idx) = self.graph_selected {
+                if let Some(node) = graph.nodes.get(node_idx) {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        ui.strong(format!("节点 {} · {}", node.id, node.labels.join(", ")));
+                        if ui.small_button("展开一度邻居").on_hover_text("执行 Cypher 查询并合并相邻节点与边").clicked() {
+                            expanded_node = Some(node.id.clone());
+                        }
+                    });
+                    ScrollArea::vertical().max_height(96.0).show(ui, |ui| {
+                        ui.monospace(serde_json::to_string_pretty(&node.properties).unwrap_or_default());
+                    });
+                }
+            }
+        } else {
+            ui.centered_and_justified(|ui| {
+                ui.label(RichText::new("当前结果不含图谱数据（仅 Neo4j Cypher 查询生成图谱）").color(if dark { Color32::from_rgb(0x9A, 0xAA, 0xBC) } else { Color32::from_rgb(0x66, 0x73, 0x6A) }));
+            });
+        }
+        if let Some(node_id) = expanded_node {
+            self.expand_graph_neighbors(&node_id);
+        }
+    }
+
+    fn expand_graph_neighbors(&mut self, node_id: &str) {
+        let Some(profile) = self.active_profile().cloned() else { return };
+        let query = db_core::neo4j::neighbor_query(node_id);
+        let tx = self.tx.clone();
+        self.rt.spawn(async move {
+            let outcome = match db_core::execute_query_full(&profile, &query).await {
+                Ok(qr) => Ok(qr.graph.unwrap_or_default()),
+                Err(e) => Err(e.to_string()),
+            };
+            let _ = tx.send(BgEvent::GraphExpanded(outcome));
+        });
+    }
+
+    fn merge_graph_expansion(&mut self, extra: db_core::graph::QueryResultGraph) {
+        let Some(sim_arc) = self.graph_sim.as_ref() else { return };
+        let Ok(mut sim) = sim_arc.lock() else { return };
+        let mut nodes = sim.graph.nodes.clone();
+        let mut edges = sim.graph.edges.clone();
+        for node in extra.nodes {
+            if !nodes.iter().any(|n| n.id == node.id) {
+                nodes.push(node);
+            }
+        }
+        for edge in extra.edges {
+            if !edges.iter().any(|e| e.id == edge.id) {
+                edges.push(edge);
+            }
+        }
+        let merged = db_core::graph::normalize_graph(
+            &serde_json::json!({ "nodes": nodes, "edges": edges }),
+            graph_view::GRAPH_RUST_NODE_LIMIT,
+        );
+        if let Some(merged) = merged {
+            let next = graph_view::GraphSimulation::new(merged);
+            self.graph_positions = next.positions.clone();
+            self.graph_iteration = 0;
+            self.graph_pick.rebuild(&self.graph_positions);
+            self.graph_notice = next.graph.truncated.then(|| {
+                format!("图谱超过 Rust 端 {} 节点上限，已截断显示", graph_view::GRAPH_RUST_NODE_LIMIT)
+            });
+            *sim = next;
+        }
+    }
+
     fn load_table_sub_meta(&mut self, table: String, kind: &'static str) {
         let Some(profile) = self.active_profile().cloned() else { return; };
         let schema = self.current_schema();
@@ -5354,6 +5639,7 @@ impl DbStudioNextApp {
             TransferTable(String),
             CopyText(String, String),
             OpenSqlDraft(String, String),
+            SemanticSearch(String),
             OpenNamedDraft { kind: &'static str, title: String, prompt: String, default_val: String, target: String },
             ViewDefinition(String),
             SwitchDatabase(Option<String>),
@@ -5393,7 +5679,7 @@ impl DbStudioNextApp {
                 };
 
                 // Level 1: Database nodes in stable order; the expanded database renders its schemas inline below its own row.
-                let is_mysql = matches!(active_engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb);
+                let is_mysql = matches!(active_engine, DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Oceanbase);
                 let db_title = if self.tables_loading {
                     format!("{db_label} (加载中...)")
                 } else if self.active_db_override.is_some() {
@@ -5447,6 +5733,10 @@ impl DbStudioNextApp {
                             ui.close_menu();
                         }
                     } else if is_mysql {
+                        if active_engine == DatabaseEngine::Oceanbase && antd_menu_item(ui, None, "租户元数据", None, false, dark).clicked() {
+                            actions.push(TreeAction::OpenSqlDraft("OceanBase 租户".into(), "SELECT TENANT_ID, TENANT_NAME, TENANT_TYPE, STATUS FROM oceanbase.DBA_OB_TENANTS;".into()));
+                            ui.close_menu();
+                        }
                         antd_menu_divider(ui, dark);
                         if antd_menu_item(ui, None, "查看当前会话 (SHOW PROCESSLIST)", None, false, dark).clicked() {
                             actions.push(TreeAction::OpenSqlDraft("SHOW PROCESSLIST".into(), "SHOW FULL PROCESSLIST;".into()));
@@ -5509,7 +5799,9 @@ impl DbStudioNextApp {
 
                         if is_active_sc && self.show_schema_group {
                             // Level 3: Tables / Keys group + context menu
-                            let grp_title = if is_redis {
+                            let grp_title = if db_core::collections::supports(active_engine) {
+                                format!("Collections ({})", table_indices.len())
+                            } else if is_redis {
                                 format!("Keys ({})", table_indices.len())
                             } else {
                                 format!("Tables ({})", table_indices.len())
@@ -5555,7 +5847,15 @@ impl DbStudioNextApp {
                                     }
                                     let cr = egui::Rect::from_min_size(egui::pos2(rect.left() + 40.0, rect.center().y - 4.5), Vec2::new(9.0, 9.0));
                                     paint_icon(ui.painter(), cr, if is_exp { Icon::ChevronDown } else { Icon::ChevronRight }, muted);
-                                    let type_badge = if is_redis { Some(tbl.table_type.as_str()) } else { None };
+                                    let type_badge = if is_redis {
+                                        Some(tbl.table_type.as_str())
+                                    } else if active_engine == DatabaseEngine::Tdengine {
+                                        match tbl.time_series_kind.as_deref().unwrap_or_default() {
+                                            "stable" => Some("超级表"),
+                                            "child" => Some("子表"),
+                                            _ => Some("普通表"),
+                                        }
+                                    } else { None };
                                     let badge_w = type_badge.map(|t| t.len() as f32 * 5.8 + 14.0).unwrap_or(0.0);
                                     let clip = ui.painter().with_clip_rect(egui::Rect::from_min_max(
                                         egui::pos2(cr.right() + 5.0, rect.top()),
@@ -5618,10 +5918,43 @@ impl DbStudioNextApp {
                                             if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                                             return;
                                         }
+                                        if db_core::collections::supports(active_engine) {
+                                            if antd_menu_item(ui, None, "预览前 100 条", None, false, dark).clicked() {
+                                                actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, "新建 JSON 查询", None, false, dark).clicked() {
+                                                actions.push(TreeAction::OpenSqlDraft(tname.clone(), db_core::collections::preview(active_engine, &tname))); ui.close_menu();
+                                            }
+                                            if selected && self.selected_columns.iter().any(|c| db_core::vector::dimension(&c.data_type).is_some())
+                                                && antd_menu_item(ui, None, "语义相似检索…", None, false, dark).clicked() {
+                                                actions.push(TreeAction::SemanticSearch(tname.clone())); ui.close_menu();
+                                            }
+                                            return;
+                                        }
                                         let can_mutate_ddl = tbl_caps.supports_ddl_designer || tbl_caps.supports_row_edit;
                                         if antd_menu_item(ui, None, "查询前 100 条", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
                                         if antd_menu_item(ui, None, "查看字段", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
-                                        if tbl_caps.supports_sql {
+                                        if selected && active_engine.capabilities().supports_vector_search
+                                            && self.selected_columns.iter().any(|c| db_core::vector::dimension(&c.data_type).is_some())
+                                            && antd_menu_item(ui, None, "语义相似检索…", None, false, dark).clicked() {
+                                            actions.push(TreeAction::SemanticSearch(tname.clone()));
+                                            ui.close_menu();
+                                        }
+                                        if active_engine == DatabaseEngine::Tdengine {
+                                            antd_submenu(ui, "按时间范围查询", dark, |ui| {
+                                                for (label, hours) in [("最近 1 小时", 1), ("最近 24 小时", 24), ("最近 7 天", 168)] {
+                                                    if antd_menu_item(ui, None, label, None, false, dark).clicked() {
+                                                        let end = chrono::Utc::now();
+                                                        let start = end - chrono::Duration::hours(hours);
+                                                        match db_core::tdengine::range_sql(&sc_for_tbl, &tname, "_rowts", start, end, 1000) {
+                                                            Ok(sql) => actions.push(TreeAction::OpenSqlDraft(format!("{tname} {label}"), sql)),
+                                                            Err(e) => self.status_text = e.to_string(),
+                                                        }
+                                                        ui.close_menu();
+                                                    }
+                                                }
+                                            });
+                                        } else if tbl_caps.supports_sql {
                                             antd_submenu(ui, "转储 SQL 文件", dark, |ui| {
                                                 if antd_menu_item(ui, None, "表结构 SQL…", None, false, dark).clicked() { actions.push(TreeAction::DumpStructureSql(tname.clone())); ui.close_menu(); }
                                             });
@@ -5774,6 +6107,12 @@ impl DbStudioNextApp {
                                         if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                                     });
 
+                                    if is_exp && db_core::collections::supports(active_engine) {
+                                        if selected {
+                                            vector_search::collection_tree(ui, &tbl.name, &self.selected_columns);
+                                        }
+                                        continue;
+                                    }
                                     // Lazy Navicat sub-nodes: Fields / Indexes / Foreign Keys / Partitions
                                     if is_exp {
                                         let fields_key = format!("{}:fields", tbl.name);
@@ -6045,7 +6384,8 @@ impl DbStudioNextApp {
                 }
                 TreeAction::DumpStructureSql(t) => {
                     if self.selected_table.as_deref() == Some(t.as_str()) && !self.selected_columns.is_empty() {
-                        let ddl = sql_drafts::build_table_structure_ddl(active_engine, &schema_label, &t, &self.selected_columns);
+                        let policy = self.tables.iter().find(|tbl| tbl.name == t && tbl.schema == schema_label).and_then(|tbl| tbl.distribution.as_deref());
+                        let ddl = sql_drafts::build_table_structure_ddl(active_engine, &schema_label, &t, &self.selected_columns, policy);
                         self.open_sql_tab_with(format!("DDL {t}"), ddl, false);
                     } else {
                         self.load_columns(t.clone());
@@ -6074,6 +6414,7 @@ impl DbStudioNextApp {
                     self.status_text = msg.clone();
                     self.push_toast(ToastKind::Success, msg);
                 }
+                TreeAction::SemanticSearch(table) => self.open_vector_search(table),
                 TreeAction::OpenSqlDraft(title, sql) => {
                     self.open_sql_tab_with(title, sql, false);
                 }
@@ -6260,6 +6601,7 @@ impl DbStudioNextApp {
             .unwrap_or_else(|| "选择连接".into());
         let active_engine = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
         let is_redis_engine = active_engine == DatabaseEngine::Redis;
+        let is_cypher_engine = active_engine == DatabaseEngine::Neo4j;
         let can_sql = active_engine.capabilities().supports_sql;
         let can_sql_insert = active_engine.commercial_capabilities().supports_sql_insert_export;
         let raw_active_db = self
@@ -6284,6 +6626,8 @@ impl DbStudioNextApp {
 
         // ---- Connection & Action Toolbar (adaptive: single row when wide, 2 rows when narrow) ----
         let has_active_result = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).is_some();
+        let has_graph_result = active_engine.capabilities().supports_graph_view
+            && self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).is_some_and(|qr| qr.graph.is_some());
         let toolbar_bg = if dark { Color32::from_rgb(0x26, 0x2D, 0x2A) } else { Color32::from_rgb(0xF7, 0xF8, 0xF6) };
         egui::Frame::new()
             .fill(toolbar_bg)
@@ -6372,6 +6716,12 @@ impl DbStudioNextApp {
                         } else {
                             app.open_spatial_preview(None);
                         }
+                    }
+                    if has_graph_result && tool_btn(ui, Icon::Activity, Some("图谱"), fg, app.drawer == RightDrawer::GraphView)
+                        .on_hover_text("Neo4j 图谱视图（GPU 布局 · 属性查看 · 双击展开一度邻居）")
+                        .clicked()
+                    {
+                        app.drawer = if app.drawer == RightDrawer::GraphView { RightDrawer::None } else { RightDrawer::GraphView };
                     }
                     if tool_btn(ui, Icon::Download, Some("执行并导出"), fg, false)
                         .on_hover_text("执行选中的 SQL 或当前编辑内容，将完整结果保存为 NDJSON")
@@ -7114,6 +7464,8 @@ impl DbStudioNextApp {
                                 let mut layouter = |ui: &egui::Ui, string: &str, wrap_width: f32| {
                                     let mut job = if is_redis_engine {
                                         sql_highlight::highlight_redis_job(string, editor_mono_font(12.0), dark)
+                                    } else if is_cypher_engine {
+                                        sql_highlight::highlight_cypher_job(string, editor_mono_font(12.0), dark)
                                     } else {
                                         sql_highlight::highlight_sql_job(string, editor_mono_font(12.0), dark)
                                     };
@@ -7128,6 +7480,8 @@ impl DbStudioNextApp {
                                 };
                                 let editor_hint = if is_redis_engine {
                                     "输入 Redis 命令（每行一条，支持引号与 # 注释，Ctrl+Enter 执行）"
+                                } else if is_cypher_engine {
+                                    "输入 Cypher 查询...（MATCH / RETURN / WHERE，Ctrl+Enter 执行）"
                                 } else {
                                     "输入 SQL 查询...（Ctrl+Space 智能补全，选中片段可单独运行/格式化）"
                                 };
@@ -7939,7 +8293,12 @@ impl DbStudioNextApp {
                                             let is_null = matches!(raw_val, None | Some(serde_json::Value::Null));
                                             let text = sql_drafts::format_cell_text(raw_val);
                                             let is_geom = sql_drafts::geometry_badge_label(raw_val).is_some();
-                                            let display = if text.chars().count() > 120 {
+                                            let vector_summary = if qr.vector_columns.contains(col) {
+                                                db_core::vector::summary(&text)
+                                            } else { None };
+                                            let display = if let Some(summary) = &vector_summary {
+                                                summary.clone()
+                                            } else if text.chars().count() > 120 {
                                                 format!("{}…", text.chars().take(120).collect::<String>())
                                             } else {
                                                 text.clone()
@@ -7953,6 +8312,9 @@ impl DbStudioNextApp {
                                             };
                                             let cell_hit = ui.interact(cell_rect, ui.id().with(("res_cell", vis_idx, c_idx)), egui::Sense::click_and_drag());
                                             let _cresp = ui.add(egui::Label::new(lbl).selectable(false).truncate());
+                                            if let Some(summary) = &vector_summary {
+                                                cell_hit.clone().on_hover_text(format!("{summary}\n双击查看全文，右键复制完整向量"));
+                                            }
                                             if cell_hit.drag_started() {
                                                 ui.memory_mut(|m| m.stop_text_input());
                                                 extra_sel.clear();
@@ -7998,6 +8360,10 @@ impl DbStudioNextApp {
                                             }
                                             cell_hit.context_menu(|ui| {
                                                 antd_context_menu_style(ui, dark);
+                                                if vector_summary.is_some() && antd_menu_item(ui, None, "复制完整向量", None, false, dark).clicked() {
+                                                    copy_status = Some((text.clone(), "已复制完整向量".into()));
+                                                    ui.close_menu();
+                                                }
                                                 let cur_bounds = sel_bounds(sel_state).unwrap_or((vis_idx, vis_idx, c_idx, c_idx));
                                                 let (r0, r1, c0, c1) = cur_bounds;
                                                 let rc = r1 - r0 + 1;
@@ -13778,6 +14144,7 @@ impl DbStudioNextApp {
             RightDrawer::IndexDiagnostic => ("空间索引诊断", "只读检查表空间索引状态，不会修改数据库", Icon::ScanSearch, 680.0),
             RightDrawer::LayerHealth => ("图层体检", "检查矢量图层驱动、CRS、要素数、边界范围与无效几何", Icon::Layers, 720.0),
             RightDrawer::SpatialPreview => ("空间结果预览", "原始几何渲染 · 测量 · 导出 GeoJSON · 全屏查看", Icon::Map, sp_w),
+            RightDrawer::GraphView => ("图谱视图", "GPU 图谱布局 · LOD 标签 · 属性查看 · 一度邻居展开", Icon::Activity, sp_w),
             RightDrawer::MongoAi => ("Mongo AI 助手", "自然语言生成 MongoDB Filter / Aggregate Pipeline / 2dsphere 查询", Icon::Sparkles, 480.0),
             RightDrawer::MongoIndexes => ("MongoDB 索引", "查看集合索引并创建 2dsphere 空间索引", Icon::Layers, 380.0),
             RightDrawer::GisAgent => ("GIS AI 助手", "", Icon::Sparkles, 480.0),
@@ -15046,6 +15413,9 @@ impl DbStudioNextApp {
                         if self.render_query_history_body(ui, cw, dark, open_fav) {
                             close_now = true;
                         }
+                    }
+                    RightDrawer::GraphView => {
+                        self.render_graph_view_body(ui, cw, dark);
                     }
                     RightDrawer::SpatialPreview => {
                         let toolbar_bg = if dark {
@@ -17866,6 +18236,14 @@ impl DbStudioNextApp {
                             if let Some(port) = self.new_conn_engine.default_port() {
                                 self.new_conn_port = port.to_string();
                             }
+                            if matches!(self.new_conn_engine, DatabaseEngine::Oceanbase | DatabaseEngine::Tdengine | DatabaseEngine::Neo4j) || db_core::collections::supports(self.new_conn_engine) {
+                                if self.new_conn_db == "postgres" || self.new_conn_db == "0" {
+                                    self.new_conn_db.clear();
+                                }
+                                if self.new_conn_user == "postgres" {
+                                    self.new_conn_user.clear();
+                                }
+                            }
                             if self.new_conn_engine == DatabaseEngine::Redis {
                                 self.new_conn_user.clear();
                                 self.new_conn_db = "0".into();
@@ -17923,9 +18301,21 @@ impl DbStudioNextApp {
                             antd_input(ui, &mut self.new_conn_path, "C:\\data\\analytics.duckdb", full_w, false, dark);
                             antd_alert(ui, AlertKind::Info, "内置嵌入式 DuckDB 引擎，无需安装第三方 CLI；:memory: 内存库在当前会话内持久化。", dark);
                         } else {
-                            let is_pg = self.new_conn_engine == DatabaseEngine::Postgres;
+                            let is_pg = matches!(self.new_conn_engine, DatabaseEngine::Postgres | DatabaseEngine::Greenplum);
                             let is_ora = self.new_conn_engine == DatabaseEngine::Oracle;
                             let is_redis = self.new_conn_engine == DatabaseEngine::Redis;
+                            let is_milvus = self.new_conn_engine == DatabaseEngine::Milvus;
+                            let port_hint = if is_redis {
+                                "6379"
+                            } else if is_milvus {
+                                "19530"
+                            } else if self.new_conn_engine == DatabaseEngine::Qdrant {
+                                "6333"
+                            } else if self.new_conn_engine == DatabaseEngine::Neo4j {
+                                "7474"
+                            } else {
+                                "5432"
+                            };
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.vertical(|ui| {
@@ -17934,21 +18324,30 @@ impl DbStudioNextApp {
                                 });
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "端口", true, dark);
-                                    antd_input(ui, &mut self.new_conn_port, if is_redis { "6379" } else { "5432" }, half_w, false, dark);
+                                    antd_input(ui, &mut self.new_conn_port, port_hint, half_w, false, dark);
                                 });
                             });
+                            if self.new_conn_engine != DatabaseEngine::Qdrant {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.vertical(|ui| {
-                                    let db_label_txt = if is_ora {
+                                    let db_label_txt = if is_milvus {
+                                        "dbName（可选）"
+                                    } else if self.new_conn_engine == DatabaseEngine::Neo4j {
+                                        "数据库（默认 neo4j）"
+                                    } else if is_ora {
                                         "服务名"
                                     } else if is_redis {
                                         "数据库索引 (0–15)"
                                     } else {
                                         "默认数据库"
                                     };
-                                    antd_field_label(ui, db_label_txt, is_pg || is_ora, dark);
-                                    let db_hint = if is_ora {
+                                    antd_field_label(ui, db_label_txt, is_pg || is_ora || self.new_conn_engine == DatabaseEngine::Neo4j, dark);
+                                    let db_hint = if is_milvus {
+                                        "default"
+                                    } else if self.new_conn_engine == DatabaseEngine::Neo4j {
+                                        "neo4j"
+                                    } else if is_ora {
                                         "FREEPDB1"
                                     } else if is_pg {
                                         "postgres"
@@ -17960,9 +18359,17 @@ impl DbStudioNextApp {
                                     antd_input(ui, &mut self.new_conn_db, db_hint, half_w, false, dark);
                                 });
                                 ui.vertical(|ui| {
-                                    let user_label = if is_redis { "用户名（可选，ACL）" } else { "用户名" };
-                                    antd_field_label(ui, user_label, !is_redis, dark);
-                                    let user_hint = if is_pg {
+                                    let user_label = if is_redis || is_milvus {
+                                        "用户名（可选，ACL）"
+                                    } else { "用户名" };
+                                    antd_field_label(ui, user_label, !is_redis && !is_milvus, dark);
+                                    let user_hint = if is_milvus {
+                                        "可选，与 Token 组合为 Bearer user:token"
+                                    } else if self.new_conn_engine == DatabaseEngine::Neo4j {
+                                        "neo4j"
+                                    } else if self.new_conn_engine == DatabaseEngine::Oceanbase {
+                                        "user@tenant#cluster"
+                                    } else if is_pg {
                                         "postgres"
                                     } else if is_ora {
                                         "SYSTEM 或普通用户"
@@ -17974,11 +18381,17 @@ impl DbStudioNextApp {
                                     antd_input(ui, &mut self.new_conn_user, user_hint, half_w, false, dark);
                                 });
                             });
+                            }
                             if is_redis {
                                 antd_field_label(ui, "连接 URI（可选，redis:// 或 rediss://）", false, dark);
                                 antd_input(ui, &mut self.new_conn_uri, "redis://:password@127.0.0.1:6379/0", full_w, false, dark);
                             }
-                            antd_field_label(ui, "密码 · 留空保留现有密码", false, dark);
+                            let password_label = if is_milvus {
+                                "Bearer Token · 可选，留空保留已保存的密钥"
+                            } else if self.new_conn_engine == DatabaseEngine::Qdrant {
+                                "API Key · 可选，留空保留已保存的密钥"
+                            } else { "密码 · 留空保留现有密码" };
+                            antd_field_label(ui, password_label, false, dark);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let pw_hint = if is_edit { "已安全保存，留空则保持不变" } else { "密码将由系统安全存储加密" };
@@ -17995,6 +18408,12 @@ impl DbStudioNextApp {
                                 DatabaseEngine::Postgres
                                     | DatabaseEngine::Kingbase
                                     | DatabaseEngine::Opengauss
+                                    | DatabaseEngine::Oceanbase
+                                    | DatabaseEngine::Greenplum
+                                    | DatabaseEngine::Tdengine
+                                    | DatabaseEngine::Qdrant
+                                    | DatabaseEngine::Milvus
+                                    | DatabaseEngine::Neo4j
                                     | DatabaseEngine::Mysql
                                     | DatabaseEngine::Mariadb
                                     | DatabaseEngine::Doris
@@ -18916,7 +19335,9 @@ impl DbStudioNextApp {
                                 for tbl in matches {
                                     let is_view = tbl.table_type.to_uppercase().contains("VIEW");
                                     ui.horizontal(|ui| {
-                                        let kind_lbl = if is_redis_search {
+                                        let kind_lbl = if let Some(kind) = tbl.time_series_kind.as_deref() {
+                                            kind
+                                        } else if is_redis_search {
                                             tbl.table_type.as_str()
                                         } else if is_view {
                                             "VIEW"
@@ -18960,6 +19381,7 @@ impl DbStudioNextApp {
                 let tname = self.struct_modal_table.clone();
                 let sname = self.struct_modal_schema.clone();
                 let struct_eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
+                let policy = self.tables.iter().find(|tbl| tbl.name == tname && tbl.schema == sname).and_then(|tbl| tbl.distribution.as_deref());
                 let struct_is_redis = struct_eng == DatabaseEngine::Redis;
                 let struct_can_ddl = struct_eng.capabilities().supports_ddl_designer;
                 let struct_title = if struct_is_redis {
@@ -18969,6 +19391,10 @@ impl DbStudioNextApp {
                 };
                 let struct_subtitle = if struct_is_redis {
                     "查看 Redis 键类型、TTL、长度、编码及 Hash 示例字段"
+                } else if struct_eng == DatabaseEngine::Greenplum {
+                    policy.unwrap_or("未获取到分布策略")
+                } else if struct_eng == DatabaseEngine::Tdengine {
+                    "查看时间戳、字段及标签类型"
                 } else {
                     "查看列类型、可空性与主键标识；可一键生成建表 DDL 或进入表设计器"
                 };
@@ -19025,7 +19451,7 @@ impl DbStudioNextApp {
                 );
                 if open_ddl {
                     let eng = self.active_profile().map(|p| p.engine).unwrap_or(DatabaseEngine::Postgres);
-                    let ddl = sql_drafts::build_table_structure_ddl(eng, &sname, &tname, &self.selected_columns);
+                    let ddl = sql_drafts::build_table_structure_ddl(eng, &sname, &tname, &self.selected_columns, policy);
                     self.open_sql_tab_with(format!("DDL {tname}"), ddl, false);
                     close_now = true;
                 }
@@ -20194,10 +20620,16 @@ fn engine_slug(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Mongodb => "mongodb",
         DatabaseEngine::Doris => "doris",
         DatabaseEngine::Starrocks => "starrocks",
+        DatabaseEngine::Oceanbase => "oceanbase",
+        DatabaseEngine::Greenplum => "greenplum",
+        DatabaseEngine::Tdengine => "tdengine",
         DatabaseEngine::Tidb => "tidb",
         DatabaseEngine::Clickhouse => "clickhouse",
         DatabaseEngine::Trino => "trino",
         DatabaseEngine::Hive => "hive",
+        DatabaseEngine::Qdrant => "qdrant",
+        DatabaseEngine::Milvus => "milvus",
+        DatabaseEngine::Neo4j => "neo4j",
         DatabaseEngine::Elasticsearch => "elasticsearch",
         DatabaseEngine::Kingbase => "kingbase",
         DatabaseEngine::Opengauss => "opengauss",
@@ -20234,10 +20666,14 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Mongodb => "MongoDB",
         DatabaseEngine::Doris => "Apache Doris",
         DatabaseEngine::Starrocks => "StarRocks",
+        DatabaseEngine::Oceanbase | DatabaseEngine::Greenplum | DatabaseEngine::Tdengine => engine.display_name(),
         DatabaseEngine::Tidb => "TiDB",
         DatabaseEngine::Clickhouse => "ClickHouse",
         DatabaseEngine::Trino => "Trino / Presto",
         DatabaseEngine::Hive => "Hive / Spark SQL",
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus | DatabaseEngine::Neo4j => {
+            engine.display_name()
+        }
         DatabaseEngine::Elasticsearch => "Elasticsearch",
         DatabaseEngine::Kingbase => "人大金仓 (KingbaseES)",
         DatabaseEngine::Opengauss => "GaussDB / openGauss",
@@ -20408,6 +20844,7 @@ impl eframe::App for DbStudioNextApp {
             ctx.request_repaint_after(std::time::Duration::from_secs(1));
         }
         self.render_modals(ctx);
+        self.render_vector_search(ctx);
         if self.show_explain_modal {
             let mut open = self.show_explain_modal;
             egui::Window::new("执行计划 (EXPLAIN)")

@@ -61,7 +61,7 @@ pub async fn extract_er_graph(profile: &ConnectionProfile, schema: &str) -> Resu
 
     let mut relations = Vec::new();
     match profile.engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             let esc = schema.replace('\'', "''");
             let sql = format!(
                 "SELECT c.conname AS constraint_name, \
@@ -88,7 +88,7 @@ pub async fn extract_er_graph(profile: &ConnectionProfile, schema: &str) -> Resu
                 });
             }
         }
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => {
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             let esc = schema.replace('\'', "''");
             let sql = format!(
                 "SELECT CONSTRAINT_NAME AS constraint_name, \

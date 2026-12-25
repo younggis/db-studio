@@ -281,6 +281,7 @@
       foreignKeys: "database:foreign-keys",
       indexes: "database:table-indexes",
       partitions: "database:table-partitions",
+      vectorSearch: "database:vector-search",
       query: "database:query",
       getCachedResult: "database:query:cached-result",
       getCachedCell: "database:query:cached-cell",

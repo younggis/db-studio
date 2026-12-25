@@ -12,6 +12,8 @@ export type RowCountMode = "exact-drain" | "has-more-only";
  * Single source of truth for UI gating across the Web workbench.
  */
 export interface EngineCapabilities {
+  supportsVectorSearch: boolean;
+  supportsGraphView: boolean;
   supportsSql: boolean;
   supportsDsl: boolean;
   supportsRowEdit: boolean;
@@ -26,7 +28,9 @@ export interface EngineCapabilities {
   rowCountMode: RowCountMode;
 }
 
-const PG_COMPAT_CAPS: EngineCapabilities = {
+type BaseCapabilities = Omit<EngineCapabilities, "supportsVectorSearch" | "supportsGraphView">;
+
+const PG_COMPAT_CAPS: BaseCapabilities = {
   supportsSql: true,
   supportsDsl: false,
   supportsRowEdit: true,
@@ -41,7 +45,7 @@ const PG_COMPAT_CAPS: EngineCapabilities = {
   rowCountMode: "exact-drain",
 };
 
-const MYSQL_COMPAT_CAPS: EngineCapabilities = {
+const MYSQL_COMPAT_CAPS: BaseCapabilities = {
   supportsSql: true,
   supportsDsl: false,
   supportsRowEdit: true,
@@ -56,7 +60,7 @@ const MYSQL_COMPAT_CAPS: EngineCapabilities = {
   rowCountMode: "exact-drain",
 };
 
-const ENGINE_CAPABILITIES: Record<DatabaseEngine, EngineCapabilities> = {
+const ENGINE_CAPABILITIES: Record<DatabaseEngine, BaseCapabilities> = {
   postgres: PG_COMPAT_CAPS,
   kingbase: PG_COMPAT_CAPS,
   opengauss: PG_COMPAT_CAPS,
@@ -140,6 +144,64 @@ const ENGINE_CAPABILITIES: Record<DatabaseEngine, EngineCapabilities> = {
     supportsDdlDesigner: false,
     supportsGisImport: false,
     supportsGisExport: true,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
+  oceanbase: MYSQL_COMPAT_CAPS,
+  greenplum: PG_COMPAT_CAPS,
+  tdengine: {
+    supportsSql: true,
+    supportsDsl: false,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
+  qdrant: {
+    supportsSql: false,
+    supportsDsl: true,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
+  milvus: {
+    supportsSql: false,
+    supportsDsl: true,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
+  neo4j: {
+    supportsSql: true,
+    supportsDsl: false,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
     supportsSpatialIndex: false,
     supportsBackupSql: false,
     supportsSchemaSync: false,
@@ -257,6 +319,12 @@ const ENGINE_DISPLAY_NAMES: Record<DatabaseEngine, string> = {
   mongodb: "MongoDB",
   doris: "Apache Doris",
   starrocks: "StarRocks",
+  oceanbase: "OceanBase",
+  greenplum: "Greenplum",
+  tdengine: "TDengine",
+  qdrant: "Qdrant",
+  milvus: "Milvus",
+  neo4j: "Neo4j",
   tidb: "TiDB",
   clickhouse: "ClickHouse",
   trino: "Trino / Presto",
@@ -279,6 +347,12 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
   mongodb: 27017,
   doris: 9030,
   starrocks: 9030,
+  oceanbase: 2881,
+  greenplum: 5432,
+  tdengine: 6041,
+  qdrant: 6333,
+  milvus: 19530,
+  neo4j: 7474,
   tidb: 4000,
   clickhouse: 8123,
   trino: 8080,
@@ -292,7 +366,11 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
 };
 
 export function getEngineCapabilities(engine: DatabaseEngine): EngineCapabilities {
-  return ENGINE_CAPABILITIES[engine];
+  return {
+    ...ENGINE_CAPABILITIES[engine],
+    supportsVectorSearch: engine === "postgres" || engine === "qdrant" || engine === "milvus",
+    supportsGraphView: engine === "neo4j",
+  };
 }
 
 export function getEngineDisplayName(engine: DatabaseEngine): string {

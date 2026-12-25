@@ -39,6 +39,10 @@ pub enum RowCountMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EngineCapabilities {
+    #[serde(default)]
+    pub supports_vector_search: bool,
+    #[serde(default)]
+    pub supports_graph_view: bool,
     /// 是否以 SQL 编辑器作为主入口
     pub supports_sql: bool,
     /// 是否使用 JSON / Query DSL 工作台（如 MongoDB、Elasticsearch）
@@ -160,6 +164,12 @@ pub enum DatabaseEngine {
     Opengauss,
     Dm8,
     Redis,
+    Oceanbase,
+    Greenplum,
+    Tdengine,
+    Qdrant,
+    Milvus,
+    Neo4j,
     Duckdb,
 }
 
@@ -183,6 +193,12 @@ impl DatabaseEngine {
         Self::Opengauss,
         Self::Dm8,
         Self::Redis,
+        Self::Oceanbase,
+        Self::Greenplum,
+        Self::Tdengine,
+        Self::Qdrant,
+        Self::Milvus,
+        Self::Neo4j,
         Self::Duckdb,
     ];
 
@@ -197,6 +213,12 @@ impl DatabaseEngine {
             Self::Mongodb => "MongoDB",
             Self::Doris => "Apache Doris",
             Self::Starrocks => "StarRocks",
+            Self::Oceanbase => "OceanBase",
+            Self::Greenplum => "Greenplum",
+            Self::Tdengine => "TDengine",
+            Self::Qdrant => "Qdrant",
+            Self::Milvus => "Milvus",
+            Self::Neo4j => "Neo4j",
             Self::Tidb => "TiDB",
             Self::Clickhouse => "ClickHouse",
             Self::Trino => "Trino / Presto",
@@ -219,6 +241,12 @@ impl DatabaseEngine {
             Self::Mongodb => Some(27017),
             Self::Sqlite => None,
             Self::Doris | Self::Starrocks => Some(9030),
+            Self::Oceanbase => Some(2881),
+            Self::Greenplum => Some(5432),
+            Self::Tdengine => Some(6041),
+            Self::Qdrant => Some(6333),
+            Self::Milvus => Some(19530),
+            Self::Neo4j => Some(7474),
             Self::Tidb => Some(4000),
             Self::Clickhouse => Some(8123),
             Self::Trino => Some(8080),
@@ -234,7 +262,9 @@ impl DatabaseEngine {
 
     pub fn capabilities(self) -> EngineCapabilities {
         match self {
-            Self::Postgres | Self::Kingbase | Self::Opengauss => EngineCapabilities {
+            Self::Postgres | Self::Kingbase | Self::Opengauss | Self::Greenplum => EngineCapabilities {
+                supports_vector_search: self == Self::Postgres,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -248,7 +278,9 @@ impl DatabaseEngine {
                 supports_server_cancel: false,
                 row_count_mode: RowCountMode::ExactDrain,
             },
-            Self::Mysql | Self::Mariadb | Self::Tidb => EngineCapabilities {
+            Self::Mysql | Self::Mariadb | Self::Tidb | Self::Oceanbase => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -267,6 +299,8 @@ impl DatabaseEngine {
                 },
             },
             Self::Sqlite => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -281,6 +315,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Sqlserver | Self::Oracle => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -295,6 +331,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Dm8 => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: true,
@@ -309,6 +347,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::ExactDrain,
             },
             Self::Doris | Self::Starrocks => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -323,6 +363,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Clickhouse => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -337,6 +379,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Trino => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -351,6 +395,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Hive => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -364,7 +410,25 @@ impl DatabaseEngine {
                 supports_server_cancel: true,
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
+            Self::Tdengine => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
             Self::Mongodb => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: false,
                 supports_dsl: true,
                 supports_row_edit: false,
@@ -379,6 +443,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Elasticsearch => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: false,
                 supports_dsl: true,
                 supports_row_edit: false,
@@ -392,7 +458,41 @@ impl DatabaseEngine {
                 supports_server_cancel: false,
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
+            Self::Qdrant | Self::Milvus => EngineCapabilities {
+                supports_vector_search: true,
+                supports_graph_view: false,
+                supports_sql: false,
+                supports_dsl: true,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Neo4j => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: true,
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
             Self::Redis => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: false,
                 supports_dsl: true,
                 supports_row_edit: false,
@@ -407,6 +507,8 @@ impl DatabaseEngine {
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
             Self::Duckdb => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: false,
                 supports_sql: true,
                 supports_dsl: false,
                 supports_row_edit: false,
@@ -429,7 +531,7 @@ impl DatabaseEngine {
 
     pub fn commercial_capabilities(self) -> CommercialCapabilities {
         match self {
-            Self::Postgres | Self::Kingbase | Self::Opengauss => CommercialCapabilities {
+            Self::Postgres | Self::Kingbase | Self::Opengauss | Self::Greenplum => CommercialCapabilities {
                 explain_mode: ExplainMode::StructuredTree,
                 supports_manual_tx: true,
                 supports_session_monitor: true,
@@ -446,7 +548,7 @@ impl DatabaseEngine {
                     packages: matches!(self, Self::Kingbase),
                 },
             },
-            Self::Mysql | Self::Mariadb | Self::Tidb => CommercialCapabilities {
+            Self::Mysql | Self::Mariadb | Self::Tidb | Self::Oceanbase => CommercialCapabilities {
                 explain_mode: ExplainMode::StructuredTree,
                 supports_manual_tx: true,
                 supports_session_monitor: true,
@@ -557,6 +659,16 @@ impl DatabaseEngine {
                 rbac_level: RbacSupportLevel::None,
                 supported_objects: SupportedObjectFlags::default(),
             },
+            Self::Tdengine => CommercialCapabilities {
+                explain_mode: ExplainMode::TextOnly,
+                supports_manual_tx: false,
+                supports_session_monitor: false,
+                supports_kill_query: false,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags::default(),
+            },
             Self::Mongodb => CommercialCapabilities {
                 explain_mode: ExplainMode::DocumentProfile,
                 supports_manual_tx: false,
@@ -572,6 +684,16 @@ impl DatabaseEngine {
                 supports_manual_tx: false,
                 supports_session_monitor: true,
                 supports_kill_query: true,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Qdrant | Self::Milvus | Self::Neo4j => CommercialCapabilities {
+                explain_mode: ExplainMode::None,
+                supports_manual_tx: false,
+                supports_session_monitor: false,
+                supports_kill_query: false,
                 supports_sql_insert_export: false,
                 supports_foreign_keys: false,
                 rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
@@ -1410,9 +1532,18 @@ mod tests {
 
     #[test]
     fn engine_capabilities_and_ports_are_consistent() {
-        assert_eq!(DatabaseEngine::ALL.len(), 19);
+        assert_eq!(DatabaseEngine::ALL.len(), 25);
         assert_eq!(DatabaseEngine::Doris.default_port(), Some(9030));
         assert_eq!(DatabaseEngine::Starrocks.default_port(), Some(9030));
+        assert_eq!(DatabaseEngine::Oceanbase.default_port(), Some(2881));
+        assert_eq!(DatabaseEngine::Greenplum.default_port(), Some(5432));
+        assert_eq!(DatabaseEngine::Tdengine.default_port(), Some(6041));
+        assert_eq!(DatabaseEngine::Qdrant.default_port(), Some(6333));
+        assert_eq!(DatabaseEngine::Milvus.default_port(), Some(19530));
+        assert_eq!(DatabaseEngine::Neo4j.default_port(), Some(7474));
+        assert!(DatabaseEngine::Qdrant.capabilities().supports_vector_search);
+        assert!(DatabaseEngine::Milvus.capabilities().supports_vector_search);
+        assert!(DatabaseEngine::Neo4j.capabilities().supports_graph_view);
         assert_eq!(DatabaseEngine::Tidb.default_port(), Some(4000));
         assert_eq!(DatabaseEngine::Clickhouse.default_port(), Some(8123));
         assert_eq!(DatabaseEngine::Trino.default_port(), Some(8080));

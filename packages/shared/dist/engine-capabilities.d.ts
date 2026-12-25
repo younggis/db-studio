@@ -10,6 +10,8 @@ export type RowCountMode = "exact-drain" | "has-more-only";
  * Single source of truth for UI gating across the Web workbench.
  */
 export interface EngineCapabilities {
+    supportsVectorSearch: boolean;
+    supportsGraphView: boolean;
     supportsSql: boolean;
     supportsDsl: boolean;
     supportsRowEdit: boolean;

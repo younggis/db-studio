@@ -202,6 +202,9 @@ pub fn list_tables(path: &str, schema: &str, limit: usize) -> Result<Vec<TableIn
                 table_type,
                 estimated_rows: None,
                 geometry_columns: Vec::new(),
+                distribution: None,
+                time_series_kind: None,
+                stable_name: None,
             });
         }
         Ok(out)
@@ -250,12 +253,14 @@ fn execute_query_inner(
         let trimmed = sql.trim();
         if trimmed.is_empty() {
             return Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns: Vec::new(),
                 rows: Vec::new(),
                 row_count: 0,
                 duration_ms: 0,
                 command: String::new(),
                 preview: None,
+                graph: None,
             });
         }
 
@@ -269,12 +274,14 @@ fn execute_query_inner(
                     conn.execute_batch(trimmed)
                         .map_err(|be| DbError::Query(be.to_string()))?;
                     return Ok(QueryResult {
+                        vector_columns: Vec::new(),
                         columns: Vec::new(),
                         rows: Vec::new(),
                         row_count: 0,
                         duration_ms: started.elapsed().as_millis() as u64,
                         command: String::new(),
                         preview: None,
+                        graph: None,
                     });
                 }
                 return Err(DbError::Query(msg));
@@ -285,12 +292,14 @@ fn execute_query_inner(
         let col_count = query_rows.as_ref().map(|s| s.column_count()).unwrap_or(0);
         if col_count == 0 {
             return Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns: Vec::new(),
                 rows: Vec::new(),
                 row_count: 0,
                 duration_ms: started.elapsed().as_millis() as u64,
                 command: String::new(),
                 preview: None,
+                graph: None,
             });
         }
 
@@ -346,12 +355,14 @@ fn execute_query_inner(
         };
 
         Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns,
             rows,
             row_count: total_rows,
             duration_ms: started.elapsed().as_millis() as u64,
             command: String::new(),
             preview,
+            graph: None,
         })
     })
 }

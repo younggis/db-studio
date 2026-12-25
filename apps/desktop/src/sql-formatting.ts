@@ -35,6 +35,19 @@ const MAJOR_CLAUSES = [
   "WITH",
 ];
 
+const CYPHER_CLAUSES = [
+  "MATCH", "OPTIONAL MATCH", "WHERE", "WITH", "UNWIND", "RETURN", "ORDER BY",
+  "SKIP", "LIMIT", "CREATE", "MERGE", "DELETE", "DETACH DELETE", "SET", "REMOVE",
+  "CALL", "YIELD", "UNION", "FOREACH",
+];
+
+const CYPHER_KEYWORDS = new Set([
+  "MATCH", "OPTIONAL", "WHERE", "RETURN", "WITH", "AS", "AND", "OR", "NOT", "IN",
+  "IS", "NULL", "TRUE", "FALSE", "ORDER", "BY", "ASC", "DESC", "SKIP", "LIMIT",
+  "CREATE", "MERGE", "ON", "SET", "REMOVE", "DELETE", "DETACH", "UNWIND", "CALL",
+  "YIELD", "DISTINCT", "CASE", "WHEN", "THEN", "ELSE", "END", "UNION", "USING",
+]);
+
 const INDENTED_CLAUSES = new Set(["AND", "OR", "ON", "WHEN", "ELSE"]);
 
 const SQL_KEYWORDS = new Set([
@@ -70,7 +83,7 @@ function scanSqlTokens(source: string): SqlToken[] {
       i = j;
       continue;
     }
-    if (ch === "-" && source[i + 1] === "-") {
+    if ((ch === "-" && source[i + 1] === "-") || (ch === "/" && source[i + 1] === "/")) {
       let j = i + 2;
       while (j < n && source[j] !== "\n") j += 1;
       tokens.push({ type: "comment", value: source.slice(i, j) });
@@ -136,9 +149,11 @@ function scanSqlTokens(source: string): SqlToken[] {
 }
 
 /** Navicat-style SQL formatter that preserves string literals and comments. */
-export function formatSqlDocument(source: string, _engine?: DatabaseEngine): string {
+export function formatSqlDocument(source: string, engine?: DatabaseEngine): string {
   const trimmed = source.trim();
   if (!trimmed) return "";
+  const clauses = engine === "neo4j" ? CYPHER_CLAUSES : MAJOR_CLAUSES;
+  const keywords = engine === "neo4j" ? CYPHER_KEYWORDS : SQL_KEYWORDS;
 
   const rawTokens = scanSqlTokens(trimmed).filter((t) => t.type !== "whitespace");
   if (rawTokens.length === 0) return "";
@@ -160,7 +175,7 @@ export function formatSqlDocument(source: string, _engine?: DatabaseEngine): str
   };
 
   const matchClauseAt = (index: number): { clause: string; consumed: number } | null => {
-    for (const clause of MAJOR_CLAUSES) {
+    for (const clause of clauses) {
       const parts = clause.split(" ");
       if (index + parts.length > rawTokens.length) continue;
       let ok = true;
@@ -182,7 +197,7 @@ export function formatSqlDocument(source: string, _engine?: DatabaseEngine): str
     if (token.type === "comment") {
       if (out.length > 0 && !out[out.length - 1]!.endsWith("\n")) pushSpace();
       out.push(token.value);
-      if (token.value.startsWith("--")) pushNewline(parenDepth);
+      if (token.value.startsWith("--") || token.value.startsWith("//")) pushNewline(parenDepth);
       i += 1;
       continue;
     }
@@ -190,7 +205,7 @@ export function formatSqlDocument(source: string, _engine?: DatabaseEngine): str
     if (token.type === "symbol") {
       if (token.value === "(") {
         const prev = rawTokens[i - 1];
-        const isFunctionCall = prev?.type === "word" && !SQL_KEYWORDS.has(prev.value.toUpperCase());
+        const isFunctionCall = prev?.type === "word" && !keywords.has(prev.value.toUpperCase());
         if (!isFunctionCall) pushSpace();
         out.push("(");
         parenDepth += 1;
@@ -229,7 +244,7 @@ export function formatSqlDocument(source: string, _engine?: DatabaseEngine): str
         if (major) {
           if (out.length > 0) pushNewline(0);
           out.push(major.clause);
-          inSelectList = major.clause === "SELECT" || major.clause === "SELECT DISTINCT";
+          inSelectList = engine !== "neo4j" && (major.clause === "SELECT" || major.clause === "SELECT DISTINCT");
           if (inSelectList) pushNewline(1);
           i += major.consumed;
           continue;
@@ -244,7 +259,7 @@ export function formatSqlDocument(source: string, _engine?: DatabaseEngine): str
       pushSpace();
       const next = rawTokens[i + 1];
       const isFunctionCall = next?.type === "symbol" && next.value === "(";
-      out.push(!isFunctionCall && SQL_KEYWORDS.has(upper) ? upper : token.value);
+      out.push(!isFunctionCall && keywords.has(upper) ? upper : token.value);
       i += 1;
       continue;
     }
@@ -263,5 +278,6 @@ export function sqlFormattingLanguage(engine?: DatabaseEngine): string {
     : engine === "mysql" || engine === "mariadb" ? "MySQL"
     : engine === "sqlserver" ? "SQL Server"
     : engine === "oracle" ? "Oracle"
-    : engine ?? "SQL";
+    : engine === "neo4j" ? "Neo4j Cypher"
+      : engine ?? "SQL";
 }

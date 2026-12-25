@@ -10,7 +10,7 @@ export interface PrivilegeDiff {
 }
 
 function quoteIdent(engine: DatabaseEngine, name: string): string {
-  if (engine === "mysql" || engine === "mariadb" || engine === "tidb") {
+  if (engine === "mysql" || engine === "mariadb" || engine === "oceanbase" || engine === "tidb") {
     return `\`${name.replaceAll("`", "``")}\``;
   }
   if (engine === "sqlserver") return `[${name.replaceAll("]", "]]")}]`;
@@ -24,7 +24,7 @@ export function buildGrantRevokeSql(engine: DatabaseEngine, diff: PrivilegeDiff)
   const target = diff.schema.trim()
     ? `${quoteIdent(engine, diff.schema)}.${quoteIdent(engine, diff.table)}`
     : quoteIdent(engine, diff.table);
-  const principal = engine === "mysql" || engine === "mariadb" || engine === "tidb"
+  const principal = engine === "mysql" || engine === "mariadb" || engine === "oceanbase" || engine === "tidb"
     ? (diff.principal.includes("@") ? diff.principal : `'${diff.principal.replaceAll("'", "''")}'@'%'`)
     : quoteIdent(engine, diff.principal);
   const lines: string[] = [];

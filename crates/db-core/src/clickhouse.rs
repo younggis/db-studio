@@ -148,6 +148,9 @@ pub async fn list_tables(
                 table_type,
                 estimated_rows: est,
                 geometry_columns: Vec::new(),
+                distribution: None,
+                time_series_kind: None,
+                stable_name: None,
             })
         })
         .collect())
@@ -296,12 +299,14 @@ async fn execute_query_inner(
 
     if !returns_rows {
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),
             row_count: 0,
             duration_ms: started.elapsed().as_millis() as u64,
             command: "OK".into(),
             preview: None,
+            graph: None,
         });
     }
 
@@ -312,12 +317,14 @@ async fn execute_query_inner(
             let mut map = Map::new();
             map.insert("result".into(), Value::String(body));
             return Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns: vec!["result".into()],
                 rows: vec![map],
                 row_count: 1,
                 duration_ms: started.elapsed().as_millis() as u64,
                 command: "SELECT".into(),
                 preview: None,
+                graph: None,
             });
         }
     };
@@ -387,12 +394,14 @@ async fn execute_query_inner(
     };
 
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows: out_rows,
         row_count,
         duration_ms: started.elapsed().as_millis() as u64,
         command: format!("SELECT {row_count}"),
         preview,
+        graph: None,
     })
 }
 

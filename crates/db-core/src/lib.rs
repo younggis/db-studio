@@ -23,13 +23,18 @@ pub mod elasticsearch;
 pub mod er_model;
 pub mod explain;
 pub mod export;
+pub mod graph;
 pub mod mongodb;
 pub mod monitor;
+pub mod neo4j;
 pub mod mysql;
 pub mod objects;
 pub mod opengauss_auth;
 pub mod oracle;
 pub mod postgres;
+pub mod vector;
+pub mod collections;
+pub(crate) mod rest;
 pub mod query_builder;
 pub mod rbac;
 pub mod redis;
@@ -40,6 +45,7 @@ pub mod sqlite;
 pub mod sqlserver;
 pub mod ssh_tunnel;
 pub mod trino;
+pub mod tdengine;
 
 use std::time::Instant;
 
@@ -89,6 +95,13 @@ pub struct TableInfo {
     pub estimated_rows: Option<i64>,
     #[serde(default)]
     pub geometry_columns: Vec<String>,
+    /// Greenplum distribution clause, omitted if the catalog cannot be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub distribution: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_series_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stable_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -137,6 +150,8 @@ pub fn unique_columns(names: Vec<String>) -> Vec<String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueryResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub vector_columns: Vec<String>,
     pub columns: Vec<String>,
     pub rows: Vec<Map<String, Value>>,
     pub row_count: usize,
@@ -145,6 +160,8 @@ pub struct QueryResult {
     pub command: String,
     #[serde(default)]
     pub preview: Option<QueryPreviewMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<graph::QueryResultGraph>,
 }
 
 /// Memory-compact flat row-major table storage (`values[row * cols + col]`).
@@ -298,7 +315,7 @@ async fn test_connection_inner(profile: &ConnectionProfile) -> Result<Connection
                 message: "DuckDB connection succeeded (embedded)".into(),
             })
         }
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             let version = postgres::postgres_version(profile).await?;
             Ok(ConnectionTestResult {
                 ok: true,
@@ -312,7 +329,7 @@ async fn test_connection_inner(profile: &ConnectionProfile) -> Result<Connection
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => {
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             let version = mysql::mysql_version(profile).await?;
             Ok(ConnectionTestResult {
                 ok: true,
@@ -320,6 +337,16 @@ async fn test_connection_inner(profile: &ConnectionProfile) -> Result<Connection
                 version,
                 latency_ms: started.elapsed().as_millis() as u64,
                 message: format!("{} connection succeeded", profile.engine.display_name()),
+            })
+        }
+        DatabaseEngine::Tdengine => {
+            let version = tdengine::version(profile).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: DatabaseEngine::Tdengine,
+                version,
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "TDengine HTTP connection succeeded".into(),
             })
         }
         DatabaseEngine::Clickhouse => {
@@ -340,6 +367,20 @@ async fn test_connection_inner(profile: &ConnectionProfile) -> Result<Connection
                 version,
                 latency_ms: started.elapsed().as_millis() as u64,
                 message: "Trino REST API connection succeeded".into(),
+            })
+        }
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => {
+            collections::list_tables(profile, 1).await?;
+            Ok(ConnectionTestResult {
+                ok: true,
+                engine: profile.engine,
+                version: if profile.engine == DatabaseEngine::Milvus {
+                    "Milvus REST v2".into()
+                } else {
+                    "Qdrant REST".into()
+                },
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "Collections API connected".into(),
             })
         }
         DatabaseEngine::Elasticsearch => {
@@ -405,6 +446,7 @@ async fn test_connection_inner(profile: &ConnectionProfile) -> Result<Connection
                 message: "Redis connection succeeded".into(),
             })
         }
+        DatabaseEngine::Neo4j => neo4j::test_connection(profile).await,
     }
 }
 
@@ -422,16 +464,18 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::list_schemas(profile).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => mysql::list_schemas(profile).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::list_schemas(profile).await,
+        DatabaseEngine::Tdengine => tdengine::list_schemas(profile).await,
         DatabaseEngine::Clickhouse => clickhouse::list_schemas(profile).await,
         DatabaseEngine::Trino => trino::list_schemas(profile).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => Ok(vec!["Collections".into()]),
         DatabaseEngine::Elasticsearch => elasticsearch::list_schemas(profile).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_schemas(profile).await,
@@ -439,6 +483,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Mongodb => mongodb::list_databases(profile).await,
         DatabaseEngine::Oracle => oracle::list_schemas(profile).await,
         DatabaseEngine::Redis => redis::list_schemas_with_sni(profile, original_host.as_deref(), tunneled).await,
+        DatabaseEngine::Neo4j => neo4j::list_schemas(profile).await,
     }
 }
 
@@ -466,16 +511,18 @@ pub async fn list_tables(
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::list_tables(profile, &schema, limit).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => mysql::list_tables(profile, &schema, limit).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::list_tables(profile, &schema, limit).await,
+        DatabaseEngine::Tdengine => tdengine::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Clickhouse => clickhouse::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Trino => trino::list_tables(profile, &schema, limit).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::list_tables(profile, limit).await,
         DatabaseEngine::Elasticsearch => elasticsearch::list_tables(profile, limit).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_tables(profile, &schema, limit).await,
@@ -485,6 +532,7 @@ pub async fn list_tables(
         DatabaseEngine::Redis => {
             redis::list_tables_with_sni(profile, original_host.as_deref(), tunneled, &schema, limit).await
         }
+        DatabaseEngine::Neo4j => neo4j::list_tables(profile, &schema, limit).await,
     }
 }
 
@@ -513,16 +561,18 @@ pub async fn list_columns(
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::list_columns(profile, &schema, &table).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => mysql::list_columns(profile, &schema, &table).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::list_columns(profile, &schema, &table).await,
+        DatabaseEngine::Tdengine => tdengine::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Clickhouse => clickhouse::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Trino => trino::list_columns(profile, &schema, &table).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::list_columns(profile, &table).await,
         DatabaseEngine::Elasticsearch => elasticsearch::list_columns(profile, &table).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_columns(profile, &schema, &table).await,
@@ -532,6 +582,7 @@ pub async fn list_columns(
         DatabaseEngine::Redis => {
             redis::list_columns_with_sni(profile, original_host.as_deref(), tunneled, &schema, &table).await
         }
+        DatabaseEngine::Neo4j => neo4j::list_columns(profile, &table).await,
     }
 }
 
@@ -605,7 +656,8 @@ fn ident(engine: DatabaseEngine, name: &str) -> String {
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase
+        | DatabaseEngine::Tdengine
         | DatabaseEngine::Clickhouse => format!("`{}`", name.replace('`', "``")),
         DatabaseEngine::Sqlserver => format!("[{}]", name.replace(']', "]]")),
         _ => format!("\"{}\"", name.replace('"', "\"\"")),
@@ -794,13 +846,14 @@ fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
     match engine {
         DatabaseEngine::Sqlite => ["INTEGER", "INTEGER", "REAL", "BLOB", "TEXT"][kind].into(),
         DatabaseEngine::Duckdb => ["BIGINT", "BOOLEAN", "DOUBLE", "BLOB", "VARCHAR"][kind].into(),
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => ["BIGINT", "BOOLEAN", "DOUBLE PRECISION", "BYTEA", "TEXT"][kind].into(),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => ["BIGINT", "TINYINT(1)", "DOUBLE", "LONGBLOB", "LONGTEXT"][kind].into(),
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => ["BIGINT", "BOOLEAN", "DOUBLE PRECISION", "BYTEA", "TEXT"][kind].into(),
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => ["BIGINT", "TINYINT(1)", "DOUBLE", "LONGBLOB", "LONGTEXT"][kind].into(),
         DatabaseEngine::Doris | DatabaseEngine::Starrocks => ["BIGINT", "BOOLEAN", "DOUBLE", "STRING", "STRING"][kind].into(),
         DatabaseEngine::Clickhouse => ["Int64", "Bool", "Float64", "String", "String"][kind].into(),
         DatabaseEngine::Sqlserver => ["BIGINT", "BIT", "FLOAT", "VARBINARY(MAX)", "NVARCHAR(MAX)"][kind].into(),
         DatabaseEngine::Oracle | DatabaseEngine::Dm8 => ["NUMBER", "NUMBER(1)", "BINARY_DOUBLE", "BLOB", "CLOB"][kind].into(),
-        DatabaseEngine::Mongodb | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Qdrant | DatabaseEngine::Milvus | DatabaseEngine::Neo4j | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
+        DatabaseEngine::Tdengine => "VARCHAR(4096)".into(),
     }
 }
 
@@ -839,16 +892,18 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::execute_query_full(profile, &sql).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => mysql::execute_query_full(profile, &sql).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Tdengine => tdengine::execute_query_full(profile, &sql).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query_full(profile, &sql).await,
         DatabaseEngine::Trino => trino::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::execute(profile, &sql, usize::MAX).await,
         DatabaseEngine::Elasticsearch => elasticsearch::execute_query(profile, &sql, usize::MAX / 4).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::execute_query_full(profile, &sql).await,
@@ -858,6 +913,7 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Redis => {
             redis::execute_query_full_with_sni(profile, original_host.as_deref(), tunneled, &sql).await
         }
+        DatabaseEngine::Neo4j => neo4j::execute_query_full(profile, &sql).await,
     }
 }
 
@@ -885,16 +941,18 @@ pub async fn execute_query(
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             postgres::execute_query(profile, &sql, max_rows).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb => mysql::execute_query(profile, &sql, max_rows).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::execute_query(profile, &sql, max_rows).await,
+        DatabaseEngine::Tdengine => tdengine::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Trino => trino::execute_query(profile, &sql, max_rows).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::execute(profile, &sql, max_rows).await,
         DatabaseEngine::Elasticsearch => elasticsearch::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::execute_query(profile, &sql, max_rows).await,
@@ -904,6 +962,7 @@ pub async fn execute_query(
         DatabaseEngine::Redis => {
             redis::execute_query_with_sni(profile, original_host.as_deref(), tunneled, &sql, max_rows).await
         }
+        DatabaseEngine::Neo4j => neo4j::execute_query_full(profile, &sql).await,
     }
 }
 

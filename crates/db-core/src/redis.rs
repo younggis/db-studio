@@ -1467,12 +1467,14 @@ pub(crate) fn resp_to_query_result(
     let (rows, preview) = truncate_rows(all_rows, max_rows);
     let row_count = rows.len();
     QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows,
         row_count,
         duration_ms,
         command: command_label,
         preview,
+        graph: None,
     }
 }
 
@@ -1721,6 +1723,9 @@ pub(crate) async fn list_tables_with_sni(
                     table_type: key_type,
                     estimated_rows: None,
                     geometry_columns: Vec::new(),
+                    distribution: None,
+                    time_series_kind: None,
+                    stable_name: None,
                 });
             }
         }

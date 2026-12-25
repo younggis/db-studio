@@ -84,6 +84,10 @@ describe("CLI saved connection profiles", () => {
       name: "oracle-local", engine: "oracle" as const, host: "db.local", serviceName: "FREEPDB1", user: "reader", passwordEnv: "DB_PASS",
       expected: { ORACLE_HOST: "db.local", ORACLE_SERVICE_NAME: "FREEPDB1", ORACLE_USER: "reader", ORACLE_PASSWORD: "secret" },
     },
+    {
+      name: "neo4j-local", engine: "neo4j" as const, host: "db.local", port: 7474, database: "movies", user: "neo4j", passwordEnv: "DB_PASS",
+      expected: { NEO4J_HOST: "db.local", NEO4J_PORT: "7474", NEO4J_DATABASE: "movies", NEO4J_USER: "neo4j", NEO4J_PASSWORD: "secret" },
+    },
   ])("maps $engine profile settings to only that adapter's environment", async (profile) => {
     const env = await profileEnvironment({ DB_PASS: "secret", DATABASE_URL: "postgres://stale", PGHOST: "stale-host" });
     const { expected, ...connection } = profile;

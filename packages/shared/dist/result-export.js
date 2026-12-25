@@ -4,7 +4,7 @@ function quoteIdent(engine, name) {
         || engine === "mariadb"
         || engine === "doris"
         || engine === "starrocks"
-        || engine === "tidb"
+        || engine === "oceanbase" || engine === "tidb"
         || engine === "clickhouse")
         return `\`${name.replaceAll("`", "``")}\``;
     if (engine === "sqlserver")

@@ -176,7 +176,7 @@ pub async fn explain_query(
     }
 
     match profile.engine {
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => {
+        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
             let explain_sql = if analyze {
                 format!("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) {trimmed}")
             } else {
@@ -194,7 +194,7 @@ pub async fn explain_query(
                 .unwrap_or_else(|| "[]".into());
             parse_postgres_explain_json(&raw)
         }
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb => {
+        DatabaseEngine::Mysql | DatabaseEngine::Mariadb | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => {
             let res = execute_query(profile, &format!("EXPLAIN FORMAT=JSON {trimmed}"), 100).await?;
             let raw = res
                 .rows
@@ -260,7 +260,7 @@ pub async fn explain_query(
                 raw_text: text,
             })
         }
-        DatabaseEngine::Doris | DatabaseEngine::Starrocks => {
+        DatabaseEngine::Doris | DatabaseEngine::Starrocks | DatabaseEngine::Tdengine => {
             let res = execute_query(profile, &format!("EXPLAIN {trimmed}"), 500).await?;
             let text = res
                 .rows
@@ -351,12 +351,14 @@ pub async fn explain_query(
             let res = execute_query(profile, &format!("SET SHOWPLAN_TEXT ON; {trimmed}"), 500)
                 .await
                 .unwrap_or(crate::QueryResult {
+                    vector_columns: Vec::new(),
                     columns: Vec::new(),
                     rows: Vec::new(),
                     row_count: 0,
                     duration_ms: 0,
                     command: batch,
                     preview: None,
+                    graph: None,
                 });
             let text = res
                 .rows

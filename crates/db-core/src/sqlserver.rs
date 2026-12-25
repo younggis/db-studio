@@ -168,6 +168,9 @@ pub async fn list_tables(
                 table_type: if ttype.contains("VIEW") { "view".into() } else { "table".into() },
                 estimated_rows: None,
                 geometry_columns: Vec::new(),
+                distribution: None,
+                time_series_kind: None,
+                stable_name: None,
             }
         })
         .collect())
@@ -290,6 +293,7 @@ async fn execute_query_inner(
     }
 
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         row_count: out_rows.len() + omitted_rows,
         rows: out_rows,
@@ -308,5 +312,6 @@ async fn execute_query_inner(
         } else {
             None
         },
+        graph: None,
     })
 }

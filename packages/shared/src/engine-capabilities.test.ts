@@ -7,8 +7,17 @@ import {
 } from "./index.js";
 
 describe("engine-capabilities (dual-edition parity with storage-core)", () => {
-  it("lists all 19 engines with display names and expected default ports", () => {
-    expect(databaseEngines).toHaveLength(19);
+  it("enables vector search for PostgreSQL and dedicated vector engines", () => {
+    expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsVectorSearch)).toEqual(["postgres", "qdrant", "milvus"]);
+    expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsGraphView)).toEqual(["neo4j"]);
+    expect(getEngineDefaultPort("neo4j")).toBe(7474);
+  });
+  it("lists all 25 engines with display names and expected default ports", () => {
+    expect(databaseEngines).toHaveLength(25);
+    expect(getEngineDefaultPort("oceanbase")).toBe(2881);
+    expect(getEngineDefaultPort("greenplum")).toBe(5432);
+    expect(getEngineDefaultPort("tdengine")).toBe(6041);
+    expect(getEngineCapabilities("tdengine").rowCountMode).toBe("has-more-only");
     expect(getEngineDefaultPort("doris")).toBe(9030);
     expect(getEngineDefaultPort("starrocks")).toBe(9030);
     expect(getEngineDefaultPort("tidb")).toBe(4000);
@@ -49,6 +58,8 @@ describe("engine-capabilities (dual-edition parity with storage-core)", () => {
   it("configures Redis as non-SQL DSL command console with has-more-only", () => {
     const caps = getEngineCapabilities("redis");
     expect(caps).toEqual({
+      supportsVectorSearch: false,
+      supportsGraphView: false,
       supportsSql: false,
       supportsDsl: true,
       supportsRowEdit: false,
@@ -67,6 +78,8 @@ describe("engine-capabilities (dual-edition parity with storage-core)", () => {
   it("configures DuckDB as embedded SQL OLAP with has-more-only", () => {
     const caps = getEngineCapabilities("duckdb");
     expect(caps).toEqual({
+      supportsVectorSearch: false,
+      supportsGraphView: false,
       supportsSql: true,
       supportsDsl: false,
       supportsRowEdit: false,

@@ -151,12 +151,14 @@ mod tests {
         r2.insert("name".into(), Value::Null);
         r2.insert("active".into(), Value::Bool(false));
         QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["id".into(), "name".into(), "active".into()],
             rows: vec![r1, r2],
             row_count: 2,
             duration_ms: 1,
             command: "SELECT 2".into(),
             preview: None,
+            graph: None,
         }
     }
 

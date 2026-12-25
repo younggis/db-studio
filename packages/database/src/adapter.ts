@@ -220,11 +220,11 @@ export function buildCreateTableStatement(
     || columns.some((column) => !column.name.trim())) {
     throw new Error("Imported table columns must have unique, non-empty names.");
   }
-  const types = engine === "postgres"
+  const types = engine === "postgres" || engine === "greenplum"
     ? { text: "TEXT", integer: "BIGINT", real: "DOUBLE PRECISION", boolean: "BOOLEAN", date: "DATE", time: "TIME", datetime: "TIMESTAMPTZ", json: "JSONB", binary: "BYTEA" }
     : engine === "sqlite"
       ? { text: "TEXT", integer: "INTEGER", real: "REAL", boolean: "INTEGER", date: "TEXT", time: "TEXT", datetime: "TEXT", json: "TEXT", binary: "BLOB" }
-      : engine === "mysql" || engine === "mariadb"
+      : engine === "mysql" || engine === "oceanbase" || engine === "mariadb"
         ? { text: "LONGTEXT", integer: "BIGINT", real: "DOUBLE", boolean: "BOOLEAN", date: "DATE", time: "TIME(3)", datetime: "DATETIME(3)", json: "JSON", binary: "LONGBLOB" }
         : engine === "sqlserver"
           ? { text: "NVARCHAR(MAX)", integer: "BIGINT", real: "FLOAT", boolean: "BIT", date: "DATE", time: "TIME(3)", datetime: "DATETIME2(3)", json: "NVARCHAR(MAX)", binary: "VARBINARY(MAX)" }
@@ -257,19 +257,20 @@ const READ_ONLY_DATA_TYPE = /(?:array|binary|blob|bytea|clob|geography|geometry|
 
 export function quoteIdentifier(engine: DatabaseEngine, identifier: string): string {
   if (
-    engine === "mysql"
+    engine === "mysql" || engine === "oceanbase"
     || engine === "mariadb"
     || engine === "doris"
     || engine === "starrocks"
     || engine === "tidb"
     || engine === "clickhouse"
+    || engine === "tdengine"
   ) return `\`${identifier.replaceAll("`", "``")}\``;
   if (engine === "sqlserver") return "[" + identifier.replaceAll("]", "]]") + "]";
   return `"${identifier.replaceAll('"', '""')}"`;
 }
 
 function parameterPlaceholder(engine: DatabaseEngine, index: number): string {
-  if (engine === "postgres") return `$${index}`;
+  if (engine === "postgres" || engine === "greenplum") return `$${index}`;
   if (engine === "sqlserver") return `@p${index}`;
   if (engine === "oracle") return `:${index}`;
   return "?";
@@ -388,11 +389,11 @@ export function buildTableTransferPageQuery(
             + `END AS ${quote(verticesAlias)}`,
         ];
       }
-      const expression = engine === "postgres"
+      const expression = engine === "postgres" || engine === "greenplum"
         ? `encode(ST_AsBinary(${identifier}), 'hex') || ':' || ST_SRID(${identifier})::text`
         : engine === "sqlserver"
           ? `CONVERT(varchar(max), ${identifier}.AsBinaryZM(), 2) + ':' + CONVERT(varchar(10), ${identifier}.STSrid)`
-          : engine === "mysql"
+          : engine === "mysql" || engine === "oceanbase"
             ? `CONCAT(HEX(ST_AsWKB(${identifier}, 'axis-order=long-lat')), ':', ST_SRID(${identifier}))`
             : engine === "mariadb"
               ? `CONCAT(HEX(ST_AsWKB(${identifier})), ':', ST_SRID(${identifier}))`
@@ -402,7 +403,7 @@ export function buildTableTransferPageQuery(
       return `CASE WHEN ${identifier} IS NULL THEN NULL ELSE ${expression} END AS ${identifier}`;
     }
     if (jsonTextColumns.includes(column)) {
-      const expression = engine === "postgres"
+      const expression = engine === "postgres" || engine === "greenplum"
         ? `${quote(column)}::text`
         : `CAST(${quote(column)} AS CHAR)`;
       return `${expression} AS ${quote(column)}`;

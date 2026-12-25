@@ -63,6 +63,7 @@ export function postgresConfigFromEnvironment(env = process.env) {
     };
 }
 export class PostgresAdapter {
+    get legacyCatalog() { return false; }
     pool;
     streamCursorSequence = 0;
     constructor(config) {
@@ -138,8 +139,26 @@ export class PostgresAdapter {
             // Detect geometry columns (heuristic: common geometry column names)
             const columnMetadata = [];
             const geometryColumnNames = new Set(['geom', 'geometry', 'wkb_geometry', 'the_geom', 'shape']);
-            for (const name of columns) {
+            // Extension OIDs are database-local. Only probe user-defined types;
+            // text/JSON that happens to resemble an array must remain ordinary data.
+            const candidateOids = [...new Set(fields.map(f => f.dataTypeID).filter(oid => oid >= 16384))];
+            const vectorOids = new Set();
+            if (candidateOids.length && !signal?.aborted) {
+                try {
+                    const types = await client.query("SELECT oid FROM pg_catalog.pg_type WHERE typname = 'vector' AND oid = ANY($1::oid[])", [candidateOids]);
+                    for (const type of types.rows)
+                        vectorOids.add(Number(type.oid));
+                }
+                catch {
+                    // Preserve successful queries when catalog visibility is restricted.
+                }
+            }
+            for (const [index, name] of columns.entries()) {
                 const metadata = { name };
+                const field = fields[index];
+                if (vectorOids.has(field.dataTypeID)) {
+                    metadata.dataType = field.dataTypeModifier > 0 ? "vector(" + field.dataTypeModifier + ")" : "vector";
+                }
                 // Check if this looks like a geometry column by name pattern
                 const lowerName = name.toLowerCase();
                 const isLikelyGeometry = geometryColumnNames.has(lowerName) ||
@@ -170,7 +189,7 @@ export class PostgresAdapter {
                 rowCount,
                 command: result?.command ?? "",
                 ...(result?.preview ? { preview: result.preview } : {}),
-                columnMetadata: columnMetadata.some(c => c.geometryType) ? columnMetadata : undefined,
+                columnMetadata: columnMetadata.some(c => c.geometryType || c.dataType) ? columnMetadata : undefined,
                 metrics: {
                     startTime: queryStartTime,
                     endTime,
@@ -546,10 +565,14 @@ export class PostgresAdapter {
             "JOIN pg_namespace AS source_namespace ON source_namespace.oid = source_table.relnamespace " +
             "JOIN pg_class AS referenced_table ON referenced_table.oid = con.confrelid " +
             "JOIN pg_namespace AS referenced_namespace ON referenced_namespace.oid = referenced_table.relnamespace " +
-            "JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS source_key(attnum, ordinality) ON true " +
-            "JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS target_key(attnum, ordinality) ON target_key.ordinality = source_key.ordinality " +
-            "JOIN pg_attribute AS source_column ON source_column.attrelid = source_table.oid AND source_column.attnum = source_key.attnum " +
-            "JOIN pg_attribute AS target_column ON target_column.attrelid = referenced_table.oid AND target_column.attnum = target_key.attnum " +
+            (this.legacyCatalog
+                ? "JOIN generate_series(1, 32) AS source_key(ordinality) ON source_key.ordinality <= array_upper(con.conkey, 1) " +
+                    "JOIN pg_attribute AS source_column ON source_column.attrelid = source_table.oid AND source_column.attnum = con.conkey[source_key.ordinality] " +
+                    "JOIN pg_attribute AS target_column ON target_column.attrelid = referenced_table.oid AND target_column.attnum = con.confkey[source_key.ordinality] "
+                : "JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS source_key(attnum, ordinality) ON true " +
+                    "JOIN LATERAL unnest(con.confkey) WITH ORDINALITY AS target_key(attnum, ordinality) ON target_key.ordinality = source_key.ordinality " +
+                    "JOIN pg_attribute AS source_column ON source_column.attrelid = source_table.oid AND source_column.attnum = source_key.attnum " +
+                    "JOIN pg_attribute AS target_column ON target_column.attrelid = referenced_table.oid AND target_column.attnum = target_key.attnum ") +
             "WHERE con.contype = 'f' AND source_namespace.nspname = $1 AND source_table.relname = ANY($2::text[]) " +
             "ORDER BY con.conname, source_key.ordinality", [schema, tables]);
         return groupByTable(result.rows, groupForeignKeyRows);
@@ -567,7 +590,9 @@ export class PostgresAdapter {
             "JOIN pg_catalog.pg_index AS index_data ON index_data.indrelid = table_class.oid " +
             "JOIN pg_catalog.pg_class AS index_class ON index_class.oid = index_data.indexrelid " +
             "JOIN pg_catalog.pg_am AS access_method ON access_method.oid = index_class.relam " +
-            "JOIN LATERAL generate_series(1, index_data.indnatts) WITH ORDINALITY AS index_key(position, ordinality) ON true " +
+            (this.legacyCatalog
+                ? "JOIN generate_series(1, 32) AS index_key(ordinality) ON index_key.ordinality <= index_data.indnatts "
+                : "JOIN LATERAL generate_series(1, index_data.indnatts) WITH ORDINALITY AS index_key(position, ordinality) ON true ") +
             "WHERE namespace.nspname = $1 AND table_class.relname = ANY($2::text[]) " +
             "ORDER BY index_class.relname, index_key.ordinality", [schema, tables]);
         return groupByTable(result.rows, groupTableIndexRows);

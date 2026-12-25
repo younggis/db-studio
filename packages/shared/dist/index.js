@@ -29,6 +29,8 @@ export function isQueryStreamCell(value) {
         && typeof cell.stream?.[Symbol.asyncIterator] === "function"
         && typeof cell.destroy === "function";
 }
+export { buildTimeRangeSql } from "./time-range.js";
+export { GRAPH_RUST_NODE_LIMIT, GRAPH_WEB_NODE_LIMIT, graphSpatialEdges, normalizeGraphResult, } from "./graph.js";
 export { parseTabularData, queryResultToCsv } from "./format.js";
 export { formatSelectionAsPlainText, formatSelectionAsCsv, formatSelectionAsJson, formatSelectionAsInsert, formatSelectionWithHeaders, calculateSelectionStats, isSelectionTooLarge, } from "./result-formatters.js";
 export { parseExcelWorkbook, queryResultToXlsx } from "./spreadsheet.js";
@@ -44,4 +46,6 @@ export function isSpatialTransferValue(value) {
 }
 export { createSpatialPreviewValue, isSpatialPreviewValue, looksLikeWkt, parseWkbDataView, parseWktGeometry, } from "./spatial-preview.js";
 export { createMvtPreviewValue, extractMvtBytes, extractTileZxyFromSql, isMvtPreviewValue, mvtCoordToMercator, parseMvtTile, projectMvtGeometry, } from "./mvt.js";
+export { buildPgvectorQuery, pgvectorDimensions } from "./pgvector.js";
+export { vectorPayloadPoint } from "./vector-payload.js";
 //# sourceMappingURL=index.js.map

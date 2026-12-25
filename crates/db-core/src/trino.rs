@@ -120,6 +120,9 @@ pub async fn list_tables(
                 table_type: "table".into(),
                 estimated_rows: None,
                 geometry_columns: Vec::new(),
+                distribution: None,
+                time_series_kind: None,
+                stable_name: None,
             })
         })
         .collect())
@@ -291,12 +294,14 @@ async fn execute_query_inner(
     };
 
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows: out_rows,
         row_count,
         duration_ms: started.elapsed().as_millis() as u64,
         command: format!("SELECT {row_count}"),
         preview,
+        graph: None,
     })
 }
 

@@ -42,6 +42,9 @@ pub fn list_tables(path: &str, schema: &str, limit: usize) -> Result<Vec<TableIn
             table_type: r.get(1)?,
             estimated_rows: None,
             geometry_columns: Vec::new(),
+            distribution: None,
+            time_series_kind: None,
+            stable_name: None,
         })
     })?;
     let mut out = Vec::new();
@@ -141,12 +144,14 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
     let trimmed = sql.trim();
     if trimmed.is_empty() {
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns: Vec::new(),
             rows: Vec::new(),
             row_count: 0,
             duration_ms: 0,
             command: "EMPTY".into(),
             preview: None,
+            graph: None,
         });
     }
 
@@ -161,6 +166,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
             .unwrap_or("EXEC")
             .to_ascii_uppercase();
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns: vec!["affected_rows".into()],
             rows: vec![{
                 let mut m = Map::new();
@@ -171,6 +177,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
             duration_ms: started.elapsed().as_millis() as u64,
             command,
             preview: None,
+            graph: None,
         });
     }
 
@@ -202,6 +209,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
 
     let row_count = rows.len() + omitted_rows;
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         rows,
         row_count,
@@ -216,6 +224,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
         } else {
             None
         },
+        graph: None,
     })
 }
 

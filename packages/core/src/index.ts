@@ -16,6 +16,9 @@ import {
   SqlServerAdapter,
   OracleAdapter,
   ClickHouseAdapter,
+  VectorRestAdapter, type VectorConfig,
+  Neo4jAdapter, type Neo4jConfig,
+  OceanBaseAdapter, GreenplumAdapter, TdengineAdapter, type TdengineConnectionConfig,
   TrinoAdapter,
   ElasticsearchAdapter,
   RedisAdapter,
@@ -337,6 +340,38 @@ export class CoreService {
 
   static fromEnvironment(env: NodeJS.ProcessEnv = process.env): CoreService {
     const databaseType = env.DBSTUDIO_DATABASE_TYPE?.trim().toLowerCase();
+    if (databaseType === "qdrant" || databaseType === "milvus") {
+      const key = databaseType.toUpperCase();
+      return CoreService.fromVectorConfig({
+        engine: databaseType, host: env[key + "_HOST"] ?? "127.0.0.1",
+        port: env[key + "_PORT"] ? Number(env[key + "_PORT"]) : undefined,
+        database: env[key + "_DATABASE"], user: env[key + "_USER"], password: env[key + "_PASSWORD"],
+        ssl: env[key + "_SSL"] === "true",
+      });
+    }
+    if (databaseType === "neo4j") {
+      return CoreService.fromNeo4jConfig({
+        host: env.NEO4J_HOST ?? "127.0.0.1",
+        port: env.NEO4J_PORT ? Number(env.NEO4J_PORT) : undefined,
+        database: env.NEO4J_DATABASE,
+        user: env.NEO4J_USER,
+        password: env.NEO4J_PASSWORD,
+        ssl: env.NEO4J_SSL === "true",
+      });
+    }
+    if (databaseType === "tdengine") {
+      return CoreService.fromTdengineConfig({
+        host: env.TDENGINE_HOST ?? "127.0.0.1", port: Number(env.TDENGINE_PORT ?? 6041),
+        user: env.TDENGINE_USER ?? "root", password: env.TDENGINE_PASSWORD,
+        database: env.TDENGINE_DATABASE, ssl: env.TDENGINE_SSL === "true",
+      });
+    }
+    if (databaseType === "oceanbase") {
+      return CoreService.fromOceanBaseConfig(mysqlConfigFromEnvironment({ ...env, MYSQL_PORT: env.MYSQL_PORT ?? "2881" }));
+    }
+    if (databaseType === "greenplum") {
+      return CoreService.fromPostgresConfig(postgresConfigFromEnvironment(env), "greenplum");
+    }
     if (databaseType && !["postgres", "postgresql", "sqlite", "mysql", "mysql2", "mariadb", "sqlserver", "mssql", "oracle", "redis", "duckdb"].includes(databaseType)) {
       if (databaseType === "mongodb") {
         throw new Error("MongoDB is a document database; use MongoDocumentService and the mongo CLI commands.");
@@ -373,7 +408,23 @@ export class CoreService {
     );
   }
 
-  static fromPostgresConfig(config: PostgresConnectionConfig): CoreService {
+  static fromVectorConfig(config: VectorConfig): CoreService {
+    return new CoreService(() => new VectorRestAdapter(config), gisRuntimeEnvironment(), false, config.engine);
+  }
+
+  static fromNeo4jConfig(config: Neo4jConfig): CoreService {
+    return new CoreService(() => new Neo4jAdapter(config), gisRuntimeEnvironment(), false, "neo4j");
+  }
+
+  static fromTdengineConfig(config: TdengineConnectionConfig): CoreService {
+    return new CoreService(() => new TdengineAdapter(config), gisRuntimeEnvironment(), false, "tdengine");
+  }
+
+  static fromOceanBaseConfig(config: MySqlConnectionConfig): CoreService {
+    return new CoreService(() => new OceanBaseAdapter(config), gisRuntimeEnvironment(), false, "oceanbase");
+  }
+
+  static fromPostgresConfig(config: PostgresConnectionConfig, engine: "postgres" | "greenplum" = "postgres"): CoreService {
     const tlsMode = config.tlsMode ?? (config.ssl ? "require" : undefined);
     const environment: NodeJS.ProcessEnv = {
       ...process.env,
@@ -387,7 +438,7 @@ export class CoreService {
     // The adapter is built from the config directly so the TLS mode and the
     // supplied certificate authorities survive; the environment above only
     // carries what the GDAL runtime needs.
-    return new CoreService(() => new PostgresAdapter(config), environment, true, "postgres");
+    return new CoreService(() => engine === "greenplum" ? new GreenplumAdapter(config) : new PostgresAdapter(config), environment, true, engine);
   }
 
   static fromSqliteConfig(config: SqliteConnectionConfig): CoreService {

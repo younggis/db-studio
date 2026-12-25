@@ -69,6 +69,9 @@ pub async fn list_collections(
             table_type: "collection".into(),
             estimated_rows: None,
             geometry_columns: Vec::new(),
+            distribution: None,
+            time_series_kind: None,
+            stable_name: None,
         })
         .collect())
 }
@@ -155,22 +158,26 @@ pub async fn run_command(
         }
         let count = rows.len();
         return Ok(QueryResult {
+            vector_columns: Vec::new(),
             columns,
             row_count: count,
             rows,
             duration_ms: started.elapsed().as_millis() as u64,
             command: "COMMAND".into(),
             preview: None,
+            graph: None,
         });
     }
     let columns: Vec<String> = obj.keys().cloned().collect();
     Ok(QueryResult {
+        vector_columns: Vec::new(),
         columns,
         row_count: 1,
         rows: vec![obj],
         duration_ms: started.elapsed().as_millis() as u64,
         command: "COMMAND".into(),
         preview: None,
+        graph: None,
     })
 }
 

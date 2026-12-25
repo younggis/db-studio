@@ -357,12 +357,14 @@ impl DpiSession {
                 let _ = free_stmt(hstmt);
                 let count = affected.max(0) as usize;
                 return Ok(QueryResult {
+                    vector_columns: Vec::new(),
                     columns: Vec::new(),
                     rows: Vec::new(),
                     row_count: count,
                     duration_ms: started.elapsed().as_millis() as u64,
                     command: format!("OK ({count})"),
                     preview: None,
+                    graph: None,
                 });
             }
 
@@ -447,12 +449,14 @@ impl DpiSession {
                 None
             };
             Ok(QueryResult {
+                vector_columns: Vec::new(),
                 columns,
                 rows: out_rows,
                 row_count,
                 duration_ms: started.elapsed().as_millis() as u64,
                 command: format!("SELECT {row_count}"),
                 preview,
+                graph: None,
             })
         }
     }
@@ -550,6 +554,9 @@ pub async fn list_tables(
                 },
                 estimated_rows: None,
                 geometry_columns: Vec::new(),
+                distribution: None,
+                time_series_kind: None,
+                stable_name: None,
             })
         })
         .collect())

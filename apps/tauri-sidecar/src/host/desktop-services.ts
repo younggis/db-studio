@@ -1,4 +1,5 @@
 // @ts-nocheck -- temporary: original type annotations were not preserved in the build output.
+import { buildPgvectorQuery, pgvectorDimensions } from "@db-studio/shared";
 import { Worker } from "node:worker_threads";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -71,6 +72,11 @@ const desktopEngines = new Set([
     "doris",
     "starrocks",
     "tidb",
+    "greenplum",
+    "oceanbase",
+    "qdrant", "milvus",
+    "neo4j",
+    "tdengine",
     "sqlserver",
     "oracle",
     "dm8",
@@ -822,6 +828,12 @@ function defaultPortForEngine(engine) {
         case "mariadb": return 3306;
         case "doris":
         case "starrocks": return 9030;
+        case "greenplum": return 5432;
+        case "oceanbase": return 2881;
+        case "qdrant": return 6333;
+        case "milvus": return 19530;
+        case "neo4j": return 7474;
+        case "tdengine": return 6041;
         case "tidb": return 4000;
         case "clickhouse": return 8123;
         case "trino": return 8080;
@@ -979,6 +991,36 @@ function coreFor(connection) {
             tls: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
         });
     }
+    if (connection.engine === "greenplum") {
+        return CoreService.fromPostgresConfig(postgresConfigFor(connection), "greenplum");
+    }
+    if (connection.engine === "qdrant" || connection.engine === "milvus") {
+        return CoreService.fromVectorConfig({
+            engine: connection.engine, host: connection.host ?? "127.0.0.1",
+            port: connection.port, user: connection.user, password: connection.password, database: connection.database,
+            ssl: ["require", "verify-ca", "verify-full"].includes(connection.tlsMode) || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "neo4j") {
+        return CoreService.fromNeo4jConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 7474,
+            user: connection.user ?? "neo4j",
+            password: connection.password,
+            database: connection.database || "neo4j",
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
+    if (connection.engine === "tdengine") {
+        return CoreService.fromTdengineConfig({
+            host: connection.host ?? "127.0.0.1",
+            port: connection.port ?? 6041,
+            user: connection.user ?? "root",
+            password: connection.password,
+            database: connection.database,
+            ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
+        });
+    }
     if (connection.engine === "clickhouse") {
         return CoreService.fromClickHouseConfig({
             host: connection.host ?? "127.0.0.1",
@@ -1009,10 +1051,10 @@ function coreFor(connection) {
             ssl: connection.tlsMode === "require" || connection.tlsMode === "verify-ca" || connection.tlsMode === "verify-full" || Boolean(connection.ssl),
         });
     }
-    if (connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "tidb") {
+    if (connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "oceanbase" || connection.engine === "tidb") {
         const defaultPort = connection.engine === "doris" || connection.engine === "starrocks"
             ? 9030
-            : connection.engine === "tidb" ? 4000 : 3306;
+            : connection.engine === "tidb" ? 4000 : connection.engine === "oceanbase" ? 2881 : 3306;
         const config = {
             host: connection.host ?? "127.0.0.1",
             port: connection.port ?? defaultPort,
@@ -1023,6 +1065,7 @@ function coreFor(connection) {
             tlsMode: connection.tlsMode ?? (connection.ssl ? "require" : "disable"),
             tlsCaCertificates: connection.tlsCaCertificates,
         };
+        if (connection.engine === "oceanbase") return CoreService.fromOceanBaseConfig(config);
         return connection.engine === "mariadb"
             ? CoreService.fromMariaDbConfig(config)
             : CoreService.fromMySqlConfig(config);
@@ -1588,13 +1631,14 @@ function registerHandlers() {
             }
             const schemaInput = typeof input.schema === "string" ? input.schema.trim() : "";
             const defaultSchema = connection.engine === "sqlite" || connection.engine === "duckdb" ? "main"
-                : connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "tidb" || connection.engine === "clickhouse" ? connection.database ?? availableSchemas[0]
+                : connection.engine === "mysql" || connection.engine === "mariadb" || connection.engine === "doris" || connection.engine === "starrocks" || connection.engine === "oceanbase" || connection.engine === "tidb" || connection.engine === "tdengine" || connection.engine === "clickhouse" ? connection.database ?? availableSchemas[0]
                     : connection.engine === "trino" ? connection.database || "tiny"
                         : connection.engine === "opengauss" ? connection.user ?? availableSchemas[0]
                             : connection.engine === "sqlserver" ? "dbo"
                                 : connection.engine === "oracle" ? connection.user?.toUpperCase() ?? availableSchemas[0]
                                     : connection.engine === "elasticsearch" ? "indices"
-                                        : connection.engine === "redis" ? "0"
+                                        : connection.engine === "neo4j" ? "Labels"
+                                            : connection.engine === "redis" ? "0"
                                             : "public";
             const fallbackSchema = (schemaInput && availableSchemas.includes(schemaInput) ? schemaInput : defaultSchema) ?? availableSchemas[0] ?? "";
             let selectedSchemas = [fallbackSchema];
@@ -2075,10 +2119,10 @@ function registerHandlers() {
             if (!input.host?.trim()) {
                 throw new Error("主机地址不能为空。");
             }
-            if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
+            if (!["redis", "elasticsearch", "qdrant", "milvus"].includes(input.engine) && !input.user?.trim()) {
                 throw new Error("用户名不能为空。");
             }
-            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "opengauss") && !input.database?.trim()) {
+            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "greenplum" || input.engine === "opengauss") && !input.database?.trim()) {
                 throw new Error("默认数据库不能为空。");
             }
             if (input.engine === "oracle" && !input.database?.trim()) {
@@ -2204,10 +2248,10 @@ function registerHandlers() {
             if (!input.host?.trim()) {
                 throw new Error("主机地址不能为空。");
             }
-            if (input.engine !== "redis" && input.engine !== "elasticsearch" && !input.user?.trim()) {
+            if (!["redis", "elasticsearch", "qdrant", "milvus"].includes(input.engine) && !input.user?.trim()) {
                 throw new Error("用户名不能为空。");
             }
-            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "opengauss") && !input.database?.trim()) {
+            if ((input.engine === "postgres" || input.engine === "kingbase" || input.engine === "greenplum" || input.engine === "opengauss") && !input.database?.trim()) {
                 throw new Error("默认数据库不能为空。");
             }
             if (input.engine === "oracle" && !input.database?.trim()) {
@@ -2278,7 +2322,7 @@ function registerHandlers() {
             throw new Error("数据库目标无效。");
         }
         const connection = await connectionFor(id);
-        if (!["postgres", "mysql", "mariadb", "sqlserver"].includes(connection.engine))
+        if (!["postgres", "mysql", "mariadb", "sqlserver", "greenplum", "oceanbase", "tdengine"].includes(connection.engine))
             throw new Error("此连接类型需要通过连接配置切换数据库。");
         if (database === connection.database) return id;
         for (const [key, scope] of databaseScopes) {
@@ -2298,7 +2342,7 @@ function registerHandlers() {
     });
     ipcMain.handle("database:schemas", async (_event, id) => {
         const connection = await connectionFor(id);
-        if (databaseScopes.has(id) && ["mysql", "mariadb"].includes(connection.engine))
+        if (databaseScopes.has(id) && ["mysql", "mariadb", "oceanbase", "tdengine"].includes(connection.engine))
             return [connection.database];
         return catalogFor(connection).listSchemas();
     });
@@ -2506,6 +2550,35 @@ function registerHandlers() {
             deferredLargeValues: true,
         };
     }
+    ipcMain.handle("database:vector-search", async (event, id, input, operationId) => {
+        return withDatabaseQuery(event, id, operationId, async (signal) => {
+            const connection = await connectionFor(id);
+            if (!["postgres", "qdrant", "milvus"].includes(connection.engine)) throw new Error("当前连接不支持语义检索。");
+            const { embedding } = await readAiModelSettings();
+            if (!embedding?.enabled || !embedding.apiKey)
+                throw new Error("请先在设置中启用并配置 Embedding 模型。");
+            const core = coreFor(connection);
+            const columns = await core.getTableColumns(input.table, input.schema);
+            const type = columns.find(item => item.name === input.column)?.dataType ?? "";
+            const dimensions = pgvectorDimensions(type);
+            if (dimensions === undefined && type.toLowerCase() !== "vector")
+                throw new Error("请选择有效的向量列。");
+            signal?.throwIfAborted();
+            const [vector] = await createEmbedding(embedding, input.text, signal);
+            if (!vector?.length) throw new Error("Embedding 模型未返回向量。");
+            if (connection.engine !== "postgres") {
+                if (!vector.every(Number.isFinite) || (dimensions !== undefined && dimensions !== vector.length))
+                    throw new Error("Embedding 维度或数值与向量字段不匹配。");
+                const request = connection.engine === "qdrant"
+                    ? { collection: input.table, query: vector, using: input.column === "(default)" ? undefined : input.column, limit: input.topK }
+                    : { collection: input.table, data: [vector], annsField: input.column, limit: input.topK };
+                return deferLargeCellsForGrid(await core.query(JSON.stringify(request), [], { signal, preview: true, deferLargeCells: true }));
+            }
+            const { sql, parameters } = buildPgvectorQuery({ ...input, vector, dimensions });
+            const result = await core.query(sql, parameters, { signal, preview: true, deferLargeCells: true });
+            return deferLargeCellsForGrid(result);
+        });
+    });
     ipcMain.handle("database:query", async (event, id, sql, parameters = [], operationId, options) => {
         if (typeof sql !== "string" || !sql.trim())
             throw new Error("SQL 不能为空。");

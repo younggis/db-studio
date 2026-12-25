@@ -63,7 +63,25 @@ impl Palette {
     }
 }
 
+const CYPHER_KEYWORDS: &[&str] = &[
+    "MATCH", "OPTIONAL", "WHERE", "RETURN", "WITH", "AS", "AND", "OR", "NOT", "XOR", "IN",
+    "IS", "NULL", "TRUE", "FALSE", "ORDER", "BY", "ASC", "DESC", "SKIP", "LIMIT", "DISTINCT",
+    "CREATE", "MERGE", "SET", "REMOVE", "DELETE", "DETACH", "UNWIND", "CALL", "YIELD",
+    "UNION", "ALL", "CASE", "WHEN", "THEN", "ELSE", "END", "CONTAINS", "STARTS", "WITH",
+    "ENDS", "SHOW", "INDEXES", "CONSTRAINTS", "LABELS", "EXISTS", "COUNT", "COLLECT",
+    "SUM", "AVG", "MIN", "MAX", "POINT", "DISTANCE", "ELEMENTID", "ID", "LABELS", "TYPE",
+    "NODES", "RELATIONSHIPS", "KEYS", "PROPERTIES", "SHORTESTPATH", "FOREACH",
+];
+
 pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
+    highlight_with_keywords(text, font_id, dark, SQL_KEYWORDS)
+}
+
+pub fn highlight_cypher_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
+    highlight_with_keywords(text, font_id, dark, CYPHER_KEYWORDS)
+}
+
+fn highlight_with_keywords(text: &str, font_id: FontId, dark: bool, keywords: &[&str]) -> LayoutJob {
     let pal = Palette::for_theme(dark);
     let mut job = LayoutJob::default();
     let bytes = text.as_bytes();
@@ -127,7 +145,7 @@ pub fn highlight_sql_job(text: &str, font_id: FontId, dark: bool) -> LayoutJob {
             }
             let word = &text[start..i];
             let upper = word.to_ascii_uppercase();
-            let color = if SQL_KEYWORDS.contains(&upper.as_str()) {
+            let color = if keywords.contains(&upper.as_str()) {
                 pal.keyword
             } else {
                 pal.default

@@ -8,7 +8,8 @@ pub fn quote_ident(engine: DatabaseEngine, name: &str) -> String {
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase
+        | DatabaseEngine::Tdengine
         | DatabaseEngine::Clickhouse => {
             format!("`{}`", name.replace('`', "``"))
         }

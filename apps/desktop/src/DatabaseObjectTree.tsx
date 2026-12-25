@@ -1,3 +1,4 @@
+import { collectionFields } from "./collection-browser";
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { Key } from "react";
 import { Space } from "antd";
@@ -58,6 +59,7 @@ function DatabaseObjectTree({
   activeDatabaseKey,
   getContextMenuItems,
 }: DatabaseObjectTreeProps) {
+  const [collections, setCollections] = useState<Record<string, DataNode[]>>({});
   const [fieldCache, setFieldCache] = useState<Record<string, FieldInfo[]>>({});
   const [foreignKeyCache, setForeignKeyCache] = useState<Record<string, TableForeignKeyInfo[]>>({});
   const [foreignKeyErrors, setForeignKeyErrors] = useState<Record<string, string>>({});
@@ -138,6 +140,7 @@ function DatabaseObjectTree({
   // so they reload from the database instead of showing stale data.
   const handleRefresh = useCallback(() => {
     setFieldCache({});
+    setCollections({});
     setForeignKeyCache({});
     setForeignKeyErrors({});
     setIndexCache({});
@@ -170,6 +173,17 @@ function DatabaseObjectTree({
 
   const loadData = useCallback(async (node: DataNode) => {
     const key = String(node.key ?? "");
+    if ((node as DataNode & { collection?: boolean }).collection) {
+      const ref = parseTableRef(key);
+      if (!ref || collections[key]) return;
+      try {
+        const columns = await window.dbStudio.database.columns(ref.connectionId, ref.table, ref.schema);
+        setCollections(current => ({ ...current, [key]: collectionFields(key, columns) }));
+      } catch (cause) {
+        setCollections(current => ({ ...current, [key]: [{ key: key + ":error", title: String(cause), isLeaf: true }] }));
+      }
+      return;
+    }
     const isFields = isFieldsNode(key);
     const isForeignKeys = isForeignKeysNode(key);
     const isIndexes = isIndexesNode(key);
@@ -219,10 +233,11 @@ function DatabaseObjectTree({
         setIndexCache((current) => ({ ...current, [key]: [] }));
       }
     }
-  }, [fieldCache, foreignKeyCache, indexCache, partitionCache]);
+  }, [fieldCache, foreignKeyCache, indexCache, partitionCache, collections]);
 
   const withLazyChildren = (nodes: DataNode[]): DataNode[] => nodes.map((node) => {
     const key = String(node.key ?? "");
+    if (collections[key]) return { ...node, children: withLazyChildren(collections[key]) };
     if (isFieldsNode(key) && fieldCache[key]) {
       return {
         ...node,
@@ -304,7 +319,7 @@ function DatabaseObjectTree({
   const displayTreeData = useMemo(
     () => withLazyChildren(treeData),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [treeData, fieldCache, foreignKeyCache, foreignKeyErrors, indexCache, indexErrors, partitionCache, partitionErrors],
+    [treeData, collections, fieldCache, foreignKeyCache, foreignKeyErrors, indexCache, indexErrors, partitionCache, partitionErrors],
   );
 
   const openNodeContextMenu = useCallback((event: React.MouseEvent, node: DataNode) => {

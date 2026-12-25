@@ -29,4 +29,9 @@ export type { BackupOptions, BackupTable } from "./logical-backup.js";
 export type { DatabaseAdapter, ImportColumnType, ImportTableColumn } from "./adapter.js";
 export { SshTunnelManager, fingerprintFromSsh2HostHash, normalizeSshFingerprint, validateSshTunnelConfig, } from "./ssh-tunnel.js";
 export type { SshAuthenticationMethod, SshTunnelConfig, SshTunnelEndpoint, SshTunnelTarget } from "./ssh-tunnel.js";
+export { GreenplumAdapter, OceanBaseAdapter } from "./distributed.js";
+export { TdengineAdapter, type TdengineConnectionConfig } from "./tdengine.js";
+export { diagnoseDatabaseConnectionError, diagnoseMongoConnectionError, formatMongoUriValidationError, parseMongoUri } from "./connection-diagnostics.js";
+export { VectorRestAdapter, type VectorConfig } from "./vector-rest.js";
+export { Neo4jAdapter, escapeCypherIdentifier, graphFromCypherRows, isCypherDestructive, NEO4J_CATALOG_GROUPS, type Neo4jCatalogGroup, type Neo4jConfig, type Neo4jIndexInfo, } from "./neo4j.js";
 //# sourceMappingURL=index.d.ts.map
