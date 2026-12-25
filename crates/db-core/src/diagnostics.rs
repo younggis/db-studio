@@ -32,45 +32,11 @@ pub struct TcpProbeResult {
 }
 
 fn engine_label(engine: DatabaseEngine) -> &'static str {
-    match engine {
-        DatabaseEngine::Mongodb => "MongoDB",
-        DatabaseEngine::Postgres => "PostgreSQL",
-        DatabaseEngine::Mysql => "MySQL",
-        DatabaseEngine::Mariadb => "MariaDB",
-        DatabaseEngine::Sqlserver => "SQL Server",
-        DatabaseEngine::Oracle => "Oracle",
-        DatabaseEngine::Redis => "Redis",
-        DatabaseEngine::Sqlite => "SQLite",
-        DatabaseEngine::Duckdb => "DuckDB",
-        DatabaseEngine::Clickhouse => "ClickHouse",
-        DatabaseEngine::Trino => "Trino",
-        DatabaseEngine::Elasticsearch => "Elasticsearch",
-        DatabaseEngine::Dm8 => "达梦 DM8",
-        DatabaseEngine::Hive => "Hive",
-        DatabaseEngine::Doris => "Doris",
-        DatabaseEngine::Starrocks => "StarRocks",
-        DatabaseEngine::Tidb => "TiDB",
-        DatabaseEngine::Kingbase => "KingbaseES",
-        DatabaseEngine::Opengauss => "openGauss",
-    }
+    engine.display_name()
 }
 
 fn default_port(engine: DatabaseEngine) -> Option<u16> {
-    match engine {
-        DatabaseEngine::Mongodb => Some(27017),
-        DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss => Some(5432),
-        DatabaseEngine::Mysql | DatabaseEngine::Mariadb => Some(3306),
-        DatabaseEngine::Doris | DatabaseEngine::Starrocks => Some(9030),
-        DatabaseEngine::Tidb => Some(4000),
-        DatabaseEngine::Sqlserver => Some(1433),
-        DatabaseEngine::Oracle => Some(1521),
-        DatabaseEngine::Redis => Some(6379),
-        DatabaseEngine::Clickhouse => Some(8123),
-        DatabaseEngine::Trino => Some(8080),
-        DatabaseEngine::Elasticsearch => Some(9200),
-        DatabaseEngine::Dm8 => Some(5236),
-        DatabaseEngine::Sqlite | DatabaseEngine::Duckdb | DatabaseEngine::Hive => None,
-    }
+    engine.default_port()
 }
 
 fn classify_network_error(text: &str) -> Option<TcpProbeStatus> {
