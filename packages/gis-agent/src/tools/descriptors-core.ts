@@ -216,6 +216,7 @@ export function appendCoreTools(tools: GisToolDescriptor[]): void {
           signal: ctx.signal,
           onProgress: (percent) => ctx.onProgress?.(percent),
         }));
+      output.displayName = `${handle.displayName} · 重投影 ${targetCrs}`;
       return outcomeFromTemp("重投影", output, result, { targetCrs });
     },
   });
@@ -282,6 +283,7 @@ export function appendCoreTools(tools: GisToolDescriptor[]): void {
           signal: ctx.signal,
           onProgress: (percent) => ctx.onProgress?.(percent),
         }));
+      output.displayName = `${handle.displayName} · 按 ${segmentLengthMeters}m 分段`;
       return outcomeFromTemp("按长度分段", output, result, { segmentLengthMeters });
     },
   });

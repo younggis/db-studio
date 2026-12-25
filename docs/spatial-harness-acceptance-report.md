@@ -276,3 +276,45 @@ node -e "import('./scripts/lib/process-env.mjs').then(async ({withRustToolchain}
 - Web 的步骤数/临时层数不固定：同样两轮可能产出 8、11、12 个 temp 层，会自行加 `gis_check_geometry`、`gis_preview`、`gis_calc_geometry`/`gis_group_stats`、`gis_map_render_preview` 等验证步骤；Rust 规划器更精简固定（5+3 步）。
 - Web 第二轮自主写的额外面积核验 SQL 会出现工具错：如把几何列写成 `geometry`（实际 `geom`），或一个 CTE 同时 `FROM T6` 和 `FROM T3` —— TS `gis_spatial_sql` 的本地执行只绑定单个 `sourceHandle` 文件（T3 不会被重写到可访问表，报 `no such table: T3`）。模型随后换用正确列/单句柄逐步查询成功。最终 run_completed，但 plan 中留有 failed 步骤；由于 engine 以 `plan.some(status==="failed")` 记 turn 为 `paused_on_error`，Web UI 会保留红色 Paused-on-Error 卡片，即使后续已经完成核心产出。
 - 该 SQL 试错/卡片属于 Web 轨迹可观测的行为差异，不是本轮已修的 CRS/上传/UTF-8 缺陷；若要求 Web 与 Rust 的步骤质量完全一致，需要下一步收敛 Web 自选校验（或扩展 gis_spatial_sql 支持多文件绑定/更明确的单句柄约束并清理已恢复的失败卡片）。
+
+## 10. Web 对齐 Rust 版本：行为 + 界面 UI 风格（2026-12-25 中午）
+
+目标：把 Web（standalone 与 Tauri Web 共用的 `packages/gis-agent` / `packages/gis-agent-ui`）的呈现与执行轨迹对齐 Rust 原生版。Rust 本身未改。
+
+### R10.1 界面 UI 风格对齐
+
+- **主题色统一**：`gis-agent.css` 的 `DeepSeek HARNESS Inspired` 段（约 14KB / 44 个 Tailwind 硬编码色 `#111827 #2563eb #3b82f6 #e5e7eb #64748b …`）全部改为 Rust 同源的 `--ga-*` 变量（新增 `--ga-success:#00b42a`、`--ga-warning:#ff7d00`、`--ga-danger:#f53f3f`、`--ga-brand-border`、`--ga-send`）；剩余蓝色阴影 rgba 也改深蓝阴影。色板对应 `crates/app-native/src/theme.rs`。
+- **时间线“规划说明”卡片**：从本轮首条 `agent info`（模型的规划 narration）提取，显示在 `流程时间线` 顶部，样式沿用 Rust soft-blue 卡片（`--ga-brand-soft` 圆角 8、accent 小标题、11.5px 正文）。之前这些说明只淹没在日志里。
+- **每步“参数 {…}”**：PlanTimeline 在 meta 与 summary 之间展示 step.args JSON（320 字符截断），可核对 `sourceHandle/distanceMeters/capStyle/segmentLengthMeters`，与 Rust 时间线一致。
+- **文案/操作对齐**：右栏标题 `图层预览（可叠加）` → `图层叠加预览`；隐藏图层时新增 Rust 同款 `全显 N` 按钮与“图层已全部隐藏”提示；`固化为 GP 模板` → `固化为流水线模板`。
+- **临时图层描述名**（UI 可见的主要差异）：
+  - `gis_reproject` + guard `autoReproject`：`甘孜318国道.tab · 重投影 EPSG:4522`
+  - `gis_split_lines`：`… · 按 1000m 分段`
+  - `gis_buffer`：`… · 10m 缓冲（平端头）`（圆/方/平端头、distanceField 分支）
+  - 例：T3=`甘孜318国道.tab · 重投影 EPSG:4522 · 按 1000m 分段 · 10m 缓冲（平端头）`，与 Rust 原生标签一致。原 `resolvedPath` 文件名不变，已有代码/导出路径不受影响。
+- 实测截图：`.cache/web-ui-round2.png`（最终 UI），可见规划说明、参数行、描述性图层名、右栏“图层叠加预览”、无 Paused-on-Error 红卡。
+
+### R10.2 行为对齐（Rust 5+3 精简轨迹）
+
+- 改 TS `defaultAgentSystemPrompt`（`packages/gis-agent/src/prompt.ts`）：
+  1. 去掉“先探测（inspect/preview/check_geometry/detect_encoding），再规划”的强制表述 → 改为“默认走最短可执行链路，不必逐一探测，只有缺必要信息时最小 inspect”。
+  2. 明确“只执行用户要求步骤；核心产出后必须直接总结，禁止再调用 gis_check_geometry / gis_preview / gis_map_render_preview / gis_calc_geometry / gis_group_stats 等收尾校验；未要求校验失败会误标 Paused-on-Error”。
+  3. 多轮追问：用户要求重新生成/调整时，即使已有近似或相同结果也必须实际调用工具生成新临时层（如基于 T2），不能只文字解释“已满足”。
+  4. 要求执行前 1-3 句简洁中文“关键步骤+参数”说明（planNote 对齐，不展开 chain-of-thought）。
+- 效果（同一 G318 / qwen3.8-flash 的真实 Playwright Web UI 最终构建）：
+  - 第一轮：**15.1s completed，5 步**：自动重投影 T1→分段 T2(339)→T3/T4/T5 10/20/50m flat；临时层仅 5 个，无失败步骤。
+  - 第二轮：**16.1s completed，3 步**：基于 T2 重新生成 T6/T7/T8 10/20/50m flat；临时层增到 8 个，无失败/无额外校验。
+  - `UI status markers` 两轮均 `失败=False`；预览 9 层正常，与 Rust 的 5+3 步/8 个临时层一致。
+- 本轮过程记录（说明并非单次偶然）：改 prompt 前 Web 曾 7–13 步、产出 10–12 个层、有 3 次失败 SQL 并红卡；首版 prompt 后曾干净 5+3，但下一轮随机性又追加 4 个 gis_check_geometry（2 次乱码失败）；加强 prompt 后一度第二轮只回文字不重生 T6–T8，补“追问必须重新生成”规则后最终 Playwright 达成干净 5+3。**这是 prompt 级软约束（模型抽样仍可能偶发多步），不是硬隔离**；若需 100% 确定需在 engine 增加计划级工具白名单/截断未请求校验。
+
+### R10.3 验证
+
+| 门禁 | 结果 |
+| :--- | :--- |
+| TS gis-agent src + Spatial Eval | **100 passed**（11 文件） |
+| UI state/transport | **6 passed** |
+| standalone server | **1 passed** |
+| 全仓 `pnpm run typecheck` | **通过（11 workspace）** |
+| `pnpm --filter @db-studio/gis-agent build` + `pnpm run gis-agent:build` | 通过（server tsc + Vite build） |
+| Playwright 真实 Web UI 两轮 | 首轮 15.1s completed 5 步 T1..T5、次轮 16.1s completed 3 步 T6..T8，均无失败；上传 G318 .tab 伴生文件成功，`/preview` 4326 正常，9 层叠加预览正常 |
+| 新增断言 | session.test: 自动重投影 T1 `· 重投影 EPSG:\d+`、T2 含 `1200m 缓冲（圆端头）` 描述名 |

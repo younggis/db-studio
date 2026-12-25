@@ -854,6 +854,11 @@ function PlanTimeline({ plan }: { plan: GisAgentUiState["plan"] }) {
             {step.status === "running" && step.percent !== undefined ? (
               <Progress percent={Math.round(step.percent)} size="small" showInfo />
             ) : null}
+            {step.args && Object.keys(step.args).length > 0 ? (
+              <div className="gis-agent-step-args">
+                参数 {JSON.stringify(step.args).slice(0, 320)}
+              </div>
+            ) : null}
             {step.summary ? <div className="gis-agent-step-summary">{step.summary}</div> : null}
             {step.warnings?.length ? (
               <div className="gis-agent-step-warnings">{step.warnings.join("；")}</div>
@@ -1778,11 +1783,21 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
       featureCount: previewData?.kind === "vector" ? previewData.vectorPreview.featureCount : handle.metadata.featureCount,
     };
   }), [allHandles, layerPreviews, layerVisibility]);
+  const hiddenLayerCount = allHandles.filter((handle) => layerVisibility[handle.handleId] === false).length;
   const outputHandles = temps.length > 0 ? temps : state.finalOutputs;
   const authorizedConnectionCount = Object.keys(state.scope?.authorizedConnections ?? {}).length;
   const locked = activeInputs.length === 0 && temps.length === 0 && authorizedConnectionCount === 0;
   const running = state.running;
   const totalLogCount = state.logs.length;
+  // Rust 原生在时间线顶部展示“规划说明”。Web 的 tool-calling 引擎把模型
+  // 的规划 narration 作为首条 agent info 日志发出，这里复用同一内容。
+  const planNote = state.logs.find((line) =>
+    line.source === "agent"
+    && line.level === "info"
+    && line.text.trim().length > 0
+    && !line.text.startsWith("步骤完成")
+    && !line.text.startsWith("自动核验")
+  )?.text.trim().slice(0, 500) ?? "";
 
   return (
     <div
@@ -2069,13 +2084,24 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                   >
                     <span className="gis-agent-section-label">
                       <ChevronDown size={14} className="gis-agent-section-caret" />
-                      图层预览（可叠加）
+                      图层叠加预览
                     </span>
                     <span className="gis-agent-section-count">{allHandles.length} 层</span>
                   </button>
                   {!collapsedSections.preview ? (
                     <>
+                      {hiddenLayerCount > 0 ? (
+                        <div className="sh-layer-showall-row">
+                          <button type="button" className="sh-layer-showall" onClick={() => setLayerVisibility({})}>
+                            全显 {hiddenLayerCount}
+                          </button>
+                          <span>显示被隐藏的图层，恢复叠加预览</span>
+                        </div>
+                      ) : null}
                       <GisAgentMapPreview layers={previewLayers} />
+                      {allHandles.length > 0 && hiddenLayerCount === allHandles.length ? (
+                        <div className="gis-agent-preview-layer-meta">图层已全部隐藏：点击上方“全显”恢复预览。</div>
+                      ) : null}
                       <div className="gis-agent-preview-layer-list">
                         {allHandles.map((handle, index) => {
                       const color = layerPalette[index % layerPalette.length]!;
@@ -2432,7 +2458,17 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                 </span>
                 <span className="gis-agent-section-count">{state.plan.length} 步</span>
               </button>
-              {!collapsedSections.timeline ? <PlanTimeline plan={state.plan} /> : null}
+              {!collapsedSections.timeline ? (
+                <>
+                  {planNote ? (
+                    <div className="sh-plan-note" aria-label="规划说明">
+                      <b>规划说明</b>
+                      <span>{planNote}</span>
+                    </div>
+                  ) : null}
+                  <PlanTimeline plan={state.plan} />
+                </>
+              ) : null}
             </section>
 
             {outputHandles.length > 0 ? (

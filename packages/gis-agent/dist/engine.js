@@ -1095,6 +1095,7 @@ export class BuiltinTsAgentEngine {
                 });
                 newHandle = datasetHandleFromAnalysisResult(outputId, outputPath, result);
             }
+            newHandle.displayName = `${handle.displayName} · 重投影 ${targetCrs}`;
             run.guard.registerTempLayer(newHandle);
             run.createdHandles.push(newHandle);
             planStep.status = "completed";

@@ -145,6 +145,9 @@ describe.skipIf(!gdalAvailable)("GisAgentSessionManager", () => {
     expect(events.some((event) => event.type === "log_chunk" && event.source === "guard" && /EPSG:4527/.test(event.text))).toBe(true);
     const snapshot = manager.getRunSnapshot(started.runId);
     expect(snapshot.plan.find((step) => step.toolName === "gis_buffer")?.args?.distanceMeters).toBe(1200);
+    const runTempNames = new Map(manager.summarizeSession("run-session").tempLayers.map((handle) => [handle.handleId, handle.displayName]));
+    expect(runTempNames.get("T1")).toMatch(/· 重投影 EPSG:\d+/);
+    expect(runTempNames.get("T2")).toContain("1200m 缓冲（圆端头）");
 
     const exportedJson = await manager.exportRunLog(started.runId, "json");
     expect(exportedJson.filename).toBe(`${started.runId}.json`);

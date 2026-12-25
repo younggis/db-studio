@@ -1,1 +1,1 @@
-{"version":3,"file":"descriptors-overlay.d.ts","sourceRoot":"","sources":["../../src/tools/descriptors-overlay.ts"],"names":[],"mappings":"AA4DA,OAAO,KAAK,EAAE,iBAAiB,EAAE,MAAM,gBAAgB,CAAC;AAExD,wBAAgB,kBAAkB,CAAC,KAAK,EAAE,iBAAiB,EAAE,GAAG,IAAI,CA2VnE"}
+{"version":3,"file":"descriptors-overlay.d.ts","sourceRoot":"","sources":["../../src/tools/descriptors-overlay.ts"],"names":[],"mappings":"AA4DA,OAAO,KAAK,EAAE,iBAAiB,EAAE,MAAM,gBAAgB,CAAC;AAExD,wBAAgB,kBAAkB,CAAC,KAAK,EAAE,iBAAiB,EAAE,GAAG,IAAI,CAkWnE"}

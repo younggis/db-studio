@@ -15,6 +15,13 @@
   --ga-text-3: var(--wb-text-muted, #66736a);
   --ga-radius: var(--wb-radius, 6px);
   --ga-mono: var(--wb-font-mono, "JetBrains Mono", Consolas, monospace);
+  /* Rust native theme parity tokens (same values as crates/app-native/src/theme.rs) */
+  --ga-success: var(--wb-success, #00b42a);
+  --ga-warning: var(--wb-warning, #ff7d00);
+  --ga-danger: var(--wb-danger, #f53f3f);
+  --ga-danger-soft: #fdecec;
+  --ga-brand-border: #b9cddd;
+  --ga-send: #4f86f7;
   position: fixed;
   right: 16px;
   bottom: 48px;
@@ -1934,12 +1941,12 @@
    Legacy WebView2 109 safe (no backdrop-filter, no color-mix).
    ========================================================================== */
 .sh-harness-panel {
-  background: #ffffff;
-  border-color: #e5e7eb;
+  background: var(--ga-surface);
+  border-color: var(--ga-border);
 }
 .sh-harness-head {
-  background: #ffffff;
-  border-bottom: 1px solid #eef0f4;
+  background: var(--ga-surface);
+  border-bottom: 1px solid var(--ga-border);
   padding: 10px 16px;
 }
 .sh-harness-logo {
@@ -1949,16 +1956,16 @@
   width: 24px;
   height: 24px;
   border-radius: 7px;
-  background: #111827;
-  color: #ffffff;
+  background: var(--ga-text);
+  color: var(--ga-surface);
 }
 .sh-harness-badge {
   display: inline-flex;
   align-items: center;
   padding: 1px 6px;
   border-radius: 4px;
-  background: #111827;
-  color: #ffffff;
+  background: var(--ga-text);
+  color: var(--ga-surface);
   font-size: 9.5px;
   font-weight: 700;
   letter-spacing: 0.08em;
@@ -1969,15 +1976,15 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  background: #ebf3fe;
-  color: #3b82f6;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
   font-size: 10px;
   font-weight: 600;
   line-height: 1.5;
 }
 .sh-canvas-toggle.is-active {
-  background: #eff6ff;
-  color: #2563eb;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
 }
 
 /* 3-Pane Layout: Left Rail | Center Conversation | Right Collapsible Spatial Canvas */
@@ -1989,7 +1996,7 @@
   padding: 0;
   gap: 0;
   overflow: hidden;
-  background: #ffffff;
+  background: var(--ga-surface);
 }
 .gis-agent-root.is-maximized .gis-agent-body.sh-harness-body.has-rail.has-preview,
 .gis-agent-root.is-standalone .gis-agent-body.sh-harness-body.has-rail.has-preview {
@@ -1999,14 +2006,14 @@
 .gis-agent-root.is-standalone .sh-harness-body.has-rail .gis-agent-main-column {
   order: 2;
   padding: 18px 24px 20px;
-  background: #ffffff;
+  background: var(--ga-surface);
 }
 .gis-agent-root.is-maximized .sh-harness-body.has-rail .gis-agent-preview-column,
 .gis-agent-root.is-standalone .sh-harness-body.has-rail .gis-agent-preview-column {
   order: 3;
   padding: 14px 16px;
-  border-left: 1px solid #eef0f4;
-  background: #fafbfc;
+  border-left: 1px solid var(--ga-border);
+  background: var(--ga-subtle);
 }
 
 /* Left Rail */
@@ -2016,8 +2023,8 @@
   flex-direction: column;
   gap: 10px;
   padding: 12px 10px;
-  background: #f7f8fa;
-  border-right: 1px solid #eaedf2;
+  background: var(--ga-subtle);
+  border-right: 1px solid var(--ga-border);
   min-height: 0;
   overflow-y: auto;
 }
@@ -2029,18 +2036,18 @@
   width: 100%;
   height: 36px;
   border-radius: 10px;
-  border: 1px solid #e2e6ee;
-  background: #ffffff;
-  color: #1f2937;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  color: var(--ga-text);
   font-size: 12.5px;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 1px 2px rgba(25, 38, 54, 0.04);
   transition: background-color 0.15s ease, border-color 0.15s ease;
 }
 .sh-rail-new-btn:hover:not(:disabled) {
-  background: #f3f6fb;
-  border-color: #cbd5e1;
+  background: var(--ga-subtle);
+  border-color: var(--ga-border-strong);
 }
 .sh-rail-nav {
   display: flex;
@@ -2056,18 +2063,18 @@
   border: none;
   border-radius: 8px;
   background: transparent;
-  color: #374151;
+  color: var(--ga-text-2);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
   transition: background-color 0.12s ease;
 }
 .sh-rail-nav-item:hover {
-  background: #eceff4;
+  background: var(--ga-border);
 }
 .sh-rail-nav-item.is-active {
-  background: #e8eef9;
-  color: #1d4ed8;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand-hover);
   font-weight: 600;
 }
 .sh-rail-section-title {
@@ -2077,7 +2084,7 @@
   padding: 6px 10px 2px;
   font-size: 11px;
   font-weight: 600;
-  color: #8b95a5;
+  color: var(--ga-text-3);
 }
 .sh-rail-tree {
   display: flex;
@@ -2090,9 +2097,9 @@
 .sh-rail-empty {
   padding: 6px 8px;
   border-radius: 7px;
-  background: #f1f3f7;
+  background: var(--ga-subtle);
   font-size: 10.5px;
-  color: #9ca3af;
+  color: var(--ga-text-3);
   line-height: 1.4;
 }
 .sh-rail-title-actions {
@@ -2105,11 +2112,11 @@
   background: transparent;
   padding: 0 3px;
   font-size: 10px;
-  color: #94a3b8;
+  color: var(--ga-text-3);
   cursor: pointer;
 }
 .sh-rail-clear-btn:hover {
-  color: #dc2626;
+  color: var(--ga-danger);
 }
 .sh-rail-row-wrap {
   display: flex;
@@ -2118,7 +2125,7 @@
   border-radius: 7px;
 }
 .sh-rail-row-wrap:hover {
-  background: #eceff4;
+  background: var(--ga-border);
 }
 .sh-rail-del-btn {
   flex: none;
@@ -2128,7 +2135,7 @@
   border: none;
   border-radius: 4px;
   background: transparent;
-  color: #9ca3af;
+  color: var(--ga-text-3);
   font-size: 12px;
   line-height: 16px;
   text-align: center;
@@ -2139,8 +2146,8 @@
   opacity: 1;
 }
 .sh-rail-del-btn:hover {
-  background: #fee2e2;
-  color: #dc2626;
+  background: var(--ga-danger-soft);
+  color: var(--ga-danger);
 }
 .sh-rail-layer-item {
   display: flex;
@@ -2152,7 +2159,7 @@
   border: none;
   border-radius: 7px;
   background: transparent;
-  color: #374151;
+  color: var(--ga-text-2);
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
@@ -2161,14 +2168,14 @@
   flex: none;
   padding: 0 5px;
   border-radius: 4px;
-  background: #e5eaf3;
-  color: #1e3a5f;
+  background: var(--ga-border);
+  color: var(--ga-text);
   font-size: 10px;
   font-weight: 700;
 }
 .sh-rail-layer-item.is-temp .sh-rail-handle {
-  background: #e0f2fe;
-  color: #0369a1;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
 }
 .sh-rail-name {
   overflow: hidden;
@@ -2179,7 +2186,7 @@
   padding: 10px 10px 3px;
   font-size: 10.5px;
   font-weight: 600;
-  color: #94a3b8;
+  color: var(--ga-text-3);
 }
 .sh-rail-session-item {
   display: flex;
@@ -2192,7 +2199,7 @@
   border: none;
   border-radius: 7px;
   background: transparent;
-  color: #4b5563;
+  color: var(--ga-text-2);
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
@@ -2205,7 +2212,7 @@
 .sh-rail-session-time {
   flex: none;
   font-size: 10px;
-  color: #9ca3af;
+  color: var(--ga-text-3);
 }
 
 /* Center Hero & Floating Composer */
@@ -2221,7 +2228,7 @@
   align-items: center;
   justify-content: center;
   padding: 36px 8px 18px;
-  background-image: radial-gradient(#e2e8f0 1px, transparent 1px);
+  background-image: radial-gradient(var(--ga-border) 1px, transparent 1px);
   background-size: 18px 18px;
   border-radius: 16px;
 }
@@ -2243,7 +2250,7 @@
   margin: 0;
   font-size: 22px;
   font-weight: 700;
-  color: #111827;
+  color: var(--ga-text);
   letter-spacing: 0.02em;
 }
 .sh-harness-hero-icon {
@@ -2253,8 +2260,8 @@
   width: 34px;
   height: 34px;
   border-radius: 10px;
-  background: #111827;
-  color: #ffffff;
+  background: var(--ga-text);
+  color: var(--ga-surface);
 }
 .sh-harness-context-row {
   display: flex;
@@ -2270,9 +2277,9 @@
   gap: 5px;
   padding: 3px 9px;
   border-radius: 8px;
-  border: 1px solid #e5e7eb;
-  background: #ffffff;
-  color: #374151;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  color: var(--ga-text-2);
   font-size: 11.5px;
   font-weight: 500;
 }
@@ -2280,8 +2287,8 @@
   cursor: pointer;
 }
 .sh-context-chip.is-btn:hover {
-  border-color: #cbd5e1;
-  background: #f8fafc;
+  border-color: var(--ga-border-strong);
+  background: var(--ga-subtle);
 }
 .sh-harness-composer {
   width: 100%;
@@ -2289,20 +2296,20 @@
   margin: 0 auto;
   padding: 10px 12px 10px 14px;
   border-radius: 16px;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  box-shadow: 0 6px 24px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  box-shadow: 0 6px 24px rgba(25, 38, 54, 0.06), 0 1px 3px rgba(25, 38, 54, 0.04);
   transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .sh-harness-composer:focus-within {
-  border-color: #93c5fd;
-  box-shadow: 0 8px 28px rgba(37, 99, 235, 0.09), 0 1px 4px rgba(15, 23, 42, 0.05);
+  border-color: var(--ga-brand-border);
+  box-shadow: 0 8px 28px rgba(49, 94, 135, 0.09), 0 1px 4px rgba(25, 38, 54, 0.05);
 }
 .sh-harness-textarea {
   padding: 2px 0 !important;
   font-size: 13px !important;
   line-height: 1.55 !important;
-  color: #111827 !important;
+  color: var(--ga-text) !important;
   background: transparent !important;
 }
 .sh-harness-composer-bar {
@@ -2326,14 +2333,14 @@
   width: 28px;
   height: 28px;
   border-radius: 999px;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  color: #374151;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  color: var(--ga-text-2);
   cursor: pointer;
 }
 .sh-composer-plus:hover:not(:disabled) {
-  background: #f3f4f6;
-  border-color: #cbd5e1;
+  background: var(--ga-subtle);
+  border-color: var(--ga-border-strong);
 }
 .sh-composer-mode-pill {
   display: inline-flex;
@@ -2343,22 +2350,22 @@
   padding: 0 10px;
   border-radius: 999px;
   border: 1px solid transparent;
-  background: #f3f4f6;
-  color: #4b5563;
+  background: var(--ga-subtle);
+  color: var(--ga-text-2);
   font-size: 11.5px;
   cursor: pointer;
 }
 .sh-composer-mode-pill:hover {
-  background: #e5e7eb;
-  color: #111827;
+  background: var(--ga-border);
+  color: var(--ga-text);
 }
 .sh-composer-meta-pill {
   display: inline-flex;
   align-items: center;
   padding: 2px 8px;
   border-radius: 999px;
-  background: #ebf3fe;
-  color: #2563eb;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
   font-size: 10.5px;
   font-weight: 600;
 }
@@ -2370,17 +2377,17 @@
   height: 30px;
   border-radius: 999px;
   border: none;
-  background: #cbd5e1;
-  color: #ffffff;
+  background: var(--ga-border-strong);
+  color: var(--ga-surface);
   cursor: not-allowed;
   transition: background-color 0.15s ease;
 }
 .sh-composer-send.is-ready {
-  background: #4f86f7;
+  background: var(--ga-send);
   cursor: pointer;
 }
 .sh-composer-send.is-ready:hover {
-  background: #2563eb;
+  background: var(--ga-brand);
 }
 
 /* Beautification Pass: Sync with Rust Native Spatial Harness */
@@ -2391,23 +2398,23 @@
   height: 26px;
   padding: 0 10px;
   border-radius: 7px;
-  border: 1px solid #dce1e8;
-  background: #ffffff;
-  color: #334155;
+  border: 1px solid var(--ga-border-strong);
+  background: var(--ga-surface);
+  color: var(--ga-text);
   font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .sh-canvas-pill-btn:hover {
-  background: #f8fafc;
-  border-color: #cbd5e1;
-  color: #1e293b;
+  background: var(--ga-subtle);
+  border-color: var(--ga-border-strong);
+  color: var(--ga-text);
 }
 .sh-canvas-pill-btn.is-active {
-  border-color: #bfdbfe;
-  background: #eff6ff;
-  color: #1d4ed8;
+  border-color: var(--ga-brand-border);
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand-hover);
 }
 .sh-rail-nav-label {
   flex: 1 1 auto;
@@ -2425,18 +2432,18 @@
   height: 18px;
   padding: 0 6px;
   border-radius: 999px;
-  background: #eaeef4;
-  color: #64748b;
+  background: var(--ga-border);
+  color: var(--ga-text-3);
   font-size: 10px;
   font-weight: 600;
 }
 .sh-rail-nav-item.is-active .sh-rail-badge {
-  background: #ffffff;
-  color: #1d4ed8;
+  background: var(--ga-surface);
+  color: var(--ga-brand-hover);
 }
 .sh-rail-divider {
   height: 1px;
-  background: #e5e9f0;
+  background: var(--ga-border);
   margin: 4px 4px;
   flex: none;
 }
@@ -2445,8 +2452,8 @@
   align-items: center;
   padding: 1px 7px;
   border-radius: 999px;
-  background: #eaeef4;
-  color: #64748b;
+  background: var(--ga-border);
+  color: var(--ga-text-3);
   font-size: 10px;
   font-weight: 500;
 }
@@ -2456,8 +2463,8 @@
   gap: 8px;
   padding: 12px 14px;
   border-radius: 12px;
-  border: 1px solid #e2e8f0;
-  background: #f8fafc;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-subtle);
 }
 .sh-manifest-head {
   display: flex;
@@ -2473,29 +2480,29 @@
 .sh-manifest-title {
   font-size: 12.5px;
   font-weight: 700;
-  color: #1e293b;
+  color: var(--ga-text);
 }
 .sh-manifest-subbadge {
   padding: 1px 7px;
   border-radius: 6px;
-  background: #e8eff9;
-  color: #2563eb;
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand);
   font-size: 10px;
   font-weight: 600;
 }
 .sh-manifest-count {
   padding: 1px 8px;
   border-radius: 999px;
-  border: 1px solid #e2e8f0;
-  background: #ffffff;
-  color: #64748b;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  color: var(--ga-text-3);
   font-size: 10px;
   font-weight: 500;
 }
 .sh-manifest-card .sh-manifest-pill {
   border-radius: 7px;
-  border: 1px solid #dce3ec;
-  background: #ffffff;
+  border: 1px solid var(--ga-border-strong);
+  background: var(--ga-surface);
   padding: 3px 9px;
 }
 .sh-preset-collapse {
@@ -2503,7 +2510,7 @@
 }
 .sh-preset-summary {
   font-size: 11px;
-  color: #64748b;
+  color: var(--ga-text-3);
   cursor: pointer;
   user-select: none;
   list-style: none;
@@ -2527,36 +2534,36 @@
 }
 .sh-preset-label {
   font-size: 11px;
-  color: #64748b;
+  color: var(--ga-text-3);
   margin-right: 2px;
 }
 .sh-preset-pill {
   height: 26px;
   padding: 0 11px;
   border-radius: 999px;
-  border: 1px solid #dce3ec;
-  background: #ffffff;
-  color: #334155;
+  border: 1px solid var(--ga-border-strong);
+  background: var(--ga-surface);
+  color: var(--ga-text);
   font-size: 11px;
   cursor: pointer;
   transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
 }
 .sh-preset-pill:hover {
-  border-color: #93c5fd;
-  background: #eff6ff;
-  color: #1d4ed8;
+  border-color: var(--ga-brand-border);
+  background: var(--ga-brand-soft);
+  color: var(--ga-brand-hover);
 }
 .sh-harness-panel .gis-agent-plan-wrap,
 .sh-harness-panel .gis-agent-templates,
 .sh-harness-panel .gis-agent-preview-section {
   border-radius: 12px;
-  border-color: #eaedf2;
+  border-color: var(--ga-border);
 }
 .sh-harness-panel .gis-agent-placeholder {
   border: none;
   border-radius: 8px;
-  background: #f8fafc;
-  color: #64748b;
+  background: var(--ga-subtle);
+  color: var(--ga-text-3);
   padding: 8px 10px;
   font-size: 11px;
   line-height: 1.4;
@@ -2578,6 +2585,58 @@
   .gis-agent-root.is-maximized .sh-harness-body.has-rail .gis-agent-preview-column,
   .gis-agent-root.is-standalone .sh-harness-body.has-rail .gis-agent-preview-column {
     border-left: none;
-    border-top: 1px solid #eef0f4;
+    border-top: 1px solid var(--ga-border);
   }
+}
+
+/* Rust-native parity: planning rationale + visible step args */
+.sh-plan-note {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0 0 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--ga-brand-soft);
+  color: var(--ga-text);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.sh-plan-note b {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ga-brand);
+}
+.sh-plan-note span {
+  overflow-wrap: anywhere;
+}
+.gis-agent-step-args {
+  margin-top: 3px;
+  font-family: var(--ga-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--ga-text-3);
+  overflow-wrap: anywhere;
+}
+.sh-layer-showall-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+  color: var(--ga-text-3);
+  font-size: 10.5px;
+}
+.sh-layer-showall {
+  cursor: pointer;
+  padding: 3px 9px;
+  border: 1px solid var(--ga-border-strong);
+  border-radius: 7px;
+  background: var(--ga-surface);
+  color: var(--ga-brand);
+  font-size: 11px;
+  font-weight: 600;
+}
+.sh-layer-showall:hover {
+  border-color: var(--ga-brand);
+  background: var(--ga-brand-soft);
 }

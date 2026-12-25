@@ -147,7 +147,7 @@ export function PipelineLineageBar(props: {
           className="sh-btn sh-btn-subtle"
           onClick={() => props.onCompileToGp?.(lastHandle)}
         >
-          固化为 GP 模板
+        固化为流水线模板
         </button>
       )}
     </div>

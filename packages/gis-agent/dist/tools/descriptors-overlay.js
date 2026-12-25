@@ -189,6 +189,14 @@ export function appendOverlayTools(tools) {
                 signal: ctx.signal,
                 onProgress: (percent) => ctx.onProgress?.(percent),
             }));
+            const distance = optionalNumber(args, "distanceMeters");
+            const capLabel = capStyle === "flat" ? "平端头" : capStyle === "square" ? "方端头" : "圆端头";
+            if (distance !== undefined) {
+                output.displayName = `${handle.displayName} · ${distance}m 缓冲（${capLabel}）`;
+            }
+            else if (typeof args.distanceField === "string" && args.distanceField.trim()) {
+                output.displayName = `${handle.displayName} · ${args.distanceField.trim()} 距离缓冲（${capLabel}）`;
+            }
             return outcomeFromTemp("缓冲", output, result, capStyle ? { capStyle } : {});
         },
     });

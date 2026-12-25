@@ -1,1 +1,1 @@
-{"version":3,"file":"descriptors-core.d.ts","sourceRoot":"","sources":["../../src/tools/descriptors-core.ts"],"names":[],"mappings":"AA4DA,OAAO,KAAK,EAAE,iBAAiB,EAAE,MAAM,gBAAgB,CAAC;AAExD,wBAAgB,eAAe,CAAC,KAAK,EAAE,iBAAiB,EAAE,GAAG,IAAI,CA4QhE"}
+{"version":3,"file":"descriptors-core.d.ts","sourceRoot":"","sources":["../../src/tools/descriptors-core.ts"],"names":[],"mappings":"AA4DA,OAAO,KAAK,EAAE,iBAAiB,EAAE,MAAM,gBAAgB,CAAC;AAExD,wBAAgB,eAAe,CAAC,KAAK,EAAE,iBAAiB,EAAE,GAAG,IAAI,CA8QhE"}
