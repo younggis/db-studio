@@ -25,6 +25,8 @@ export declare function quoteSqlIdentifier(name: string): string;
  * identifiers) are replaced; single-quoted string literals are copied verbatim
  * so data values such as 'L1' are never touched.
  */
-export declare function rewriteSpatialSqlHandleReferences(sql: string, handleToLayerName: Record<string, string>): string;
+export declare function rewriteSpatialSqlHandleReferences(sql: string, handleToLayerName: Record<string, string>, options?: {
+    quoteReplacement?: boolean;
+}): string;
 export declare function validateSafeSpatialSql(rawSql: string, hasPostgisSource: boolean, referencedHandles: string[]): SpatialSqlPlan;
 //# sourceMappingURL=spatial-sql.d.ts.map

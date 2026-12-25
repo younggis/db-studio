@@ -173,7 +173,7 @@ pnpm vitest run tests/spatial-harness-eval/runner.test.ts
 
 完整验收过程、缺陷修复与复现命令见 [spatial-harness-acceptance-report.md](./spatial-harness-acceptance-report.md)。
 
-- 双端自动化测试：TS `gis-agent` 84 + eval 11 + UI 5 = 100，Rust `gis-agent` 37，共 137 通过；全仓 typecheck 与 `app-native` release 构建通过。
+- 双端自动化测试（第二轮复验，2026-12-25 上午）：TS `gis-agent` 88 + eval 11 + UI 5 = 104，Rust `gis-agent` 40，共 **144** 通过；全仓 typecheck、standalone 构建与 `app-native` release 构建通过。
 - 真实数据 E2E：`甘孜318国道.tab` → 重投影 EPSG:3857 → 1km 分段（118 → 375 段）→ 10/20/50m 三个缓冲图层（各 375 要素），由真实大模型自主规划并全部执行成功。
-- 版本边界确认：`[web]` 制图只负责 `buildAutoStyle` + PrintJobSpec（写盘 `<output>.printjob.json` 并明确 warning）；PNG/PDF 栅格化成图仅在 `[rust]` 原生版验证通过。`[web]` 不再发出指向不存在图片的 `map_preview_ready`。
-- 遗留：PostGIS 下推路径未在真实 PostGIS 实例复测；Post-flight verifier 当前为校验报告语义（不自动中断）；Rust 地理坐标系的米制缓冲仍使用既有近似实现，建议精度敏感任务先显式 `gis_reproject`。
+- 第二轮补齐：`[web]` 已内置纯 Node PNG/SVG 主题图渲染（真实 G318 375 要素缓冲层：预览 209ms、300DPI 332ms）；PostGIS 空间 SQL 下推（TS，mock executor 已验证，真实库仍需复测）；Post-flight 零产出 → step Failed + `POSTFLIGHT_VERIFY_FAILED` 失败帧且跨轮保留（栅格占位 0 已豁免）；Rust 地理坐标缓冲改为局部 UTM 精确米制后回投 EPSG:4326。
+- 剩余边界：`[web]` `format=pdf` 仅输出 `.pdf.png` + PrintJobSpec 并 warning，矢量 PDF 由 `[rust]` map-export 生成；Web PNG 为简化主题图（无标题文字/图例数值/比例尺数值/在线底图瓦片）；UI 未做人眼桌面走查。

@@ -105,7 +105,9 @@ function readQuotedSqlToken(sql: string, start: number, quote: string): { conten
 export function rewriteSpatialSqlHandleReferences(
   sql: string,
   handleToLayerName: Record<string, string>,
+  options: { quoteReplacement?: boolean } = {},
 ): string {
+  const quoteReplacement = options.quoteReplacement !== false;
   const aliases = new Map<string, string>();
   for (const [handleId, layerName] of Object.entries(handleToLayerName)) {
     const key = handleId.trim().toUpperCase();
@@ -129,7 +131,7 @@ export function rewriteSpatialSqlHandleReferences(
     if (ch === '"' || ch === "`") {
       const token = readQuotedSqlToken(sql, i, ch);
       const mapped = aliases.get(token.content.trim().toUpperCase());
-      out += mapped ? quoteSqlIdentifier(mapped) : sql.slice(i, token.end);
+      out += mapped ? (quoteReplacement ? quoteSqlIdentifier(mapped) : mapped) : sql.slice(i, token.end);
       i = token.end;
       continue;
     }
@@ -139,7 +141,7 @@ export function rewriteSpatialSqlHandleReferences(
       const end = closing === -1 ? sql.length : closing + 1;
       const content = sql.slice(i + 1, closing === -1 ? sql.length : closing);
       const mapped = aliases.get(content.trim().toUpperCase());
-      out += mapped ? quoteSqlIdentifier(mapped) : sql.slice(i, end);
+      out += mapped ? (quoteReplacement ? quoteSqlIdentifier(mapped) : mapped) : sql.slice(i, end);
       i = end;
       continue;
     }
@@ -149,7 +151,7 @@ export function rewriteSpatialSqlHandleReferences(
       while (j < sql.length && /[A-Za-z0-9_$]/.test(sql[j]!)) j += 1;
       const bare = sql.slice(i, j);
       const mapped = aliases.get(bare.toUpperCase());
-      out += mapped ? quoteSqlIdentifier(mapped) : bare;
+      out += mapped ? (quoteReplacement ? quoteSqlIdentifier(mapped) : mapped) : bare;
       i = j;
       continue;
     }

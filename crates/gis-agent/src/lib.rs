@@ -1542,6 +1542,14 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                                 .cloned()
                                 .unwrap_or_else(|| harness::build_spatial_manifest(&out_handle, None, Vec::new()));
                             let report = harness::verify_postflight_step(&step.tool_name, input_count, &manifest);
+                            let verify_passed = report.passed;
+                            let failed_detail = report
+                                .checks
+                                .iter()
+                                .filter(|c| matches!(c.status, harness::VerifierStatus::Fail))
+                                .map(|c| format!("{}: {}", c.name, c.detail))
+                                .collect::<Vec<_>>()
+                                .join("；");
                             self.harness.upsert_manifest(manifest);
                             self.harness.register_lineage(harness::HandleLineage {
                                 handle_id: out_id.clone(),
@@ -1551,13 +1559,54 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                                 tier: harness::execution_tier_for_tool(&step.tool_name),
                                 parent_handles: step.input_handles.clone(),
                                 params: step.args.clone(),
-                                succeeded: true,
+                                succeeded: verify_passed,
                             });
                             self.harness.push_event(harness::HarnessEvent::StepVerified {
                                 step_id: step.step_id.clone(),
                                 output_handle: Some(out_id),
                                 report,
                             });
+                            if !verify_passed {
+                                let preserved_handles: Vec<String> = self
+                                    .handles
+                                    .values()
+                                    .filter(|h| h.is_temp)
+                                    .map(|h| h.id.clone())
+                                    .collect();
+                                let remaining_step_ids: Vec<String> = self
+                                    .plan
+                                    .iter()
+                                    .filter(|s| s.status == PlanStepStatus::Pending)
+                                    .map(|s| s.step_id.clone())
+                                    .collect();
+                                let msg = if failed_detail.is_empty() {
+                                    "Post-flight 空间校验未通过".to_string()
+                                } else {
+                                    failed_detail
+                                };
+                                self.harness.record_step_failure(harness::FailureFrame {
+                                    failed_step_id: step.step_id.clone(),
+                                    step_title: step.title.clone(),
+                                    tier: harness::execution_tier_for_tool(&step.tool_name),
+                                    tool_name: step.tool_name.clone(),
+                                    input_handles: step.input_handles.clone(),
+                                    params: step.args.clone(),
+                                    error_code: "POSTFLIGHT_VERIFY_FAILED".into(),
+                                    error_message: msg.clone(),
+                                    preserved_handles,
+                                    remaining_step_ids,
+                                    auto_repair_attempts: 0,
+                                });
+                                self.log("guard", format!("[POSTFLIGHT_VERIFY_FAILED] {msg}"));
+                                if let Some(s) = self.plan.get_mut(idx) {
+                                    s.status = PlanStepStatus::Failed;
+                                    s.summary = Some(format!("{summary}（Post-flight 校验未通过：{msg}）"));
+                                }
+                                self.log("error", format!("{} post-flight 校验未通过：{msg}", step.tool_name));
+                                self.record_harness_turn("paused_on_error", msg);
+                                self.running = false;
+                                return false;
+                            }
                         }
                     }
                     self.log("step", format!("{} 完成：{}（{} ms）", step.tool_name, summary, dur));
@@ -1696,16 +1745,82 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                     "gis_convex_hull" => "convex_hull",
                     _ => "buffer",
                 };
-                let distance = if op == "buffer" {
+                if op == "buffer" {
                     let meters = step.args.get("distanceMeters").and_then(|v| v.as_f64()).unwrap_or(500.0);
                     let is_geo = h.crs.as_deref().map(|c| c.contains("4326") || c.to_ascii_uppercase().contains("WGS")).unwrap_or(true);
-                    Some(if is_geo { meters / 111_320.0 } else { meters })
-                } else { None };
+                    if is_geo {
+                        // Resolve local UTM zone from layer bbox centroid for true metric buffering on EPSG:4326.
+                        let bbox_opt = self
+                            .harness
+                            .manifests
+                            .get(&h.id)
+                            .and_then(|m| m.bbox)
+                            .or_else(|| {
+                                gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                                    path: h.path.clone(), open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                                })
+                                .ok()
+                                .and_then(|info| {
+                                    info.layers
+                                        .first()
+                                        .and_then(|l| l.extent.as_ref())
+                                        .map(|e| [e.min_x, e.min_y, e.max_x, e.max_y])
+                                })
+                            });
+                        if let Some([min_x, min_y, max_x, max_y]) = bbox_opt {
+                            let lon = (min_x + max_x) * 0.5;
+                            let lat = (min_y + max_y) * 0.5;
+                            if lon.is_finite() && lat.is_finite() && (-180.0..=180.0).contains(&lon) && (-84.0..=84.0).contains(&lat) {
+                                let zone = (((lon + 180.0) / 6.0).floor() as i32).clamp(0, 59) + 1;
+                                let utm_epsg = if lat >= 0.0 { 32600 + zone } else { 32700 + zone };
+                                let utm_in = PathBuf::from(&self.temp_dir).join(format!("{out_id}_utm_in.gpkg"));
+                                let utm_buf = PathBuf::from(&self.temp_dir).join(format!("{out_id}_utm_buf.gpkg"));
+                                let reproject_in = gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                                    input_path: h.path.clone(),
+                                    output_path: utm_in.display().to_string(),
+                                    args: vec!["-f".into(), "GPKG".into(), "-t_srs".into(), format!("EPSG:{utm_epsg}")],
+                                    open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                                });
+                                if reproject_in.is_ok() {
+                                    if let Ok(res) = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                                        operation: "buffer".into(), input_path: utm_in.display().to_string(), output_path: Some(utm_buf.display().to_string()),
+                                        driver_name: Some("GPKG".into()), layer_name: None, output_layer_name: None,
+                                        distance: Some(meters), quad_segs: Some(16), tolerance: None, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
+                                    }) {
+                                        let reproject_back = gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                                            input_path: utm_buf.display().to_string(),
+                                            output_path: out_path.display().to_string(),
+                                            args: vec!["-f".into(), "GPKG".into(), "-t_srs".into(), "EPSG:4326".into()],
+                                            open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
+                                        });
+                                        if reproject_back.is_ok() {
+                                            self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {}", h.label, title_for_tool(&step.tool_name)));
+                                            return Ok((format!("输出 {out_id} · {} 要素（已自动经 EPSG:{utm_epsg} 精确米制缓冲 {meters}m 并转回 EPSG:4326）", res.feature_count), Vec::new()));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let distance = Some(if is_geo { meters / 111_320.0 } else { meters });
+                    let res = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                        operation: "buffer".into(), input_path: h.path.clone(), output_path: Some(out_path.display().to_string()),
+                        driver_name: Some("GPKG".into()), layer_name: None, output_layer_name: None,
+                        distance, quad_segs: Some(16), tolerance: None, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
+                    }).map_err(|e| e.to_string())?;
+                    let warn = if is_geo {
+                        vec!["未能自动重投影至局部 UTM，已降级为按 111320 米/度近似缓冲".into()]
+                    } else {
+                        Vec::new()
+                    };
+                    self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {}", h.label, title_for_tool(&step.tool_name)));
+                    return Ok((format!("输出 {out_id} · {} 要素", res.feature_count), warn));
+                }
                 let tolerance = if op == "simplify" { Some(0.001) } else { None };
                 let res = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
                     operation: op.into(), input_path: h.path.clone(), output_path: Some(out_path.display().to_string()),
                     driver_name: Some("GPKG".into()), layer_name: None, output_layer_name: None,
-                    distance, quad_segs: Some(16), tolerance, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
+                    distance: None, quad_segs: Some(16), tolerance, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
                 }).map_err(|e| e.to_string())?;
                 self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {}", h.label, title_for_tool(&step.tool_name)));
                 Ok((format!("输出 {out_id} · {} 要素", res.feature_count), Vec::new()))
@@ -3080,7 +3195,7 @@ mod tests {
             ),
             (
                 "gis_attribute_filter",
-                Map::from_iter([("where".to_string(), json!("road_class = '主干路'"))]),
+                Map::from_iter([("where".to_string(), json!("road_class = '主干道'"))]),
                 vec!["L2"],
                 true,
             ),

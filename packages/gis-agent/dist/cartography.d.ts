@@ -4,6 +4,17 @@
  * `crates/gis-agent/src/cartography.rs`.
  */
 import type { SpatialManifest } from "./harness.js";
+export interface RenderableGeoJsonLayer {
+    handleId: string;
+    features: Array<{
+        properties?: Record<string, unknown> | null;
+        geometry?: {
+            type?: string;
+            coordinates?: unknown;
+            geometries?: unknown[];
+        } | null;
+    }>;
+}
 export type ClassificationMethod = "single_symbol" | "quantile" | "equal_interval" | "unique_values";
 export type BasemapPreset = "osm_light" | "carto_dark" | "satellite_hybrid" | "none";
 export interface AutoStyleSpec {
@@ -73,4 +84,10 @@ export declare function buildPrintJobSpec(options: {
     basemap?: BasemapPreset;
     outputPath: string;
 }): PrintJobSpecPayload;
+/**
+ * Pure-Node RGBA PNG rasterizer for Web/Standalone thematic map preview & export.
+ * Zero external native dependencies (uses Node built-in `zlib`).
+ */
+export declare function renderThematicMapPng(spec: PrintJobSpecPayload, layers: RenderableGeoJsonLayer[]): Buffer;
+export declare function renderThematicMapSvg(spec: PrintJobSpecPayload, layers: RenderableGeoJsonLayer[]): string;
 //# sourceMappingURL=cartography.d.ts.map

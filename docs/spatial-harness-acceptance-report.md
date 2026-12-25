@@ -1,9 +1,9 @@
 # Spatial Harness 功能测试与验收报告
 
-- 验收日期：2026-12-24 ~ 2026-12-25（Asia/Shanghai）
+- 验收日期：2026-12-24 ~ 2026-12-25（Asia/Shanghai）；**2026-12-25 上午完成第二轮复验**（见第 7 节）
 - 基线文档：`docs/spatial-harness-architecture-and-spec.md`
 - 分支：`ai-spatial-harness`
-- 结论：**通过（附版本边界与遗留说明）**。双端共 137 个自动化测试通过，其中包含真实 GDAL 执行级测试、真实大模型规划 + 真实 G318 数据端到端测试。
+- 结论：**通过**。复验后双端共 **144** 个自动化测试通过（TS 88 + eval 11 + UI 5 + Rust 40），其中包含真实 GDAL 执行级测试、真实大模型规划 + 真实 G318 数据端到端测试。
 
 ## 1. 验收范围与双端归属
 
@@ -19,15 +19,15 @@
 
 | 检查项 | 命令 | 结果 |
 | :--- | :--- | :--- |
-| TS gis-agent 全量单测 | `pnpm vitest run --pool=threads packages/gis-agent/src` | 10 文件 / **84 tests passed** |
+| TS gis-agent 全量单测 | `pnpm vitest run --pool=threads packages/gis-agent/src` | 10 文件 / **88 tests passed**（第二轮复验） |
 | #9 Spatial Eval Harness | `pnpm vitest run --pool=threads tests/spatial-harness-eval/runner.test.ts` | 1 文件 / **11 tests passed**（EVAL-01..10） |
 | Web/UI 状态机单测 | `pnpm --filter @db-studio/gis-agent-ui test` | 1 文件 / **5 tests passed** |
 | 全仓类型检查 | `pnpm run typecheck` | **通过**（全部 11 个 workspace 项目） |
 | gis-agent 构建 | `pnpm --filter @db-studio/gis-agent build` | **通过**（dist 已同步） |
 | standalone Web 壳构建 | `pnpm --filter @db-studio/gis-agent-standalone build` | **通过**（Vite 4979 modules） |
-| Rust gis-agent 单元测试 | `cargo test -p gis-agent --manifest-path crates/Cargo.toml` | **26 passed**（含新增回归） |
-| Rust gis-agent 集成/live | 同上 | `model_plan_live` 1 + `recent_features_live` 4 + **`spatial_harness_live` 5** + **`spatial_harness_model_live` 1** |
-| 原生 RELEASE 构建 | `cargo build --release -p app-native --manifest-path crates/Cargo.toml` | **成功**，`crates/target/release/db-studio-next.exe`（91,080,704 bytes） |
+| Rust gis-agent 单元测试 | `cargo test -p gis-agent --manifest-path crates/Cargo.toml` | **27 passed**（含新增回归） |
+| Rust gis-agent 集成/live | 同上 | `model_plan_live` 1 + `recent_features_live` 4 + **`spatial_harness_live` 7** + **`spatial_harness_model_live` 1** = 13；Rust 合计 **40** |
+| 原生 RELEASE 构建 | `cargo build --release -p app-native --manifest-path crates/Cargo.toml` | **成功**，`crates/target/release/db-studio-next.exe`（91,100,672 bytes，09:17 重建） |
 | diff 自检 | `git diff --check` | **clean** |
 
 > 说明：本机 Vitest 默认 `forks` 池在受限沙箱下会因 `spawn EPERM` 失败，这是环境限制，不是测试失败；最终以线程池 + 正常权限执行，所有用例通过。
@@ -108,13 +108,16 @@
 - 自动分级设色 + 300DPI 出图：Rust `cartography` live 用例实际生成 PNG（首个字节 `89 50 4E 47`，>1KB），`gis_map_auto_style`、`gis_map_render_preview`、`gis_map_export_highres` 全链路通过。
 - Spatial SQL：本地文件 T2 查询、CTE、DDL/注入拦截、`T*` 链式查询通过；未连接 PostGIS 环境的“有库自动下推”路径本机无实例，未做运行验证。
 
-## 5. 版本边界与遗留说明（不阻断本轮验收）
+## 5. 第二轮复验后的版本边界与遗留（2026-12-25 上午）
 
-1. **`[web]` 地图栅格化未实现**：按 SSOT 状态矩阵 Web 仅负责 `buildAutoStyle`/PrintJobSpec（现已实际落盘并给出明确 warning）；PNG/PDF 高清成图只在 `[rust]` 原生版验证通过。若要求 Web 端直接出 PNG，需另立任务接入原生 map-export 或 JS 渲染器。
-2. **PostGIS 空间 SQL 下推**：本机无授权 PostGIS 实例，仅验证了安全校验/引擎选择逻辑；执行路径需在具备库的集成环境复测。
-3. **Post-flight verifier 目前是“校验报告”语义**：会产生 `step_verified` 事件并携带 passed/checks，但不会自动中断/推进失败帧（需由模型或人处理）；这是规范允许的“校验/告警”级别，非本轮新增回归。
-4. **Rust 端地理坐标系下的米制缓冲**沿用既有“按 111320 米/度近似”为度数再缓冲的实现，精度在东西方向随纬度变化；建议对精度敏感的任务显式先 `gis_reproject` 到投影坐标系（本轮已把此提示加入分段护栏）。未改动该既有行为以避免破坏既有测试与工作流。
-5. **UI 视觉/交互**：本轮用类型检查、Vite 构建、UI reducer 单测验证；未做真实桌面窗口的人眼走查与截图验收。
+第一轮列出的前 4 项结构性遗留（Web 栅格化、PostGIS 下推、Post-flight 失败语义、Rust 地理缓冲）已在第二轮补齐并经过测试；第二轮复验又发现并修复了若干新问题（见第 7 节）。剩余边界：
+
+1. **`[web]` PDF 仍未真正生成**：Web 端已内置纯 Node PNG/SVG 渲染；`format=pdf` 时只落盘 `<name>.pdf.png` 与 PrintJobSpec，并返回 warning（现在 `outputPath` 指向真实的 `.pdf.png`，不再指向不存在的 `.pdf`）。矢量 PDF 与底图瓦片由 `[rust]` 原生 map-export 负责。
+2. **Web PNG 为简化主题图**：实心填色/线/点、图例色块、比例尺线、指北针、网格；不绘制标题文字（SVG 有标题）、图例数值标签/比例尺数值，不联网拉底图瓦片。用于预览/视觉质检，不是出版级排版。
+3. **PostGIS 空间 SQL 下推**已实现（TS）：只读鉴权 → schema-qualified 句柄替换 → 列探测 → `ST_AsGeoJSON` 包装 → 物化 `T*` → 关闭 executor。已用 mock executor 验证两条 SQL；本机仍无真实 PostGIS 实例，上线前需在真实库复测一次。
+4. **Post-flight 现在会真正暂停**：`feature_count` 为 0 的向量输出 → step Failed、`step_verified.passed=false`、lineage `succeeded=false`、`POSTFLIGHT_VERIFY_FAILED` FailureFrame 跨轮保留；栅格输出（`featureCount=0` 是占位值）已豁免，不会误报。
+5. **Rust 地理坐标缓冲**已改为局部 UTM 精确米制并回投 EPSG:4326；仅 UTM 路径失败时回退旧的 111320 米/度近似并附 warning。
+6. **UI 视觉/交互**：仍只有 typecheck + Vite 构建 + UI reducer 单测，未做真实桌面窗口的人眼走查与截图验收。
 
 ## 6. 验收产物与命令清单
 
@@ -122,7 +125,7 @@
   - `packages/gis-agent/src/harness-tools.test.ts`（新）
   - `packages/gis-agent/src/engine.test.ts`（+3）
   - `packages/gis-agent/src/session.test.ts`（+1）
-  - `crates/gis-agent/tests/spatial_harness_live.rs`（新，5）
+  - `crates/gis-agent/tests/spatial_harness_live.rs`（新，第二轮 7）
   - `crates/gis-agent/tests/spatial_harness_model_live.rs`（新，1）
 - 复现命令：
 
@@ -137,3 +140,50 @@ node -e "import('./scripts/lib/process-env.mjs').then(async ({withRustToolchain}
 ```
 
 > live 模型测试自动读取 `%APPDATA%\db-studio-next\ai-settings.json`，也可用 `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `OPENAI_MODEL` 覆盖；缺少凭证或样本数据时自动 skip。
+
+## 7. 第二轮复验（2026-12-25 上午）
+
+对“遗留问题修复”逐项复测，先发现 2 个编译错误，修完后全量回归又发现 3 个功能性回归/缺陷并修复：
+
+### R1 编译错误（阻断）
+- `VerifierCheck` 没有 `passed` 字段（只有 `status/name/detail`）：TS `engine.ts` 与 Rust `lib.rs` 的 `!c.passed` 过滤 → 改为 `c.status === "fail"` / `matches!(c.status, VerifierStatus::Fail)`。
+- `PostgisQueryExecutor.close` 是可选方法，TS 直接 `await executor.close()` 报 TS2722 → 改 `await executor.close?.()`。
+
+### R2 Post-flight 失败帧会在回合收尾被清掉（新修逻辑的缺陷）
+- 新代码只 `recordFailure` 并把 lineage 标 `succeeded:false`，但步骤状态仍 `completed`。回合结束时 `hadFailedStep` 只看 `plan.status === "failed"` → 以 `completed` 调 `recordTurn` → FailureFrame 立即被清，跨轮续跑失效；Rust 端也不停止运行，后续 completion 分支同样清帧。
+- 修复：TS 把 step 置 `failed` + summary/warnings 追加校验失败信息；Rust 置 Failed、`running=false` 并 `return false`。
+- 回归测试：TS `engine.test.ts::marks a post-flight verification failure as failed and keeps its FailureFrame`；Rust `spatial_harness_live::postflight_zero_output_marks_failed_and_keeps_failure_frame`。
+
+### R3 栅格输出被误判为零要素失败（全量回归发现）
+- 现象：`datasetHandleFromRasterInfo` 的 `featureCount` 固定为 0 作为占位值；新 post-flight 逻辑把它判 zero-output fail，`runs local raster terrain analysis...` 的 `gis_raster_terrain` 从 Completed 变 Failed。
+- 修复：`verifyPostflightHandle` / `verify_postflight_step` 识别栅格输出（`geometryType === "Raster"` 或 `sourceKind === "raster_file"`）时跳过 feature_count 校验。
+- 回归测试：TS `harness.test.ts::does not treat a raster featureCount placeholder of 0 as zero-output failure`；Rust `harness::tests::postflight_ignores_feature_count_placeholder_for_raster_output`。
+
+### R4 PostGIS 空间 SQL 下推两个真实 bug（审阅 + mock 测试发现）
+- 句柄→schema.table 的替换值已经自带双引号，又被 `rewriteSpatialSqlHandleReferences` 整体 quote → `"""gis"".""roads"""` 非法 SQL。修复：改写器加 `quoteReplacement:false` 选项，PostGIS 用 `quoteSqlIdentifier` 分别 quote 每段，产出 `"gis"."roads"`。
+- 直接把用户 SQL 交给 executor，Postgres 的 geometry 列是 WKB → 物化结果 `geometry=null`。修复：先用 `SELECT * FROM (<sql>) AS q LIMIT 0` 探测列，有几何列则包 `ST_AsGeoJSON(q."geom") AS "__dbstudio_geojson"` + `ST_SRID(...) AS "__dbstudio_srid"`，并跳过 properties 里的原始 geom 列。
+- 回归测试：TS `harness-tools.test.ts::quotes schema-qualified handles and wraps geometry columns with ST_AsGeoJSON`（mock executor，两条 SQL、关闭 executor、输出 GeoJSON 有真实 Polygon）。
+
+### R5 既有 k10 测试夹具与严格校验冲突
+- `k10_core_vector_tools_execute_and_produce_temp_layers` 的 `gis_attribute_filter` 用 `road_class = '主干路'`，但样例数据实际值是 `主干道`，输出 0 要素；在“零产出即失败”的严格 post-flight 语义下该步骤 Failed。按规范零产出应判失败，把夹具改为 `主干道`（匹配真实数据），不放宽校验。
+
+### R6 Web 制图收尾
+- `format=pdf` 原返回不存在的 `.pdf` 路径但实际写 `.pdf.png` → 现在 `outputPath` 指向真实 `.pdf.png`，summary/warning 明确说明 PDF 需 Rust 原生版。
+- `gis_map_render_preview` / `gis_map_export_highres` 的 tool description 仍写着“Web 版仅出规格”，已更新为实际能力（Web PNG/SVG；PDF/底图由 Rust）。
+
+### R7 真实数据复测（Web 新渲染器）
+- 用 `g318_10.tab`（375 个缓冲面）直接调用 TS `gis_map_render_preview` / `gis_map_export_highres`：预览 96DPI **209ms / 14,542 bytes**；高清 300DPI **332ms / 31,675 bytes**，均实际落盘且 PNG 头部正确。渲染图目视可见 318 线形缓冲区、网格、指北针、比例尺线、图例色块。
+
+### 第二轮最终门禁
+
+| 门禁 | 结果 |
+| :--- | :--- |
+| TS gis-agent src | **10 文件 / 88 passed** |
+| Spatial Eval Harness | **11 passed** |
+| UI state | **5 passed** |
+| Rust gis-agent | **27 unit + 1 model_plan_live + 4 recent_features_live + 7 spatial_harness_live + 1 spatial_harness_model_live = 40 passed** |
+| 全仓 `pnpm run typecheck` | 通过（11 workspace） |
+| standalone Vite build | 通过 |
+| `cargo check -p gis-core -p gis-node -p app-native` | 通过 |
+| `cargo build --release -p app-native` | 通过（91,100,672 bytes，09:17:47） |
+| `git diff --check` | clean |

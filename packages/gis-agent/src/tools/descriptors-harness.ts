@@ -3,14 +3,21 @@ import path from "node:path";
 import type { GisToolDescriptor } from "./contracts.js";
 import { createTempVectorOutput } from "./common.js";
 import { buildSpatialManifest } from "../harness.js";
-import { rewriteSpatialSqlHandleReferences, validateSafeSpatialSql } from "../spatial-sql.js";
+import { quoteSqlIdentifier, rewriteSpatialSqlHandleReferences, validateSafeSpatialSql } from "../spatial-sql.js";
 import {
   evaluateMicroOpFeature,
   validateMicroOpSpec,
   type GeometryMetrics,
   type MicroOpSpec,
 } from "../micro-op.js";
-import { buildAutoStyle, buildPrintJobSpec, type BasemapPreset } from "../cartography.js";
+import {
+  buildAutoStyle,
+  buildPrintJobSpec,
+  renderThematicMapPng,
+  renderThematicMapSvg,
+  type BasemapPreset,
+  type RenderableGeoJsonLayer,
+} from "../cartography.js";
 
 function ringAreaAndPerimeter(ring: unknown[]): [number, number, number] {
   const pts: Array<[number, number]> = [];
@@ -122,6 +129,77 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
         const sql = String(args.sql ?? "");
         const plan = validateSafeSpatialSql(sql, handle.kind === "postgis_table", [handle.handleId]);
         if (!handle.resolvedPath) {
+          if (handle.kind === "postgis_table" && handle.connectionId && ctx.resolveConnection && ctx.createPostgisExecutor) {
+            ctx.guard.authorizeConnection(handle.connectionId, "read_only", handle.schema);
+            const conn = await ctx.resolveConnection(handle.connectionId);
+            if (!conn) {
+              throw new Error(`未找到已授权的 PostGIS 连接：${handle.connectionId}`);
+            }
+            const tableName = (handle.tableName ?? handle.layerName ?? handle.handleId).trim();
+            const qualifiedTable = [handle.schema?.trim(), tableName]
+              .filter((part): part is string => Boolean(part))
+              .map(quoteSqlIdentifier)
+              .join(".");
+            const executionSql = rewriteSpatialSqlHandleReferences(plan.normalizedSql, {
+              [handle.handleId]: qualifiedTable,
+            }, { quoteReplacement: false });
+            const executor = await ctx.createPostgisExecutor(conn);
+            try {
+              // PostGIS returns geometry columns as WKB, not GeoJSON. Wrap the
+              // user query so the geometry becomes GeoJSON (same contract as
+              // the existing spatial pushdown executor). Aggregated queries
+              // without a geometry column keep working as plain row results.
+              const geometryColumn = handle.metadata.geometryColumn?.trim() || handle.layerName?.trim() || "geom";
+              const probe = await executor.query(`SELECT * FROM (${executionSql}) AS q LIMIT 0`, { signal: ctx.signal });
+              const probeColumns = Array.isArray(probe.columns) && probe.columns.length > 0
+                ? probe.columns
+                : Object.keys(probe.rows[0] ?? {});
+              const hasGeometry = probeColumns.some((column) => column.toLowerCase() === geometryColumn.toLowerCase());
+              const querySql = hasGeometry
+                ? `SELECT q.*, ST_AsGeoJSON(q.${quoteSqlIdentifier(geometryColumn)}) AS "__dbstudio_geojson", ST_SRID(q.${quoteSqlIdentifier(geometryColumn)}) AS "__dbstudio_srid" FROM (${executionSql}) AS q`
+                : executionSql;
+              const queryRes = await executor.query(querySql, { signal: ctx.signal });
+              const skipColumn = geometryColumn.toLowerCase();
+              const features = queryRes.rows.map((row) => {
+                const props: Record<string, unknown> = {};
+                let geometry: unknown = null;
+                for (const [k, v] of Object.entries(row)) {
+                  if (k === "__dbstudio_geojson" || k === "geojson" || k === "st_asgeojson") {
+                    geometry = typeof v === "string" ? JSON.parse(v) : v;
+                  } else if (k !== "__dbstudio_srid" && k.toLowerCase() !== skipColumn) {
+                    props[k] = v;
+                  }
+                }
+                return { type: "Feature", properties: props, geometry };
+              });
+              const { handle: outHandle } = await createTempVectorOutput(
+                ctx,
+                "gis_spatial_sql",
+                ".geojson",
+                async (outputPath) => {
+                  await writeFile(
+                    outputPath,
+                    JSON.stringify({ type: "FeatureCollection", features }),
+                    "utf8",
+                  );
+                  return ctx.gdal.inspect(outputPath);
+                },
+              );
+              return {
+                summary: `PostGIS 空间 SQL 下推执行完成 → ${outHandle.handleId}（${features.length} 要素）`,
+                outputHandle: outHandle.handleId,
+                data: {
+                  plan: { ...plan, executionSql },
+                  outputHandle: outHandle.handleId,
+                  featureCount: features.length,
+                  engine: "postgis_pushdown",
+                },
+                warnings: [],
+              };
+            } finally {
+              await executor.close?.();
+            }
+          }
           return {
             summary: `空间 SQL 校验通过（引擎：${plan.engine}，PostGIS 下推就绪）`,
             data: { plan },
@@ -264,7 +342,7 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
     {
       name: "gis_map_render_preview",
       risk: "L1",
-      description: "生成轻量无头地图预览 PrintJobSpec（Web 版仅出规格，原生 Rust 版可栅格化成图），用于对话缩略图与 Visual-in-the-Loop 视觉质检。",
+      description: "生成轻量无头地图预览 PNG（Web 端纯 Node 渲染，96 DPI，含图例/指北针/比例尺）与 PrintJobSpec，用于对话缩略图与 Visual-in-the-Loop 视觉质检。",
       inputSchema: {
         type: "object",
         required: ["sourceHandles"],
@@ -292,27 +370,37 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
           basemap: (args.basemap as BasemapPreset | undefined) ?? "osm_light",
           outputPath,
         });
-        // This TypeScript runtime has no native rasterizer (see the SSOT status
-        // matrix: web = buildAutoStyle + harness hooks). Persist the spec as a
-        // real artifact and say so explicitly instead of promising a PNG that
-        // never gets written.
+        const renderLayers: RenderableGeoJsonLayer[] = [];
+        for (const h of handles) {
+          if (!h.resolvedPath) continue;
+          try {
+            let jsonPath = h.resolvedPath;
+            if (!jsonPath.toLowerCase().endsWith(".geojson") && !jsonPath.toLowerCase().endsWith(".json")) {
+              jsonPath = ctx.guard.resolveTempPath(`render_${h.handleId}_${Date.now()}.geojson`);
+              await ctx.gdal.executeOgr2Ogr(["-f", "GeoJSON", jsonPath, h.resolvedPath], { signal: ctx.signal });
+            }
+            const parsed = JSON.parse(await readFile(jsonPath, "utf8")) as { features?: RenderableGeoJsonLayer["features"] };
+            renderLayers.push({ handleId: h.handleId, features: Array.isArray(parsed.features) ? parsed.features : [] });
+          } catch {
+            // Keep rendering remaining layers even if one layer cannot be converted
+          }
+        }
+        const pngBuf = renderThematicMapPng(spec, renderLayers);
+        await writeFile(outputPath, pngBuf);
         const specPath = `${outputPath}.printjob.json`;
         await writeFile(specPath, JSON.stringify(spec, null, 2), "utf8");
-        const warning =
-          "当前 Web 运行时仅生成 PrintJobSpec 并写入 " +
-          specPath +
-          "；PNG/PDF/SVG 栅格化出图由 Rust 原生工作台（map-export）执行。";
         return {
-          summary: `已生成预览出图规格（${handles.length} 个图层，96 DPI，Web 版仅出规格）`,
-          data: { printJobSpec: spec, outputPath, specPath, rendered: false },
-          warnings: [warning],
+          summary: `已生成专题地图预览 PNG（${handles.length} 个图层，96 DPI，${pngBuf.byteLength} bytes）`,
+          outputPath,
+          data: { printJobSpec: spec, outputPath, specPath, rendered: true, bytes: pngBuf.byteLength },
+          warnings: [],
         };
       },
     },
     {
       name: "gis_map_export_highres",
       risk: "L3",
-      description: "生成带底图、标题、图例、比例尺与指北针的高清专题图 PrintJobSpec（L3；Web 版仅出规格，原生 Rust 版可栅格化 PNG/PDF）。",
+      description: "导出带标题、图例、比例尺与指北针的高清专题图（L3；Web 端内置纯 Node 渲染 PNG/SVG，PDF 与底图栅格化由 Rust 原生 map-export 生成）。",
       inputSchema: {
         type: "object",
         required: ["sourceHandles", "title", "outputFilename"],
@@ -350,16 +438,47 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
           basemap: (args.basemap as BasemapPreset | undefined) ?? "osm_light",
           outputPath,
         });
+        const renderLayers: RenderableGeoJsonLayer[] = [];
+        for (const h of handles) {
+          if (!h.resolvedPath) continue;
+          try {
+            let jsonPath = h.resolvedPath;
+            if (!jsonPath.toLowerCase().endsWith(".geojson") && !jsonPath.toLowerCase().endsWith(".json")) {
+              jsonPath = ctx.guard.resolveTempPath(`export_${h.handleId}_${Date.now()}.geojson`);
+              await ctx.gdal.executeOgr2Ogr(["-f", "GeoJSON", jsonPath, h.resolvedPath], { signal: ctx.signal });
+            }
+            const parsed = JSON.parse(await readFile(jsonPath, "utf8")) as { features?: RenderableGeoJsonLayer["features"] };
+            renderLayers.push({ handleId: h.handleId, features: Array.isArray(parsed.features) ? parsed.features : [] });
+          } catch {
+            // Keep exporting remaining layers
+          }
+        }
         const specPath = `${outputPath}.printjob.json`;
         await writeFile(specPath, JSON.stringify(spec, null, 2), "utf8");
-        const warning =
-          "当前 Web 运行时仅生成高清出图 PrintJobSpec 并写入 " +
-          specPath +
-          "；实际 PNG/PDF 栅格化由 Rust 原生工作台（map-export）执行。";
+        const warnings: string[] = [];
+        let bytes = 0;
+        let actualOutputPath = outputPath;
+        if (format === "svg") {
+          const svg = renderThematicMapSvg(spec, renderLayers);
+          await writeFile(outputPath, svg, "utf8");
+          bytes = Buffer.byteLength(svg, "utf8");
+        } else {
+          const pngBuf = renderThematicMapPng(spec, renderLayers);
+          const targetImgPath = format === "pdf" ? `${outputPath}.png` : outputPath;
+          await writeFile(targetImgPath, pngBuf);
+          bytes = pngBuf.byteLength;
+          if (format === "pdf") {
+            actualOutputPath = targetImgPath;
+            warnings.push(`当前 Web 运行时只能生成 PNG 栅格图（${targetImgPath}）与 PrintJobSpec；矢量 PDF 排版由 Rust 原生 map-export 生成。`);
+          }
+        }
         return {
-          summary: `已生成高清专题出图规格：${filename}（${dpi} DPI, ${format.toUpperCase()}，Web 版仅出规格）`,
-          data: { printJobSpec: spec, outputPath, specPath, rendered: false },
-          warnings: [warning],
+          summary: format === "pdf"
+            ? `Web 端已生成高清 PNG 栅格图：${path.basename(actualOutputPath)}（${dpi} DPI，${bytes} bytes）；PDF 需由 Rust 原生版生成`
+            : `已导出高清专题地图：${filename}（${dpi} DPI, ${format.toUpperCase()}，${bytes} bytes）`,
+          outputPath: actualOutputPath,
+          data: { printJobSpec: spec, outputPath: actualOutputPath, specPath, rendered: true, bytes },
+          warnings,
         };
       },
     },

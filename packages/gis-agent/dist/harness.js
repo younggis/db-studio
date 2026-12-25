@@ -167,7 +167,11 @@ export function evaluateSpatialPreflight(toolName, inputManifests) {
 export function verifyPostflightHandle(toolName, inputFeatureCount, outputManifest) {
     const checks = [];
     let passed = true;
-    if (typeof outputManifest.featureCount === "number") {
+    // Raster handles carry no feature count (metadata uses featureCount=0 as a
+    // placeholder); a zero count is only a failure for vector outputs.
+    const isRasterOutput = outputManifest.sourceKind === "raster_file" ||
+        (outputManifest.geometryType ?? "").toLowerCase() === "raster";
+    if (!isRasterOutput && typeof outputManifest.featureCount === "number") {
         if (outputManifest.featureCount === 0) {
             passed = false;
             checks.push({

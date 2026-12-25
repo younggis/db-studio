@@ -213,9 +213,14 @@ describe.skipIf(!realGdalBin)("Spatial Harness Tier 2/3 + cartography tool execu
     const previewSpec = preview.data.printJobSpec as { page: { dpi: number }; layers: unknown[] };
     expect(previewSpec.page.dpi).toBe(96);
     expect(previewSpec.layers).toHaveLength(1);
-    expect(preview.warnings.join(" ")).toContain("PrintJobSpec");
     expect(existsSync(String(preview.data.specPath))).toBe(true);
-    expect(preview.data.rendered).toBe(false);
+    expect(preview.data.rendered).toBe(true);
+    const previewPath = String(preview.data.outputPath);
+    expect(existsSync(previewPath)).toBe(true);
+    const previewPng = readFileSync(previewPath);
+    expect(Array.from(previewPng.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(previewPng.byteLength).toBeGreaterThan(1000);
+    expect(preview.data.bytes).toBe(previewPng.byteLength);
 
     const highres = await registry.execute(
       "gis_map_export_highres",
@@ -226,7 +231,112 @@ describe.skipIf(!realGdalBin)("Spatial Harness Tier 2/3 + cartography tool execu
     expect(highSpec.page.dpi).toBe(300);
     expect(highSpec.output.path.endsWith("thematic.png")).toBe(true);
     expect(existsSync(String(highres.data.specPath))).toBe(true);
-    expect(highres.warnings.join(" ")).toContain("Rust 原生");
+    expect(highres.data.rendered).toBe(true);
+    const highresPath = String(highres.data.outputPath);
+    const highresPng = readFileSync(highresPath);
+    expect(Array.from(highresPng.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    expect(highresPng.byteLength).toBeGreaterThan(1000);
+    expect(highres.data.bytes).toBe(highresPng.byteLength);
+
+    const svg = await registry.execute(
+      "gis_map_export_highres",
+      { sourceHandles: ["L1"], title: "高清 SVG", outputFilename: "thematic.svg", format: "svg", basemap: "none" },
+      ctx,
+    );
+    expect(String(svg.data.outputPath).endsWith("thematic.svg")).toBe(true);
+    const svgText = readFileSync(String(svg.data.outputPath), "utf8");
+    expect(svgText).toContain("<svg");
+    expect(svgText).toContain("<polygon");
+
+    const pdf = await registry.execute(
+      "gis_map_export_highres",
+      { sourceHandles: ["L1"], title: "PDF 回退", outputFilename: "thematic.pdf", format: "pdf", basemap: "none" },
+      ctx,
+    );
+    expect(String(pdf.data.outputPath).endsWith("thematic.pdf.png")).toBe(true);
+    expect(existsSync(String(pdf.data.outputPath))).toBe(true);
+    expect(pdf.warnings.join(" ")).toContain("PDF");
+    expect(pdf.summary).toContain("PDF");
     expect(registry.get("gis_map_export_highres")!.risk).toBe("L3");
   }, 300_000);
+});
+
+describe("Spatial Harness Tier 2 PostGIS pushdown (mock executor)", () => {
+  it("quotes schema-qualified handles and wraps geometry columns with ST_AsGeoJSON", async () => {
+    const calls: string[] = [];
+    let closed = false;
+    const scope = createSessionScope({
+      sessionId: "harness-postgis-sql",
+      sessionTempDir: path.join(root, "pg-temp"),
+      allowedOutputDir: path.join(root, "pg-exports"),
+      authorizedConnections: { "pg-ro": { mode: "read_only", allowedSchemas: ["gis"] } },
+    });
+    scope.activeInputs.set("L1", {
+      handleId: "L1",
+      kind: "postgis_table",
+      displayName: "gis.roads",
+      layerName: "roads",
+      connectionId: "pg-ro",
+      schema: "gis",
+      tableName: "roads",
+      metadata: {
+        driver: "PostgreSQL",
+        geometryType: "Polygon",
+        featureCount: 3,
+        crsCode: "EPSG:4547",
+        crsUnit: "meter",
+        bbox: [500000, 4000000, 510000, 4010000],
+        geometryColumn: "geom",
+        fields: [{ name: "name", type: "String" }],
+      },
+    });
+    const gdal = new GdalService(realGdalEnv);
+    const ctx: GisToolRuntime = {
+      scope,
+      guard: new ScopeGuard(scope),
+      gdal,
+      analysis: {} as never,
+      resolveConnection: async () => ({ host: "h", port: 5432, database: "gis", user: "u", password: "p" }),
+      createPostgisExecutor: async () => ({
+        async query(sql: string) {
+          calls.push(sql);
+          if (sql.includes("LIMIT 0")) return { columns: ["name", "geom"], rows: [], rowCount: 0 };
+          return {
+            columns: ["name", "geom", "__dbstudio_geojson", "__dbstudio_srid"],
+            rows: [{
+              name: "A",
+              geom: "01030000000100000000000000",
+              __dbstudio_geojson: JSON.stringify({ type: "Polygon", coordinates: [[[500000, 4000000], [510000, 4000000], [510000, 4010000], [500000, 4010000], [500000, 4000000]]] }),
+              __dbstudio_srid: 4547,
+            }],
+            rowCount: 1,
+          };
+        },
+        async close() { closed = true; },
+      }),
+    };
+    const registry = createGisToolRegistry();
+    const result = await registry.execute(
+      "gis_spatial_sql",
+      { sourceHandle: "L1", sql: "SELECT name, geom FROM L1 WHERE name = 'L1'" },
+      ctx,
+    );
+    expect(result.outputHandle).toBe("T1");
+    expect(result.data.engine).toBe("postgis_pushdown");
+    expect(result.data.featureCount).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(calls[0]).toContain(`FROM "gis"."roads"`);
+    expect(calls[0]).toContain(`WHERE name = 'L1'`);
+    expect(calls[1]).toContain("ST_AsGeoJSON(q.\"geom\")");
+    expect(calls[1]).not.toContain('""gis""');
+    expect(closed).toBe(true);
+    const out = scope.tempLayers.get("T1")!;
+    const fc = JSON.parse(readFileSync(out.resolvedPath!, "utf8")) as {
+      features: Array<{ properties: Record<string, unknown>; geometry: { type: string } | null }>;
+    };
+    expect(fc.features).toHaveLength(1);
+    expect(fc.features[0]?.properties.name).toBe("A");
+    expect(fc.features[0]?.properties.geom).toBeUndefined();
+    expect(fc.features[0]?.geometry?.type).toBe("Polygon");
+  });
 });

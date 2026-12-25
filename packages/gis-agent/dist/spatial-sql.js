@@ -92,7 +92,8 @@ function readQuotedSqlToken(sql, start, quote) {
  * identifiers) are replaced; single-quoted string literals are copied verbatim
  * so data values such as 'L1' are never touched.
  */
-export function rewriteSpatialSqlHandleReferences(sql, handleToLayerName) {
+export function rewriteSpatialSqlHandleReferences(sql, handleToLayerName, options = {}) {
+    const quoteReplacement = options.quoteReplacement !== false;
     const aliases = new Map();
     for (const [handleId, layerName] of Object.entries(handleToLayerName)) {
         const key = handleId.trim().toUpperCase();
@@ -115,7 +116,7 @@ export function rewriteSpatialSqlHandleReferences(sql, handleToLayerName) {
         if (ch === '"' || ch === "`") {
             const token = readQuotedSqlToken(sql, i, ch);
             const mapped = aliases.get(token.content.trim().toUpperCase());
-            out += mapped ? quoteSqlIdentifier(mapped) : sql.slice(i, token.end);
+            out += mapped ? (quoteReplacement ? quoteSqlIdentifier(mapped) : mapped) : sql.slice(i, token.end);
             i = token.end;
             continue;
         }
@@ -124,7 +125,7 @@ export function rewriteSpatialSqlHandleReferences(sql, handleToLayerName) {
             const end = closing === -1 ? sql.length : closing + 1;
             const content = sql.slice(i + 1, closing === -1 ? sql.length : closing);
             const mapped = aliases.get(content.trim().toUpperCase());
-            out += mapped ? quoteSqlIdentifier(mapped) : sql.slice(i, end);
+            out += mapped ? (quoteReplacement ? quoteSqlIdentifier(mapped) : mapped) : sql.slice(i, end);
             i = end;
             continue;
         }
@@ -134,7 +135,7 @@ export function rewriteSpatialSqlHandleReferences(sql, handleToLayerName) {
                 j += 1;
             const bare = sql.slice(i, j);
             const mapped = aliases.get(bare.toUpperCase());
-            out += mapped ? quoteSqlIdentifier(mapped) : bare;
+            out += mapped ? (quoteReplacement ? quoteSqlIdentifier(mapped) : mapped) : bare;
             i = j;
             continue;
         }

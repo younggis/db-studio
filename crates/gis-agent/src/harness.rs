@@ -673,8 +673,14 @@ pub fn verify_postflight_step(
     let mut checks = Vec::new();
     let mut passed = true;
 
-    // 1. Feature count anomaly check
-    if let Some(out_count) = output_manifest.feature_count {
+    // 1. Feature count anomaly check (vector outputs only; rasters have no
+    // feature count and may report 0 as a placeholder).
+    let is_raster_output = output_manifest.source_kind == "raster_file"
+        || output_manifest
+            .geometry_type
+            .as_deref()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("raster"));
+    if let Some(out_count) = output_manifest.feature_count.filter(|_| !is_raster_output) {
         if out_count == 0 {
             passed = false;
             checks.push(VerifierCheck {
@@ -799,6 +805,17 @@ mod tests {
             .checks
             .iter()
             .any(|c| c.name == "feature_count" && c.status == VerifierStatus::Fail));
+    }
+
+    #[test]
+    fn postflight_ignores_feature_count_placeholder_for_raster_output() {
+        let h = sample_handle("T1", "EPSG:4547", 0, true);
+        let mut m = build_spatial_manifest(&h, None, vec![]);
+        m.geometry_type = Some("Raster".into());
+        m.feature_count = Some(0);
+        let report = verify_postflight_step("gis_raster_terrain", None, &m);
+        assert!(report.passed);
+        assert!(!report.checks.iter().any(|c| c.name == "feature_count"));
     }
 
     #[test]

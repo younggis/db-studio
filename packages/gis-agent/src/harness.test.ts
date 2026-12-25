@@ -6,6 +6,7 @@ import {
   evaluateSpatialPreflight,
   verifyPostflightHandle,
 } from "./harness.js";
+import { buildAutoStyle, buildPrintJobSpec, renderThematicMapPng, renderThematicMapSvg } from "./cartography.js";
 import type { DatasetHandle, SessionScope } from "./types.js";
 
 function makeHandle(
@@ -71,6 +72,21 @@ describe("Spatial Harness P0 Core", () => {
     const report = verifyPostflightHandle("gis_intersect", 100, out);
     expect(report.passed).toBe(false);
     expect(report.checks.some((c) => c.name === "feature_count" && c.status === "fail")).toBe(true);
+  });
+
+  it("does not treat a raster featureCount placeholder of 0 as zero-output failure", () => {
+    const raster = makeHandle("T1", { featureCount: 0 });
+    raster.metadata.geometryType = "Raster";
+    raster.metadata.raster = {
+      width: 4,
+      height: 4,
+      bandCount: 1,
+      bands: [],
+    } as never;
+    const manifest = buildSpatialManifest(raster);
+    const report = verifyPostflightHandle("gis_raster_terrain", undefined, manifest);
+    expect(report.passed).toBe(true);
+    expect(report.checks.some((c) => c.name === "feature_count")).toBe(false);
   });
 
   it("preserves Paused-on-Error failure frame across turns and clears upon completion", () => {
@@ -158,5 +174,42 @@ describe("Spatial Harness P0 Core", () => {
 
     const clean = memory.extractCleanLineageSteps("T3");
     expect(clean.map((n) => n.handleId)).toEqual(["T1", "T2", "T3"]);
+  });
+
+  it("renders real valid PNG and SVG thematic maps in Web runtime without native dependencies", () => {
+    const m = buildSpatialManifest(makeHandle("T1", { crsCode: "EPSG:4326", crsUnit: "degree", bbox: [100, 30, 102, 32] }));
+    const style = buildAutoStyle(m, undefined, "suitability");
+    const spec = buildPrintJobSpec({
+      title: "318国道专题缓冲图",
+      bbox: [100, 30, 102, 32],
+      extentCrs: "EPSG:4326",
+      styles: [style],
+      dpi: 96,
+      format: "png",
+      basemap: "osm_light",
+      outputPath: "preview.png",
+    });
+    const layers = [
+      {
+        handleId: "T1",
+        features: [
+          {
+            properties: { name: "seg-1" },
+            geometry: {
+              type: "Polygon",
+              coordinates: [[[100.2, 30.2], [101.6, 30.2], [101.6, 31.6], [100.2, 31.6], [100.2, 30.2]]],
+            },
+          },
+        ],
+      },
+    ];
+    const png = renderThematicMapPng(spec, layers);
+    expect(png.byteLength).toBeGreaterThan(200);
+    // Standard PNG magic bytes: 89 50 4E 47 0D 0A 1A 0A
+    expect(Array.from(png.subarray(0, 8))).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    const svg = renderThematicMapSvg(spec, layers);
+    expect(svg).toContain("<svg");
+    expect(svg).toContain("<polygon");
+    expect(svg).toContain("318国道专题缓冲图");
   });
 });

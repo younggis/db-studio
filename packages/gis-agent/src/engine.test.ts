@@ -842,4 +842,52 @@ describe.skipIf(!gdalAvailable)("Builtin TS GIS Agent harness integration", () =
     expect(recorder.events.some((event) => event.type === "harness_event" && event.event.type === "guardrail_triggered" && event.event.decision.ruleCode === "BBOX_DISJOINT")).toBe(true);
     expect(recorder.events.some((event) => event.type === "checkpoint_requested")).toBe(false);
   }, 300_000);
+
+  it("marks a post-flight verification failure as failed and keeps its FailureFrame", async () => {
+    const scope = await makeLiveScope("harness-postflight", [{ id: "L1", path: polygonsPath }]);
+    const memory = new SpatialHarnessMemory();
+    const engine = new BuiltinTsAgentEngine({
+      env,
+      modelClient: scriptedModel([
+        {
+          content: "打分",
+          toolCalls: [makeToolCall("c1", "gis_micro_op", {
+            sourceHandle: "L1",
+            spec: {
+              name: "零产出",
+              outputField: "score2",
+              baseValue: 0,
+              rules: [{ kind: "threshold_bonus", field: "value", op: "gt", threshold: 0, delta: 0 }],
+              keepMinValue: 999,
+            },
+          })],
+        },
+        { content: "没有要素通过阈值，已暂停。", toolCalls: [] },
+      ]),
+    });
+    const recorder = recordEvents(engine);
+    const { runId } = await engine.startRun({
+      sessionId: scope.sessionId,
+      userPrompt: "微算子打分",
+      scopeSnapshot: buildScopeSummary(scope),
+      scope,
+      harnessMemory: memory,
+      autoApproveTempSteps: true,
+    });
+    await engine.waitForRun(runId);
+    recorder.dispose();
+
+    expect(engine.getRunSnapshot(runId).plan[0]?.status).toBe("failed");
+    const verified = recorder.events.find(
+      (event): event is Extract<AgentRunEvent, { type: "harness_event" }> =>
+        event.type === "harness_event" && event.event.type === "step_verified",
+    );
+    expect(verified?.event.type === "step_verified" ? verified.event.report.passed : true).toBe(false);
+    const frame = memory.getFailureFrame();
+    expect(frame?.errorCode).toBe("POSTFLIGHT_VERIFY_FAILED");
+    expect(frame?.preservedHandles).toContain("T1");
+    expect(memory.getHandleLineage("T1")?.succeeded).toBe(false);
+    expect(memory.getTurnMemory().at(-1)?.status).toBe("paused_on_error");
+    expect(recorder.events.some((event) => event.type === "harness_event" && event.event.type === "paused_on_error")).toBe(true);
+  }, 300_000);
 });

@@ -383,3 +383,82 @@ fn split_lines_by_length_requires_projection_and_splits_one_km_segments() {
     assert!((total - 2226.39).abs() < 1.0, "total split length must be preserved: {total}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn postflight_zero_output_marks_failed_and_keeps_failure_frame() {
+    let dir = temp_dir("postflight");
+    let path = write_parcels(&dir);
+    let mut session = AgentSession::new();
+    session.register_file(path.display().to_string(), "parcels.geojson");
+    run_one(
+        &mut session,
+        "gis_micro_op",
+        Map::from_iter([
+            ("sourceHandle".to_string(), json!("L1")),
+            (
+                "spec".to_string(),
+                json!({
+                    "name": "零产出",
+                    "outputField": "score2",
+                    "baseValue": 0,
+                    "rules": [{"kind": "threshold_bonus", "field": "score", "op": "gt", "threshold": 0, "delta": 0}],
+                    "keepMinValue": 999
+                }),
+            ),
+        ]),
+        vec!["L1".into()],
+    );
+    let step = &session.plan[0];
+    assert_eq!(step.status, PlanStepStatus::Failed, "summary={:?}", step.summary);
+    assert!(
+        step.summary.clone().unwrap_or_default().contains("Post-flight 校验未通过"),
+        "summary={:?}",
+        step.summary
+    );
+    let out_id = step.output_handle.clone().expect("failed output still has reserved handle");
+    let frame = session
+        .harness
+        .failure_frame
+        .clone()
+        .expect("post-flight failure frame must persist");
+    assert_eq!(frame.error_code, "POSTFLIGHT_VERIFY_FAILED");
+    assert_eq!(frame.tier, gis_agent::harness::ExecutionTier::T3MicroOp);
+    assert!(frame.preserved_handles.contains(&out_id));
+    assert_eq!(
+        session.harness.handle_lineage.get(&out_id).map(|node| node.succeeded),
+        Some(false)
+    );
+    assert_eq!(
+        session.harness.turn_memory.last().map(|entry| entry.status.as_str()),
+        Some("paused_on_error")
+    );
+    assert!(!session.running, "post-flight failure must stop the run");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn geographic_buffer_uses_local_utm_metric_roundtrip() {
+    let dir = temp_dir("utm-buffer");
+    let path = write_parcels(&dir);
+    let mut session = AgentSession::new();
+    session.register_file(path.display().to_string(), "parcels.geojson");
+    run_one(
+        &mut session,
+        "gis_buffer",
+        Map::from_iter([
+            ("sourceHandle".to_string(), json!("L1")),
+            ("distanceMeters".to_string(), json!(100)),
+        ]),
+        vec!["L1".into()],
+    );
+    let step = &session.plan[0];
+    assert_eq!(step.status, PlanStepStatus::Completed, "summary={:?} logs={:#?}", step.summary, session.logs);
+    let summary = step.summary.clone().unwrap_or_default();
+    assert!(summary.contains("精确米制缓冲"), "summary={summary}");
+    assert!(summary.contains("EPSG:326"), "summary={summary}");
+    let out_id = step.output_handle.clone().expect("buffer output handle");
+    let out = session.handles.get(&out_id).expect("buffer output handle registered");
+    assert_eq!(out.feature_count, Some(4), "buffer must keep all 4 parcels");
+    assert!(std::path::Path::new(&out.path).is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}

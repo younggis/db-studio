@@ -972,7 +972,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
             tier: executionTierForTool(toolName),
             parentHandles: step.inputHandles ?? [],
             params: step.args ?? {},
-            succeeded: true,
+            succeeded: verifierReport.passed,
           });
           this.emitEvent({
             type: "harness_event",
@@ -984,12 +984,43 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
               report: verifierReport,
             },
           });
+          if (!verifierReport.passed) {
+            const failedChecks = verifierReport.checks
+              .filter((c) => c.status === "fail")
+              .map((c) => `${c.name}: ${c.detail}`)
+              .join("；");
+            const frame: FailureFrame = {
+              failedStepId: stepId,
+              stepTitle: step.title,
+              tier: executionTierForTool(toolName),
+              toolName,
+              inputHandles: step.inputHandles ?? [],
+              params: step.args ?? {},
+              errorCode: "POSTFLIGHT_VERIFY_FAILED",
+              errorMessage: failedChecks || "Post-flight 空间校验未通过",
+              preservedHandles: [...run.scope.tempLayers.keys()],
+              remainingStepIds: run.plan.filter((s) => s.status === "pending").map((s) => s.stepId),
+              autoRepairAttempts: 0,
+            };
+            run.input.harnessMemory.recordFailure(frame);
+            this.emitEvent({
+              type: "harness_event",
+              runId: run.runId,
+              event: { type: "paused_on_error", frame },
+            });
+            this.log(run, "warn", "guard", `Post-flight 校验未通过，已记录断点 FailureFrame：${frame.errorMessage}`, stepId);
+            // A post-flight failure is a failed step: mark it so the turn is
+            // recorded as paused_on_error instead of being cleared as completed.
+            step.status = "failed";
+            step.summary = `${outcome.summary}（Post-flight 校验未通过：${frame.errorMessage}）`;
+            warnings.push(`Post-flight 校验未通过：${frame.errorMessage}`);
+            this.emitEvent({ type: "plan_updated", runId: run.runId, steps: run.plan });
+          }
         }
       }
       if (run.input.harnessMemory && (toolName === "gis_map_render_preview" || toolName === "gis_map_export_highres")) {
         const previewPath = typeof outcome.data?.outputPath === "string" ? outcome.data.outputPath : "";
-        // Only announce a preview image when the Web runtime actually rendered
-        // one; the TS edition only produces a PrintJobSpec (see status matrix).
+        // Only announce a preview image when it was actually rendered on disk.
         if (previewPath && existsSync(previewPath)) {
           this.emitEvent({
             type: "harness_event",
