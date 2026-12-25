@@ -168,6 +168,7 @@ impl PinnedSessionManager {
                         duration_ms: started.elapsed().as_millis() as u64,
                         command: format!("SELECT {rc}"),
                         preview: None,
+                        graph: None,
                     }
                 } else {
                     let affected = conn.execute(trimmed, [])?;
@@ -179,6 +180,7 @@ impl PinnedSessionManager {
                         duration_ms: started.elapsed().as_millis() as u64,
                         command: format!("OK ({affected})"),
                         preview: None,
+                        graph: None,
                     }
                 }
             }
@@ -422,6 +424,7 @@ impl AsyncPinnedSessionManager {
                     duration_ms: started.elapsed().as_millis() as u64,
                     command: "OK".into(),
                     preview: None,
+                    graph: None,
                 }
             }
             AsyncSessionBackend::Mysql(_pool, conn) => {
@@ -461,6 +464,7 @@ impl AsyncPinnedSessionManager {
                     duration_ms: started.elapsed().as_millis() as u64,
                     command: "OK".into(),
                     preview: None,
+                    graph: None,
                 }
             }
         };

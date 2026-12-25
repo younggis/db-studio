@@ -491,5 +491,6 @@ async fn execute_query_inner(
         } else {
             None
         },
+        graph: None,
     })
 }

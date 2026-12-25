@@ -364,6 +364,7 @@ impl DpiSession {
                     duration_ms: started.elapsed().as_millis() as u64,
                     command: format!("OK ({count})"),
                     preview: None,
+                    graph: None,
                 });
             }
 
@@ -455,6 +456,7 @@ impl DpiSession {
                 duration_ms: started.elapsed().as_millis() as u64,
                 command: format!("SELECT {row_count}"),
                 preview,
+                graph: None,
             })
         }
     }

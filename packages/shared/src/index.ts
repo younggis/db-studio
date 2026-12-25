@@ -145,6 +145,8 @@ export interface QueryResult {
   resultId?: string;
   /** True when large cell payloads (e.g. geometries/blobs) were deferred in the initial table payload. */
   deferredLargeValues?: boolean;
+  /** Optional normalized graph payload for graph-capable engines (e.g. Neo4j). */
+  graph?: QueryResultGraph;
 }
 
 export interface QueryResultBatch {
@@ -192,6 +194,18 @@ export interface TableRowChange {
 }
 
 export { buildTimeRangeSql } from "./time-range.js";
+export {
+  GRAPH_RUST_NODE_LIMIT,
+  GRAPH_WEB_NODE_LIMIT,
+  graphSpatialEdges,
+  normalizeGraphResult,
+  type GraphEdge,
+  type GraphNode,
+  type GraphSpatialEdges,
+  type GraphSpatialLine,
+  type GraphSpatialPoint,
+  type QueryResultGraph,
+} from "./graph.js";
 
 export interface TableInfo {
   timeSeriesKind?: "stable" | "child" | "normal";

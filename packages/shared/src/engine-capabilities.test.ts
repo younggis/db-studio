@@ -9,10 +9,11 @@ import {
 describe("engine-capabilities (dual-edition parity with storage-core)", () => {
   it("enables vector search for PostgreSQL and dedicated vector engines", () => {
     expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsVectorSearch)).toEqual(["postgres", "qdrant", "milvus"]);
-    expect(databaseEngines.some(engine => getEngineCapabilities(engine).supportsGraphView)).toBe(false);
+    expect(databaseEngines.filter(engine => getEngineCapabilities(engine).supportsGraphView)).toEqual(["neo4j"]);
+    expect(getEngineDefaultPort("neo4j")).toBe(7474);
   });
-  it("lists all 24 engines with display names and expected default ports", () => {
-    expect(databaseEngines).toHaveLength(24);
+  it("lists all 25 engines with display names and expected default ports", () => {
+    expect(databaseEngines).toHaveLength(25);
     expect(getEngineDefaultPort("oceanbase")).toBe(2881);
     expect(getEngineDefaultPort("greenplum")).toBe(5432);
     expect(getEngineDefaultPort("tdengine")).toBe(6041);

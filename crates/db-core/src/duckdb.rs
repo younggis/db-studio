@@ -260,6 +260,7 @@ fn execute_query_inner(
                 duration_ms: 0,
                 command: String::new(),
                 preview: None,
+                graph: None,
             });
         }
 
@@ -280,6 +281,7 @@ fn execute_query_inner(
                         duration_ms: started.elapsed().as_millis() as u64,
                         command: String::new(),
                         preview: None,
+                        graph: None,
                     });
                 }
                 return Err(DbError::Query(msg));
@@ -297,6 +299,7 @@ fn execute_query_inner(
                 duration_ms: started.elapsed().as_millis() as u64,
                 command: String::new(),
                 preview: None,
+                graph: None,
             });
         }
 
@@ -359,6 +362,7 @@ fn execute_query_inner(
             duration_ms: started.elapsed().as_millis() as u64,
             command: String::new(),
             preview,
+            graph: None,
         })
     })
 }

@@ -166,6 +166,9 @@ pub enum DatabaseEngine {
     Oceanbase,
     Greenplum,
     Tdengine,
+    Qdrant,
+    Milvus,
+    Neo4j,
     Duckdb,
 }
 
@@ -192,6 +195,9 @@ impl DatabaseEngine {
         Self::Oceanbase,
         Self::Greenplum,
         Self::Tdengine,
+        Self::Qdrant,
+        Self::Milvus,
+        Self::Neo4j,
         Self::Duckdb,
     ];
 
@@ -209,6 +215,9 @@ impl DatabaseEngine {
             Self::Oceanbase => "OceanBase",
             Self::Greenplum => "Greenplum",
             Self::Tdengine => "TDengine",
+            Self::Qdrant => "Qdrant",
+            Self::Milvus => "Milvus",
+            Self::Neo4j => "Neo4j",
             Self::Tidb => "TiDB",
             Self::Clickhouse => "ClickHouse",
             Self::Trino => "Trino / Presto",
@@ -234,6 +243,9 @@ impl DatabaseEngine {
             Self::Oceanbase => Some(2881),
             Self::Greenplum => Some(5432),
             Self::Tdengine => Some(6041),
+            Self::Qdrant => Some(6333),
+            Self::Milvus => Some(19530),
+            Self::Neo4j => Some(7474),
             Self::Tidb => Some(4000),
             Self::Clickhouse => Some(8123),
             Self::Trino => Some(8080),
@@ -445,6 +457,38 @@ impl DatabaseEngine {
                 supports_server_cancel: false,
                 row_count_mode: RowCountMode::HasMoreOnly,
             },
+            Self::Qdrant | Self::Milvus => EngineCapabilities {
+                supports_vector_search: true,
+                supports_graph_view: false,
+                supports_sql: false,
+                supports_dsl: true,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
+            Self::Neo4j => EngineCapabilities {
+                supports_vector_search: false,
+                supports_graph_view: true,
+                supports_sql: true,
+                supports_dsl: false,
+                supports_row_edit: false,
+                supports_ddl_designer: false,
+                supports_gis_import: false,
+                supports_gis_export: false,
+                supports_spatial_index: false,
+                supports_backup_sql: false,
+                supports_schema_sync: false,
+                supports_data_sync: false,
+                supports_server_cancel: false,
+                row_count_mode: RowCountMode::HasMoreOnly,
+            },
             Self::Redis => EngineCapabilities {
                 supports_vector_search: false,
                 supports_graph_view: false,
@@ -639,6 +683,16 @@ impl DatabaseEngine {
                 supports_manual_tx: false,
                 supports_session_monitor: true,
                 supports_kill_query: true,
+                supports_sql_insert_export: false,
+                supports_foreign_keys: false,
+                rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
+                supported_objects: SupportedObjectFlags::default(),
+            },
+            Self::Qdrant | Self::Milvus | Self::Neo4j => CommercialCapabilities {
+                explain_mode: ExplainMode::None,
+                supports_manual_tx: false,
+                supports_session_monitor: false,
+                supports_kill_query: false,
                 supports_sql_insert_export: false,
                 supports_foreign_keys: false,
                 rbac_level: RbacSupportLevel::ReadOnlyOrLimited,
@@ -1477,12 +1531,18 @@ mod tests {
 
     #[test]
     fn engine_capabilities_and_ports_are_consistent() {
-        assert_eq!(DatabaseEngine::ALL.len(), 22);
+        assert_eq!(DatabaseEngine::ALL.len(), 25);
         assert_eq!(DatabaseEngine::Doris.default_port(), Some(9030));
         assert_eq!(DatabaseEngine::Starrocks.default_port(), Some(9030));
         assert_eq!(DatabaseEngine::Oceanbase.default_port(), Some(2881));
         assert_eq!(DatabaseEngine::Greenplum.default_port(), Some(5432));
         assert_eq!(DatabaseEngine::Tdengine.default_port(), Some(6041));
+        assert_eq!(DatabaseEngine::Qdrant.default_port(), Some(6333));
+        assert_eq!(DatabaseEngine::Milvus.default_port(), Some(19530));
+        assert_eq!(DatabaseEngine::Neo4j.default_port(), Some(7474));
+        assert!(DatabaseEngine::Qdrant.capabilities().supports_vector_search);
+        assert!(DatabaseEngine::Milvus.capabilities().supports_vector_search);
+        assert!(DatabaseEngine::Neo4j.capabilities().supports_graph_view);
         assert_eq!(DatabaseEngine::Tidb.default_port(), Some(4000));
         assert_eq!(DatabaseEngine::Clickhouse.default_port(), Some(8123));
         assert_eq!(DatabaseEngine::Trino.default_port(), Some(8080));

@@ -24,3 +24,13 @@ QueryResult 保留 columns、rows、预览和导出语义。新增可选 graph�
 packages/database 和 crates/db-core 分发协议，packages/core、apps/tauri-sidecar、src-tauri 传递结果，apps/desktop 和 crates/app-native 提供连接、树、编辑器、结果和地图。packages/ai 与 crates/ai-core 复用用户配置。地理结果转点与方向线。Web 保持 1000 行 / 16 MiB，图 200 节点，Rust 图 500 节点，显示截断。原生后台 Barnes-Hut 迭代，网格拾取，按缩放显示标签。
 
 各阶段依次验证 pnpm run typecheck、build、test 及 app-native check、db-core test。区分模拟协议与真库测试。逐阶段登记 feature-inventory.md，保留 legacy 编译参数。
+
+## [shared] Phase 3 补齐与 Phase 4 图契约
+
+Phase 3 在 Rust 端与 Web 端对齐 Qdrant（6333）和 Milvus（19530）：`EngineCapabilities` 两者 `supports_vector_search=true`、`supports_sql=false`、`supports_dsl=true`、`row_count_mode=has-more-only`，公共契约由 `tests/fixtures/engine-contract.json` 同时校验 `packages/shared` 与 `crates/storage-core`。Qdrant 使用 `/collections`、`/points/scroll`、`/points/query` 与 `api-key`；Milvus 使用 `/v2/vectordb/collections/list|describe`、`/entities/query|search`、`dbName` 与 Bearer token。响应检查状态与业务错误码，限制响应体并隐藏凭据。
+
+Phase 4 新增 `neo4j / Neo4j`（7474），`supports_graph_view=true`、`supports_dsl=true`、`supports_vector_search=false`、`row_count_mode=has-more-only`。通过 HTTP Transactional Cypher API `POST /db/{database}/tx/commit` 执行 Cypher，Basic 认证，数据库名可选（默认 `neo4j`）；对象树目录使用 `db.labels()`、`db.relationshipTypes()`、`db.propertyKeys()`、`SHOW INDEXES`、`SHOW CONSTRAINTS`（兼容旧版 `db.indexes()` / `db.constraints()`），节点类型右键生成 `MATCH (n:Label) RETURN n LIMIT 25` 草稿。
+
+`QueryResult` 新增可选 `graph?: { nodes, edges, truncated }`：`nodes` 为 `{id:string, labels:string[], properties:object}`，`edges` 为 `{id:string, source:string, target:string, type:string, properties:object}`。双端共享归一化函数：节点按字符串 ID 去重、过滤悬空边、按上限截断并置 `truncated=true`；保留 `columns + rows`，表格与 CSV/JSON 导出语义不变。`graphSpatialEdges` 从节点属性（`lat/lon`、`latitude/longitude`、GeoJSON Point、WKT POINT）生成地图点与带方向的边连线，供「地图预览」Tab 使用。
+
+Web 图谱视图上限 200 节点；Rust 图谱视图上限 500 节点并提示截断。`rust` 版复用 GPU 画布与视口平移缩放，后台线程 Barnes-Hut 四叉树力导向布局（O(N log N)）分帧迭代，网格拾取、LOD 缩放标签、点击查看属性与双击一度邻居展开；`web` 版提供轻量图谱 Tab（缩放 LOD、属性查看、一度邻居展开）。两版均在结果区按 `supportsGraphView` 门控显示，无图数据时隐藏。

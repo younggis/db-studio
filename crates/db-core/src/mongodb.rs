@@ -165,6 +165,7 @@ pub async fn run_command(
             duration_ms: started.elapsed().as_millis() as u64,
             command: "COMMAND".into(),
             preview: None,
+            graph: None,
         });
     }
     let columns: Vec<String> = obj.keys().cloned().collect();
@@ -176,6 +177,7 @@ pub async fn run_command(
         duration_ms: started.elapsed().as_millis() as u64,
         command: "COMMAND".into(),
         preview: None,
+        graph: None,
     })
 }
 

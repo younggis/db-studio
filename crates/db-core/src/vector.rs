@@ -156,6 +156,7 @@ pub async fn search(
             omitted_rows,
             total_bytes,
         }),
+        graph: None,
     })
 }
 

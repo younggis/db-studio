@@ -34,6 +34,9 @@ pub fn quote_qualified(engine: DatabaseEngine, schema: &str, name: &str) -> Stri
 }
 
 pub fn build_preview_sql(engine: DatabaseEngine, schema: &str, table: &str, limit: usize) -> String {
+    if db_core::collections::supports(engine) {
+        return db_core::collections::preview(engine, table);
+    }
     let q = quote_qualified(engine, schema, table);
     match engine {
         DatabaseEngine::Sqlserver => format!("SELECT TOP {limit} * FROM {q};"),
@@ -187,6 +190,7 @@ pub fn build_maintenance_drafts(
             ("GATHER STATS", format!("EXEC DBMS_STATS.GATHER_TABLE_STATS('{schema}', '{table}');")),
         ],
         DatabaseEngine::Mongodb
+        | DatabaseEngine::Qdrant
         | DatabaseEngine::Elasticsearch
         | DatabaseEngine::Trino
         | DatabaseEngine::Hive
@@ -295,6 +299,7 @@ pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &st
             format!("SHOW CREATE VIEW {};", quote_qualified(engine, schema, view))
         }
         DatabaseEngine::Mongodb
+        | DatabaseEngine::Qdrant
         | DatabaseEngine::Elasticsearch
         | DatabaseEngine::Redis
         | DatabaseEngine::Duckdb => String::new(),
@@ -333,6 +338,7 @@ pub fn build_spatial_index_diagnostic_sql(
         | DatabaseEngine::Trino
         | DatabaseEngine::Hive
         | DatabaseEngine::Mongodb
+        | DatabaseEngine::Qdrant
         | DatabaseEngine::Elasticsearch
         | DatabaseEngine::Redis
         | DatabaseEngine::Duckdb => String::new(),
@@ -2434,6 +2440,7 @@ mod tests {
             duration_ms: 1,
             command: "SELECT".into(),
             preview: None,
+            graph: None,
         };
         let filtered = vec![1usize, 0usize];
 

@@ -358,6 +358,7 @@ pub async fn explain_query(
                     duration_ms: 0,
                     command: batch,
                     preview: None,
+                    graph: None,
                 });
             let text = res
                 .rows

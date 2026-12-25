@@ -1474,6 +1474,7 @@ pub(crate) fn resp_to_query_result(
         duration_ms,
         command: command_label,
         preview,
+        graph: None,
     }
 }
 

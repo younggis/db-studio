@@ -290,6 +290,7 @@ async fn execute_sql(
         } else {
             None
         },
+        graph: None,
     })
 }
 
@@ -391,6 +392,7 @@ pub async fn execute_dsl(
         } else {
             None
         },
+        graph: None,
     })
 }
 

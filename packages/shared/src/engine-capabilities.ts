@@ -195,6 +195,20 @@ const ENGINE_CAPABILITIES: Record<DatabaseEngine, BaseCapabilities> = {
     supportsServerCancel: false,
     rowCountMode: "has-more-only",
   },
+  neo4j: {
+    supportsSql: true,
+    supportsDsl: false,
+    supportsRowEdit: false,
+    supportsDdlDesigner: false,
+    supportsGisImport: false,
+    supportsGisExport: false,
+    supportsSpatialIndex: false,
+    supportsBackupSql: false,
+    supportsSchemaSync: false,
+    supportsDataSync: false,
+    supportsServerCancel: false,
+    rowCountMode: "has-more-only",
+  },
   clickhouse: {
     supportsSql: true,
     supportsDsl: false,
@@ -310,6 +324,7 @@ const ENGINE_DISPLAY_NAMES: Record<DatabaseEngine, string> = {
   tdengine: "TDengine",
   qdrant: "Qdrant",
   milvus: "Milvus",
+  neo4j: "Neo4j",
   tidb: "TiDB",
   clickhouse: "ClickHouse",
   trino: "Trino / Presto",
@@ -337,6 +352,7 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
   tdengine: 6041,
   qdrant: 6333,
   milvus: 19530,
+  neo4j: 7474,
   tidb: 4000,
   clickhouse: 8123,
   trino: 8080,
@@ -350,7 +366,11 @@ const ENGINE_DEFAULT_PORTS: Record<DatabaseEngine, number | null> = {
 };
 
 export function getEngineCapabilities(engine: DatabaseEngine): EngineCapabilities {
-  return { ...ENGINE_CAPABILITIES[engine], supportsVectorSearch: engine === "postgres" || engine === "qdrant" || engine === "milvus", supportsGraphView: false };
+  return {
+    ...ENGINE_CAPABILITIES[engine],
+    supportsVectorSearch: engine === "postgres" || engine === "qdrant" || engine === "milvus",
+    supportsGraphView: engine === "neo4j",
+  };
 }
 
 export function getEngineDisplayName(engine: DatabaseEngine): string {

@@ -18,5 +18,9 @@
   {
     "engine": "milvus", "name": "Milvus", "port": 19530, "rowCountMode": "has-more-only",
     "enabled": ["dsl", "vector_search"]
+  },
+  {
+    "engine": "neo4j", "name": "Neo4j", "port": 7474, "rowCountMode": "has-more-only",
+    "enabled": ["sql", "graph_view"]
   }
 ]

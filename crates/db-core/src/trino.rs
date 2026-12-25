@@ -301,6 +301,7 @@ async fn execute_query_inner(
         duration_ms: started.elapsed().as_millis() as u64,
         command: format!("SELECT {row_count}"),
         preview,
+        graph: None,
     })
 }
 

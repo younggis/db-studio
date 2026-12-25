@@ -203,6 +203,16 @@ const COMMERCIAL_CAPABILITIES: Record<DatabaseEngine, CommercialCapabilities> = 
     rbacLevel: "read-only-or-limited",
     supportedObjects: NO_OBJECTS,
   },
+  neo4j: {
+    explainMode: "none",
+    supportsManualTx: false,
+    supportsSessionMonitor: false,
+    supportsKillQuery: false,
+    supportsSqlInsertExport: false,
+    supportsForeignKeys: false,
+    rbacLevel: "read-only-or-limited",
+    supportedObjects: NO_OBJECTS,
+  },
   doris: {
     explainMode: "text-only",
     supportsManualTx: false,

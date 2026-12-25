@@ -158,6 +158,7 @@ mod tests {
             duration_ms: 1,
             command: "SELECT 2".into(),
             preview: None,
+            graph: None,
         }
     }
 

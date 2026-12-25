@@ -151,6 +151,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
             duration_ms: 0,
             command: "EMPTY".into(),
             preview: None,
+            graph: None,
         });
     }
 
@@ -176,6 +177,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
             duration_ms: started.elapsed().as_millis() as u64,
             command,
             preview: None,
+            graph: None,
         });
     }
 
@@ -222,6 +224,7 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
         } else {
             None
         },
+        graph: None,
     })
 }
 

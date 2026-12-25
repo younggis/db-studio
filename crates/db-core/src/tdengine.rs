@@ -62,6 +62,7 @@ fn parse(bytes: &[u8], limit: usize) -> Result<QueryResult> {
             omitted_rows: omitted,
             total_bytes: bytes.len(),
         }),
+        graph: None,
     })
 }
 

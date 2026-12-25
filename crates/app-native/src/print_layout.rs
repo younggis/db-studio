@@ -7875,6 +7875,7 @@ mod tests {
             duration_ms: 5,
             command: "SELECT".into(),
             preview: None,
+            graph: None,
         };
 
         let staged = stage_sql_query_result_to_geojsonl(&qr, "geom").expect("stage geojsonl");

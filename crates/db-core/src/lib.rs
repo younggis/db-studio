@@ -22,6 +22,7 @@ pub mod elasticsearch;
 pub mod er_model;
 pub mod explain;
 pub mod export;
+pub mod graph;
 pub mod mongodb;
 pub mod monitor;
 pub mod mysql;
@@ -30,6 +31,8 @@ pub mod opengauss_auth;
 pub mod oracle;
 pub mod postgres;
 pub mod vector;
+pub mod collections;
+pub(crate) mod rest;
 pub mod query_builder;
 pub mod rbac;
 pub mod redis;
@@ -154,6 +157,8 @@ pub struct QueryResult {
     pub command: String,
     #[serde(default)]
     pub preview: Option<QueryPreviewMeta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph: Option<graph::QueryResultGraph>,
 }
 
 /// Memory-compact flat row-major table storage (`values[row * cols + col]`).
@@ -350,6 +355,15 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "Trino REST API connection succeeded".into(),
             })
         }
+        DatabaseEngine::Qdrant => {
+            collections::list_tables(profile, 1).await?;
+            Ok(ConnectionTestResult {
+                ok: true, engine: profile.engine,
+                version: format!("{} REST", profile.engine.display_name()),
+                latency_ms: started.elapsed().as_millis() as u64,
+                message: "Collections API connected".into(),
+            })
+        }
         DatabaseEngine::Elasticsearch => {
             let version = elasticsearch::es_version(profile).await?;
             Ok(ConnectionTestResult {
@@ -413,6 +427,7 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "Redis connection succeeded".into(),
             })
         }
+        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
     }
 }
 
@@ -441,6 +456,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Tdengine => tdengine::list_schemas(profile).await,
         DatabaseEngine::Clickhouse => clickhouse::list_schemas(profile).await,
         DatabaseEngine::Trino => trino::list_schemas(profile).await,
+        DatabaseEngine::Qdrant => Ok(vec!["Collections".into()]),
         DatabaseEngine::Elasticsearch => elasticsearch::list_schemas(profile).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_schemas(profile).await,
@@ -448,6 +464,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Mongodb => mongodb::list_databases(profile).await,
         DatabaseEngine::Oracle => oracle::list_schemas(profile).await,
         DatabaseEngine::Redis => redis::list_schemas_with_sni(profile, original_host.as_deref(), tunneled).await,
+        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
     }
 }
 
@@ -486,6 +503,7 @@ pub async fn list_tables(
         DatabaseEngine::Tdengine => tdengine::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Clickhouse => clickhouse::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Trino => trino::list_tables(profile, &schema, limit).await,
+        DatabaseEngine::Qdrant => collections::list_tables(profile, limit).await,
         DatabaseEngine::Elasticsearch => elasticsearch::list_tables(profile, limit).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_tables(profile, &schema, limit).await,
@@ -495,6 +513,7 @@ pub async fn list_tables(
         DatabaseEngine::Redis => {
             redis::list_tables_with_sni(profile, original_host.as_deref(), tunneled, &schema, limit).await
         }
+        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
     }
 }
 
@@ -534,6 +553,7 @@ pub async fn list_columns(
         DatabaseEngine::Tdengine => tdengine::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Clickhouse => clickhouse::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Trino => trino::list_columns(profile, &schema, &table).await,
+        DatabaseEngine::Qdrant => collections::list_columns(profile, &table).await,
         DatabaseEngine::Elasticsearch => elasticsearch::list_columns(profile, &table).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_columns(profile, &schema, &table).await,
@@ -543,6 +563,7 @@ pub async fn list_columns(
         DatabaseEngine::Redis => {
             redis::list_columns_with_sni(profile, original_host.as_deref(), tunneled, &schema, &table).await
         }
+        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
     }
 }
 
@@ -812,8 +833,9 @@ fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
         DatabaseEngine::Clickhouse => ["Int64", "Bool", "Float64", "String", "String"][kind].into(),
         DatabaseEngine::Sqlserver => ["BIGINT", "BIT", "FLOAT", "VARBINARY(MAX)", "NVARCHAR(MAX)"][kind].into(),
         DatabaseEngine::Oracle | DatabaseEngine::Dm8 => ["NUMBER", "NUMBER(1)", "BINARY_DOUBLE", "BLOB", "CLOB"][kind].into(),
-        DatabaseEngine::Mongodb | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Qdrant | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
         DatabaseEngine::Tdengine => "VARCHAR(4096)".into(),
+        _ => "TEXT".into(),
     }
 }
 
@@ -863,6 +885,7 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Tdengine => tdengine::execute_query_full(profile, &sql).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query_full(profile, &sql).await,
         DatabaseEngine::Trino => trino::execute_query_full(profile, &sql).await,
+        DatabaseEngine::Qdrant => collections::execute(profile, &sql, usize::MAX).await,
         DatabaseEngine::Elasticsearch => elasticsearch::execute_query(profile, &sql, usize::MAX / 4).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::execute_query_full(profile, &sql).await,
@@ -872,6 +895,7 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Redis => {
             redis::execute_query_full_with_sni(profile, original_host.as_deref(), tunneled, &sql).await
         }
+        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
     }
 }
 
@@ -910,6 +934,7 @@ pub async fn execute_query(
         DatabaseEngine::Tdengine => tdengine::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Trino => trino::execute_query(profile, &sql, max_rows).await,
+        DatabaseEngine::Qdrant => collections::execute(profile, &sql, max_rows).await,
         DatabaseEngine::Elasticsearch => elasticsearch::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::execute_query(profile, &sql, max_rows).await,
@@ -919,6 +944,7 @@ pub async fn execute_query(
         DatabaseEngine::Redis => {
             redis::execute_query_with_sni(profile, original_host.as_deref(), tunneled, &sql, max_rows).await
         }
+        other => Err(DbError::Unsupported(format!("{:?} 驱动接入中", other))),
     }
 }
 

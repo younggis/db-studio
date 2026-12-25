@@ -23,4 +23,5 @@ export const databaseEngines = [
   "tdengine",
   "qdrant",
   "milvus",
+  "neo4j",
 ] as const;
