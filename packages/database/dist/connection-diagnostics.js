@@ -16,6 +16,12 @@ const ENGINE_LABELS = {
     trino: "Trino",
     elasticsearch: "Elasticsearch",
     dm8: "达梦 DM8",
+    oceanbase: "OceanBase",
+    greenplum: "Greenplum",
+    tdengine: "TDengine",
+    qdrant: "Qdrant",
+    milvus: "Milvus",
+    neo4j: "Neo4j",
 };
 const DEFAULT_PORTS = {
     mongodb: 27017,
@@ -28,6 +34,12 @@ const DEFAULT_PORTS = {
     clickhouse: 8123,
     trino: 8080,
     elasticsearch: 9200,
+    oceanbase: 2881,
+    greenplum: 5432,
+    tdengine: 6041,
+    qdrant: 6333,
+    milvus: 19530,
+    neo4j: 7474,
 };
 function engineLabel(engine) {
     return ENGINE_LABELS[engine.toLowerCase()] ?? engine;
