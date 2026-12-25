@@ -1,10 +1,6 @@
-// Source composition root (phase 0 fallback + phase 3).
-// The preserved Vite entry chunk bootstraps App with its own bundled React
-// instance and QueryClientProvider; importing it as a side effect keeps a
-// single dispatcher. Phase 3 panels are mounted in a SEPARATE React root so
-// they share the app's React instance (via the alias bridge) without nesting
-// a second QueryClientProvider around the compiled App.
-import "./vendor/index-DQQUtUzE.css";
+// Pure source composition root (Phase-0 vendor shell removed).
+// Single real React 19 instance shared by AppSource and all workbench overlays.
+import "./legacy-base.css";
 import "./phase3-launcher.css";
 import "./object-tree.css";
 import "./design-system.css";
@@ -26,7 +22,13 @@ import "./safe-select.css";
 import "./product-skin.css";
 import "./window-menu.css";
 import "./legacy-lite.css";
-import "./vendor/index-CLh2VPBN.js";
+
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { ConfigProvider } from "antd";
+import zhCN from "antd/locale/zh_CN";
+import ReactDOM from "react-dom/client";
+import App from "./AppSource";
+import PanelErrorBoundary from "./PanelErrorBoundary";
 import { mountWindowMenu } from "./window-menu";
 import { installGlobalCrashHandlers } from "./crash-guard";
 import { applyLegacyLiteClass } from "./legacy-lite";
@@ -35,8 +37,28 @@ installGlobalCrashHandlers();
 applyLegacyLiteClass();
 mountWindowMenu();
 
-// Phase3Launcher is loaded lazily after the App chunk has initialised so both
-// roots use the same bundled React instance.
+const queryClient = new QueryClient({
+  defaultOptions: {
+    queries: {
+      staleTime: 15_000,
+      refetchOnWindowFocus: false,
+      retry: 1,
+    },
+  },
+});
+
+const rootEl = document.getElementById("root")!;
+ReactDOM.createRoot(rootEl).render(
+  <QueryClientProvider client={queryClient}>
+    <ConfigProvider locale={zhCN}>
+      <PanelErrorBoundary context="DB Studio 工作台">
+        <App />
+      </PanelErrorBoundary>
+    </ConfigProvider>
+  </QueryClientProvider>,
+);
+
+// Mount workbench overlays cleanly on the same React instance.
 void import("./Phase3Launcher").then(({ mountPhase3Launcher }) => mountPhase3Launcher());
 void import("./GisPageOverlay").then(({ mountGisPageOverlay }) => mountGisPageOverlay());
 void import("./RemoteNetDiagOverlay").then(({ mountRemoteNetDiagOverlay }) => mountRemoteNetDiagOverlay());

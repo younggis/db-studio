@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
 import { createPortal } from "react-dom";
-import { useMonaco } from "./vendor/index-SBiI3Tbs.js";
+import { useMonaco } from "@monaco-editor/react";
 import { Dropdown, type MenuProps } from "antd";
 import { WbToolButton } from "./workbench/Workbench";
 import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, ChevronDown, DatabaseZap, GitCompareArrows, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";

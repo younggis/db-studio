@@ -1,6 +1,6 @@
-// Reconstructed from vendor chunk GisControls-BDJ9TlCV.js.
+// Pure Ant Design GIS controls (vendor-free).
 import type { ComponentProps } from "react";
-import { Checkbox, Progress } from "./vendor-compat";
+import { Checkbox, Progress } from "antd";
 
 type CheckboxProps = ComponentProps<typeof Checkbox>;
 type ProgressProps = ComponentProps<typeof Progress>;

@@ -64,6 +64,7 @@ const result = await build({
   sourcemap: false,
   minifyWhitespace: true,
   minifySyntax: true,
+  minifyIdentifiers: true,
   external: legacy ? [...nativeDrivers, "better-sqlite3"] : nativeDrivers,
   alias: legacy
     ? { ...workspace, "node:sqlite": path.join(here, "sqlite-legacy.mjs") }

@@ -1,7 +1,7 @@
-// Reconstructed from vendor chunk LazyDataTable-V-hIe1N7.js.
-import type { ComponentProps } from "react";
-import { DataTable } from "./vendor-compat";
+// Pure Ant Design lazy data table wrapper (vendor-free).
+import { Table } from "antd";
+import type { TableProps } from "antd";
 
-export default function LazyDataTable(props: ComponentProps<typeof DataTable>) {
-  return <DataTable {...props} />;
+export default function LazyDataTable<RecordType extends object = any>(props: TableProps<RecordType>) {
+  return <Table<RecordType> {...props} />;
 }
