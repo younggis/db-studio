@@ -2,24 +2,26 @@
   order: 1;
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 5px;
   min-width: 0;
   margin-inline-start: 4px;
   padding-inline-start: 8px;
   border-inline-start: 1px solid var(--wb-border);
+  overflow-x: auto;
+  scrollbar-width: none;
 }
+.topbar .phase3-launcher::-webkit-scrollbar { display: none; }
 .topbar .topbar-actions { order: 2; flex-shrink: 0; }
 .phase3-tool-group { display: inline-flex; flex: none; align-items: center; gap: 2px; }
 .phase3-tool-divider { width: 1px; height: 18px; flex: 0 0 1px; background: var(--wb-border-strong); }
 .topbar .phase3-tool-divider { background: var(--wb-header-border); }
-.phase3-launcher .wb-tool-btn { flex: none; padding-inline: 6px; }
-.phase3-launcher .wb-tool-btn svg { width: 16px; height: 16px; }
+.phase3-launcher .wb-tool-btn { flex: none; padding-inline: 5px; }
+.phase3-launcher .wb-tool-btn svg { width: 15px; height: 15px; }
 .phase3-launcher .wb-tool-btn:not(:disabled) svg { color: currentColor; }
 
-@media (max-width: 1120px) {
-  .phase3-launcher .wb-tool-btn > span { display: none; }
+@media (max-width: 1460px) {
+  .phase3-launcher .wb-tool-btn:not(.phase3-more-btn) > span { display: none; }
 }
 @media (max-width: 800px) {
-  .topbar .phase3-launcher { overflow-x: auto; }
   .topbar .env-label { display: none; }
 }
