@@ -355,11 +355,16 @@ pub async fn test_connection(profile: &ConnectionProfile) -> Result<ConnectionTe
                 message: "Trino REST API connection succeeded".into(),
             })
         }
-        DatabaseEngine::Qdrant => {
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => {
             collections::list_tables(profile, 1).await?;
             Ok(ConnectionTestResult {
-                ok: true, engine: profile.engine,
-                version: format!("{} REST", profile.engine.display_name()),
+                ok: true,
+                engine: profile.engine,
+                version: if profile.engine == DatabaseEngine::Milvus {
+                    "Milvus REST v2".into()
+                } else {
+                    "Qdrant REST".into()
+                },
                 latency_ms: started.elapsed().as_millis() as u64,
                 message: "Collections API connected".into(),
             })
@@ -456,7 +461,7 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
         DatabaseEngine::Tdengine => tdengine::list_schemas(profile).await,
         DatabaseEngine::Clickhouse => clickhouse::list_schemas(profile).await,
         DatabaseEngine::Trino => trino::list_schemas(profile).await,
-        DatabaseEngine::Qdrant => Ok(vec!["Collections".into()]),
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => Ok(vec!["Collections".into()]),
         DatabaseEngine::Elasticsearch => elasticsearch::list_schemas(profile).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_schemas(profile).await,
@@ -503,7 +508,7 @@ pub async fn list_tables(
         DatabaseEngine::Tdengine => tdengine::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Clickhouse => clickhouse::list_tables(profile, &schema, limit).await,
         DatabaseEngine::Trino => trino::list_tables(profile, &schema, limit).await,
-        DatabaseEngine::Qdrant => collections::list_tables(profile, limit).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::list_tables(profile, limit).await,
         DatabaseEngine::Elasticsearch => elasticsearch::list_tables(profile, limit).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_tables(profile, &schema, limit).await,
@@ -553,7 +558,7 @@ pub async fn list_columns(
         DatabaseEngine::Tdengine => tdengine::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Clickhouse => clickhouse::list_columns(profile, &schema, &table).await,
         DatabaseEngine::Trino => trino::list_columns(profile, &schema, &table).await,
-        DatabaseEngine::Qdrant => collections::list_columns(profile, &table).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::list_columns(profile, &table).await,
         DatabaseEngine::Elasticsearch => elasticsearch::list_columns(profile, &table).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::list_columns(profile, &schema, &table).await,
@@ -833,7 +838,7 @@ fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
         DatabaseEngine::Clickhouse => ["Int64", "Bool", "Float64", "String", "String"][kind].into(),
         DatabaseEngine::Sqlserver => ["BIGINT", "BIT", "FLOAT", "VARBINARY(MAX)", "NVARCHAR(MAX)"][kind].into(),
         DatabaseEngine::Oracle | DatabaseEngine::Dm8 => ["NUMBER", "NUMBER(1)", "BINARY_DOUBLE", "BLOB", "CLOB"][kind].into(),
-        DatabaseEngine::Mongodb | DatabaseEngine::Qdrant | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
+        DatabaseEngine::Mongodb | DatabaseEngine::Qdrant | DatabaseEngine::Milvus | DatabaseEngine::Elasticsearch | DatabaseEngine::Trino | DatabaseEngine::Hive | DatabaseEngine::Redis => "TEXT".into(),
         DatabaseEngine::Tdengine => "VARCHAR(4096)".into(),
         _ => "TEXT".into(),
     }
@@ -885,7 +890,7 @@ pub async fn execute_query_full(profile: &ConnectionProfile, sql: &str) -> Resul
         DatabaseEngine::Tdengine => tdengine::execute_query_full(profile, &sql).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query_full(profile, &sql).await,
         DatabaseEngine::Trino => trino::execute_query_full(profile, &sql).await,
-        DatabaseEngine::Qdrant => collections::execute(profile, &sql, usize::MAX).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::execute(profile, &sql, usize::MAX).await,
         DatabaseEngine::Elasticsearch => elasticsearch::execute_query(profile, &sql, usize::MAX / 4).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::execute_query_full(profile, &sql).await,
@@ -934,7 +939,7 @@ pub async fn execute_query(
         DatabaseEngine::Tdengine => tdengine::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Trino => trino::execute_query(profile, &sql, max_rows).await,
-        DatabaseEngine::Qdrant => collections::execute(profile, &sql, max_rows).await,
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus => collections::execute(profile, &sql, max_rows).await,
         DatabaseEngine::Elasticsearch => elasticsearch::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Hive => Err(DbError::Unsupported("HiveServer2 直连暂未启用，请使用 Trino 连接".into())),
         DatabaseEngine::Dm8 => dm8::execute_query(profile, &sql, max_rows).await,

@@ -1580,6 +1580,8 @@ impl DbStudioNextApp {
             DatabaseEngine::Hive => {
                 profile.database.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "default".into())
             }
+            DatabaseEngine::Qdrant | DatabaseEngine::Milvus => "Collections".into(),
+            DatabaseEngine::Neo4j => "neo4j".into(),
             DatabaseEngine::Elasticsearch => "indices".into(),
             DatabaseEngine::Oracle | DatabaseEngine::Dm8 => {
                 profile.user.clone().unwrap_or_else(|| "SYSTEM".into()).to_ascii_uppercase()
@@ -2735,6 +2737,12 @@ impl DbStudioNextApp {
             return;
         }
 
+        // The vector transport exposes only fixed read-only endpoints. Do not
+        // split JSON filters on SQL semicolons or classify them as writes.
+        if db_core::collections::supports(profile.engine) {
+            self.execute_sql_statements_now(profile, tab_id, vec![sql_source], is_selection);
+            return;
+        }
         let stmts = sql_drafts::split_sql_statements(&sql_source);
         if stmts.is_empty() {
             let msg = "请输入要执行的 SQL 语句";
@@ -4881,7 +4889,9 @@ impl DbStudioNextApp {
 
                         if is_active_sc && self.show_schema_group {
                             // Level 3: Tables / Keys group + context menu
-                            let grp_title = if is_redis {
+                            let grp_title = if db_core::collections::supports(active_engine) {
+                                format!("Collections ({})", table_indices.len())
+                            } else if is_redis {
                                 format!("Keys ({})", table_indices.len())
                             } else {
                                 format!("Tables ({})", table_indices.len())
@@ -4998,10 +5008,23 @@ impl DbStudioNextApp {
                                             if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                                             return;
                                         }
+                                        if db_core::collections::supports(active_engine) {
+                                            if antd_menu_item(ui, None, "预览前 100 条", None, false, dark).clicked() {
+                                                actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, "新建 JSON 查询", None, false, dark).clicked() {
+                                                actions.push(TreeAction::OpenSqlDraft(tname.clone(), db_core::collections::preview(active_engine, &tname))); ui.close_menu();
+                                            }
+                                            if selected && self.selected_columns.iter().any(|c| db_core::vector::dimension(&c.data_type).is_some())
+                                                && antd_menu_item(ui, None, "语义相似检索…", None, false, dark).clicked() {
+                                                actions.push(TreeAction::SemanticSearch(tname.clone())); ui.close_menu();
+                                            }
+                                            return;
+                                        }
                                         let can_mutate_ddl = tbl_caps.supports_ddl_designer || tbl_caps.supports_row_edit;
                                         if antd_menu_item(ui, None, "查询前 100 条", None, false, dark).clicked() { actions.push(TreeAction::PreviewTable(tname.clone())); ui.close_menu(); }
                                         if antd_menu_item(ui, None, "查看字段", None, false, dark).clicked() { actions.push(TreeAction::ViewStructure(tname.clone())); ui.close_menu(); }
-                                        if selected && active_engine == DatabaseEngine::Postgres
+                                        if selected && active_engine.capabilities().supports_vector_search
                                             && self.selected_columns.iter().any(|c| db_core::vector::dimension(&c.data_type).is_some())
                                             && antd_menu_item(ui, None, "语义相似检索…", None, false, dark).clicked() {
                                             actions.push(TreeAction::SemanticSearch(tname.clone()));
@@ -5174,6 +5197,12 @@ impl DbStudioNextApp {
                                         if antd_menu_item(ui, None, "刷新", None, false, dark).clicked() { actions.push(TreeAction::RefreshTree); ui.close_menu(); }
                                     });
 
+                                    if is_exp && db_core::collections::supports(active_engine) {
+                                        if selected {
+                                            vector_search::collection_tree(ui, &tbl.name, &self.selected_columns);
+                                        }
+                                        continue;
+                                    }
                                     // Lazy Navicat sub-nodes: Fields / Indexes / Foreign Keys / Partitions
                                     if is_exp {
                                         let fields_key = format!("{}:fields", tbl.name);
@@ -16349,7 +16378,7 @@ impl DbStudioNextApp {
                             if let Some(port) = self.new_conn_engine.default_port() {
                                 self.new_conn_port = port.to_string();
                             }
-                            if matches!(self.new_conn_engine, DatabaseEngine::Oceanbase | DatabaseEngine::Tdengine) {
+                            if matches!(self.new_conn_engine, DatabaseEngine::Oceanbase | DatabaseEngine::Tdengine) || db_core::collections::supports(self.new_conn_engine) {
                                 if self.new_conn_db == "postgres" || self.new_conn_db == "0" {
                                     self.new_conn_db.clear();
                                 }
@@ -16417,6 +16446,16 @@ impl DbStudioNextApp {
                             let is_pg = matches!(self.new_conn_engine, DatabaseEngine::Postgres | DatabaseEngine::Greenplum);
                             let is_ora = self.new_conn_engine == DatabaseEngine::Oracle;
                             let is_redis = self.new_conn_engine == DatabaseEngine::Redis;
+                            let is_milvus = self.new_conn_engine == DatabaseEngine::Milvus;
+                            let port_hint = if is_redis {
+                                "6379"
+                            } else if is_milvus {
+                                "19530"
+                            } else if self.new_conn_engine == DatabaseEngine::Qdrant {
+                                "6333"
+                            } else {
+                                "5432"
+                            };
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.vertical(|ui| {
@@ -16425,13 +16464,16 @@ impl DbStudioNextApp {
                                 });
                                 ui.vertical(|ui| {
                                     antd_field_label(ui, "端口", true, dark);
-                                    antd_input(ui, &mut self.new_conn_port, if is_redis { "6379" } else { "5432" }, half_w, false, dark);
+                                    antd_input(ui, &mut self.new_conn_port, port_hint, half_w, false, dark);
                                 });
                             });
+                            if self.new_conn_engine != DatabaseEngine::Qdrant {
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 12.0;
                                 ui.vertical(|ui| {
-                                    let db_label_txt = if is_ora {
+                                    let db_label_txt = if is_milvus {
+                                        "dbName（可选）"
+                                    } else if is_ora {
                                         "服务名"
                                     } else if is_redis {
                                         "数据库索引 (0–15)"
@@ -16439,7 +16481,9 @@ impl DbStudioNextApp {
                                         "默认数据库"
                                     };
                                     antd_field_label(ui, db_label_txt, is_pg || is_ora, dark);
-                                    let db_hint = if is_ora {
+                                    let db_hint = if is_milvus {
+                                        "default"
+                                    } else if is_ora {
                                         "FREEPDB1"
                                     } else if is_pg {
                                         "postgres"
@@ -16451,9 +16495,13 @@ impl DbStudioNextApp {
                                     antd_input(ui, &mut self.new_conn_db, db_hint, half_w, false, dark);
                                 });
                                 ui.vertical(|ui| {
-                                    let user_label = if is_redis { "用户名（可选，ACL）" } else { "用户名" };
-                                    antd_field_label(ui, user_label, !is_redis, dark);
-                                    let user_hint = if self.new_conn_engine == DatabaseEngine::Oceanbase {
+                                    let user_label = if is_redis || is_milvus {
+                                        "用户名（可选，ACL）"
+                                    } else { "用户名" };
+                                    antd_field_label(ui, user_label, !is_redis && !is_milvus, dark);
+                                    let user_hint = if is_milvus {
+                                        "可选，与 Token 组合为 Bearer user:token"
+                                    } else if self.new_conn_engine == DatabaseEngine::Oceanbase {
                                         "user@tenant#cluster"
                                     } else if is_pg {
                                         "postgres"
@@ -16467,11 +16515,17 @@ impl DbStudioNextApp {
                                     antd_input(ui, &mut self.new_conn_user, user_hint, half_w, false, dark);
                                 });
                             });
+                            }
                             if is_redis {
                                 antd_field_label(ui, "连接 URI（可选，redis:// 或 rediss://）", false, dark);
                                 antd_input(ui, &mut self.new_conn_uri, "redis://:password@127.0.0.1:6379/0", full_w, false, dark);
                             }
-                            antd_field_label(ui, "密码 · 留空保留现有密码", false, dark);
+                            let password_label = if is_milvus {
+                                "Bearer Token · 可选，留空保留已保存的密钥"
+                            } else if self.new_conn_engine == DatabaseEngine::Qdrant {
+                                "API Key · 可选，留空保留已保存的密钥"
+                            } else { "密码 · 留空保留现有密码" };
+                            antd_field_label(ui, password_label, false, dark);
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 6.0;
                                 let pw_hint = if is_edit { "已安全保存，留空则保持不变" } else { "密码将由系统安全存储加密" };
@@ -16491,6 +16545,8 @@ impl DbStudioNextApp {
                                     | DatabaseEngine::Oceanbase
                                     | DatabaseEngine::Greenplum
                                     | DatabaseEngine::Tdengine
+                                    | DatabaseEngine::Qdrant
+                                    | DatabaseEngine::Milvus
                                     | DatabaseEngine::Mysql
                                     | DatabaseEngine::Mariadb
                                     | DatabaseEngine::Doris
@@ -18704,6 +18760,9 @@ fn engine_slug(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Clickhouse => "clickhouse",
         DatabaseEngine::Trino => "trino",
         DatabaseEngine::Hive => "hive",
+        DatabaseEngine::Qdrant => "qdrant",
+        DatabaseEngine::Milvus => "milvus",
+        DatabaseEngine::Neo4j => "neo4j",
         DatabaseEngine::Elasticsearch => "elasticsearch",
         DatabaseEngine::Kingbase => "kingbase",
         DatabaseEngine::Opengauss => "opengauss",
@@ -18745,6 +18804,9 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
         DatabaseEngine::Clickhouse => "ClickHouse",
         DatabaseEngine::Trino => "Trino / Presto",
         DatabaseEngine::Hive => "Hive / Spark SQL",
+        DatabaseEngine::Qdrant | DatabaseEngine::Milvus | DatabaseEngine::Neo4j => {
+            engine.display_name()
+        }
         DatabaseEngine::Elasticsearch => "Elasticsearch",
         DatabaseEngine::Kingbase => "人大金仓 (KingbaseES)",
         DatabaseEngine::Opengauss => "GaussDB / openGauss",

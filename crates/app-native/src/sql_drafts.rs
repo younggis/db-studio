@@ -196,7 +196,9 @@ pub fn build_maintenance_drafts(
         | DatabaseEngine::Hive
         | DatabaseEngine::Redis
         | DatabaseEngine::Tdengine
-        | DatabaseEngine::Duckdb => Vec::new(),
+        | DatabaseEngine::Duckdb
+        | DatabaseEngine::Milvus
+        | DatabaseEngine::Neo4j => Vec::new(),
     }
 }
 
@@ -302,7 +304,9 @@ pub fn build_view_definition_sql(engine: DatabaseEngine, schema: &str, view: &st
         | DatabaseEngine::Qdrant
         | DatabaseEngine::Elasticsearch
         | DatabaseEngine::Redis
-        | DatabaseEngine::Duckdb => String::new(),
+        | DatabaseEngine::Duckdb
+        | DatabaseEngine::Milvus
+        | DatabaseEngine::Neo4j => String::new(),
     }
 }
 
@@ -341,7 +345,9 @@ pub fn build_spatial_index_diagnostic_sql(
         | DatabaseEngine::Qdrant
         | DatabaseEngine::Elasticsearch
         | DatabaseEngine::Redis
-        | DatabaseEngine::Duckdb => String::new(),
+        | DatabaseEngine::Duckdb
+        | DatabaseEngine::Milvus
+        | DatabaseEngine::Neo4j => String::new(),
     }
 }
 

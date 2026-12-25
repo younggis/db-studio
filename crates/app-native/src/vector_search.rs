@@ -12,6 +12,41 @@ pub(super) struct Search {
     metric: Distance,
 }
 
+pub(super) fn collection_tree(ui: &mut egui::Ui, table: &str, fields: &[ColumnInfo]) {
+    ui.indent(("collection", table), |ui| {
+        for (prefix, label) in [
+            ("vector(", "Vector Fields"),
+            ("payload:", "Payload 标量字段"),
+            ("field:", "Scalar 字段"),
+            ("index:", "Indexes"),
+        ] {
+            let group: Vec<_> = fields
+                .iter()
+                .filter(|f| f.data_type.starts_with(prefix))
+                .collect();
+            egui::CollapsingHeader::new(format!("{label} ({})", group.len()))
+                .id_salt((table, prefix))
+                .default_open(true)
+                .show(ui, |ui| {
+                    for f in group {
+                        ui.label(format!(
+                            "{} · {} {}",
+                            f.name,
+                            f.data_type
+                                .trim_start_matches("payload:")
+                                .trim_start_matches("field:")
+                                .trim_start_matches("index:"),
+                            f.default_value
+                                .as_deref()
+                                .filter(|s| !s.trim().is_empty())
+                                .unwrap_or("")
+                        ));
+                    }
+                });
+        }
+    });
+}
+
 impl DbStudioNextApp {
     pub(super) fn open_vector_search(&mut self, table: String) {
         let Some(profile) = self.effective_profile() else {
@@ -71,19 +106,30 @@ impl DbStudioNextApp {
                             );
                         }
                     });
-                ui.horizontal(|ui| {
-                    for (metric, name) in [
-                        (Distance::Cosine, "余弦"),
-                        (Distance::L2, "L2"),
-                        (Distance::InnerProduct, "负内积"),
-                    ] {
-                        ui.selectable_value(
-                            &mut search.metric,
-                            metric,
-                            format!("{name} {}", metric.operator()),
-                        );
-                    }
-                });
+                if db_core::collections::supports(search.profile.engine) {
+                    ui.label(format!(
+                        "集合距离度量 · {}",
+                        search.columns[search.selected]
+                            .default_value
+                            .as_deref()
+                            .filter(|s| !s.trim().is_empty())
+                            .unwrap_or("自动")
+                    ));
+                } else {
+                    ui.horizontal(|ui| {
+                        for (metric, name) in [
+                            (Distance::Cosine, "余弦"),
+                            (Distance::L2, "L2"),
+                            (Distance::InnerProduct, "负内积"),
+                        ] {
+                            ui.selectable_value(
+                                &mut search.metric,
+                                metric,
+                                format!("{name} {}", metric.operator()),
+                            );
+                        }
+                    });
+                }
                 ui.horizontal(|ui| {
                     ui.label("Top-K");
                     ui.add(egui::DragValue::new(&mut search.k).range(1..=1000));
@@ -128,11 +174,15 @@ impl DbStudioNextApp {
             dimensions: settings.emb_dimensions,
             timeout_ms: settings.emb_timeout_ms,
         };
-        let sql = format!(
-            "-- 语义相似检索 · {} · Top {} · 距离升序",
-            search.metric.operator(),
-            search.k
-        );
+        let sql = if db_core::collections::supports(search.profile.engine) {
+            db_core::collections::preview(search.profile.engine, &search.table)
+        } else {
+            format!(
+                "-- 语义相似检索 · {} · Top {} · 距离升序",
+                search.metric.operator(),
+                search.k
+            )
+        };
         self.open_sql_tab_with(format!("相似检索 · {}", search.table), sql.clone(), false);
         let tab = &mut self.tabs[self.active_tab_idx];
         tab.running = true;
@@ -144,6 +194,17 @@ impl DbStudioNextApp {
         let handle = self.rt.spawn(async move {
             let start = Instant::now();
             let result = match ai_core::embed_text(&cfg, &search.text).await {
+                Ok(v) if db_core::collections::supports(search.profile.engine) => {
+                    db_core::collections::search(
+                        &search.profile,
+                        &search.table,
+                        &search.columns[search.selected],
+                        &v,
+                        search.k,
+                    )
+                    .await
+                    .map_err(|e| e.to_string())
+                }
                 Ok(v) => db_core::vector::search(
                     &search.profile,
                     &search.schema,
