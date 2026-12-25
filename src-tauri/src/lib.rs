@@ -18,6 +18,7 @@ pub mod dm8_commands;
 pub mod gis_commands;
 pub mod menu;
 pub mod print_commands;
+pub mod remote_commands;
 pub mod sidecar;
 mod desktop_dialog;
 mod dpapi;
@@ -135,6 +136,7 @@ pub fn run() {
             }
             app.manage(sidecar);
             app.manage(print_commands::MapPrintManager::new());
+            app.manage(remote_commands::RemoteState::new());
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -229,11 +231,40 @@ pub fn run() {
             print_commands::map_print_cleanup_temp,
             menu::window_menu_popup,
             sidecar::invoke_ipc,
+            remote_commands::remote_hosts_list,
+            remote_commands::remote_hosts_save,
+            remote_commands::remote_hosts_delete,
+            remote_commands::remote_hosts_trust_fingerprint,
+            remote_commands::remote_snippets_list,
+            remote_commands::remote_snippets_save,
+            remote_commands::remote_snippets_delete,
+            remote_commands::remote_host_test,
+            remote_commands::remote_ssh_open,
+            remote_commands::remote_ssh_write,
+            remote_commands::remote_ssh_resize,
+            remote_commands::remote_ssh_close,
+            remote_commands::remote_fs_open,
+            remote_commands::remote_fs_close,
+            remote_commands::remote_fs_list,
+            remote_commands::remote_fs_mkdir,
+            remote_commands::remote_fs_rename,
+            remote_commands::remote_fs_remove,
+            remote_commands::remote_fs_chmod,
+            remote_commands::remote_fs_read_text,
+            remote_commands::remote_fs_write_text,
+            remote_commands::remote_fs_upload,
+            remote_commands::remote_fs_upload_dir,
+            remote_commands::remote_fs_download,
+            remote_commands::remote_fs_cancel_transfer,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                let mgr = app.state::<remote_commands::RemoteState>().manager.clone();
+                tauri::async_runtime::block_on(async move {
+                    mgr.close_all().await;
+                });
                 app.state::<Sidecar>().close();
             }
         });

@@ -5,6 +5,7 @@ members = [
     "gis-node",
     "map-export",
     "storage-core",
+    "remote-core",
     "db-core",
     "ai-core",
     "gis-agent",

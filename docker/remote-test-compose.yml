@@ -1,0 +1,32 @@
+# Local integration test harness for SSH, SFTP, FTP, and FTPS.
+# Usage: docker compose -f docker/remote-test-compose.yml up -d
+# Tear down: docker compose -f docker/remote-test-compose.yml down -v
+
+services:
+  openssh:
+    image: lscr.io/linuxserver/openssh-server:latest
+    container_name: dbstudio-test-openssh
+    environment:
+      - PUID=1000
+      - PGID=1000
+      - TZ=Asia/Shanghai
+      - USER_NAME=dbstudio
+      - USER_PASSWORD=dbstudio_test_pw
+      - PASSWORD_ACCESS=true
+      - SUDO_ACCESS=false
+    ports:
+      - "2222:2222"
+    restart: unless-stopped
+
+  ftp:
+    image: delfer/alpine-ftp-server:latest
+    container_name: dbstudio-test-ftp
+    environment:
+      - USERS=dbstudio|dbstudio_test_pw|/ftp/dbstudio
+      - ADDRESS=127.0.0.1
+      - MIN_PORT=21000
+      - MAX_PORT=21010
+    ports:
+      - "2121:21"
+      - "21000-21010:21000-21010"
+    restart: unless-stopped

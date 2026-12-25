@@ -272,3 +272,18 @@
 | L22 | GIS 图层编辑（R4）：ArcMap 风格空间捕捉（`Endpoint > Vertex > Edge`）与可视化指示器 | ✅ | ✅ | `[shared]` + `[web+rust]` 双端已同步实现：共享 `StrTree` + 包围盒裁剪与屏幕容差换算（`1.0..=100.0 px`，默认 `12.0 px`），严格按端点 `Endpoint`（方块）> 顶点 `Vertex`（圆圈）> 边 `Edge`（菱形）优先级捕捉，并排除当前拖拽顶点及其关联边自捕捉；`web` 端通过 `crates/gis-node` `snapPointJson`（CLI 回退纯 TS `SnapIndex`）+ `GisEditMap.tsx` SVG 指示器；`rust` 端通过 `crates/gis-core/src/snapping.rs` + `map_view.rs` GPU 指示器同步呈现 |
 
 
+
+## R. 远程运维（SSH 终端与 SFTP / FTP(S) 文件传输）
+
+| ID | 功能点 | 归属 | `web` 版 | `rust` 版 | 状态 |
+|---|---|---|---|---|---|
+| R01 | 主机配置 CRUD、分组、复制、`EnvironmentTag` 警示色标 | `[shared]` + `[web+rust]` | `RemoteHostModal` | `RemoteWorkspaceState` | 已实现 |
+| R02 | 支持协议：`SSH`、`SFTP`、`FTP`、`FTPS (Explicit/Implicit)` | `[shared]` | `remote-core` + Tauri | `remote-core` | 已实现 |
+| R03 | 认证方式：密码、私钥文件/正文（含口令）、匿名 FTP | `[shared]` | 共享 `remote_hosts.json` | 共享 `remote_hosts.json` | 已实现 |
+| R04 | 多标签交互式 SSH 终端（`xterm-256color`、resize、保活、重连、搜索、清屏） | `[shared]` + `[web+rust]` | `@xterm/xterm` (5,000 行) | `vt100` + `egui::Painter` (20,000 行) | 已实现 |
+| R05 | 主机指纹 TOFU（首次确认 / 变更红框告警阻断） | `[shared]` + `[web+rust]` | 确认弹窗 | 确认弹窗 | 已实现 |
+| R06 | 快捷命令片段（Snippets）一键发送 | `[shared]` + `[web+rust]` | 下拉菜单 | 菜单栏 | 已实现 |
+| R07 | SFTP / FTP 文件浏览、拖拽上传、下载、进度条、取消 | `[shared]` + `[web+rust]` | `RemoteFileBrowser` | `TableBuilder` + `rfd` | 已实现 |
+| R08 | 新建目录、重命名、递归删除确认、`chmod`（SFTP）、小文本在线编辑 | `[shared]` + `[web+rust]` | `Monaco Editor` (2 MiB) | 原生等宽编辑器 (5 MiB) | 已实现 |
+| R09 | SSH 会话内一键打开同通道 SFTP（零二次握手） | `[shared]` + `[web+rust]` | 「打开 SFTP」按钮 | 「打开 SFTP」按钮 | 已实现 |
+| R10 | 远程操作审计日志（登录/断开/上传/下载/删除/改名/改权/编辑） | `[shared]` | `storage-core` 审计日志 | `storage-core` 审计日志 | 已实现 |

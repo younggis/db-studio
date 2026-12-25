@@ -1,0 +1,28 @@
+[package]
+name = "remote-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.89"
+description = "Pure Rust SSH terminal, SFTP, and FTP/FTPS protocol engine for DB Studio"
+license = "MIT"
+
+[dependencies]
+async-trait = "0.1"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+encoding_rs = "0.8"
+futures-util = "0.3"
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4.0"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+storage-core = { path = "../storage-core" }
+suppaftp = { version = "13.1", default-features = false, features = ["tokio-rustls-ring", "deprecated"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "net", "io-util", "sync", "fs"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+uuid = { version = "1", features = ["v4"] }
+webpki-roots = "1"

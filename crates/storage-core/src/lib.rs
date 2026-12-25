@@ -6,6 +6,7 @@
 //! - Security / operation audit log
 //! - AI model settings & basemap preferences
 
+pub mod remote;
 pub mod snippets;
 
 use std::path::{Path, PathBuf};

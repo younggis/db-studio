@@ -22,6 +22,9 @@ flate2 = "1.1"
 gis-agent = { path = "../gis-agent" }
 gis-core = { path = "../gis-core" }
 map-export = { path = "../map-export" }
+remote-core = { path = "../remote-core" }
+unicode-width = "0.2"
+vt100 = "0.18"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 rfd = "0.17"

@@ -18,6 +18,8 @@ mod icons;
 mod map_editor;
 mod map_view;
 mod print_layout;
+mod remote_terminal;
+mod remote_workspace;
 mod settings_modals;
 mod spatial_preview;
 mod mvt;
@@ -61,6 +63,7 @@ enum WorkspaceMode {
     SqlEditor,
     GisExchange,
     MongoDocuments,
+    RemoteOps,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -401,6 +404,7 @@ struct DbStudioNextApp {
     store: LocalStore,
     dark_mode: bool,
     workspace: WorkspaceMode,
+    remote_ws: remote_workspace::RemoteWorkspaceState,
     drawer: RightDrawer,
     modal: ActiveModal,
     status_text: String,
@@ -1173,6 +1177,7 @@ impl DbStudioNextApp {
 
         let startup_ms = started_at.elapsed().as_millis();
         let bi_saved_charts = load_bi_saved_charts(&store);
+        let remote_ws = remote_workspace::RemoteWorkspaceState::new(rt.handle().clone());
         let mut app = Self {
             rt,
             tx,
@@ -1180,6 +1185,7 @@ impl DbStudioNextApp {
             store,
             dark_mode: false,
             workspace: WorkspaceMode::SqlEditor,
+            remote_ws,
             drawer: RightDrawer::None,
             modal: ActiveModal::None,
             status_text: "就绪".into(),
@@ -1634,6 +1640,7 @@ impl DbStudioNextApp {
             WorkspaceMode::SqlEditor => "SQL 查询",
             WorkspaceMode::GisExchange => "GIS 交换",
             WorkspaceMode::MongoDocuments => "Mongo 文档",
+            WorkspaceMode::RemoteOps => "远程终端 / FTP",
         }
     }
 
@@ -1642,6 +1649,7 @@ impl DbStudioNextApp {
             WorkspaceMode::SqlEditor => "SQL 编辑器",
             WorkspaceMode::GisExchange => "GIS 交换",
             WorkspaceMode::MongoDocuments => "Mongo 文档",
+            WorkspaceMode::RemoteOps => "远程终端/FTP",
         }
     }
 
@@ -4587,6 +4595,7 @@ impl DbStudioNextApp {
                     if ui.button("SQL 编辑器").clicked() { self.workspace = WorkspaceMode::SqlEditor; ui.close_menu(); }
                     if ui.button("GIS 交换").clicked() { self.workspace = WorkspaceMode::GisExchange; ui.close_menu(); }
                     if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; ui.close_menu(); }
+                    if ui.button("远程终端 / FTP").clicked() { self.workspace = WorkspaceMode::RemoteOps; ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
                     if ui.button("Spatial Harness (63 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
@@ -6173,6 +6182,7 @@ impl DbStudioNextApp {
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     for (m_icon, label, target) in [
+                        (Icon::Code, "远程终端/FTP", WorkspaceMode::RemoteOps),
                         (Icon::Braces, "Mongo 文档", WorkspaceMode::MongoDocuments),
                         (Icon::Layers, "GIS 交换", WorkspaceMode::GisExchange),
                         (Icon::Code, "SQL 编辑器", WorkspaceMode::SqlEditor),
@@ -20347,6 +20357,17 @@ impl eframe::App for DbStudioNextApp {
                 WorkspaceMode::SqlEditor => self.render_sql_workbench(ui),
                 WorkspaceMode::GisExchange => self.render_gis_exchange(ui),
                 WorkspaceMode::MongoDocuments => self.render_mongo_documents(ui),
+                WorkspaceMode::RemoteOps => {
+                    self.render_workspace_head(
+                        ui,
+                        Icon::Code,
+                        "远程终端 / FTP",
+                        "轻量级 SSH 终端与 SFTP / FTP(S) 文件传输",
+                    );
+                    let mono = editor_mono_font(12.5);
+                    let dark = self.dark_mode;
+                    self.remote_ws.render(ui, mono, dark);
+                }
             });
 
         if self.workspace == WorkspaceMode::GisExchange && self.ai_modal.gis_agent_enabled && self.drawer != RightDrawer::GisAgent {

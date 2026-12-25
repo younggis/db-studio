@@ -38,6 +38,9 @@ import { OBJECT_BROWSER_TABLE_LIMIT } from "./table-listing-limits";
 
 const Editor = lazy(() => import("@monaco-editor/react"));
 const MongoDocumentsPage = lazy(() => import("./MongoDocumentsPage"));
+const RemoteWorkspacePage = lazy(() =>
+  import("./remote/RemoteWorkspacePage").then((m) => ({ default: m.RemoteWorkspacePage })),
+);
 const AiAssistantPanel = lazy(() => import("./AiAssistantPanel"));
 const AiSettingsModal = lazy(() => import("./AiSettingsModal"));
 const QueryHistoryDrawer = lazy(() => import("./QueryHistoryDrawer"));
@@ -967,6 +970,19 @@ export default function App() {
       { key: "new-query", label: "新建 SQL 查询", onClick: () => { setPage("query"); setSql(""); } },
       { key: "search", label: "搜索数据库对象…", onClick: () => setObjectSearchOpen(true) },
       { key: "test", label: "测试连接", onClick: () => void testConnection(connection) },
+      ...(connection.ssh ? [
+        { type: "divider" as const },
+        {
+          key: "open-ssh",
+          label: "打开 SSH 终端",
+          onClick: () => setPage("remote"),
+        },
+        {
+          key: "open-sftp",
+          label: "打开 SFTP 文件",
+          onClick: () => setPage("remote"),
+        },
+      ] : []),
       { type: "divider" },
       refresh,
       { key: "remove", label: "删除连接…", danger: true, onClick: () => void removeConnection(connection) },
@@ -1009,7 +1025,7 @@ export default function App() {
       <header className="topbar">
         <div className="brand-lockup"><div className="brand-mark" style={{ background: "transparent", padding: 0 }}><img src="./logo.svg" alt="DB Studio" width={24} height={24} style={{ display: "block", borderRadius: 6 }} /></div><div><strong>DB STUDIO</strong><span>DATA WORKBENCH</span></div></div>
         <div className="topbar-divider" />
-        <div className="breadcrumb"><span>Workspace</span><ChevronDown size={13} /><b>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : "GIS 数据"}</b></div>
+        <div className="breadcrumb"><span>Workspace</span><ChevronDown size={13} /><b>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : page === "remote" ? "远程运维 (SSH / FTP)" : "GIS 数据"}</b></div>
         <div className="topbar-spacer" />
         <div className="topbar-actions">
           <Tooltip title="连接配置由本机系统安全存储加密"><CircleHelp size={16} className="help-icon" /></Tooltip>
@@ -1088,7 +1104,7 @@ export default function App() {
 
         <main className="workspace">
           <div className="workspace-head">
-            <div className="page-title"><div className="title-icon">{page === "query" ? <Code2 size={18} /> : page === "mongo" ? <Braces size={18} /> : <Globe2 size={18} />}</div><div><Title level={4}>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : "GIS 数据交换"}</Title><Text>{page === "query" ? "编写 SQL 并直接查看执行结果" : page === "mongo" ? "浏览 Collection，筛选并分页查看 JSON/BSON 文档" : "查看矢量文件元数据，与多种空间数据库双向交换"}</Text></div></div>
+            <div className="page-title"><div className="title-icon">{page === "query" ? <Code2 size={18} /> : page === "mongo" ? <Braces size={18} /> : page === "remote" ? <TerminalSquare size={18} /> : <Globe2 size={18} />}</div><div><Title level={4}>{page === "query" ? "SQL 查询" : page === "mongo" ? "MongoDB 文档" : page === "remote" ? "远程运维 (SSH / FTP)" : "GIS 数据交换"}</Title><Text>{page === "query" ? "编写 SQL 并直接查看执行结果" : page === "mongo" ? "浏览 Collection，筛选并分页查看 JSON/BSON 文档" : page === "remote" ? "轻量级 SSH 终端与 SFTP / FTP(S) 文件传输" : "查看矢量文件元数据，与多种空间数据库双向交换"}</Text></div></div>
             <div className="head-actions">
               <Select
                 value={activeId} placeholder="选择数据库连接" className="connection-picker" allowClear
@@ -1098,6 +1114,7 @@ export default function App() {
               <Button type={page === "query" ? "primary" : "default"} icon={<Code2 size={15} />} onClick={() => setPage("query")}>SQL 编辑器</Button>
               <Button type={page === "gis" ? "primary" : "default"} icon={<Globe2 size={15} />} onClick={() => setPage("gis")}>GIS 交换</Button>
               <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => setPage("mongo")}>Mongo 文档</Button>
+              <Button type={page === "remote" ? "primary" : "default"} icon={<TerminalSquare size={15} />} onClick={() => setPage("remote")}>远程终端/FTP</Button>
               {page !== "query" && <Button icon={<Sparkles size={15} />} onClick={() => openAiAssistant("generate")}>AI 助手</Button>}
             </div>
           </div>
@@ -1292,7 +1309,11 @@ export default function App() {
                 scroll={{ x: "max-content", y: "calc(100vh - 590px)" }} pagination={{ pageSize: 50, showSizeChanger: false, showTotal: (total: any, range: any) => `${range[0]}–${range[1]} / ${total}` }}
               /></Suspense> : <div className="results-empty"><div className="empty-icon"><Activity size={20} /></div><b>运行一条查询以查看结果</b><span>结果会显示在这里，可使用参数绑定和常见 SQL 语句。</span></div>}
             </div>
-          </section> : page === "mongo" ? activeId && activeConnection?.engine === "mongodb"
+          </section> : page === "remote" ? (
+            <Suspense fallback={<div className="gis-loading"><Spin size="small" /> 正在加载远程运维工作区</div>}>
+              <RemoteWorkspacePage />
+            </Suspense>
+          ) : page === "mongo" ? activeId && activeConnection?.engine === "mongodb"
             ? <Suspense fallback={<div className="gis-loading"><Spin size="small" /> 正在加载 MongoDB 文档页</div>}>
                 <MongoDocumentsPage key={activeId} connectionId={activeId} defaultDatabase={activeConnection.database} />
               </Suspense>

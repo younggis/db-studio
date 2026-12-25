@@ -4,7 +4,7 @@
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
 
-export type WorkspacePage = "query" | "mongo" | "gis";
+export type WorkspacePage = "query" | "mongo" | "gis" | "remote";
 
 export interface WorkspaceState {
   page: WorkspacePage;
