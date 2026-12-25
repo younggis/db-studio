@@ -101,7 +101,7 @@ pub fn all_tool_descriptors() -> Vec<GisToolDescriptor> {
         GisToolDescriptor { name: "gis_difference", category: Overlay, risk: L2, description: "擦除 / 求差集" },
         GisToolDescriptor { name: "gis_union", category: Overlay, risk: L2, description: "图层联合叠加" },
         GisToolDescriptor { name: "gis_dissolve", category: Overlay, risk: L2, description: "按属性融合几何" },
-        GisToolDescriptor { name: "gis_buffer", category: Overlay, risk: L2, description: "米制缓冲区分裂" },
+        GisToolDescriptor { name: "gis_buffer", category: Overlay, risk: L2, description: "米制缓冲区分裂（可选 capStyle=round|flat|square 控制线端点平/圆/方头）" },
         GisToolDescriptor { name: "gis_centroid", category: Overlay, risk: L2, description: "生成要素质心点" },
         GisToolDescriptor { name: "gis_convex_hull", category: Overlay, risk: L2, description: "生成凸包多边形" },
         GisToolDescriptor { name: "gis_voronoi", category: Overlay, risk: L2, description: "生成泰森多边形" },
@@ -311,6 +311,17 @@ pub struct ModelPlanStep {
     pub depends_on: Vec<String>,
 }
 
+/// Model plan draft: validated steps plus a short human-readable planning note
+/// explaining the chosen order and key parameters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelPlanDraft {
+    #[serde(default)]
+    pub steps: Vec<ModelPlanStep>,
+    #[serde(default, alias = "plan_note", alias = "summary", alias = "analysis")]
+    pub plan_note: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentHistoryEntry {
@@ -342,6 +353,9 @@ pub struct AgentSession {
     pub steering_history: Vec<String>,
     #[serde(default)]
     pub harness: harness::SpatialHarnessState,
+    /// Concise planning rationale from the latest model plan (shown in timeline).
+    #[serde(default)]
+    pub last_plan_note: String,
 }
 
 /// Result returned by an injected database-tool executor (K18).
@@ -395,6 +409,7 @@ impl AgentSession {
             approved_steps: BTreeSet::new(),
             steering_history: Vec::new(),
             harness: harness::SpatialHarnessState::default(),
+            last_plan_note: String::new(),
         }
     }
 
@@ -947,6 +962,16 @@ impl AgentSession {
         settings: &storage_core::AiModelSettings,
         prompt: &str,
     ) -> Result<Vec<ModelPlanStep>, String> {
+        Ok(self.request_model_plan_with_note(settings, prompt).await?.steps)
+    }
+
+    /// Like `request_model_plan` but also returns the model's short `planNote`
+    /// explaining the chosen order / key parameters for display in the timeline.
+    pub async fn request_model_plan_with_note(
+        &self,
+        settings: &storage_core::AiModelSettings,
+        prompt: &str,
+    ) -> Result<ModelPlanDraft, String> {
         if settings.api_key.trim().is_empty() {
             return Err("未配置 AI 模型 API Key".into());
         }
@@ -985,7 +1010,7 @@ impl AgentSession {
             .collect();
         let system = format!(
             "你是 DB Studio 的 GIS Agent 规划器。只输出严格 JSON，不要 Markdown、不要解释。\n\
-             输出格式：{{\"steps\":[{{\"title\":\"步骤中文名\",\"toolName\":\"gis_xxx\",\"risk\":\"L1|L2|L3\",\"args\":{{}},\"inputHandles\":[\"L1\"],\"dependsOn\":[]}}]}}\n\
+             输出格式：{{\"planNote\":\"用1-3句中文简要说明整体规划顺序与关键参数（不要展开逐步内部推理）\",\"steps\":[{{\"title\":\"步骤中文名\",\"toolName\":\"gis_xxx\",\"risk\":\"L1|L2|L3\",\"args\":{{}},\"inputHandles\":[\"L1\"],\"dependsOn\":[]}}]}}\n\
              规则：\n1. 只能使用下列白名单工具；2. 最多 8 步；3. 句柄只能引用当前工作集 ID 或前序步骤输入；\n4. 每步 args 使用工具参数（GIS 常用：sourceHandle/targetHandle/maskHandle/distanceMeters/outputPath/where）；\n5. 优先选择能直接执行的组合：gis_attribute_filter → gis_buffer / gis_clip → gis_calc_geometry → gis_convert；6. gis_attribute_filter 的 where 只能引用当前工作集中列出的字段名，禁止编造不存在的字段；若需按面积/长度筛选且当前图层无该字段，必须先调用 gis_calc_geometry（输出含 area_m2/area_km2/length_m/length_km 的临时图层），再对临时图层执行 gis_attribute_filter。\n\n常用工具参数样例（请严格使用这些键名）：\n- gis_attribute_filter: {{\"sourceHandle\":\"L1\",\"where\":\"\"field\" > 0\"}}\n- gis_buffer: {{\"sourceHandle\":\"L1\",\"distanceMeters\":500}}\n- gis_clip: {{\"targetHandle\":\"L1\",\"maskHandle\":\"L2\"}}\n- gis_spatial_filter: {{\"targetHandle\":\"L1\",\"predicateHandle\":\"L2\"}}\n- gis_calc_geometry: {{\"sourceHandle\":\"L1\"}}\n- gis_check_geometry: {{\"sourceHandle\":\"L1\"}}\n- gis_convert: {{\"sourceHandle\":\"L1\",\"outputPath\":\"F:\\\\temp\\\\gis_agent_output.geojson\",\"targetFormat\":\"geojson\"}}\n- gis_simplify / gis_centroid / gis_convex_hull / gis_fix_geometry: {{\"sourceHandle\":\"L1\"}}\n每个步骤的 outputHandle 可省略（系统自动分配）；引用前序步骤输出时可在 inputHandles 填 \"T1\"。\n\n当前工作集：\n{}\n\n允许工具：\n{}",
             handles.join("\n"),
             tools.join("\n")
@@ -1006,16 +1031,23 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
 - gis_micro_op: {"sourceHandle":"L1","spec":{"name":"评分","outputField":"score2","baseValue":0,"rules":[{"kind":"threshold_bonus","field":"score","op":"gt","threshold":50,"delta":100}]}}
 - gis_map_auto_style: {"sourceHandle":"L1","fieldName":"score","ramp":"suitability"}
 - gis_map_render_preview / gis_map_export_highres: {"sourceHandles":["L1"],"title":"专题图","dpi":300,"format":"png"}
+- gis_buffer 平端头（线端点不额外外扩，仅左右两侧 buffer）: {"sourceHandle":"T2","distanceMeters":50,"capStyle":"flat"}
 "#;
         let system = format!("{system}{harness_tool_examples}");
+        let system = format!("{system}\n\n输出要求补充：JSON 顶层必须填写 planNote 字段（1-3 句中文，简要说明为什么这样排序/选参，不要展开逐步内部推理）。");
         let messages = vec![
             ai_core::ChatMessage { role: "system".into(), content: system },
             ai_core::ChatMessage { role: "user".into(), content: prompt.to_string() },
         ];
-        let content = ai_core::chat_completion(settings, &messages)
+        // Reasoning-capable models can take tens of seconds to plan. The settings
+        // default (60s) timed out in real G318 follow-up turns, so give planning a
+        // 180s floor while preserving any larger user-configured timeout.
+        let mut plan_settings = settings.clone();
+        plan_settings.timeout_ms = plan_settings.timeout_ms.max(180_000);
+        let content = ai_core::chat_completion(&plan_settings, &messages)
             .await
             .map_err(|e| e.to_string())?;
-        parse_model_plan_json(&content)
+        parse_model_plan_draft(&content)
     }
 
     pub fn apply_model_plan(&mut self, raw_steps: Vec<ModelPlanStep>) -> Result<(), String> {
@@ -1053,7 +1085,13 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                 // Models often reference the first generated output as T1/T2... even when
                 // they omit outputHandle; keep a deterministic alias mapping for those refs.
                 let auto_alias = format!("T{}", steps.len() + 1);
-                mapped_outputs.entry(auto_alias).or_insert_with(|| Value::String(out.clone()));
+                // Never shadow a handle that already exists: a follow-up plan may legitimately
+                // read existing T2 while its new outputs start at T6 (T2 must NOT be rewritten
+                // to the first/second new output). Only mint a synthetic alias when the token
+                // is not already a real/placeholder handle.
+                if !self.handles.contains_key(&auto_alias) {
+                    mapped_outputs.entry(auto_alias).or_insert_with(|| Value::String(out.clone()));
+                }
                 Some(out)
             } else {
                 None
@@ -1745,6 +1783,29 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                     "gis_convex_hull" => "convex_hull",
                     _ => "buffer",
                 };
+                let cap_style: Option<String> = if op == "buffer" {
+                    let raw = step
+                        .args
+                        .get("capStyle")
+                        .or_else(|| step.args.get("endCapStyle"))
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_ascii_lowercase())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "round".to_string());
+                    if !matches!(raw.as_str(), "round" | "flat" | "square") {
+                        return Err(format!(
+                            "gis_buffer capStyle 必须是 round / flat / square，收到：{raw}"
+                        ));
+                    }
+                    Some(raw)
+                } else {
+                    None
+                };
+                let cap_label = match cap_style.as_deref() {
+                    Some("flat") => "平端头",
+                    Some("square") => "方端头",
+                    _ => "圆端头",
+                };
                 if op == "buffer" {
                     let meters = step.args.get("distanceMeters").and_then(|v| v.as_f64()).unwrap_or(500.0);
                     let is_geo = h.crs.as_deref().map(|c| c.contains("4326") || c.to_ascii_uppercase().contains("WGS")).unwrap_or(true);
@@ -1782,11 +1843,11 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                                     open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
                                 });
                                 if reproject_in.is_ok() {
-                                    if let Ok(res) = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                                    if let Ok(res) = gis_core::spatial_ops::geos_single_layer_op_with_cap(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
                                         operation: "buffer".into(), input_path: utm_in.display().to_string(), output_path: Some(utm_buf.display().to_string()),
                                         driver_name: Some("GPKG".into()), layer_name: None, output_layer_name: None,
                                         distance: Some(meters), quad_segs: Some(16), tolerance: None, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
-                                    }) {
+                                    }, cap_style.as_deref()) {
                                         let reproject_back = gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
                                             input_path: utm_buf.display().to_string(),
                                             output_path: out_path.display().to_string(),
@@ -1794,8 +1855,8 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                                             open_options: Vec::new(), gdal_bin: None, env: BTreeMap::new(),
                                         });
                                         if reproject_back.is_ok() {
-                                            self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {}", h.label, title_for_tool(&step.tool_name)));
-                                            return Ok((format!("输出 {out_id} · {} 要素（已自动经 EPSG:{utm_epsg} 精确米制缓冲 {meters}m 并转回 EPSG:4326）", res.feature_count), Vec::new()));
+                                            self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {}m 缓冲（{cap_label}）", h.label, meters));
+                                            return Ok((format!("输出 {out_id} · {} 要素（已自动经 EPSG:{utm_epsg} 精确米制缓冲 {meters}m，{cap_label}，并转回 EPSG:4326）", res.feature_count), Vec::new()));
                                         }
                                     }
                                 }
@@ -1803,18 +1864,18 @@ Spatial Harness 新工具参数样例（请严格使用这些键名）：
                         }
                     }
                     let distance = Some(if is_geo { meters / 111_320.0 } else { meters });
-                    let res = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
+                    let res = gis_core::spatial_ops::geos_single_layer_op_with_cap(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
                         operation: "buffer".into(), input_path: h.path.clone(), output_path: Some(out_path.display().to_string()),
                         driver_name: Some("GPKG".into()), layer_name: None, output_layer_name: None,
                         distance, quad_segs: Some(16), tolerance: None, preserve_topology: false, gdal_bin: None, env: BTreeMap::new(),
-                    }).map_err(|e| e.to_string())?;
+                    }, cap_style.as_deref()).map_err(|e| e.to_string())?;
                     let warn = if is_geo {
                         vec!["未能自动重投影至局部 UTM，已降级为按 111320 米/度近似缓冲".into()]
                     } else {
                         Vec::new()
                     };
-                    self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {}", h.label, title_for_tool(&step.tool_name)));
-                    return Ok((format!("输出 {out_id} · {} 要素", res.feature_count), warn));
+                    self.register_temp_handle(&out_id, out_path.display().to_string(), format!("{} · {meters}m 缓冲（{cap_label}）", h.label));
+                    return Ok((format!("输出 {out_id} · {} 要素（{cap_label}）", res.feature_count), warn));
                 }
                 let tolerance = if op == "simplify" { Some(0.001) } else { None };
                 let res = gis_core::spatial_ops::geos_single_layer_op(&gis_core::spatial_ops::GeosSingleLayerOpRequest {
@@ -2471,6 +2532,7 @@ fn normalize_model_args(tool: &str, args: &mut Map<String, Value>) {
         ("outputFilename", &["output_filename", "filename", "fileName"]),
         ("ramp", &["colorRamp", "palette"]),
         ("targetCrs", &["targetCRS", "target_crs", "target_srs", "targetSrs", "outputCrs", "crs"]),
+        ("capStyle", &["endCapStyle", "endcapStyle", "endcap", "cap_style", "end_cap_style", "bufferCapStyle"]),
     ];
     for (canonical, aliases) in alias_pairs {
         if args.get(*canonical).is_some_and(|v| !v.is_null() && !(v.is_string() && v.as_str().unwrap_or("").trim().is_empty())) {
@@ -2531,6 +2593,35 @@ fn parse_model_plan_json(content: &str) -> Result<Vec<ModelPlanStep>, String> {
         }
     }
     serde_json::from_value::<Vec<ModelPlanStep>>(steps_val).map_err(|err| format!("模型规划步骤格式错误：{err}"))
+}
+
+fn parse_model_plan_draft(content: &str) -> Result<ModelPlanDraft, String> {
+    let steps = parse_model_plan_json(content)?;
+    Ok(ModelPlanDraft { steps, plan_note: extract_plan_note(content) })
+}
+
+fn extract_plan_note(content: &str) -> String {
+    let text = content.trim();
+    let (Some(start), Some(end)) = (text.find('{'), text.rfind('}')) else {
+        return String::new();
+    };
+    if end <= start {
+        return String::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(&text[start..=end]) else {
+        return String::new();
+    };
+    value
+        .get("planNote")
+        .or_else(|| value.get("plan_note"))
+        .or_else(|| value.get("summary"))
+        .or_else(|| value.get("analysis"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .chars()
+        .take(500)
+        .collect()
 }
 
 fn value_to_json_string(value: &Value) -> Option<String> {
@@ -2993,6 +3084,18 @@ mod tests {
         args.insert("distance".into(), Value::from("500"));
         normalize_model_args("gis_buffer", &mut args);
         assert_eq!(args.get("distanceMeters").and_then(|v| v.as_f64()), Some(500.0));
+    }
+
+    #[test]
+    fn parses_plan_note_and_normalizes_endcap_alias() {
+        let raw = r#"{"planNote":"先重投影，再按1km分段，最后分别做10/20/50米平端缓冲。","steps":[{"title":"平端缓冲","toolName":"gis_buffer","args":{"sourceHandle":"T2","distanceMeters":50,"endCapStyle":"flat"}}]}"#;
+        let draft = parse_model_plan_draft(raw).expect("parse model plan draft");
+        assert_eq!(draft.steps.len(), 1);
+        assert!(draft.plan_note.contains("1km"), "note={}", draft.plan_note);
+        let mut args = draft.steps[0].args.clone();
+        normalize_model_args("gis_buffer", &mut args);
+        assert_eq!(args.get("capStyle").and_then(|v| v.as_str()), Some("flat"));
+        assert_eq!(args.get("distanceMeters").and_then(|v| v.as_f64()), Some(50.0));
     }
 
     #[test]
@@ -3920,5 +4023,65 @@ mod tests {
         run_tool(&mut session, "gis_minimum_bounding_box", Map::new(), vec![ha.id.clone()], "T_mbb");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn model_plan_never_shadows_existing_handles_with_auto_output_aliases() {
+        let mut session = AgentSession::new();
+        // Simulate a follow-up turn after a previous run produced T1..T5.
+        for n in 1..=5u32 {
+            let id = format!("T{n}");
+            session.handles.insert(
+                id.clone(),
+                LayerHandle {
+                    id: id.clone(),
+                    path: format!("{}/{id}.gpkg", session.temp_dir),
+                    label: format!("T{n} · 上次产出"),
+                    is_temp: true,
+                    geometry_type: None,
+                    feature_count: None,
+                    crs: None,
+                },
+            );
+        }
+        session.next_temp = 6;
+        let steps: Vec<ModelPlanStep> = (1..=3u32)
+            .map(|meters| ModelPlanStep {
+                title: format!("生成{meters}0米左右平端缓冲"),
+                tool_name: "gis_spatial_sql".into(),
+                risk: None,
+                args: Map::from_iter([
+                    ("sourceHandle".to_string(), json!("T2")),
+                    (
+                        "sql".to_string(),
+                        json!(format!(
+                            "SELECT ST_Buffer(geom, {}, 'endcap=flat') AS geom, * FROM T2",
+                            meters * 10
+                        )),
+                    ),
+                ]),
+                input_handles: vec!["T2".into()],
+                output_handle: None,
+                depends_on: Vec::new(),
+            })
+            .collect();
+        session.apply_model_plan(steps).expect("apply follow-up plan");
+        assert_eq!(
+            session.plan.iter().filter_map(|s| s.output_handle.clone()).collect::<Vec<_>>(),
+            vec!["T6", "T7", "T8"]
+        );
+        for step in &session.plan {
+            assert_eq!(step.input_handles, vec!["T2"], "existing input handle must not be shadowed");
+            assert_eq!(
+                step.args.get("sourceHandle").and_then(|v| v.as_str()),
+                Some("T2"),
+                "sourceHandle must still point at the real T2"
+            );
+            assert!(
+                step.args["sql"].as_str().unwrap_or_default().ends_with("FROM T2"),
+                "SQL must keep the existing T2 reference: {:?}",
+                step.args.get("sql")
+            );
+        }
     }
 }

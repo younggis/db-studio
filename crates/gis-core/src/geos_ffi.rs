@@ -29,6 +29,15 @@ pub struct GeosLibrary {
         unsafe extern "C" fn(GEOSContextHandle_t, GEOSGeometry, *mut usize) -> *mut c_uchar,
     pub GEOSBuffer_r:
         unsafe extern "C" fn(GEOSContextHandle_t, GEOSGeometry, f64, c_int) -> GEOSGeometry,
+    pub GEOSBufferWithStyle_r: unsafe extern "C" fn(
+        GEOSContextHandle_t,
+        GEOSGeometry,
+        f64,
+        c_int,
+        c_int,
+        c_int,
+        f64,
+    ) -> GEOSGeometry,
     pub GEOSGetCentroid_r:
         unsafe extern "C" fn(GEOSContextHandle_t, GEOSGeometry) -> GEOSGeometry,
     pub GEOSConvexHull_r:
@@ -186,6 +195,7 @@ pub fn geos(gdal_bin: Option<&str>) -> Result<&'static GeosLibrary> {
                 GEOSGeomFromWKB_buf_r: sym!(lib, "GEOSGeomFromWKB_buf_r"),
                 GEOSGeomToWKB_buf_r: sym!(lib, "GEOSGeomToWKB_buf_r"),
                 GEOSBuffer_r: sym!(lib, "GEOSBuffer_r"),
+                GEOSBufferWithStyle_r: sym!(lib, "GEOSBufferWithStyle_r"),
                 GEOSGetCentroid_r: sym!(lib, "GEOSGetCentroid_r"),
                 GEOSConvexHull_r: sym!(lib, "GEOSConvexHull_r"),
                 GEOSTopologyPreserveSimplify_r: sym!(lib, "GEOSTopologyPreserveSimplify_r"),

@@ -26,31 +26,12 @@ export function SpatialManifestStrip(props: {
   const warnings = Array.from(
     new Set(list.flatMap((m) => m.crossLayerWarnings ?? [])),
   );
+  if (warnings.length === 0) return null;
 
   return (
-    <div className="sh-manifest-strip">
-      <div className="sh-manifest-pills">
-        {list.map((m) => (
-          <button
-            key={m.handleId}
-            type="button"
-            className="sh-manifest-pill"
-            title={`${m.displayName} | CRS: ${m.crs.code ?? "未知"} (${m.crs.unit}) | 要素: ${m.featureCount ?? "未知"}`}
-            onClick={() => props.onReferenceHandle?.(m.handleId)}
-          >
-            <span className="sh-pill-handle">@{m.handleId}</span>
-            <span className="sh-pill-meta">
-              {m.crs.code ?? "未知CRS"} · {m.featureCount ?? "?"}要素
-            </span>
-          </button>
-        ))}
-      </div>
-      {warnings.length > 0 && (
-        <div className="sh-cross-warning-banner" role="alert">
-          <strong>空间冲突预警：</strong>
-          <span>{warnings.join("；")}</span>
-        </div>
-      )}
+    <div className="sh-cross-warning-banner" role="alert">
+      <strong>空间护栏预警：</strong>
+      <span>{warnings.join("；")}</span>
     </div>
   );
 }

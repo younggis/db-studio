@@ -1,9 +1,9 @@
 # Spatial Harness 功能测试与验收报告
 
-- 验收日期：2026-12-24 ~ 2026-12-25（Asia/Shanghai）；**2026-12-25 上午完成第二轮复验**（见第 7 节）
+- 验收日期：2026-12-24 ~ 2026-12-25（Asia/Shanghai）；**2026-12-25 上午完成第二轮复验与 G318 真实对话第三轮修复**（见第 7、8 节）
 - 基线文档：`docs/spatial-harness-architecture-and-spec.md`
 - 分支：`ai-spatial-harness`
-- 结论：**通过**。复验后双端共 **144** 个自动化测试通过（TS 88 + eval 11 + UI 5 + Rust 40），其中包含真实 GDAL 执行级测试、真实大模型规划 + 真实 G318 数据端到端测试。
+- 结论：**通过**。复验后双端共 **148** 个自动化测试通过（TS 88 + eval 11 + UI 5 + Rust 44），其中包含真实 GDAL 执行级测试、真实大模型规划 + 真实 G318 数据端到端测试。
 
 ## 1. 验收范围与双端归属
 
@@ -187,3 +187,58 @@ node -e "import('./scripts/lib/process-env.mjs').then(async ({withRustToolchain}
 | `cargo check -p gis-core -p gis-node -p app-native` | 通过 |
 | `cargo build --release -p app-native` | 通过（91,100,672 bytes，09:17:47） |
 | `git diff --check` | clean |
+
+## 8. 第三轮：G318 两轮对话真实问题修复（2026-12-25 上午）
+
+复现输入：`F:\temp\G318-雅江-理塘段\甘孜318国道.tab`（118 条 LineString，EPSG:4326），真实 DashScope `qwen3.8-flash`。
+两轮用户提示：
+1. `将这个图层按照1km进行分段，然后分别生成左右缓冲10米，20米，50米的三个图层`
+2. `缓冲时，不需要线段端点缓冲，只是线段左右两边缓冲就行了`
+
+用户反馈四个问题：中间图层缺失、结果不符合指令、看不到图层预览、看不到思考过程。逐一复现并定位：
+
+### R8.1 模型规划 60s 超时后被本地关键词规划器“错误接管”
+
+- 时间点严格吻合：10:38:24 提问 → T1 文件 10:39:24；10:40:17 → 10:41:17；10:41:54 → 10:42:54。三次都是**正好 +60s**。
+- 根因：`AiModelSettings.timeout_ms` 默认 60000；`GisAgentModelPlanDone` 的 `Err` 分支调 `start_plan` 本地规划器静默回退。
+  本地规划器把首轮“按照 1km”误当 `gis_buffer 1000m`（T1，118 要素），次轮“缓冲时…”当默认 `gis_buffer 500m`（T2），第三轮只做 `gis_inspect`（1 步）——所以没有 T1..T5、也没有 10/20/50m 三层缓冲，看上去就是“中间层没产出 + 不照指令”。
+- 修复：
+  - `AgentSession::request_model_plan_with_note` 把规划超时下限设 **180s**（保留用户更大值）；`request_model_plan` 保持兼容包装。
+  - 模型/网络/计划无效时**不再自动回退本地关键词规划器**：保留空计划、`running=false`、日志写明“已停止，未执行任何工具”，提示词放回输入框方便重试。
+  - 模型仍在规划时再次发送不再落入本地规划器，而是提示稍候。
+  - 规划中时间线显示 spinner + “模型正在分析指令与空间指纹，规划执行步骤…”，不再像卡死。
+
+### R8.2 Rust `gis_buffer` 忽略端头样式（endcap）
+
+- 第二轮模型给出 `gis_buffer` 的 `endCapStyle:"flat"`，但 Rust 执行器只读 `distanceMeters` 调 `GEOSBuffer_r`，端头仍是圆头；`GIS 常用参数` 提示里也没有 `capStyle` 样例，模型还猜了 `endCapStyle` 这个别名。
+- 修复（`[shared]` gis-core 为增量能力，`[rust]` 接入）：
+  - `geos_ffi.rs` 绑定 `GEOSBufferWithStyle_r`；`spatial_ops.rs` 新增 `geos_single_layer_op_with_cap(req, cap_style)`（原 API 保留为 wrapper）。`flat=2`（GEOSBUF_CAP_FLAT），`round=1`，`square=3`，join round。
+  - `gis_buffer` 的 UTM 路径与 fallback 路径都传 cap style；`normalize_model_args` 把 `endCapStyle` / `cap_style` 等别名归一为 `capStyle`；非法值报错。
+  - Rust 工具描述/提示样例补 `capStyle:"flat"`；缓冲图层标签变为“10m 缓冲（平端头）”“20m 缓冲（平端头）”“50m 缓冲（平端头）”，不再全是同名“缓冲区”。
+- 回归：`parses_plan_note_and_normalizes_endcap_alias`；真实 GDAL live `gis_buffer_flat_cap_does_not_extend_line_endpoints`（round 两端外扩 >40m；flat 两端外扩 <5m；上下侧仍各扩 ~50m）。
+
+### R8.3 预览缩成一个点：混合 CRS 直接叠加
+
+- 首轮成功后图层是 L1(EPSG:4326 度) + T1..T5(重投影后 UTM/WGS84 米)；`refresh_agent_preview` 把各层原始坐标直接交给同一画布，`fit_layers` 对“99~101 的度数 + 566000~730000 的米”一起求并集 → 整条路线缩成**一个点**，看起来就是“看不到图层预览”。
+- 另：复选框被隐藏时页面仅空白。已加“全显 N”按钮与“图层已全部隐藏…”提示。
+- 修复：预览加载时检测 `infer_crs_unit`，非 degree 图层用 `gdal_vector_translate -t_srs EPSG:4326 -f GeoJSON -nln preview` 生成**仅供显示**的临时副本，再 `gdal_preview_attributes`；原始 T* 文件保持其真实 UTM/米制 CRS 不动；缓存仍按图层名复用。
+- UI 实测：修复前 6 层全勾但图上一个点；修复后 9 层全勾且整条 G318 路线（绿色）铺满预览。
+
+### R8.4 “思考过程”不可见
+
+- 模型原只返回 `{"steps":[...]}`，UI 只显示步骤名/工具/输入输出；规划中也没有明确状态。
+- 修复：规划 JSON 顶层增加 `planNote`（1-3 句**简明规划说明**，不展开 chain-of-thought）；`ModelPlanDraft` + `parse_model_plan_draft` 解析并存入 `AgentSession.last_plan_note`；时间线顶部显示“规划说明”卡片、每个步骤显示一行“参数 {…}”（sourceHandle/distanceMeters/capStyle/segmentLengthMeters 等）；日志增加 `[AGENT] 规划说明：…`。用户现在可核对“为什么这样排序、用了什么参数”。
+
+### R8.5 本轮验证
+
+| 门禁 | 结果 |
+| :--- | :--- |
+| Rust gis-agent 全量 | **29 unit + 1 model_plan_live + 4 recent_features_live + 9 spatial_harness_live + 1 spatial_harness_model_live = 44 passed** |
+| 真实模型两轮程序化复测（timeout 配置 60s，代码下限 180s） | 首轮 13.0s：T1 reproject→T2 split 339 段→T3/T4/T5 10/20/50m 全 Completed；次轮 13.2s：T6/T7/T8 全 Completed 且 `capStyle=flat`；两轮 `planNote` 均返回 |
+| `cargo check -p gis-core -p gis-node -p app-native` | 通过（`[shared]` 改动未破坏 web gis-node 与 rust app-native） |
+| 原生 release | 成功：`crates/target/release/db-studio-next.exe` **91,193,344 bytes，2026-12-25 11:03:15** |
+| 原生 UI 真两轮验收 | 历史回填 G318 → 首轮 5 步全 Completed（本模型选 EPSG:3857，375 段）+ T3/T4/T5 标签/参数/规划说明可见；输入第二轮并发送 → 3 步全 Completed（T6/T7/T8，375 要素，平端头）；9 层全勾，整条路线预览正常，产出 8 个临时层 |
+| `cargo check --manifest-path src-tauri/Cargo.toml` | 未完成：`tauri::generate_context!()` 报 `frontendDist "frontend-dist"` 不存在（环境/前端构建产物问题，发生在本轮共享层代码编译之前）；`gis-core` + `gis-node` 已单独通过 |
+| TS 侧 | 本轮未改 TS；`[web]` 的 `gis_buffer` 上一轮已经透传 `capStyle`；第 7 节 TS 88 + eval 11 + UI 5 结果沿用（本轮未重跑） |
+
+> 总结：本轮同时修了三类真实缺陷——规划超时被错误回退、Rust 端头语义丢失、跨 CRS 预览缩点；并把模型的简明规划依据/参数/思考中状态显式展示。`[shared]` 的 GEOS cap style 是增量 FFI；`[rust-only]` 的规划超时、planNote、无回退、预览归一化仅影响原生版，Web 端已有等价 capStyle 能力、不需要同步改语义。

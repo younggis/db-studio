@@ -548,21 +548,47 @@ pub fn compute_cross_layer_warnings_map(
     manifests: &[SpatialManifest],
 ) -> BTreeMap<String, Vec<String>> {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for i in 0..manifests.len() {
-        for j in (i + 1)..manifests.len() {
-            let a = &manifests[i];
-            let b = &manifests[j];
-            let crs_a = a.crs.code.as_deref().unwrap_or("");
-            let crs_b = b.crs.code.as_deref().unwrap_or("");
-            let crs_mismatch = !crs_a.is_empty() && !crs_b.is_empty() && crs_a != crs_b;
-            if crs_mismatch {
-                let msg = format!(
-                    "{} ({}) 与 {} ({}) 坐标系不一致，叠加分析前需先重投影对齐",
-                    a.handle_id, crs_a, b.handle_id, crs_b
-                );
-                map.entry(a.handle_id.clone()).or_default().push(msg.clone());
-                map.entry(b.handle_id.clone()).or_default().push(msg);
-            } else if let (Some(ba), Some(bb)) = (a.bbox, b.bbox) {
+    // Only compare original input layers (e.g. L1, L2...); derived temp layers (T1, T2...)
+    // are intentionally reprojected intermediates and are already checked per-step when used.
+    let inputs: Vec<&SpatialManifest> = manifests
+        .iter()
+        .filter(|m| !m.handle_id.starts_with('T'))
+        .collect();
+
+    // Group input layers by CRS to emit a single deduplicated summary instead of N*M pairs.
+    let mut by_crs: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for m in &inputs {
+        let crs = m.crs.code.as_deref().unwrap_or("").trim();
+        if !crs.is_empty() {
+            by_crs.entry(crs).or_default().push(m.handle_id.as_str());
+        }
+    }
+    if by_crs.len() > 1 {
+        let groups: Vec<String> = by_crs
+            .iter()
+            .map(|(crs, ids)| format!("{} ({})", ids.join("、"), crs))
+            .collect();
+        let msg = format!(
+            "输入图层坐标系不一致：{}，叠加分析前需先重投影对齐",
+            groups.join(" 与 ")
+        );
+        for ids in by_crs.values() {
+            for id in ids {
+                map.entry((*id).to_string()).or_default().push(msg.clone());
+            }
+        }
+    }
+
+    for i in 0..inputs.len() {
+        for j in (i + 1)..inputs.len() {
+            let a = inputs[i];
+            let b = inputs[j];
+            let crs_a = a.crs.code.as_deref().unwrap_or("").trim();
+            let crs_b = b.crs.code.as_deref().unwrap_or("").trim();
+            if !crs_a.is_empty() && !crs_b.is_empty() && crs_a != crs_b {
+                continue;
+            }
+            if let (Some(ba), Some(bb)) = (a.bbox, b.bbox) {
                 if !bboxes_overlap(ba, bb) {
                     let msg = format!(
                         "{} 与 {} 空间范围（BBox）不相交，直接裁剪/求交将返回空结果",

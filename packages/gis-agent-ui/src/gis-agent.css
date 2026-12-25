@@ -980,13 +980,49 @@
   align-items: center;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 7px 8px;
+  padding: 7px 10px;
   border: 1px solid var(--ga-border);
   border-radius: 8px;
   background: var(--ga-subtle);
 }
 .gis-agent-output-row .ant-space {
   margin-left: auto;
+}
+.sh-mini-btn.ant-btn {
+  height: 22px;
+  padding: 0 8px;
+  font-size: 11px;
+  line-height: 20px;
+  border-radius: 6px;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  color: var(--ga-text-2);
+  box-shadow: none;
+}
+.sh-mini-btn.ant-btn:hover:not(:disabled) {
+  border-color: var(--ga-border-strong);
+  background: var(--ga-subtle);
+  color: var(--ga-text);
+}
+.sh-mini-btn.is-accent.ant-btn {
+  border-color: #bfdbfe;
+  background: #eef4ff;
+  color: #1d4ed8;
+}
+.sh-mini-btn.is-accent.ant-btn:hover:not(:disabled) {
+  border-color: #93c5fd;
+  background: #e0ecff;
+  color: #1e40af;
+}
+.sh-mini-btn.is-danger.ant-btn {
+  border-color: var(--ga-border);
+  background: transparent;
+  color: var(--ga-text-3);
+}
+.sh-mini-btn.is-danger.ant-btn:hover:not(:disabled) {
+  border-color: #fecaca;
+  background: #fef2f2;
+  color: #dc2626;
 }
 .gis-agent-output-name {
   max-width: 190px;
@@ -1147,9 +1183,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 10px;
+  padding: 6px 10px;
   border: 1px solid var(--ga-border);
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--ga-subtle);
   transition: border-color 0.12s ease, background-color 0.12s ease;
 }
@@ -2052,17 +2088,67 @@
   overflow-y: auto;
 }
 .sh-rail-empty {
-  padding: 8px 10px;
-  font-size: 11px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  background: #f1f3f7;
+  font-size: 10.5px;
   color: #9ca3af;
-  line-height: 1.5;
+  line-height: 1.4;
+}
+.sh-rail-title-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.sh-rail-clear-btn {
+  border: none;
+  background: transparent;
+  padding: 0 3px;
+  font-size: 10px;
+  color: #94a3b8;
+  cursor: pointer;
+}
+.sh-rail-clear-btn:hover {
+  color: #dc2626;
+}
+.sh-rail-row-wrap {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+}
+.sh-rail-row-wrap:hover {
+  background: #eceff4;
+}
+.sh-rail-del-btn {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-right: 4px;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: #9ca3af;
+  font-size: 12px;
+  line-height: 16px;
+  text-align: center;
+  cursor: pointer;
+  opacity: 0.45;
+}
+.sh-rail-row-wrap:hover .sh-rail-del-btn {
+  opacity: 1;
+}
+.sh-rail-del-btn:hover {
+  background: #fee2e2;
+  color: #dc2626;
 }
 .sh-rail-layer-item {
   display: flex;
   align-items: center;
   gap: 6px;
-  width: 100%;
-  padding: 6px 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -2070,9 +2156,6 @@
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
-}
-.sh-rail-layer-item:hover {
-  background: #eceff4;
 }
 .sh-rail-handle {
   flex: none;
@@ -2103,8 +2186,9 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  width: 100%;
-  padding: 6px 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 6px 8px;
   border: none;
   border-radius: 7px;
   background: transparent;
@@ -2112,9 +2196,6 @@
   font-size: 11.5px;
   text-align: left;
   cursor: pointer;
-}
-.sh-rail-session-item:hover:not(:disabled) {
-  background: #eceff4;
 }
 .sh-rail-session-title {
   overflow: hidden;
@@ -2300,6 +2381,186 @@
 }
 .sh-composer-send.is-ready:hover {
   background: #2563eb;
+}
+
+/* Beautification Pass: Sync with Rust Native Spatial Harness */
+.sh-canvas-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 7px;
+  border: 1px solid #dce1e8;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.sh-canvas-pill-btn:hover {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #1e293b;
+}
+.sh-canvas-pill-btn.is-active {
+  border-color: #bfdbfe;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.sh-rail-nav-label {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sh-rail-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #eaeef4;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 600;
+}
+.sh-rail-nav-item.is-active .sh-rail-badge {
+  background: #ffffff;
+  color: #1d4ed8;
+}
+.sh-rail-divider {
+  height: 1px;
+  background: #e5e9f0;
+  margin: 4px 4px;
+  flex: none;
+}
+.sh-rail-count-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: #eaeef4;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 500;
+}
+.sh-manifest-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  background: #f8fafc;
+}
+.sh-manifest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.sh-manifest-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.sh-manifest-title {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: #1e293b;
+}
+.sh-manifest-subbadge {
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: #e8eff9;
+  color: #2563eb;
+  font-size: 10px;
+  font-weight: 600;
+}
+.sh-manifest-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  color: #64748b;
+  font-size: 10px;
+  font-weight: 500;
+}
+.sh-manifest-card .sh-manifest-pill {
+  border-radius: 7px;
+  border: 1px solid #dce3ec;
+  background: #ffffff;
+  padding: 3px 9px;
+}
+.sh-preset-collapse {
+  margin: 0;
+}
+.sh-preset-summary {
+  font-size: 11px;
+  color: #64748b;
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.sh-preset-summary::before {
+  content: "▸";
+  font-size: 10px;
+}
+.sh-preset-collapse[open] .sh-preset-summary::before {
+  content: "▾";
+}
+.sh-preset-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0 2px;
+}
+.sh-preset-label {
+  font-size: 11px;
+  color: #64748b;
+  margin-right: 2px;
+}
+.sh-preset-pill {
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid #dce3ec;
+  background: #ffffff;
+  color: #334155;
+  font-size: 11px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+}
+.sh-preset-pill:hover {
+  border-color: #93c5fd;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+.sh-harness-panel .gis-agent-plan-wrap,
+.sh-harness-panel .gis-agent-templates,
+.sh-harness-panel .gis-agent-preview-section {
+  border-radius: 12px;
+  border-color: #eaedf2;
+}
+.sh-harness-panel .gis-agent-placeholder {
+  border: none;
+  border-radius: 8px;
+  background: #f8fafc;
+  color: #64748b;
+  padding: 8px 10px;
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
 }
 
 @media (max-width: 1080px) {

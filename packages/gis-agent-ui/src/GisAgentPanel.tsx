@@ -1508,6 +1508,60 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
     setHistoryOpen(false);
   };
 
+  const deleteHistoryEntry = (entryId: string) => {
+    setHistory((previous) => previous.filter((item) => item.id !== entryId));
+  };
+
+  const removeInputHandle = async (handleId: string) => {
+    if (state.running || busy) return;
+    const remainingPaths = Object.entries(sessionFilePathsRef.current)
+      .filter(([id]) => id !== handleId)
+      .map(([, p]) => p)
+      .filter(Boolean);
+    delete sessionFilePathsRef.current[handleId];
+    const remainingInputs = (state.scope?.activeInputs ?? []).filter((item) => item.handleId !== handleId);
+    if (remainingInputs.length === 0 && (state.scope?.tempLayers ?? []).length === 0) {
+      await closeSession();
+      message.success(`已移除图层 ${handleId}`);
+      return;
+    }
+    setLayerPreviews((prev) => {
+      const next = { ...prev };
+      delete next[handleId];
+      return next;
+    });
+    setLayerVisibility((prev) => {
+      const next = { ...prev };
+      delete next[handleId];
+      return next;
+    });
+    setState((prev) => ({
+      ...prev,
+      scope: prev.scope
+        ? { ...prev.scope, activeInputs: prev.scope.activeInputs.filter((item) => item.handleId !== handleId) }
+        : prev.scope,
+    }));
+    if (sessionRef.current && remainingPaths.length > 0 && remainingPaths.length === remainingInputs.length) {
+      setBusy(true);
+      try {
+        await transport.closeSession(sessionRef.current).catch(() => undefined);
+        const created = await transport.createSession({ files: remainingPaths, autoApproveTempSteps: true });
+        sessionRef.current = created.sessionId;
+        sessionFilePathsRef.current = {};
+        created.scope.activeInputs.forEach((h, idx) => {
+          const p = remainingPaths[idx];
+          if (p) sessionFilePathsRef.current[h.handleId] = p;
+        });
+        setState((prev) => ({ ...prev, sessionId: created.sessionId, scope: created.scope, error: undefined }));
+      } catch (error) {
+        pushLocalError(error);
+      } finally {
+        setBusy(false);
+      }
+    }
+    message.success(`已移除图层 ${handleId}`);
+  };
+
   const closeSession = async () => {
     const sessionId = sessionRef.current;
     if (!sessionId) return;
@@ -1773,39 +1827,43 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
               <span className="gis-agent-head-icon sh-harness-logo"><Sparkles size={15} /></span>
               <b>Spatial</b>
               <span className="sh-harness-badge">HARNESS</span>
-              <span className="sh-preview-pill">预览版</span>
             </div>
             <Space size={6} className="gis-agent-head-actions">
-              <Tooltip title="开启后自动批准全部 L2/L3 操作（含临时步骤与导出/写入），无需逐步确认；设置会记住">
-                <Checkbox
-                  className="gis-agent-auto-approve"
-                  checked={autoApproveAll}
-                  onChange={(event) => toggleAutoApproveAll(event.target.checked)}
-                  aria-label="自动批准全部操作"
-                >
-                  自动批准
-                </Checkbox>
-              </Tooltip>
-              <Tooltip title="历史记录（可回填文件与指令）">
-                <Button
-                  size="small"
-                  type="text"
-                  className={`gis-agent-history-btn${historyOpen ? " is-active" : ""}`}
-                  icon={<History size={13} />}
-                  onClick={() => setHistoryOpen((value) => !value)}
-                  aria-label="查看历史记录"
-                />
-              </Tooltip>
+              {!(isStandalone || isMaximized) ? (
+                <>
+                  <Tooltip title="开启后自动批准全部 L2/L3 操作（含临时步骤与导出/写入），无需逐步确认；设置会记住">
+                    <Checkbox
+                      className="gis-agent-auto-approve"
+                      checked={autoApproveAll}
+                      onChange={(event) => toggleAutoApproveAll(event.target.checked)}
+                      aria-label="自动批准全部操作"
+                    >
+                      自动批准
+                    </Checkbox>
+                  </Tooltip>
+                  <Tooltip title="历史记录（可回填文件与指令）">
+                    <Button
+                      size="small"
+                      type="text"
+                      className={`gis-agent-history-btn${historyOpen ? " is-active" : ""}`}
+                      icon={<History size={13} />}
+                      onClick={() => setHistoryOpen((value) => !value)}
+                      aria-label="查看历史记录"
+                    />
+                  </Tooltip>
+                </>
+              ) : null}
               {(isStandalone || isMaximized) && allHandles.length > 0 ? (
                 <Tooltip title={rightCanvasOpen ? "收起右侧空间画布" : "展开右侧空间画布"}>
-                  <Button
-                    size="small"
-                    type="text"
-                    className={`sh-canvas-toggle${rightCanvasOpen ? " is-active" : ""}`}
-                    icon={<PanelRight size={14} />}
+                  <button
+                    type="button"
+                    className={`sh-canvas-pill-btn${rightCanvasOpen ? " is-active" : ""}`}
                     onClick={() => setRightCanvasOpen((v) => !v)}
                     aria-label="切换右侧空间画布"
-                  />
+                  >
+                    <PanelRight size={13} />
+                    <span>{rightCanvasOpen ? "收起画布" : "空间画布"}</span>
+                  </button>
                 </Tooltip>
               ) : null}
               {!isStandalone ? (
@@ -1831,38 +1889,25 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
             </Space>
           </header>
 
-          <ActiveLayersBar
-            scope={state.scope}
-            disabled={running || busy}
-            transport={transport}
-            connectionLabels={connectionLabels}
-            onAddFiles={(paths) => void ensureSession(paths)}
-            onLoadSample={transport.addGeoJson ? () => void handleLoadSampleWorkspace() : undefined}
-            onOpenDatabaseModal={canConnectDatabase ? () => setDbModalOpen(true) : undefined}
-            onRevokeConnection={transport.revokeConnection ? (connId) => void handleRevokeConnection(connId) : undefined}
-            onClose={() => { setSampleLoaded(false); void closeSession(); }}
-          />
-          {sampleLoaded && activeInputs.length > 0 && !running ? (
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6, padding: "6px 12px 0", alignItems: "center" }}>
-              <Text type="secondary" style={{ fontSize: 11 }}>示例指令：</Text>
-              {SAMPLE_GIS_PROMPTS.map((preset) => (
-                <Button
-                  key={preset.title}
-                  size="small"
-                  type="dashed"
-                  onClick={() => setState((prev) => ({ ...prev, prompt: preset.prompt }))}
-                >
-                  {preset.title}
-                </Button>
-              ))}
-            </div>
+          {!(isStandalone || isMaximized) || allHandles.length === 0 ? (
+            <ActiveLayersBar
+              scope={state.scope}
+              disabled={running || busy}
+              transport={transport}
+              connectionLabels={connectionLabels}
+              onAddFiles={(paths) => void ensureSession(paths)}
+              onLoadSample={transport.addGeoJson ? () => void handleLoadSampleWorkspace() : undefined}
+              onOpenDatabaseModal={canConnectDatabase ? () => setDbModalOpen(true) : undefined}
+              onRevokeConnection={transport.revokeConnection ? (connId) => void handleRevokeConnection(connId) : undefined}
+              onClose={() => { setSampleLoaded(false); void closeSession(); }}
+            />
           ) : null}
 
           {!runtimeLoading && runtime && runtime.available && runtime.spatialAnalysisMode === "limited" ? (
             <Alert
               type="warning"
               showIcon
-              style={{ margin: "6px 10px 0" }}
+              style={{ margin: "6px 12px 0" }}
               message="当前 GDAL 缺少 SpatiaLite/GEOS，空间分析仅开放基础重投影/筛选/转换；请切换随包 GDAL。"
             />
           ) : null}
@@ -1873,46 +1918,10 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
               showIcon
               closable
               onClose={() => setState((previous) => ({ ...previous, error: undefined }))}
-              style={{ margin: "6px 10px 0" }}
+              style={{ margin: "6px 12px 0" }}
               message={state.error}
             />
           ) : null}
-
-          <SpatialManifestStrip
-            manifests={state.manifests}
-            onReferenceHandle={(handleId) =>
-              setState((prev) => ({
-                ...prev,
-                prompt: prev.prompt ? `${prev.prompt} @${handleId}` : `@${handleId} `,
-              }))
-            }
-          />
-
-          {state.failureFrame ? (
-            <PausedOnErrorCard
-              frame={state.failureFrame}
-              onQuickResume={(followUpPrompt) =>
-                setState((prev) => ({ ...prev, prompt: followUpPrompt }))
-              }
-            />
-          ) : null}
-
-          <PipelineLineageBar
-            plan={state.plan}
-            onCompileToGp={(targetHandle) =>
-              setState((prev) => ({
-                ...prev,
-                prompt: `请沿着 @${targetHandle} 的成功血缘路径，将其固化为可复用的本地 GP 工作流模板。`,
-              }))
-            }
-          />
-
-          <PrintLayoutPreviewCard
-            previewImagesByStep={state.previewImagesByStep}
-            onRefineMap={(instruction) =>
-              setState((prev) => ({ ...prev, prompt: instruction }))
-            }
-          />
 
           <div className={`gis-agent-body sh-harness-body${isStandalone || isMaximized ? " has-rail" : ""}${allHandles.length > 0 && (rightCanvasOpen || (!isStandalone && !isMaximized)) ? " has-preview" : ""}`}>
             {(isStandalone || isMaximized) ? (
@@ -1938,15 +1947,8 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                     onClick={() => toggleAutoApproveAll(!autoApproveAll)}
                   >
                     <Sparkles size={13} />
-                    <span>{autoApproveAll ? "自动批准模式" : "标准确认模式"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className={`sh-rail-nav-item${historyOpen ? " is-active" : ""}`}
-                    onClick={() => setHistoryOpen((v) => !v)}
-                  >
-                    <History size={13} />
-                    <span>会话历史 ({history.length})</span>
+                    <span className="sh-rail-nav-label">{autoApproveAll ? "自动批准模式" : "标准确认模式"}</span>
+                    <span className="sh-rail-badge">{autoApproveAll ? "开" : "审"}</span>
                   </button>
                   <button
                     type="button"
@@ -1954,34 +1956,87 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                     onClick={() => setConsoleOpen((v) => !v)}
                   >
                     <SquareTerminal size={13} />
-                    <span>运行日志 ({totalLogCount})</span>
+                    <span className="sh-rail-nav-label">运行日志</span>
+                    <span className="sh-rail-badge">{totalLogCount}</span>
                   </button>
                 </div>
+                <div className="sh-rail-divider" />
                 <div className="sh-rail-section-title">
-                  <span>工作区</span>
-                  <span>{allHandles.length} 层</span>
+                  <span>当前图层</span>
+                  <span className="sh-rail-title-actions">
+                    {activeInputs.length > 0 && !running && !busy ? (
+                      <button type="button" className="sh-rail-clear-btn" onClick={() => void closeSession()} title="清空当前所有图层">清空</button>
+                    ) : null}
+                    <span className="sh-rail-count-pill">{allHandles.length} 层</span>
+                  </span>
                 </div>
                 <div className="sh-rail-tree">
                   {allHandles.length === 0 ? (
                     <div className="sh-rail-empty">未挂载图层，点输入框左下角 + 添加</div>
                   ) : (
                     allHandles.map((h) => (
-                      <button
-                        key={h.handleId}
-                        type="button"
-                        className={`sh-rail-layer-item${h.kind === "temp_layer" ? " is-temp" : ""}`}
-                        title={`${h.handleId}: ${h.displayName}（点击引用到输入框）`}
-                        onClick={() => setState((prev) => ({
-                          ...prev,
-                          prompt: prev.prompt ? `${prev.prompt} @${h.handleId}` : `@${h.handleId} `,
-                        }))}
-                      >
-                        <FolderOpen size={12} />
-                        <span className="sh-rail-handle">{h.handleId}</span>
-                        <span className="sh-rail-name">{h.displayName}</span>
-                      </button>
+                      <div key={h.handleId} className="sh-rail-row-wrap">
+                        <button
+                          type="button"
+                          className={`sh-rail-layer-item${h.kind === "temp_layer" ? " is-temp" : ""}`}
+                          title={`${h.handleId}: ${h.displayName}（点击引用到输入框）`}
+                          onClick={() => setState((prev) => ({
+                            ...prev,
+                            prompt: prev.prompt ? `${prev.prompt} @${h.handleId}` : `@${h.handleId} `,
+                          }))}
+                        >
+                          <span className="sh-rail-handle">{h.handleId}</span>
+                          <span className="sh-rail-name">{h.displayName}</span>
+                        </button>
+                        {h.kind !== "temp_layer" && !running && !busy ? (
+                          <button
+                            type="button"
+                            className="sh-rail-del-btn"
+                            aria-label={`移除图层 ${h.handleId}`}
+                            title="从当前图层移除"
+                            onClick={(e) => { e.stopPropagation(); void removeInputHandle(h.handleId); }}
+                          >
+                            ×
+                          </button>
+                        ) : null}
+                      </div>
                     ))
                   )}
+                  {history.length > 0 ? (
+                    <>
+                      <div className="sh-rail-divider" />
+                      <div className="sh-rail-section-title">
+                        <span>最近对话</span>
+                        <span className="sh-rail-title-actions">
+                          <button type="button" className="sh-rail-clear-btn" onClick={clearHistory} title="清空所有最近对话记录">清空</button>
+                          <span className="sh-rail-count-pill">{history.length} 条</span>
+                        </span>
+                      </div>
+                      {history.slice(0, 10).map((entry) => (
+                        <div key={entry.id} className="sh-rail-row-wrap">
+                          <button
+                            type="button"
+                            className="sh-rail-session-item"
+                            disabled={running || busy}
+                            onClick={() => void applyHistoryEntry(entry)}
+                            title={entry.prompt || "(空指令)"}
+                          >
+                            <span className="sh-rail-session-title">{entry.prompt || "(空指令)"}</span>
+                            <span className="sh-rail-session-time">{formatHistoryTime(entry.timestamp).slice(-5)}</span>
+                          </button>
+                          <button
+                            type="button"
+                            className="sh-rail-del-btn"
+                            aria-label="删除该条对话记录"
+                            title="删除该条对话记录"
+                            onClick={(e) => { e.stopPropagation(); deleteHistoryEntry(entry.id); }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </>
+                  ) : null}
                   {savedSessions.length > 0 ? (
                     <>
                       <div className="sh-rail-subhead">已保存会话</div>
@@ -2074,6 +2129,56 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
               </div>
             ) : null}
             <div className="gis-agent-main-column">
+            <SpatialManifestStrip
+              manifests={state.manifests}
+              onReferenceHandle={(handleId) =>
+                setState((prev) => ({
+                  ...prev,
+                  prompt: prev.prompt ? `${prev.prompt} @${handleId}` : `@${handleId} `,
+                }))
+              }
+            />
+            {state.failureFrame ? (
+              <PausedOnErrorCard
+                frame={state.failureFrame}
+                onQuickResume={(followUpPrompt) =>
+                  setState((prev) => ({ ...prev, prompt: followUpPrompt }))
+                }
+              />
+            ) : null}
+            <PipelineLineageBar
+              plan={state.plan}
+              onCompileToGp={(targetHandle) =>
+                setState((prev) => ({
+                  ...prev,
+                  prompt: `请沿着 @${targetHandle} 的成功血缘路径，将其固化为可复用的本地 GP 工作流模板。`,
+                }))
+              }
+            />
+            <PrintLayoutPreviewCard
+              previewImagesByStep={state.previewImagesByStep}
+              onRefineMap={(instruction) =>
+                setState((prev) => ({ ...prev, prompt: instruction }))
+              }
+            />
+            {sampleLoaded && activeInputs.length > 0 && !running ? (
+              <details className="sh-preset-collapse">
+                <summary className="sh-preset-summary">示例指令</summary>
+                <div className="sh-preset-strip">
+                  {SAMPLE_GIS_PROMPTS.map((preset) => (
+                    <button
+                      key={preset.title}
+                      type="button"
+                      className="sh-preset-pill"
+                      title={preset.prompt}
+                      onClick={() => setState((prev) => ({ ...prev, prompt: preset.prompt }))}
+                    >
+                      {preset.title}
+                    </button>
+                  ))}
+                </div>
+              </details>
+            ) : null}
             {historyOpen ? (
               <section className="gis-agent-history" ref={historySectionRef} aria-label="历史记录">
                 <div className="gis-agent-history-head">
@@ -2158,7 +2263,6 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                   <div className="sh-harness-hero-title">
                     <span className="sh-harness-hero-icon"><Sparkles size={20} /></span>
                     <h2>探索空间智能</h2>
-                    <span className="sh-preview-pill">预览版</span>
                   </div>
                   <div className="sh-harness-context-row">
                     <span className="sh-context-chip">
@@ -2170,7 +2274,8 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                       className="sh-context-chip is-btn"
                       onClick={() => toggleAutoApproveAll(!autoApproveAll)}
                     >
-                      {autoApproveAll ? "⚡ 自动批准模式" : "⚡ 标准确认模式"}
+                      <Sparkles size={12} />
+                      {autoApproveAll ? "自动批准模式" : "标准确认模式"}
                     </button>
                     {activeInputs.length === 0 && transport.addGeoJson ? (
                       <button
@@ -2365,14 +2470,13 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                             {rasterAwareSummary(handle)}
                           </Text>
                           {handle.kind === "temp_layer" ? (
-                            <Space size={2}>
-                              <Button size="small" className="gis-agent-export-btn" icon={<Download size={12} />} onClick={() => void exportTempLayer(handle.handleId)}>导出</Button>
+                            <Space size={4}>
+                              <Button size="small" className="sh-mini-btn" icon={<Download size={11} />} onClick={() => void exportTempLayer(handle.handleId)}>导出</Button>
                               {onImportToDatabase && previewPath ? (
                                 <Button
                                   size="small"
-                                  type="primary"
-                                  ghost
-                                  icon={<Database size={12} />}
+                                  className="sh-mini-btn is-accent"
+                                  icon={<Database size={11} />}
                                   onClick={() => {
                                     onImportToDatabase(previewPath, handle.displayName);
                                     if (!isStandalone) setOpen(false);
@@ -2396,8 +2500,8 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
 
             <section className="gis-agent-templates" aria-label="可复用流水线模板">
               <div className="gis-agent-section-title">
-                <span>流水线模板</span>
-                <Text type="secondary" style={{ fontSize: 11 }}>{templates.length} 个</Text>
+                <span className="gis-agent-section-label">流水线模板</span>
+                <span className="gis-agent-section-count">{templates.length} 个</span>
               </div>
               {!running && state.runId && state.plan.length > 0 && state.plan.every((step) => step.status === "completed") ? (
                 <div className="gis-agent-template-save">
@@ -2408,7 +2512,7 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                     placeholder="模板名称（保存后可在任意匹配输入的会话复用）"
                     onPressEnter={() => void saveTemplate()}
                   />
-                  <Button size="small" type="primary" onClick={() => void saveTemplate()}>保存为模板</Button>
+                  <Button size="small" className="sh-mini-btn is-accent" onClick={() => void saveTemplate()}>保存为模板</Button>
                 </div>
               ) : null}
               {templates.length === 0 ? (
@@ -2426,14 +2530,14 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
                   </div>
                   <Space size={4}>
                     <Tooltip title="使用当前会话工作集按模板执行（L3 步骤仍需确认）">
-                      <Button size="small" disabled={running || busy || !sessionRef.current} onClick={() => void runTemplate(template.id)}>复用</Button>
+                      <Button size="small" className="sh-mini-btn is-accent" disabled={running || busy || !sessionRef.current} onClick={() => void runTemplate(template.id)}>运行</Button>
                     </Tooltip>
                     {transport.openGisFiles ? (
                       <Tooltip title="一次选择多个矢量文件，自动按该模板逐个批量处理并生成汇总报告">
-                        <Button size="small" disabled={running || busy || Boolean(batchStatus?.running)} onClick={() => void runTemplateBatch(template)}>批量文件</Button>
+                        <Button size="small" className="sh-mini-btn" disabled={running || busy || Boolean(batchStatus?.running)} onClick={() => void runTemplateBatch(template)}>批量</Button>
                       </Tooltip>
                     ) : null}
-                    <Button size="small" danger onClick={() => void deleteTemplate(template.id)}>删除</Button>
+                    <Button size="small" className="sh-mini-btn is-danger" onClick={() => void deleteTemplate(template.id)}>删除</Button>
                   </Space>
                 </div>
               ))}

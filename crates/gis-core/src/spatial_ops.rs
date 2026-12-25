@@ -81,46 +81,61 @@ pub struct GeosSingleLayerOpResult {
 /// Executes a single-layer geometry transformation or validity check in memory
 /// across all CPU cores using reentrant GEOS `_r` contexts.
 pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingleLayerOpResult> {
+    geos_single_layer_op_with_cap(req, None)
+}
+
+/// Same as [`geos_single_layer_op`], with an optional buffer cap style
+/// (`round` default / `flat` / `square`). `flat` keeps line endpoints exactly
+/// at the original start/end (no rounded cap extension).
+pub fn geos_single_layer_op_with_cap(
+    req: &GeosSingleLayerOpRequest,
+    cap_style: Option<&str>,
+) -> Result<GeosSingleLayerOpResult> {
     let gdal_lib = gdal(req.gdal_bin.as_deref())?;
     let geos_lib = geos(req.gdal_bin.as_deref())?;
 
     let c_in = CString::new(req.input_path.as_str())
         .map_err(|_| GisCoreError::InvalidArgument("Input path contains NUL".into()))?;
 
-    // 1. Read all WKB geometries from GDAL in-process.
+    // 1. Read all WKB geometries from GDAL in-process under GDAL_CONFIG_LOCK.
     let mut wkbs: Vec<Option<Vec<u8>>> = Vec::new();
-    unsafe {
-        let src_ds = (gdal_lib.GDALOpenEx)(
-            c_in.as_ptr(),
-            GDAL_OF_VECTOR | GDAL_OF_READONLY,
-            ptr::null(),
-            ptr::null(),
-            ptr::null(),
-        );
-        if src_ds.is_null() {
-            return Err(GisCoreError::GdalError("Unable to open input dataset".into()));
-        }
-        let src_layer = if let Some(ref name) = req.layer_name {
-            let cname = CString::new(name.as_str()).unwrap();
-            (gdal_lib.GDALDatasetGetLayerByName)(src_ds, cname.as_ptr())
-        } else {
-            (gdal_lib.GDALDatasetGetLayer)(src_ds, 0)
-        };
-        if src_layer.is_null() {
-            (gdal_lib.GDALClose)(src_ds);
-            return Err(GisCoreError::GdalError("Source layer not found".into()));
-        }
-        (gdal_lib.OGR_L_ResetReading)(src_layer);
-        loop {
-            let feat = (gdal_lib.OGR_L_GetNextFeature)(src_layer);
-            if feat.is_null() {
-                break;
+    {
+        let _gdal_guard = crate::gdal_ffi::GDAL_CONFIG_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        unsafe {
+            let src_ds = (gdal_lib.GDALOpenEx)(
+                c_in.as_ptr(),
+                GDAL_OF_VECTOR | GDAL_OF_READONLY,
+                ptr::null(),
+                ptr::null(),
+                ptr::null(),
+            );
+            if src_ds.is_null() {
+                return Err(GisCoreError::GdalError("Unable to open input dataset".into()));
             }
-            let geom = (gdal_lib.OGR_F_GetGeometryRef)(feat);
-            wkbs.push(ogr_geom_to_wkb(gdal_lib, geom));
-            (gdal_lib.OGR_F_Destroy)(feat);
+            let src_layer = if let Some(ref name) = req.layer_name {
+                let cname = CString::new(name.as_str()).unwrap();
+                (gdal_lib.GDALDatasetGetLayerByName)(src_ds, cname.as_ptr())
+            } else {
+                (gdal_lib.GDALDatasetGetLayer)(src_ds, 0)
+            };
+            if src_layer.is_null() {
+                (gdal_lib.GDALClose)(src_ds);
+                return Err(GisCoreError::GdalError("Source layer not found".into()));
+            }
+            (gdal_lib.OGR_L_ResetReading)(src_layer);
+            loop {
+                let feat = (gdal_lib.OGR_L_GetNextFeature)(src_layer);
+                if feat.is_null() {
+                    break;
+                }
+                let geom = (gdal_lib.OGR_F_GetGeometryRef)(feat);
+                wkbs.push(ogr_geom_to_wkb(gdal_lib, geom));
+                (gdal_lib.OGR_F_Destroy)(feat);
+            }
+            (gdal_lib.GDALClose)(src_ds);
         }
-        (gdal_lib.GDALClose)(src_ds);
     }
 
     // 2. Check-only mode: multi-core parallel GEOSisValid_r.
@@ -156,6 +171,12 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
     let quad_segs = req.quad_segs.unwrap_or(8);
     let tolerance = req.tolerance.unwrap_or(0.0);
     let preserve_topology = req.preserve_topology;
+    // GEOS C API constants: GEOSBUF_CAP_ROUND=1, FLAT=2, SQUARE=3; JOIN_ROUND=1.
+    let cap_code: i32 = match cap_style.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+        Some("flat") => 2,
+        Some("square") => 3,
+        _ => 1,
+    };
 
     let transformed_wkbs: Vec<Option<Vec<u8>>> =
         par_try_map(&wkbs, 64, |maybe_wkb| -> Result<Option<Vec<u8>>> {
@@ -166,7 +187,15 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
             let g = ctx.from_wkb(wkb)?;
             let out_g = unsafe {
                 match op {
-                    "buffer" => (geos_lib.GEOSBuffer_r)(ctx.handle, g, distance, quad_segs),
+                    "buffer" => {
+                        if cap_style.is_some() {
+                            (geos_lib.GEOSBufferWithStyle_r)(
+                                ctx.handle, g, distance, quad_segs, cap_code, 1, 5.0,
+                            )
+                        } else {
+                            (geos_lib.GEOSBuffer_r)(ctx.handle, g, distance, quad_segs)
+                        }
+                    }
                     "centroid" => (geos_lib.GEOSGetCentroid_r)(ctx.handle, g),
                     "convex_hull" => (geos_lib.GEOSConvexHull_r)(ctx.handle, g),
                     "simplify" => {
@@ -205,6 +234,12 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
     let c_drv = CString::new(driver_name)
         .map_err(|_| GisCoreError::InvalidArgument("Driver name contains NUL".into()))?;
 
+    let _gdal_guard = crate::gdal_ffi::GDAL_CONFIG_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let _ = std::fs::remove_file(output_path);
+    let _ = std::fs::remove_file(format!("{output_path}-wal"));
+    let _ = std::fs::remove_file(format!("{output_path}-shm"));
     unsafe {
         let src_ds = (gdal_lib.GDALOpenEx)(
             c_in.as_ptr(),
@@ -213,13 +248,24 @@ pub fn geos_single_layer_op(req: &GeosSingleLayerOpRequest) -> Result<GeosSingle
             ptr::null(),
             ptr::null(),
         );
+        if src_ds.is_null() {
+            return Err(GisCoreError::GdalError("Unable to reopen input dataset".into()));
+        }
         let src_layer = if let Some(ref name) = req.layer_name {
             let cname = CString::new(name.as_str()).unwrap();
             (gdal_lib.GDALDatasetGetLayerByName)(src_ds, cname.as_ptr())
         } else {
             (gdal_lib.GDALDatasetGetLayer)(src_ds, 0)
         };
+        if src_layer.is_null() {
+            (gdal_lib.GDALClose)(src_ds);
+            return Err(GisCoreError::GdalError("Source layer not found".into()));
+        }
         let drv = (gdal_lib.GDALGetDriverByName)(c_drv.as_ptr());
+        if drv.is_null() {
+            (gdal_lib.GDALClose)(src_ds);
+            return Err(GisCoreError::GdalError(format!("GDAL driver not found: {driver_name}")));
+        }
         let dst_ds = (gdal_lib.GDALCreate)(drv, c_out.as_ptr(), 0, 0, 0, 0, ptr::null());
         if dst_ds.is_null() {
             (gdal_lib.GDALClose)(src_ds);

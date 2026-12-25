@@ -227,7 +227,7 @@ unsafe impl Sync for GdalLibrary {}
 
 static GDAL_INSTANCE: OnceLock<std::result::Result<GdalLibrary, String>> = OnceLock::new();
 // Serialize GDAL dataset open/translate calls that touch non-thread-local driver state.
-static GDAL_CONFIG_LOCK: Mutex<()> = Mutex::new(());
+pub(crate) static GDAL_CONFIG_LOCK: Mutex<()> = Mutex::new(());
 
 fn push_bundled_gdal_candidates(dirs: &mut Vec<PathBuf>, base: &Path) {
     dirs.push(base.to_path_buf());

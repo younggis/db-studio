@@ -4,7 +4,7 @@
 //! cartography `gis_map_auto_style` / `gis_map_render_preview` /
 //! `gis_map_export_highres` (real map-export render).
 
-use gis_agent::{AgentSession, ModelPlanStep, PlanStepStatus};
+use gis_agent::{AgentSession, LayerHandle, ModelPlanStep, PlanStepStatus};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
@@ -460,5 +460,168 @@ fn geographic_buffer_uses_local_utm_metric_roundtrip() {
     let out = session.handles.get(&out_id).expect("buffer output handle registered");
     assert_eq!(out.feature_count, Some(4), "buffer must keep all 4 parcels");
     assert!(std::path::Path::new(&out.path).is_file());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn followup_plan_keeps_existing_t2_and_sql_rewrites_the_real_layer_name() {
+    let dir = temp_dir("alias-followup");
+    let parcels = write_parcels(&dir);
+    let t2 = dir.join("T2.gpkg");
+    // Mimic the SQL-materialized T2 which has the ogr2ogr default layer name "SELECT".
+    gis_core::gdal_ffi::gdal_run_utility(
+        "ogr2ogr",
+        &[
+            "-f".to_string(),
+            "GPKG".to_string(),
+            t2.display().to_string(),
+            parcels.display().to_string(),
+            "-nln".to_string(),
+            "SELECT".to_string(),
+        ],
+    )
+    .expect("create T2 fixture");
+
+    let mut session = AgentSession::new();
+    session.next_temp = 6;
+    for n in 1..=5u32 {
+        let id = format!("T{n}");
+        session.handles.insert(
+            id.clone(),
+            LayerHandle {
+                id: id.clone(),
+                path: if n == 2 { t2.display().to_string() } else { parcels.display().to_string() },
+                label: format!("T{n} · previous output"),
+                is_temp: true,
+                geometry_type: None,
+                feature_count: None,
+                crs: None,
+            },
+        );
+    }
+    session.begin_run("缓冲时，不需要端点缓冲，只是左右两边缓冲就行了").unwrap();
+    let steps: Vec<ModelPlanStep> = [10u32, 20, 50]
+        .into_iter()
+        .map(|meters| ModelPlanStep {
+            title: format!("生成{meters}米左右平端缓冲"),
+            tool_name: "gis_spatial_sql".into(),
+            risk: None,
+            args: Map::from_iter([
+                ("sourceHandle".to_string(), json!("T2")),
+                (
+                    "sql".to_string(),
+                    json!(format!(
+                        "SELECT ST_Buffer(geom, {meters}, 'endcap=flat') AS geom, * FROM T2"
+                    )),
+                ),
+            ]),
+            input_handles: vec!["T2".into()],
+            output_handle: None,
+            depends_on: Vec::new(),
+        })
+        .collect();
+    session.apply_model_plan(steps).expect("apply follow-up plan");
+    assert!(
+        session.plan.iter().all(|s| s.input_handles == vec!["T2".to_string()]),
+        "existing T2 input must not be shadowed by auto aliases: {:?}",
+        session
+            .plan
+            .iter()
+            .map(|s| format!("{:?} {:?}", s.input_handles, s.args.get("sourceHandle")))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        session.plan.iter().filter_map(|s| s.output_handle.clone()).collect::<Vec<_>>(),
+        vec!["T6", "T7", "T8"]
+    );
+    session.process_plan(true);
+    for step in &session.plan {
+        assert_eq!(
+            step.status,
+            PlanStepStatus::Completed,
+            "{} failed: {:?} logs={:#?}",
+            step.tool_name,
+            step.summary,
+            session.logs
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn extent_of(path: &str) -> [f64; 4] {
+    let info = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+        path: path.to_string(),
+        open_options: Vec::new(),
+        gdal_bin: None,
+        env: Default::default(),
+    })
+    .expect("inspect extent");
+    let e = info.layers[0].extent.as_ref().expect("layer extent");
+    [e.min_x, e.min_y, e.max_x, e.max_y]
+}
+
+#[test]
+fn gis_buffer_flat_cap_does_not_extend_line_endpoints() {
+    let dir = temp_dir("flat-cap");
+    let geo = dir.join("line.geojson");
+    std::fs::write(
+        &geo,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"name":"road"},"geometry":{"type":"LineString","coordinates":[[104.0,30.6],[104.02,30.6]]}}]}"#,
+    )
+    .unwrap();
+    let projected = dir.join("line_utm.gpkg");
+    gis_core::gdal_ffi::gdal_run_utility(
+        "ogr2ogr",
+        &[
+            "-f".to_string(), "GPKG".to_string(), projected.display().to_string(),
+            geo.display().to_string(), "-t_srs".to_string(), "EPSG:32647".to_string(),
+        ],
+    )
+    .expect("project line");
+    let original = extent_of(&projected.display().to_string());
+
+    let mut session = AgentSession::new();
+    session.register_file(projected.display().to_string(), "line_utm.gpkg");
+    // round buffer (baseline): cap extends ~50 m past both endpoints.
+    run_one(
+        &mut session,
+        "gis_buffer",
+        Map::from_iter([
+            ("sourceHandle".to_string(), json!("L1")),
+            ("distanceMeters".to_string(), json!(50)),
+            ("capStyle".to_string(), json!("round")),
+        ]),
+        vec!["L1".into()],
+    );
+    assert_eq!(session.plan[0].status, PlanStepStatus::Completed, "{:?}", session.plan[0].summary);
+    let round_handle = session.handles.get("T1").expect("round buffer T1").path.clone();
+    let round = extent_of(&round_handle);
+    let round_left = original[0] - round[0];
+    let round_right = round[2] - original[2];
+    assert!(round_left > 40.0 && round_right > 40.0, "round cap must extend endpoints: {round:?} vs {original:?}");
+
+    // flat buffer through the model alias `endCapStyle`
+    run_one(
+        &mut session,
+        "gis_buffer",
+        Map::from_iter([
+            ("sourceHandle".to_string(), json!("L1")),
+            ("distanceMeters".to_string(), json!(50)),
+            ("endCapStyle".to_string(), json!("flat")),
+        ]),
+        vec!["L1".into()],
+    );
+    let flat_step = &session.plan[0];
+    assert_eq!(flat_step.status, PlanStepStatus::Completed, "summary={:?} logs={:?}", flat_step.summary, session.logs);
+    let flat_summary = flat_step.summary.clone().unwrap_or_default();
+    assert!(flat_summary.contains("平端头"), "summary={flat_summary}");
+    let flat_handle = session.handles.get("T2").expect("flat buffer T2").path.clone();
+    let flat = extent_of(&flat_handle);
+    let flat_left = original[0] - flat[0];
+    let flat_right = flat[2] - original[2];
+    assert!(flat_left < 5.0 && flat_right < 5.0, "flat cap must not extend endpoints: {flat:?} vs {original:?}");
+    assert!(round_left - flat_left > 30.0 && round_right - flat_right > 30.0);
+    // Sideways (north/south) the flat-cap buffer still expands by ~50 m.
+    assert!(original[1] - flat[1] > 45.0 && flat[3] - original[3] > 45.0, "flat side expansion missing: {flat:?} vs {original:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
