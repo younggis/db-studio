@@ -1085,7 +1085,13 @@ fn prepare_gis_encoding(
 impl DbStudioNextApp {
     fn new(cc: &eframe::CreationContext<'_>, started_at: Instant) -> Self {
         install_cjk_fonts(&cc.egui_ctx);
+        theme::configure_crisp_rendering(&cc.egui_ctx);
         apply_theme(&cc.egui_ctx, false);
+        eprintln!(
+            "[DB Studio] pixels_per_point={:.2}, WGPU_BACKEND={}",
+            cc.egui_ctx.pixels_per_point(),
+            std::env::var("WGPU_BACKEND").unwrap_or_else(|_| "auto".into())
+        );
         if let Some(rs) = cc.wgpu_render_state.as_ref() {
             gpu_map::init_gpu_map_resources(rs);
         }
@@ -22166,7 +22172,15 @@ fn main() -> eframe::Result<()> {
     let started_at = Instant::now();
     #[cfg(target_os = "windows")]
     if std::env::var_os("WGPU_BACKEND").is_none() {
-        std::env::set_var("WGPU_BACKEND", "gl");
+        if std::path::Path::new(r"C:\Windows\System32\d3d12.dll").exists() {
+            // Prefer Vulkan on modern Windows: some AMD OpenGL drivers (atio6axx.dll)
+            // crash with 0xc0000005 when wgpu auto-selects the GL backend.
+            // Users can still override with WGPU_BACKEND=gl|dx12|vulkan.
+            std::env::set_var("WGPU_BACKEND", "vulkan");
+        } else {
+            // Legacy Windows (e.g. Server 2012 R2) without DX12 falls back to OpenGL.
+            std::env::set_var("WGPU_BACKEND", "gl");
+        }
     }
 
     let mut viewport = egui::ViewportBuilder::default()
