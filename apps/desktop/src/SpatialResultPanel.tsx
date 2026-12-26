@@ -48,6 +48,7 @@ import {
   WEB_INLINE_MAX_BYTES,
   WEB_INLINE_MAX_FEATURES,
 } from "./map-print-utils";
+import { MapLibreSpatialResultMap } from "./map/MapLibreSpatialResultMap";
 
 type Feature = {
   geometry: GeoJSONGeometry;
@@ -659,6 +660,7 @@ function SpatialResultPanel({
     return bounds;
   }, [bounds, useMercatorProjection, crsKind]);
   const [selected, setSelected] = useState<Feature | null>(null);
+  const [webglFailed, setWebglFailed] = useState(false);
   const styleFields = useMemo(() => result?.columns.filter((name) => name !== column) ?? [], [result, column]);
   const [renderer, setRenderer] = useState<RendererMode>("single");
   const [styleField, setStyleField] = useState("");
@@ -707,6 +709,33 @@ function SpatialResultPanel({
     for (const feature of features) collectPointCoordinates(feature.geometry, points);
     return points;
   }, [features, renderer]);
+
+  const useMapLibre = !webglFailed && !isMvtColumn && (crsKind === "4326" || crsKind === "3857") && features.length > 0;
+  const mapLibreFeatures = useMemo(() => {
+    if (!useMapLibre) return [];
+    return features.map((f) => {
+      let color = "#2563eb";
+      if (renderer === "categorized" && styleField) {
+        const key = String(f.properties[styleField] ?? "(空)");
+        color = categoryColors.get(key) ?? "#64748b";
+      } else if (renderer === "graduated" && styleField && graduated.breaks.length > 0) {
+        const num = numericValue(f.properties[styleField]);
+        if (num !== undefined) {
+          let bin = 0;
+          for (const br of graduated.breaks) {
+            if (num > br) bin += 1;
+          }
+          color = GRADUATED_COLORS[Math.min(bin, GRADUATED_COLORS.length - 1)] ?? "#2563eb";
+        }
+      }
+      return {
+        rowIndex: f.rowIndex,
+        geometry: f.geometry,
+        color,
+        properties: f.properties,
+      };
+    });
+  }, [useMapLibre, features, renderer, styleField, categoryColors, graduated]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const wheelCleanupRef = useRef<(() => void) | null>(null);
@@ -1472,6 +1501,25 @@ function SpatialResultPanel({
                 </span>
               </div>
             )}
+            {useMapLibre ? (
+              <MapLibreSpatialResultMap
+                features={mapLibreFeatures}
+                crsKind={crsKind}
+                basemap={activeBasemap}
+                renderer={renderer}
+                toolMode={toolMode}
+                selectedRowIndex={selected?.rowIndex ?? null}
+                measurePoints={measurePoints}
+                onSelectRow={(row) => {
+                  setSelected(row === null ? null : (features.find((f) => f.rowIndex === row) ?? null));
+                }}
+                onMeasureClick={(pt) => {
+                  setMeasurementFinished(false);
+                  setMeasurePoints((points) => measurementFinished ? [pt] : [...points, pt]);
+                }}
+                onUnsupported={() => setWebglFailed(true)}
+              />
+            ) : (
             <canvas
               ref={setCanvasRef}
               className="spatial-canvas"
@@ -1524,6 +1572,7 @@ function SpatialResultPanel({
               }}
               onPointerCancel={() => { dragRef.current = null; }}
             />
+            )}
             {!hydrating && !parsingProgress.loading && features.length === 0 && (
               <div className="spatial-empty">
                 {emptyGeometryColumn || column

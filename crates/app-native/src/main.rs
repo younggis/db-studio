@@ -13,6 +13,7 @@ mod automation_runtime;
 mod bi_chart;
 mod gis_editor;
 mod gis_exchange;
+mod vector_preview;
 mod gpu_map;
 mod graph_view;
 mod icons;
@@ -167,6 +168,7 @@ struct PendingDangerousSql {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GisExchangeMode {
+    Preview,
     Import,
     Export,
     Convert,
@@ -595,6 +597,7 @@ struct DbStudioNextApp {
     map_layers: Vec<MapLayer>,
     tile_cache: TileCache,
     gis_editor: gis_editor::GisEditorPanelState,
+    vector_preview: vector_preview::VectorPreviewState,
     print_layout: print_layout::PrintLayoutState,
     running_query_aborts: BTreeMap<String, tokio::task::AbortHandle>,
     ai_schema_index: Vec<ai_core::SchemaDoc>,
@@ -1341,7 +1344,7 @@ impl DbStudioNextApp {
             qb_order_by: String::new(),
             qb_desc: false,
             qb_limit: 100,
-            gis_mode: GisExchangeMode::Import,
+            gis_mode: GisExchangeMode::Preview,
             gis_import_mode: "create".into(),
             gis_target_table: String::new(),
             gis_geom_col: "geom".into(),
@@ -1385,6 +1388,7 @@ impl DbStudioNextApp {
             map_layers: Vec::new(),
             tile_cache: TileCache::default(),
             gis_editor: gis_editor::GisEditorPanelState::default(),
+            vector_preview: vector_preview::VectorPreviewState::default(),
             print_layout: print_layout::PrintLayoutState::new(),
             running_query_aborts: BTreeMap::new(),
             ai_schema_index: Vec::new(),
@@ -8659,8 +8663,9 @@ impl DbStudioNextApp {
             list
         };
 
-        // ---- Sub-header: Title + Subtitle (left) | 5-mode segmented track (right) ----
+        // ---- Sub-header: Title + Subtitle (left) | 6-mode segmented track (right) ----
         let (mode_title, mode_sub) = match self.gis_mode {
+            GisExchangeMode::Preview => ("矢量数据预览".to_string(), "QGIS 式多图层矢量预览 · 勾选显隐 · 底图叠加 · 点击查询字段属性".to_string()),
             GisExchangeMode::Import => ("导入矢量数据".to_string(), format!("矢量文件 → 空间数据表 · 导入到 ① {active_conn_short}")),
             GisExchangeMode::Export => ("导出矢量数据".to_string(), format!("空间数据表 → 矢量文件 · 来自 {active_conn_short}")),
             GisExchangeMode::Convert => ("矢量文件转换".to_string(), "本地矢量文件格式互转（SHP / TAB / GeoJSON / GPKG / FileGDB 等 15 种格式）".to_string()),
@@ -8669,13 +8674,14 @@ impl DbStudioNextApp {
         };
         let header_w = (ui.available_width() - 4.0).max(520.0);
         let tab_specs = [
+            (Icon::Eye, "矢量预览", GisExchangeMode::Preview),
             (Icon::Download, "导入矢量数据", GisExchangeMode::Import),
             (Icon::Upload, "从数据库导出", GisExchangeMode::Export),
             (Icon::DataSync, "矢量文件转换", GisExchangeMode::Convert),
             (Icon::SchemaSync, "数据库之间迁移", GisExchangeMode::Migrate),
             (Icon::Polygon, "图层编辑", GisExchangeMode::Edit),
         ];
-        let mut tab_widths = [0.0_f32; 5];
+        let mut tab_widths = [0.0_f32; 6];
         let mut total_tabs_inner_w = 0.0_f32;
         for (i, (_, label, _)) in tab_specs.iter().enumerate() {
             let g = ui.painter().layout_no_wrap((*label).into(), FontId::proportional(11.5), fg);
@@ -8713,6 +8719,7 @@ impl DbStudioNextApp {
             let item_w = tab_widths[i];
             let rect = egui::Rect::from_min_size(egui::pos2(cursor_x, track_rect.center().y - 14.0), Vec2::new(item_w, 28.0));
             let tab_tip = match label {
+                "矢量预览" => "矢量预览：QGIS 式多图层矢量预览、底图叠加与属性查询",
                 "导入矢量数据" => "导入矢量数据：矢量文件 → 空间数据表",
                 "从数据库导出" => "从数据库导出：空间数据表 → 矢量文件",
                 "矢量文件转换" => "矢量文件转换：15+ 矢量格式互转",
@@ -8831,8 +8838,48 @@ impl DbStudioNextApp {
             migrate_dst_db = migrate_dst_db_options.first().cloned().unwrap_or_default();
         }
 
-        ScrollArea::vertical().id_salt("gx_main_scroll").max_height(body_h).auto_shrink([false, true]).show(ui, |ui| {
+        if self.gis_mode == GisExchangeMode::Preview {
+            let bm_opts = self.basemap_options();
+            let bm = self.resolve_basemap(&self.spatial_preview_basemap);
+            let bm_spec = bm.as_ref().map(|b| BasemapSpec {
+                url_template: &b.url,
+                subdomains: &b.subdomains,
+                min_zoom: b.min_zoom,
+                max_zoom: b.max_zoom,
+                opacity: b.opacity,
+            });
+            self.vector_preview.render(
+                ui,
+                dark,
+                &bm_opts,
+                &mut self.spatial_preview_basemap,
+                bm_spec,
+                &mut self.tile_cache,
+                &self.rt,
+            );
+            return;
+        }
+
+        let map_hovered_recently = ui.ctx().data(|d| {
+            let last_rect: Option<egui::Rect> = d.get_temp(egui::Id::new("gx_last_map_rect"));
+            let last_frame: Option<u64> = d.get_temp(egui::Id::new("gx_map_hovered_frame"));
+            let cur_frame = ui.ctx().cumulative_pass_nr();
+            let recent = last_frame.map(|f| cur_frame.saturating_sub(f) <= 2).unwrap_or(false);
+            let in_rect = last_rect
+                .zip(ui.ctx().input(|i| i.pointer.hover_pos()))
+                .map(|(r, p)| r.contains(p))
+                .unwrap_or(false);
+            recent && in_rect
+        });
+
+        ScrollArea::vertical()
+            .id_salt("gx_main_scroll")
+            .max_height(body_h)
+            .auto_shrink([false, true])
+            .enable_scrolling(!map_hovered_recently)
+            .show(ui, |ui| {
             match self.gis_mode {
+                GisExchangeMode::Preview => {}
                 // =========================================================================
                 // 1) IMPORT (3 cards: 源文件 / 目标数据库 / 导入参数)
                 // =========================================================================
@@ -10613,6 +10660,7 @@ impl DbStudioNextApp {
         // Inner footer + floating dark-blue GIS AI Assistant pill (exact match to Image 3!)
         ui.horizontal(|ui| {
             let mlabel = match self.gis_mode {
+                GisExchangeMode::Preview => "矢量预览",
                 GisExchangeMode::Import => "导入",
                 GisExchangeMode::Export => "导出",
                 GisExchangeMode::Convert => "矢量文件转换",

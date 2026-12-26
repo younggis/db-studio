@@ -1369,6 +1369,15 @@ fn render_map_canvas_inner(
 ) {
     let desired = Vec2::new(ui.available_width(), height.max(180.0));
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let pointer_in_map = ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
+    if pointer_in_map {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::new("gx_last_map_rect"), rect);
+            d.insert_temp(egui::Id::new("gx_map_hovered_frame"), ui.ctx().cumulative_pass_nr());
+        });
+    }
     let painter = ui.painter_at(rect);
 
     // Subtle map background & grid
@@ -1487,10 +1496,15 @@ fn render_map_canvas_inner(
             // Consume scroll deltas so parent ScrollAreas (e.g. GIS Exchange page)
             // do not scroll while zooming the map canvas.
             let scroll = ui.input_mut(|i| {
-                let dy = i.smooth_scroll_delta.y;
-                if dy != 0.0 || i.raw_scroll_delta.y != 0.0 {
+                let dy = if i.smooth_scroll_delta.y != 0.0 {
+                    i.smooth_scroll_delta.y
+                } else {
+                    i.raw_scroll_delta.y
+                };
+                if dy != 0.0 || i.smooth_scroll_delta.y != 0.0 || i.raw_scroll_delta.y != 0.0 {
                     i.smooth_scroll_delta = Vec2::ZERO;
                     i.raw_scroll_delta = Vec2::ZERO;
+                    i.events.retain(|e| !matches!(e, egui::Event::MouseWheel { .. }));
                 }
                 dy
             });
@@ -1934,6 +1948,15 @@ pub fn render_map_canvas_editor(
 ) -> EditorCanvasEvents {
     let desired = Vec2::new(ui.available_width(), height.max(240.0));
     let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let pointer_in_map = ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
+    if pointer_in_map {
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(egui::Id::new("gx_last_map_rect"), rect);
+            d.insert_temp(egui::Id::new("gx_map_hovered_frame"), ui.ctx().cumulative_pass_nr());
+        });
+    }
     let painter = ui.painter_at(rect);
 
     let bg = if ui.visuals().dark_mode {
@@ -2030,10 +2053,15 @@ pub fn render_map_canvas_editor(
         events.hover_world = Some(world);
         if response.hovered() {
             let scroll = ui.input_mut(|i| {
-                let dy = i.smooth_scroll_delta.y;
-                if dy != 0.0 || i.raw_scroll_delta.y != 0.0 {
+                let dy = if i.smooth_scroll_delta.y != 0.0 {
+                    i.smooth_scroll_delta.y
+                } else {
+                    i.raw_scroll_delta.y
+                };
+                if dy != 0.0 || i.smooth_scroll_delta.y != 0.0 || i.raw_scroll_delta.y != 0.0 {
                     i.smooth_scroll_delta = Vec2::ZERO;
                     i.raw_scroll_delta = Vec2::ZERO;
+                    i.events.retain(|e| !matches!(e, egui::Event::MouseWheel { .. }));
                 }
                 dy
             });

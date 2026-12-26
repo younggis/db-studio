@@ -31,6 +31,9 @@ body.gis-page-active #gis-page-overlay-root,
 }
 
 .gis-exchange-overlay {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
   min-width: 0;
   min-height: 100%;
   background: var(--ds-bg);
@@ -47,6 +50,23 @@ body.gis-page-active #gis-page-overlay-root,
   flex-direction: column;
   gap: 16px;
   padding: 20px 24px 48px;
+}
+.gis-exchange.is-full-height {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+.gis-exchange.is-full-height .wb-body,
+.gis-exchange.is-full-height .wb-main,
+.gis-exchange.is-full-height .wb-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 .gis-exchange .gx-title {
   margin: 0 !important;

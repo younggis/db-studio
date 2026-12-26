@@ -22,6 +22,7 @@ import {
   zoomPreviewExtent,
 } from "./gis-preview-geometry";
 import type { PreviewExtent, PreviewMapFeature, PreviewPoint } from "./gis-preview-geometry";
+import { MapLibrePreviewMap } from "./map/MapLibrePreviewMap";
 
 const WIDTH = 640;
 const HEIGHT = 320;
@@ -69,6 +70,10 @@ function GisPreviewMap({
   const [viewExtent, setViewExtent] = useState<PreviewExtent | null>(null);
   const [basemaps, setBasemaps] = useState<BasemapLayerConfig[]>(() => loadBasemaps().filter((b) => b.enabled));
   const [activeBasemapId, setActiveBasemapId] = useState<string>(() => loadActiveBasemapId());
+  const [webglFailed, setWebglFailed] = useState(false);
+  const [fitNonce, setFitNonce] = useState(0);
+  const [zoomStepNonce, setZoomStepNonce] = useState({ delta: 0, seq: 0 });
+  const [mlZoom, setMlZoom] = useState(10);
 
   const defaultCursorText = coordinateReference || "";
   const writeCursorText = (world: PreviewPoint | null) => {
@@ -100,6 +105,7 @@ function GisPreviewMap({
   const { shapes, truncated } = useMemo(() => buildPreviewShapes(features), [features]);
   const extent = useMemo(() => boundsOfPreviewShapes(shapes), [shapes]);
   const crsKind = useMemo(() => detectMapCrsKind({ crsText: coordinateReference, bounds: extent }), [coordinateReference, extent]);
+  const useMapLibre = !webglFailed && (crsKind === "4326" || crsKind === "3857") && features.length > 0;
   const view = useMemo(() => extent ? createPreviewProjection(viewExtent ?? extent) : undefined, [extent, viewExtent]);
 
   const basemapTiles = useMemo(() => {
@@ -318,10 +324,10 @@ function GisPreviewMap({
         <Button size="small" type="text" className={tool === "pan" ? "gx-map-tool active" : "gx-map-tool"} aria-label="平移地图" aria-pressed={tool === "pan"} title="平移地图" disabled={disabled || !extent || !visible} onClick={() => setTool("pan")} icon={<Hand size={14} />} />
         <Button size="small" type="text" className={tool === "identify" ? "gx-map-tool active" : "gx-map-tool"} aria-label="识别要素" aria-pressed={tool === "identify"} title="识别要素" disabled={disabled || !extent || !visible} onClick={() => setTool("identify")} icon={<Crosshair size={14} />} />
         <span className="gx-map-toolbar-divider" />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="放大地图" title="放大一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => zoom(0.5)} icon={<Plus size={14} />} />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="缩小地图" title="缩小一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => zoom(2)} icon={<Minus size={14} />} />
-        <Button size="small" type="text" className="gx-map-tool" aria-label="缩放至图层" title="缩放至图层" disabled={disabled || !extent} onClick={() => setViewExtent(extent ?? null)} icon={<Scan size={14} />} />
-        {extent && <span style={{ fontSize: 11, color: "var(--wb-text-muted)", padding: "0 4px" }} title="当前缩放级别（Z2–Z20，每级 2 倍）">Z{currentZoomLevel}</span>}
+        <Button size="small" type="text" className="gx-map-tool" aria-label="放大地图" title="放大一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => useMapLibre ? setZoomStepNonce((s) => ({ delta: 1, seq: s.seq + 1 })) : zoom(0.5)} icon={<Plus size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="缩小地图" title="缩小一级（以地图中心缩放）" disabled={disabled || !extent} onClick={() => useMapLibre ? setZoomStepNonce((s) => ({ delta: -1, seq: s.seq + 1 })) : zoom(2)} icon={<Minus size={14} />} />
+        <Button size="small" type="text" className="gx-map-tool" aria-label="缩放至图层" title="缩放至图层" disabled={disabled || !extent} onClick={() => useMapLibre ? setFitNonce((n) => n + 1) : setViewExtent(extent ?? null)} icon={<Scan size={14} />} />
+        {extent && <span style={{ fontSize: 11, color: "var(--wb-text-muted)", padding: "0 4px" }} title="当前缩放级别（Z2–Z20，每级 2 倍）">Z{useMapLibre ? mlZoom : currentZoomLevel}</span>}
         <span className="gx-map-toolbar-spacer" />
         {basemaps.length > 0 && (
           <Select
@@ -341,7 +347,27 @@ function GisPreviewMap({
         )}
         {selectedExtent && <span className="gx-map-filter-badge">空间范围已启用</span>}
       </div>
-      {view
+      {useMapLibre ? (
+        <MapLibrePreviewMap
+          features={features}
+          crsKind={crsKind}
+          basemap={activeBasemap}
+          tool={tool}
+          visible={visible}
+          disabled={disabled}
+          selectedExtent={selectedExtent}
+          selectedFeatureIndex={selectedFeatureIndex}
+          onExtentChange={onExtentChange}
+          onFeatureSelect={onFeatureSelect}
+          onCursorText={(text) => {
+            if (cursorLabelRef.current) cursorLabelRef.current.textContent = text ?? defaultCursorText;
+          }}
+          onZoomChange={setMlZoom}
+          onUnsupported={() => setWebglFailed(true)}
+          fitNonce={fitNonce}
+          zoomStepNonce={zoomStepNonce}
+        />
+      ) : view
       ? <svg
             ref={svgRef}
             className={`gis-map-preview-svg${disabled ? " is-disabled" : ""}${tool === "pan" ? " is-pan" : tool === "identify" ? " is-identify" : " is-filter"}`}

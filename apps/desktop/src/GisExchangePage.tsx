@@ -18,6 +18,7 @@ import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
 import type { DatabaseEngine, TableInfo } from "@db-studio/shared";
 import GisEditWorkspace from "./GisEditWorkspace";
 import GisPreviewMap from "./GisPreviewMap";
+import GisVectorPreviewPage from "./GisVectorPreviewPage";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
 import { selectGis, useWorkbenchPage } from "./dom-watch-react";
@@ -161,7 +162,7 @@ function supportsEncodingOverride(filePath: string): boolean {
   return ENCODING_OVERRIDE_EXTENSIONS.has(filePath.slice(filePath.lastIndexOf(".")).toLowerCase());
 }
 
-type Mode = "import" | "export" | "convert" | "migrate" | "edit";
+type Mode = "preview" | "import" | "export" | "convert" | "migrate" | "edit";
 
 interface ConnectionChoice { id: string; name: string; engine: DatabaseEngine; database?: string; user?: string; }
 
@@ -261,7 +262,8 @@ function formatSourceFieldType(field?: { type: string; subType?: string; width?:
 }
 
 export default function GisExchangePage() {
-  const [mode, setMode] = useState<Mode>("import");
+  const [mode, setMode] = useState<Mode>("preview");
+  const [previewVisited, setPreviewVisited] = useState(true);
   const [editVisited, setEditVisited] = useState(false);
   const [connections, setConnections] = useState<ConnectionChoice[]>([]);
 
@@ -848,16 +850,18 @@ export default function GisExchangePage() {
 
   return (
     <WbWorkbench
-      className="gis-exchange"
+      className={`gis-exchange${mode === "preview" ? " is-full-height" : ""}`}
       toolbar={
         <WbToolbar>
           <div className="gx-head">
             <div>
               <Title level={5} className="gx-title">
-                {mode === "import" ? "导入矢量数据" : mode === "export" ? "导出矢量数据" : mode === "convert" ? "矢量文件转换" : mode === "edit" ? "图层编辑与配准" : "数据库之间迁移"}
+                {mode === "preview" ? "矢量数据预览" : mode === "import" ? "导入矢量数据" : mode === "export" ? "导出矢量数据" : mode === "convert" ? "矢量文件转换" : mode === "edit" ? "图层编辑与配准" : "数据库之间迁移"}
               </Title>
               <div className="gx-subtitle">
-                {mode === "import"
+                {mode === "preview"
+                  ? "QGIS 式多图层矢量预览 · 勾选显隐 · 底图叠加 · 点击查询字段属性"
+                  : mode === "import"
                   ? `矢量文件 → 空间数据表${importConnInfo ? ` · 导入到 ${importConnInfo.name}` : ""}`
                   : mode === "export"
                     ? `空间数据表 → 矢量文件${exportConnInfo ? ` · 来自 ${exportConnInfo.name}` : ""}`
@@ -874,6 +878,7 @@ export default function GisExchangePage() {
               onChange={(v) => {
                 const nextMode = v as Mode;
                 setMode(nextMode);
+                if (nextMode === "preview") setPreviewVisited(true);
                 if (nextMode === "edit") setEditVisited(true);
                 setConvertBlockedIssue(undefined);
                 setAcceptGarbledText(false);
@@ -882,6 +887,7 @@ export default function GisExchangePage() {
                 setConvertReport(undefined);
               }}
               options={[
+                { value: "preview", label: <span className="gx-mode-tab-label"><Eye size={14} /><span>矢量预览</span></span> },
                 { value: "import", label: <span className="gx-mode-tab-label"><ArrowDownToLine size={14} /><span>导入矢量数据</span></span> },
                 { value: "export", label: <span className="gx-mode-tab-label"><ArrowUpFromLine size={14} /><span>从数据库导出</span></span> },
                 { value: "convert", label: <span className="gx-mode-tab-label"><Repeat size={14} /><span>矢量文件转换</span></span> },
@@ -892,9 +898,14 @@ export default function GisExchangePage() {
           </div>
         </WbToolbar>
       }
-      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "import" ? "导入" : mode === "export" ? "导出" : mode === "convert" ? "矢量文件转换" : mode === "edit" ? "图层编辑" : "数据库之间迁移"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
+      statusbar={<WbStatusBar left={`GIS 数据交换 · ${mode === "preview" ? "矢量预览" : mode === "import" ? "导入" : mode === "export" ? "导出" : mode === "convert" ? "矢量文件转换" : mode === "edit" ? "图层编辑" : "数据库之间迁移"}`} right={busy ? `处理中 ${progress}%` : geometryCheckBusy ? "正在检查几何…" : "就绪"} />}
     >
-      {mode === "import" ? (
+      {previewVisited && (
+        <div style={{ display: mode === "preview" ? "flex" : "none", flexDirection: "column", flex: 1, minHeight: 0 }}>
+          <GisVectorPreviewPage />
+        </div>
+      )}
+      {mode === "preview" ? null : mode === "import" ? (
         <>
           <section className="gx-card">
             <div className="gx-step-head"><span className="gx-step-num">1</span><span className="gx-step-title">源文件</span></div>

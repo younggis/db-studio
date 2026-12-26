@@ -24,6 +24,8 @@ import {
   type SnapResult,
   type ViewExtent,
 } from "./gis-edit-state";
+import type { Map as MapLibreMap } from "maplibre-gl";
+import { MapLibreCanvas } from "./map/MapLibreCanvas";
 
 interface GisEditMapProps {
   state: GisEditorState;
@@ -361,6 +363,9 @@ function GisEditMap({
   const [size, setSize] = useState<{ width: number; height: number }>({ width: 760, height: 440 });
   const [basemaps, setBasemaps] = useState<BasemapLayerConfig[]>(() => loadBasemaps().filter((b) => b.enabled));
   const [activeBasemapId, setActiveBasemapId] = useState<string>(() => loadActiveBasemapId());
+  const [webglFailed, setWebglFailed] = useState(false);
+  const mlMapRef = useRef<MapLibreMap | null>(null);
+  const [mlReady, setMlReady] = useState(false);
   const [draftPoints, setDraftPoints] = useState<Array<[number, number]>>([]);
   const [cursorWorld, setCursorWorld] = useState<[number, number] | null>(null);
   const [snapPreview, setSnapPreview] = useState<SnapResult | null>(null);
@@ -405,6 +410,23 @@ function GisEditMap({
     [state.srid, state.session.crs],
   );
   const isUnsupportedBasemapCrs = crsKind !== "4326" && crsKind !== "3857";
+  const useMlBasemap = Boolean(!webglFailed && activeBasemap && !isUnsupportedBasemapCrs);
+
+  // Sync MapLibre WebGL basemap underlay camera to the editor's ViewExtent (zero lag).
+  useEffect(() => {
+    const map = mlMapRef.current;
+    if (!map || !mlReady || !useMlBasemap) return;
+    const { minX, minY, maxX, maxY } = state.viewExtent;
+    const sw = crsKind === "3857" ? mercatorToLonLat(minX, minY) : { lon: minX, lat: minY };
+    const ne = crsKind === "3857" ? mercatorToLonLat(maxX, maxY) : { lon: maxX, lat: maxY };
+    const minLon = Math.max(-180, Math.min(180, Math.min(sw.lon, ne.lon)));
+    const maxLon = Math.max(-180, Math.min(180, Math.max(sw.lon, ne.lon)));
+    const minLat = Math.max(-85, Math.min(85, Math.min(sw.lat, ne.lat)));
+    const maxLat = Math.max(-85, Math.min(85, Math.max(sw.lat, ne.lat)));
+    if (maxLon > minLon && maxLat > minLat) {
+      map.fitBounds([[minLon, minLat], [maxLon, maxLat]], { padding: 0, duration: 0, animate: false });
+    }
+  }, [state.viewExtent, crsKind, mlReady, useMlBasemap]);
   const proj = useMemo(
     () => createProjection(state.viewExtent, size.width, size.height),
     [state.viewExtent, size.width, size.height],
@@ -1003,13 +1025,28 @@ function GisEditMap({
         />
       )}
 
-      <div ref={containerRef} className="gxe-map-canvas-wrap">
+      <div ref={containerRef} className="gxe-map-canvas-wrap" style={{ position: "relative" }}>
+        {useMlBasemap && (
+          <div style={{ position: "absolute", inset: 0, pointerEvents: "none", zIndex: 0 }}>
+            <MapLibreCanvas
+              basemap={activeBasemap}
+              interactive={false}
+              onMapReady={(m) => {
+                mlMapRef.current = m;
+                setMlReady(true);
+              }}
+              onUnsupported={() => setWebglFailed(true)}
+              style={{ width: "100%", height: "100%" }}
+            />
+          </div>
+        )}
         {!hasActiveLayer && emptyLayerOverlay && (
           <div className="gxe-empty-layer-overlay">{emptyLayerOverlay}</div>
         )}
         <svg
           ref={svgRef}
           className={`gxe-edit-svg tool-${state.toolMode}`}
+          style={{ position: "relative", zIndex: 1 }}
           viewBox={`0 0 ${proj.width} ${proj.height}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -1018,10 +1055,10 @@ function GisEditMap({
           onPointerLeave={() => { setSnapPreview(null); setCursorWorld(null); }}
           onDoubleClick={handleDoubleClick}
         >
-          <rect x={0} y={0} width={proj.width} height={proj.height} fill="var(--wb-bg-subtle, #f8fafc)" />
+          <rect x={0} y={0} width={proj.width} height={proj.height} fill={useMlBasemap ? "transparent" : "var(--wb-bg-subtle, #f8fafc)"} />
 
-          {/* 1. XYZ Basemap Tiles or Coordinate Grid */}
-          {basemapTiles.length > 0 ? (
+          {/* 1. XYZ Basemap Tiles (fallback when WebGL underlay inactive) or Coordinate Grid */}
+          {!useMlBasemap && (basemapTiles.length > 0 ? (
             <g opacity={activeBasemap?.opacity ?? 1} pointerEvents="none">
               {basemapTiles.map((tile) => (
                 <image
@@ -1042,7 +1079,7 @@ function GisEditMap({
               strokeWidth={1}
               pointerEvents="none"
             />
-          )}
+          ))}
 
           {/* 2. Georeferenced Reference Image Overlay */}
           {state.georef.overlayVisible && state.georef.referenceImage && state.georef.solution && (

@@ -1,6 +1,6 @@
 //! Native GPU remote operations workspace (SSH terminal + SFTP / FTP(S) file browser).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use egui::{Color32, FontId, RichText, Ui};
@@ -94,6 +94,10 @@ pub struct NativeFsTab {
     pub show_local_pane: bool,
     pub local_dir: String,
     pub local_entries: Vec<(String, String, bool, u64)>,
+    pub selected_remote: BTreeSet<String>,
+    pub last_remote_idx: Option<usize>,
+    pub selected_local: BTreeSet<String>,
+    pub last_local_idx: Option<usize>,
 }
 
 pub struct NativeEditorTab {
@@ -308,6 +312,10 @@ impl RemoteWorkspaceState {
             show_local_pane: true,
             local_dir: default_local_dir(),
             local_entries: read_local_dir(&default_local_dir()),
+            selected_remote: BTreeSet::new(),
+            last_remote_idx: None,
+            selected_local: BTreeSet::new(),
+            last_local_idx: None,
         };
         self.tabs.push(NativeRemoteTab::Fs(fs_tab));
         self.active_tab_id = Some(tab_id.clone());
@@ -487,6 +495,8 @@ impl RemoteWorkspaceState {
                                 tab.path_input = path;
                                 tab.status = format!("{} 项", list.len());
                                 tab.entries = list;
+                                tab.selected_remote.clear();
+                                tab.last_remote_idx = None;
                             }
                             Err(e) => {
                                 tab.status = format!("加载失败: {e}");
@@ -901,7 +911,7 @@ impl RemoteWorkspaceState {
                 let mut fs_read_req: Option<(String, String, String)> = None;
                 let mut fs_save_req: Option<(String, String, String, String)> = None;
                 let mut upload_req: Vec<(String, String, String, bool)> = Vec::new();
-                let mut download_req: Option<(String, String, String)> = None;
+                let mut download_req: Vec<(String, String, String)> = Vec::new();
 
                 if let Some(tab) = self.tabs.iter_mut().find(|t| t.id() == active_id) {
                     match tab {
@@ -1055,7 +1065,7 @@ impl RemoteWorkspaceState {
                         self.start_upload(sid, local, remote);
                     }
                 }
-                if let Some((sid, remote, local)) = download_req {
+                for (sid, remote, local) in download_req {
                     self.start_download(sid, remote, local);
                 }
             }
@@ -1072,7 +1082,7 @@ impl RemoteWorkspaceState {
         fs_list_req: &mut Option<(String, String, String)>,
         fs_read_req: &mut Option<(String, String, String)>,
         upload_req: &mut Vec<(String, String, String, bool)>,
-        download_req: &mut Option<(String, String, String)>,
+        download_req: &mut Vec<(String, String, String)>,
         mkdir_target: &mut Option<(String, String)>,
         rename_target: &mut Option<(String, String, String)>,
         chmod_target: &mut Option<(String, String, String)>,
@@ -1094,6 +1104,49 @@ impl RemoteWorkspaceState {
         }
 
         let has_session = fs.fs_session_id.is_some();
+        let filter = fs.filter.trim().to_lowercase();
+        let filtered: Vec<RemoteEntry> = fs
+            .entries
+            .iter()
+            .filter(|e| {
+                if !fs.show_hidden && e.name.starts_with('.') {
+                    return false;
+                }
+                if !filter.is_empty() && !e.name.to_lowercase().contains(&filter) {
+                    return false;
+                }
+                true
+            })
+            .cloned()
+            .collect();
+        let shown_len = filtered.len().min(NATIVE_MAX_DIR_ENTRIES);
+        let selected_remote_files: Vec<RemoteEntry> = filtered[..shown_len]
+            .iter()
+            .filter(|e| !e.is_dir && fs.selected_remote.contains(&e.path))
+            .cloned()
+            .collect();
+
+        // Keyboard shortcuts: Ctrl/Cmd+A select all visible remote entries, Escape clear
+        if !ui.ctx().wants_keyboard_input() {
+            let (select_all, clear_sel) = ui.input(|i| {
+                (
+                    i.modifiers.command && i.key_pressed(egui::Key::A),
+                    i.key_pressed(egui::Key::Escape),
+                )
+            });
+            if select_all && shown_len > 0 {
+                for e in &filtered[..shown_len] {
+                    fs.selected_remote.insert(e.path.clone());
+                }
+                fs.last_remote_idx = Some(0);
+            } else if clear_sel && (!fs.selected_remote.is_empty() || !fs.selected_local.is_empty()) {
+                fs.selected_remote.clear();
+                fs.last_remote_idx = None;
+                fs.selected_local.clear();
+                fs.last_local_idx = None;
+            }
+        }
+
         egui::Frame::NONE
             .fill(pal.surface)
             .inner_margin(egui::Margin::symmetric(8, 6))
@@ -1167,9 +1220,37 @@ impl RemoteWorkspaceState {
                             }
                         }
                     }
+                    let dl_label = if selected_remote_files.is_empty() {
+                        "批量下载".to_string()
+                    } else {
+                        format!("批量下载 ({})", selected_remote_files.len())
+                    };
+                    if ui
+                        .add_enabled_ui(has_session && !selected_remote_files.is_empty(), |ui| {
+                            antd_button_sized(ui, &dl_label, Some(Icon::Download), BtnKind::Default, 26.0, 12.0, 8.0, dark)
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        if let Some(sid) = fs.fs_session_id.clone() {
+                            if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                for entry in &selected_remote_files {
+                                    let dst = dir.join(&entry.name);
+                                    download_req.push((sid.clone(), entry.path.clone(), dst.to_string_lossy().into_owned()));
+                                }
+                            }
+                        }
+                    }
                     antd_checkbox(ui, &mut fs.show_hidden, "隐藏文件", dark);
                     antd_checkbox(ui, &mut fs.show_local_pane, "本地目录", dark);
                     antd_search_input(ui, &mut fs.filter, "过滤...", None, 130.0, dark);
+                    if !fs.selected_remote.is_empty() {
+                        ui.label(RichText::new(format!("已选 {} 项", fs.selected_remote.len())).size(11.5).color(pal.brand));
+                        if antd_button_sized(ui, "清空选择", None, BtnKind::Default, 22.0, 11.0, 6.0, dark).clicked() {
+                            fs.selected_remote.clear();
+                            fs.last_remote_idx = None;
+                        }
+                    }
                     ui.label(RichText::new(&fs.status).size(11.5).color(pal.text_muted));
                 });
             });
@@ -1178,58 +1259,160 @@ impl RemoteWorkspaceState {
         if fs.show_local_pane {
             egui::SidePanel::left(egui::Id::new(("remote_local_pane", &fs.tab_id)))
                 .resizable(true)
-                .default_width(320.0)
-                .min_width(240.0)
+                .default_width(340.0)
+                .min_width(250.0)
                 .frame(egui::Frame::NONE.fill(pal.surface).inner_margin(egui::Margin::same(8)).stroke(egui::Stroke::new(1.0_f32, pal.border)))
                 .show_inside(ui, |ui| {
+                    let entries = fs.local_entries.clone();
+                    let sel_local_count = entries.iter().filter(|(_, p, _, _)| fs.selected_local.contains(p)).count();
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         ui.label(RichText::new("本地目录").strong().size(12.5).color(pal.text));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if antd_icon_btn(ui, Icon::Refresh, dark).on_hover_text("刷新本地目录").clicked() {
                                 fs.local_entries = read_local_dir(&fs.local_dir);
+                                fs.selected_local.clear();
+                                fs.last_local_idx = None;
                             }
                             if antd_button_sized(ui, "选择", Some(Icon::FolderOpen), BtnKind::Default, 22.0, 11.0, 6.0, dark).clicked() {
                                 if let Some(dir) = rfd::FileDialog::new().pick_folder() {
                                     fs.local_dir = dir.to_string_lossy().into_owned();
                                     fs.local_entries = read_local_dir(&fs.local_dir);
+                                    fs.selected_local.clear();
+                                    fs.last_local_idx = None;
                                 }
                             }
                             if antd_button_sized(ui, "上级", Some(Icon::ChevronUp), BtnKind::Default, 22.0, 11.0, 6.0, dark).clicked() {
                                 if let Some(parent) = std::path::Path::new(&fs.local_dir).parent() {
                                     fs.local_dir = parent.to_string_lossy().into_owned();
                                     fs.local_entries = read_local_dir(&fs.local_dir);
+                                    fs.selected_local.clear();
+                                    fs.last_local_idx = None;
                                 }
                             }
                         });
                     });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let batch_up_lbl = if sel_local_count == 0 {
+                            "批量上传".to_string()
+                        } else {
+                            format!("批量上传 ({sel_local_count})")
+                        };
+                        if ui
+                            .add_enabled_ui(has_session && sel_local_count > 0, |ui| {
+                                antd_button_sized(ui, &batch_up_lbl, Some(Icon::Upload), BtnKind::Primary, 22.0, 11.0, 6.0, dark)
+                            })
+                            .inner
+                            .clicked()
+                        {
+                            if let Some(sid) = fs.fs_session_id.clone() {
+                                for (name, full_path, is_dir, _) in &entries {
+                                    if fs.selected_local.contains(full_path) {
+                                        upload_req.push((
+                                            sid.clone(),
+                                            full_path.clone(),
+                                            join_remote_path(&fs.cwd, name),
+                                            *is_dir,
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if sel_local_count > 0 && antd_button_sized(ui, "清空", None, BtnKind::Default, 22.0, 10.5, 6.0, dark).clicked() {
+                            fs.selected_local.clear();
+                            fs.last_local_idx = None;
+                        }
+                    });
                     ui.add(egui::Label::new(RichText::new(&fs.local_dir).size(11.0).color(pal.text_muted)).truncate());
                     ui.separator();
-                    let entries = fs.local_entries.clone();
+                    let all_local_selected = !entries.is_empty() && entries.iter().all(|(_, p, _, _)| fs.selected_local.contains(p));
                     TableBuilder::new(ui)
                         .id_salt(("remote_local_table", &fs.tab_id))
                         .striped(true)
                         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                        .column(Column::remainder().at_least(100.0).clip(true))
-                        .column(Column::exact(68.0).clip(true))
-                        .column(Column::exact(52.0))
+                        .column(Column::exact(24.0))
+                        .column(Column::remainder().at_least(96.0).clip(true))
+                        .column(Column::exact(64.0).clip(true))
+                        .column(Column::exact(48.0))
+                        .header(24.0, |mut h| {
+                            h.col(|ui| {
+                                let mut chk = all_local_selected;
+                                if ui.checkbox(&mut chk, "").changed() {
+                                    if chk {
+                                        for (_, p, _, _) in &entries {
+                                            fs.selected_local.insert(p.clone());
+                                        }
+                                    } else {
+                                        fs.selected_local.clear();
+                                    }
+                                }
+                            });
+                            h.col(|ui| { ui.label(RichText::new("名称").strong().size(11.0).color(pal.text)); });
+                            h.col(|ui| { ui.label(RichText::new("大小").strong().size(11.0).color(pal.text)); });
+                            h.col(|ui| { ui.label(RichText::new("操作").strong().size(11.0).color(pal.text)); });
+                        })
                         .body(|body| {
                             body.rows(26.0, entries.len(), |mut row| {
-                                let (name, full_path, is_dir, size) = &entries[row.index()];
+                                let idx = row.index();
+                                let (name, full_path, is_dir, size) = &entries[idx];
+                                let is_sel = fs.selected_local.contains(full_path);
+                                row.set_selected(is_sel);
+                                row.col(|ui| {
+                                    let mut chk = is_sel;
+                                    if ui.checkbox(&mut chk, "").changed() {
+                                        if chk {
+                                            fs.selected_local.insert(full_path.clone());
+                                            fs.last_local_idx = Some(idx);
+                                        } else {
+                                            fs.selected_local.remove(full_path);
+                                        }
+                                    }
+                                });
                                 row.col(|ui| {
                                     let icon = if *is_dir { "📁" } else { "📄" };
                                     let resp = ui.add(
-                                        egui::Label::new(RichText::new(format!("{icon} {name}")).size(12.0).color(pal.text))
+                                        egui::Label::new(RichText::new(format!("{icon} {name}")).size(12.0).color(if is_sel { pal.brand } else { pal.text }))
                                             .truncate()
                                             .selectable(false)
                                             .sense(egui::Sense::click()),
-                                    ).on_hover_text(name);
+                                    ).on_hover_text(format!("{name}\n（支持 Ctrl/Shift 多选）"));
                                     if resp.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if resp.clicked() {
+                                        let mods = ui.input(|i| i.modifiers);
+                                        if mods.shift {
+                                            if let Some(anchor) = fs.last_local_idx {
+                                                let (s, e) = (anchor.min(idx), anchor.max(idx));
+                                                if !mods.command {
+                                                    fs.selected_local.clear();
+                                                }
+                                                for (_, p, _, _) in &entries[s..=e] {
+                                                    fs.selected_local.insert(p.clone());
+                                                }
+                                            } else {
+                                                fs.selected_local.insert(full_path.clone());
+                                                fs.last_local_idx = Some(idx);
+                                            }
+                                        } else if mods.command {
+                                            if is_sel {
+                                                fs.selected_local.remove(full_path);
+                                            } else {
+                                                fs.selected_local.insert(full_path.clone());
+                                            }
+                                            fs.last_local_idx = Some(idx);
+                                        } else {
+                                            fs.selected_local.clear();
+                                            fs.selected_local.insert(full_path.clone());
+                                            fs.last_local_idx = Some(idx);
+                                        }
                                     }
                                     if *is_dir && resp.double_clicked() {
                                         fs.local_dir = full_path.clone();
                                         fs.local_entries = read_local_dir(&fs.local_dir);
+                                        fs.selected_local.clear();
+                                        fs.last_local_idx = None;
                                     }
                                 });
                                 row.col(|ui| {
@@ -1260,41 +1443,39 @@ impl RemoteWorkspaceState {
                 });
         }
 
-        let filter = fs.filter.trim().to_lowercase();
-        let filtered: Vec<RemoteEntry> = fs
-            .entries
-            .iter()
-            .filter(|e| {
-                if !fs.show_hidden && e.name.starts_with('.') {
-                    return false;
-                }
-                if !filter.is_empty() && !e.name.to_lowercase().contains(&filter) {
-                    return false;
-                }
-                true
-            })
-            .cloned()
-            .collect();
-
         if filtered.len() > NATIVE_MAX_DIR_ENTRIES {
             ui.colored_label(
                 Color32::from_rgb(180, 83, 9),
                 format!("目录共 {} 项，已截断显示前 {} 项，请使用过滤框缩小范围。", filtered.len(), NATIVE_MAX_DIR_ENTRIES),
             );
         }
-        let shown = &filtered[..filtered.len().min(NATIVE_MAX_DIR_ENTRIES)];
+        let shown = &filtered[..shown_len];
         let is_sftp = matches!(fs.protocol, RemoteProtocol::Ssh | RemoteProtocol::Sftp);
+        let all_remote_selected = !shown.is_empty() && shown.iter().all(|e| fs.selected_remote.contains(&e.path));
 
         TableBuilder::new(ui)
             .id_salt(("remote_fs_table", &fs.tab_id))
             .striped(true)
             .resizable(true)
             .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::exact(28.0))
             .column(Column::remainder().at_least(160.0).clip(true))
             .column(Column::initial(88.0).clip(true))
             .column(Column::initial(96.0).clip(true))
             .column(Column::initial(226.0).clip(true))
             .header(26.0, |mut h| {
+                h.col(|ui| {
+                    let mut chk = all_remote_selected;
+                    if ui.checkbox(&mut chk, "").changed() {
+                        if chk {
+                            for e in shown {
+                                fs.selected_remote.insert(e.path.clone());
+                            }
+                        } else {
+                            fs.selected_remote.clear();
+                        }
+                    }
+                });
                 h.col(|ui| { ui.label(RichText::new("名称").strong().size(12.0).color(pal.text)); });
                 h.col(|ui| { ui.label(RichText::new("大小").strong().size(12.0).color(pal.text)); });
                 h.col(|ui| { ui.label(RichText::new("权限").strong().size(12.0).color(pal.text)); });
@@ -1302,19 +1483,61 @@ impl RemoteWorkspaceState {
             })
             .body(|body| {
                 body.rows(28.0, shown.len(), |mut row| {
-                    let entry = &shown[row.index()];
+                    let idx = row.index();
+                    let entry = &shown[idx];
+                    let is_sel = fs.selected_remote.contains(&entry.path);
+                    row.set_selected(is_sel);
+                    row.col(|ui| {
+                        let mut chk = is_sel;
+                        if ui.checkbox(&mut chk, "").changed() {
+                            if chk {
+                                fs.selected_remote.insert(entry.path.clone());
+                                fs.last_remote_idx = Some(idx);
+                            } else {
+                                fs.selected_remote.remove(&entry.path);
+                            }
+                        }
+                    });
                     row.col(|ui| {
                         let prefix = if entry.is_dir { "📁" } else { "📄" };
                         let r = ui
                             .add(
-                                egui::Label::new(RichText::new(format!("{prefix} {}", entry.name)).size(12.0).color(pal.text))
+                                egui::Label::new(RichText::new(format!("{prefix} {}", entry.name)).size(12.0).color(if is_sel { pal.brand } else { pal.text }))
                                     .truncate()
                                     .selectable(false)
                                     .sense(egui::Sense::click()),
                             )
-                            .on_hover_text(&entry.name);
+                            .on_hover_text(format!("{}\n（支持 Ctrl/Shift 多选、Ctrl+A 全选）", entry.name));
                         if r.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if r.clicked() {
+                            let mods = ui.input(|i| i.modifiers);
+                            if mods.shift {
+                                if let Some(anchor) = fs.last_remote_idx {
+                                    let (s, e) = (anchor.min(idx), anchor.max(idx));
+                                    if !mods.command {
+                                        fs.selected_remote.clear();
+                                    }
+                                    for item in &shown[s..=e] {
+                                        fs.selected_remote.insert(item.path.clone());
+                                    }
+                                } else {
+                                    fs.selected_remote.insert(entry.path.clone());
+                                    fs.last_remote_idx = Some(idx);
+                                }
+                            } else if mods.command {
+                                if is_sel {
+                                    fs.selected_remote.remove(&entry.path);
+                                } else {
+                                    fs.selected_remote.insert(entry.path.clone());
+                                }
+                                fs.last_remote_idx = Some(idx);
+                            } else {
+                                fs.selected_remote.clear();
+                                fs.selected_remote.insert(entry.path.clone());
+                                fs.last_remote_idx = Some(idx);
+                            }
                         }
                         if r.double_clicked() {
                             if let Some(sid) = fs.fs_session_id.clone() {
@@ -1344,7 +1567,7 @@ impl RemoteWorkspaceState {
                                 if antd_button_sized(ui, "下载", Some(Icon::Download), BtnKind::Default, 22.0, 11.0, 6.0, dark).clicked() {
                                     if let Some(sid) = fs.fs_session_id.clone() {
                                         if let Some(dst) = rfd::FileDialog::new().set_file_name(&entry.name).save_file() {
-                                            *download_req = Some((sid, entry.path.clone(), dst.to_string_lossy().into_owned()));
+                                            download_req.push((sid, entry.path.clone(), dst.to_string_lossy().into_owned()));
                                         }
                                     }
                                 }

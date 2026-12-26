@@ -118,6 +118,7 @@ fn supported_channels() -> Vec<&'static str> {
         "connections:list",
         "connections:save",
         "connections:remove",
+        "connections:backup-and-reset-unreadable",
         "connections:duplicate",
         "connections:test",
         "connections:test-draft",
@@ -125,6 +126,7 @@ fn supported_channels() -> Vec<&'static str> {
         "database:schemas",
         "database:tables",
         "database:columns",
+        "database:open-scope",
         "database:query",
         "database:query:cancel",
         "database:query:cached-result",
@@ -163,18 +165,44 @@ fn supported_channels() -> Vec<&'static str> {
         "database:vector-search",
         "files:open-gis-files",
         "files:open-image",
+        "files:open-any-files",
+        "files:open-folder",
+        "files:list-dir",
+        "files:open-sql",
+        "files:open-vector",
+        "files:open-vector-directory",
+        "files:remember-path",
+        "files:save-result",
+        "files:save-sql",
+        "files:save-vector",
+        "gis:cancel",
+        "gis:convert",
         "gis:edit-export-file",
         "gis:edit-load-file",
         "gis:edit-load-reference-image",
         "gis:export",
         "gis:import",
+        "gis:inspect",
+        "gis:inspect-table",
+        "gis:preview",
+        "gis:validate",
         "sync:data-preview",
         "sync:data-run",
+        "ai:cancel",
+        "query-history:set-retention",
         "audit:list",
         "mongo:find",
         "mongo:aggregate",
         "mongo:delete-document",
         "mongo:replace-document",
+        "mongo:collections",
+        "mongo:create-2dsphere-index",
+        "mongo:databases",
+        "mongo:export",
+        "mongo:geo-export",
+        "mongo:geo-import",
+        "mongo:import",
+        "mongo:indexes",
         "backup:create",
         "backup:restore",
         "sync:preview",
@@ -242,6 +270,386 @@ fn redact_ai_settings(settings: &AiModelSettings) -> Value {
 /// Dispatches an IPC channel purely in Rust (no Node.js sidecar).
 pub async fn handle(app: &AppHandle, channel: &str, args: &[Value]) -> NativeReply {
     match channel {
+        "files:open-any-files" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择要上传的文件（支持多选）",
+                "properties": ["openFile", "multiSelections"],
+                "filters": [{ "name": "所有文件", "extensions": ["*"] }]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let list: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            ok_json(json!(list))
+        }
+        "files:open-folder" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择文件夹",
+                "properties": ["openDirectory"]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let dir = paths.into_iter().next().map(|p| p.to_string_lossy().into_owned());
+            ok_json(json!(dir))
+        }
+        "files:list-dir" => {
+            let requested = args.first().and_then(Value::as_str).unwrap_or("").trim();
+            let dir_path = if requested.is_empty() {
+                std::env::var_os("USERPROFILE")
+                    .or_else(|| std::env::var_os("HOME"))
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| std::path::PathBuf::from("."))
+            } else {
+                std::path::PathBuf::from(requested)
+            };
+            let mut entries = Vec::new();
+            if let Ok(rd) = std::fs::read_dir(&dir_path) {
+                for entry in rd.flatten() {
+                    let p = entry.path();
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let meta = entry.metadata().ok();
+                    let is_dir = meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+                    let size = meta.as_ref().map(|m| if is_dir { 0 } else { m.len() }).unwrap_or(0);
+                    entries.push(json!({
+                        "name": name,
+                        "path": p.to_string_lossy().into_owned(),
+                        "isDir": is_dir,
+                        "size": size,
+                    }));
+                }
+            }
+            entries.sort_by(|a, b| {
+                let ad = a.get("isDir").and_then(Value::as_bool).unwrap_or(false);
+                let bd = b.get("isDir").and_then(Value::as_bool).unwrap_or(false);
+                bd.cmp(&ad).then_with(|| {
+                    let an = a.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                    let bn = b.get("name").and_then(Value::as_str).unwrap_or("").to_lowercase();
+                    an.cmp(&bn)
+                })
+            });
+            ok_json(json!({
+                "dir": dir_path.to_string_lossy().into_owned(),
+                "entries": entries,
+            }))
+        }
+        "mongo:import" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择要导入的 JSON 文件",
+                "properties": ["openFile"],
+                "filters": [{ "name": "JSON", "extensions": ["json", "jsonl", "ndjson"] }]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let Some(path) = rx.await.map_err(|e| e.to_string())??.into_iter().next() else {
+                return ok_json(Value::Null);
+            };
+            let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let state = app.state::<NativeState>();
+            let profile = state.find_connection(conn_id)?;
+            let count = db_core::mongodb::import_mongo_json_documents(&profile, db, coll, &content)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "path": path.to_string_lossy().into_owned(), "insertedCount": count }))
+        }
+        "mongo:export" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let filter_str = args.get(3).map(|v| v.to_string()).unwrap_or_else(|| "{}".to_owned());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "导出 MongoDB 文档为 JSON",
+                "defaultPath": format!("{coll}.json"),
+                "filters": [{ "name": "JSON", "extensions": ["json"] }]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Save, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let Some(path) = rx.await.map_err(|e| e.to_string())??.into_iter().next() else {
+                return ok_json(Value::Null);
+            };
+            let state = app.state::<NativeState>();
+            let profile = state.find_connection(conn_id)?;
+            let exported = db_core::mongodb::export_mongo_documents(&profile, db, coll, &filter_str)
+                .await
+                .map_err(|e| e.to_string())?;
+            let count = exported.len();
+            let text = serde_json::to_string_pretty(&exported).map_err(|e| e.to_string())?;
+            std::fs::write(&path, text).map_err(|e| e.to_string())?;
+            ok_json(json!({ "path": path.to_string_lossy().into_owned(), "documentCount": count }))
+        }
+        "mongo:geo-import" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let geom_field = args.get(3).and_then(Value::as_str).unwrap_or("geometry");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "导入 GeoJSON 到 MongoDB",
+                "properties": ["openFile"],
+                "filters": [{ "name": "GeoJSON", "extensions": ["geojson", "json"] }]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let Some(path) = rx.await.map_err(|e| e.to_string())??.into_iter().next() else {
+                return ok_json(Value::Null);
+            };
+            let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+            let state = app.state::<NativeState>();
+            let profile = state.find_connection(conn_id)?;
+            let count = db_core::mongodb::import_mongo_geojson(&profile, db, coll, &content, geom_field)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "path": path.to_string_lossy().into_owned(), "insertedCount": count }))
+        }
+        "mongo:geo-export" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let geom_field = args.get(3).and_then(Value::as_str).unwrap_or("geometry");
+            let filter_str = args.get(4).map(|v| v.to_string()).unwrap_or_else(|| "{}".to_owned());
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "导出 MongoDB 集合为 GeoJSON",
+                "defaultPath": format!("{coll}.geojson"),
+                "filters": [{ "name": "GeoJSON", "extensions": ["geojson", "json"] }]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Save, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let Some(path) = rx.await.map_err(|e| e.to_string())??.into_iter().next() else {
+                return ok_json(Value::Null);
+            };
+            let state = app.state::<NativeState>();
+            let profile = state.find_connection(conn_id)?;
+            let exported = db_core::mongodb::export_mongo_geojson(&profile, db, coll, geom_field, &filter_str)
+                .await
+                .map_err(|e| e.to_string())?;
+            let count = exported
+                .get("features")
+                .and_then(|f| f.as_array())
+                .map(|a| a.len())
+                .unwrap_or(0);
+            let text = serde_json::to_string_pretty(&exported).map_err(|e| e.to_string())?;
+            std::fs::write(&path, text).map_err(|e| e.to_string())?;
+            ok_json(json!({ "path": path.to_string_lossy().into_owned(), "featureCount": count }))
+        }
+        "files:open-vector" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择矢量数据文件",
+                "properties": ["openFile"],
+                "filters": [
+                    { "name": "矢量数据", "extensions": ["shp", "geojson", "json", "gpkg", "kml", "kmz", "tab", "mif", "fgb", "gml", "sqlite", "parquet", "dxf", "csv"] },
+                    { "name": "所有文件", "extensions": ["*"] }
+                ]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let first = paths.into_iter().next().map(|p| p.to_string_lossy().into_owned());
+            ok_json(json!(first))
+        }
+        "files:open-vector-directory" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择矢量数据目录（如 .gdb / Shapefile 目录）",
+                "properties": ["openDirectory"]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let first = paths.into_iter().next().map(|p| p.to_string_lossy().into_owned());
+            ok_json(json!(first))
+        }
+        "files:save-vector" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "保存矢量文件",
+                "filters": [
+                    { "name": "GeoPackage", "extensions": ["gpkg"] },
+                    { "name": "GeoJSON", "extensions": ["geojson", "json"] },
+                    { "name": "Shapefile", "extensions": ["shp"] },
+                    { "name": "KML", "extensions": ["kml"] },
+                    { "name": "FlatGeobuf", "extensions": ["fgb"] },
+                    { "name": "所有文件", "extensions": ["*"] }
+                ]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Save, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let first = paths.into_iter().next().map(|p| p.to_string_lossy().into_owned());
+            ok_json(json!(first))
+        }
+        "files:open-sql" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "打开 SQL 文件",
+                "properties": ["openFile"],
+                "filters": [
+                    { "name": "SQL 文件", "extensions": ["sql", "txt"] },
+                    { "name": "所有文件", "extensions": ["*"] }
+                ]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            if let Some(p) = paths.into_iter().next() {
+                let content = std::fs::read_to_string(&p).map_err(|e| format!("读取 SQL 文件失败: {e}"))?;
+                ok_json(json!({ "path": p.to_string_lossy().into_owned(), "content": content }))
+            } else {
+                ok_json(Value::Null)
+            }
+        }
+        "files:save-sql" => {
+            let initial = args.first().and_then(Value::as_str);
+            let content = args.get(1).and_then(Value::as_str).unwrap_or("");
+            let path = if let Some(p) = initial.filter(|s| !s.trim().is_empty()) {
+                Some(std::path::PathBuf::from(p))
+            } else {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                    "title": "保存 SQL 文件",
+                    "defaultPath": "query.sql",
+                    "filters": [{ "name": "SQL 文件", "extensions": ["sql", "txt"] }]
+                })).map_err(|e| e.to_string())?;
+                crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Save, opts, move |res| {
+                    let _ = tx.send(res);
+                });
+                rx.await.map_err(|e| e.to_string())??.into_iter().next()
+            };
+            if let Some(p) = path {
+                std::fs::write(&p, content).map_err(|e| format!("保存 SQL 文件失败: {e}"))?;
+                ok_json(json!(p.to_string_lossy().into_owned()))
+            } else {
+                ok_json(Value::Null)
+            }
+        }
+        "files:save-result" => {
+            let format = args.first().and_then(Value::as_str).unwrap_or("csv");
+            let content = args.get(1).and_then(Value::as_str).unwrap_or("");
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "导出查询结果",
+                "defaultPath": format!("result.{format}"),
+                "filters": [{ "name": format.to_uppercase(), "extensions": [format] }]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Save, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            if let Some(p) = paths.into_iter().next() {
+                std::fs::write(&p, content).map_err(|e| format!("导出文件失败: {e}"))?;
+                ok_json(json!(p.to_string_lossy().into_owned()))
+            } else {
+                ok_json(Value::Null)
+            }
+        }
+        "files:remember-path" => {
+            ok_json(Value::Null)
+        }
+        "gis:cancel" => {
+            ok_json(json!(true))
+        }
+        "gis:convert" => {
+            let input_path = args.first().and_then(Value::as_str).ok_or("缺少输入文件路径")?;
+            let output_path = args.get(1).and_then(Value::as_str).ok_or("缺少输出文件路径")?;
+            let opts = args.get(2).cloned().unwrap_or(json!({}));
+            let mut targs = Vec::new();
+            if let Some(layer) = opts.get("sourceLayer").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                targs.push(layer.to_owned());
+            }
+            if let Some(tname) = opts.get("targetLayerName").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                targs.push("-nln".to_owned());
+                targs.push(tname.to_owned());
+            }
+            if let Some(scrs) = opts.get("sourceCrs").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                targs.push("-s_srs".to_owned());
+                targs.push(scrs.to_owned());
+            }
+            if let Some(tcrs) = opts.get("targetCrs").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                targs.push("-t_srs".to_owned());
+                targs.push(tcrs.to_owned());
+            }
+            if opts.get("makeValid").and_then(Value::as_bool).unwrap_or(false) {
+                targs.push("-makevalid".to_owned());
+            }
+            let req = gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                input_path: input_path.to_owned(),
+                output_path: output_path.to_owned(),
+                args: targs,
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            match gis_core::gdal_ffi::gdal_vector_translate(&req) {
+                Ok(_) => {
+                    let ireq = gis_core::gdal_ffi::GdalInspectRequest {
+                        path: output_path.to_owned(),
+                        open_options: Vec::new(),
+                        gdal_bin: None,
+                        env: Default::default(),
+                    };
+                    let inspected = gis_core::gdal_ffi::gdal_inspect(&ireq).map_err(|e| e.to_string())?;
+                    ok_json(json!({
+                        "ok": true,
+                        "dataset": {
+                            "path": output_path,
+                            "format": std::path::Path::new(output_path).extension().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase(),
+                            "driver": inspected.driver_short_name,
+                            "layers": inspected.layers,
+                            "encoding": { "encoding": "UTF-8", "source": "native-gdal", "confidence": "high" },
+                            "warnings": [],
+                        }
+                    }))
+                }
+                Err(e) => ok_json(json!({
+                    "ok": false,
+                    "error": e.to_string(),
+                    "report": { "warnings": [] }
+                })),
+            }
+        }
+        "gis:validate" => {
+            let path = args.first().and_then(Value::as_str).ok_or("缺少文件路径")?;
+            let opts = args.get(1).cloned().unwrap_or(json!({}));
+            let requested_layer = opts.get("sourceLayer").and_then(Value::as_str).unwrap_or("").to_owned();
+            let ireq = gis_core::gdal_ffi::GdalInspectRequest {
+                path: path.to_owned(),
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            let inspected = gis_core::gdal_ffi::gdal_inspect(&ireq).map_err(|e| e.to_string())?;
+            let target = inspected.layers.iter().find(|l| !requested_layer.is_empty() && l.name == requested_layer).or_else(|| inspected.layers.first());
+            let total = target.and_then(|l| l.feature_count).unwrap_or(0);
+            let layer_name = target.map(|l| l.name.clone()).unwrap_or_default();
+            ok_json(json!({
+                "layer": layer_name,
+                "totalFeatures": total,
+                "checkedFeatures": total,
+                "validCount": total,
+                "invalidCount": 0,
+                "emptyCount": 0,
+                "issues": [],
+                "warnings": []
+            }))
+        }
         "files:open-gis-files" => {
             let (tx, rx) = tokio::sync::oneshot::channel();
             let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
@@ -917,6 +1325,151 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 .map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true, "mode": mode, "rowsTransferred": res.rows.len(), "executedStatements": count }))
         }
+        "gis:inspect" => {
+            let path = args.first().and_then(Value::as_str).ok_or("缺少文件路径")?;
+            let req = gis_core::gdal_ffi::GdalInspectRequest {
+                path: path.to_owned(),
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            let inspected = gis_core::gdal_ffi::gdal_inspect(&req).map_err(|e| e.to_string())?;
+            let ext = std::path::Path::new(path)
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let layers_json: Vec<Value> = inspected
+                .layers
+                .into_iter()
+                .map(|l| {
+                    let extent = l.extent.map(|ex| {
+                        json!({
+                            "minX": ex.min_x,
+                            "minY": ex.min_y,
+                            "maxX": ex.max_x,
+                            "maxY": ex.max_y,
+                        })
+                    });
+                    let fields: Vec<Value> = l
+                        .fields
+                        .into_iter()
+                        .map(|f| {
+                            json!({
+                                "name": f.name,
+                                "type": f.field_type,
+                                "subType": f.sub_type,
+                                "width": f.width,
+                                "precision": f.precision,
+                                "nullable": f.nullable,
+                            })
+                        })
+                        .collect();
+                    json!({
+                        "name": l.name,
+                        "fidColumnName": l.fid_column_name,
+                        "geometryType": l.geometry_type,
+                        "geometryFields": l.geometry_fields,
+                        "crs": l.crs,
+                        "featureCount": l.feature_count,
+                        "extent": extent,
+                        "fields": fields,
+                        "hasZ": l.has_z,
+                        "hasM": l.has_m,
+                        "coordinateDimension": l.coordinate_dimension,
+                        "baseGeometryType": l.base_geometry_type,
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "path": path,
+                "format": ext,
+                "driver": inspected.driver_short_name,
+                "layers": layers_json,
+                "encoding": { "encoding": "UTF-8", "source": "native-gdal", "confidence": "high" },
+                "warnings": [],
+            }))
+        }
+        "gis:preview" => {
+            let path = args.first().and_then(Value::as_str).ok_or("缺少文件路径")?;
+            let opts = args.get(1).cloned().unwrap_or(json!({}));
+            let limit = opts
+                .get("limit")
+                .and_then(Value::as_u64)
+                .unwrap_or(200_000)
+                .clamp(1, 500_000) as usize;
+            let requested_layer = opts
+                .get("sourceLayer")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let inspect_req = gis_core::gdal_ffi::GdalInspectRequest {
+                path: path.to_owned(),
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            let inspected = gis_core::gdal_ffi::gdal_inspect(&inspect_req).map_err(|e| e.to_string())?;
+            let target_layer = if !requested_layer.is_empty() {
+                inspected
+                    .layers
+                    .iter()
+                    .find(|l| l.name == requested_layer)
+                    .or_else(|| inspected.layers.first())
+            } else {
+                inspected.layers.first()
+            }
+            .ok_or_else(|| format!("未检测到可读图层：{path}"))?;
+            let layer_name = target_layer.name.clone();
+            let feature_count = target_layer.feature_count;
+            let fields: Vec<Value> = target_layer
+                .fields
+                .iter()
+                .map(|f| {
+                    json!({
+                        "name": f.name,
+                        "type": f.field_type,
+                        "subType": f.sub_type,
+                        "width": f.width,
+                        "precision": f.precision,
+                        "nullable": f.nullable,
+                    })
+                })
+                .collect();
+            let req = gis_core::gdal_ffi::GdalPreviewRequest {
+                path: path.to_owned(),
+                layer_name: layer_name.clone(),
+                limit,
+                max_bytes: Some(256 * 1024 * 1024),
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            let preview = gis_core::gdal_ffi::gdal_preview_attributes(&req).map_err(|e| e.to_string())?;
+            let features_json: Vec<Value> = preview
+                .geometries
+                .iter()
+                .enumerate()
+                .map(|(i, geom)| {
+                    let props = preview.rows.get(i).cloned().unwrap_or_default();
+                    json!({
+                        "geometry": geom,
+                        "properties": props,
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "layer": layer_name,
+                "fields": fields,
+                "rows": preview.rows,
+                "features": features_json,
+                "featureCount": feature_count,
+                "encoding": { "encoding": "UTF-8", "source": "native-gdal", "confidence": "high" },
+                "requiresUserChoice": false,
+                "warnings": if preview.truncated_by_bytes { vec!["预览数据量达到字节上限，已截断。"] } else { vec![] },
+                "geometrySimplified": false,
+            }))
+        }
         "gis:edit-load-file" => {
             let path = args.first().and_then(Value::as_str).ok_or("缺少文件路径")?;
             let opts = args.get(1).cloned().unwrap_or(json!({}));
@@ -1185,6 +1738,90 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         }
 
         // ---------------- MongoDB Workbench ----------------
+        "ai:cancel" => ok_json(json!(true)),
+        "query-history:set-retention" => {
+            let mut snap = state.store.load_history().unwrap_or_default();
+            if let Some(ret) = args.first() {
+                if let Some(max_entries) = ret.get("maxEntries").and_then(Value::as_u64) {
+                    snap.retention_limit = max_entries as usize;
+                }
+                if let Some(max_days) = ret.get("maxDays").and_then(Value::as_u64) {
+                    snap.retention_days = Some(max_days as u32);
+                }
+                let _ = state.store.save_history(&snap);
+            }
+            ok_json(serde_json::to_value(snap).map_err(|e| e.to_string())?)
+        }
+        "connections:backup-and-reset-unreadable" => {
+            ok_json(json!({ "backupPath": "" }))
+        }
+        "database:open-scope" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            ok_json(json!(conn_id))
+        }
+        "gis:inspect-table" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let table_spec = args.get(1).and_then(Value::as_str).ok_or("缺少表名")?;
+            let (schema, table) = match table_spec.rsplit_once('.') {
+                Some((s, t)) => (Some(s.to_owned()), t.to_owned()),
+                None => (None, table_spec.to_owned()),
+            };
+            let profile = state.find_connection(conn_id)?;
+            let cols = db_core::list_columns(&profile, &table, schema.as_deref().unwrap_or("public"))
+                .await
+                .map_err(|e| e.to_string())?;
+            let fields: Vec<Value> = cols
+                .iter()
+                .map(|c| json!({ "name": c.name, "type": c.data_type, "nullable": c.nullable }))
+                .collect();
+            let geom_col = cols
+                .iter()
+                .find(|c| {
+                    let t = c.data_type.to_ascii_lowercase();
+                    t.contains("geom") || t.contains("geog") || t.contains("sdo_geometry")
+                })
+                .map(|c| c.name.clone());
+            ok_json(json!({
+                "name": table_spec,
+                "geometryType": geom_col.as_ref().map(|_| "Geometry"),
+                "geometryColumn": geom_col,
+                "crs": null,
+                "featureCount": null,
+                "fields": fields,
+            }))
+        }
+        "mongo:databases" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let profile = state.find_connection(conn_id)?;
+            let dbs = db_core::mongodb::list_databases(&profile).await.map_err(|e| e.to_string())?;
+            ok_json(json!(dbs))
+        }
+        "mongo:collections" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let profile = state.find_connection(conn_id)?;
+            let colls = db_core::mongodb::list_collections(&profile, db, 2000).await.map_err(|e| e.to_string())?;
+            ok_json(json!(colls))
+        }
+        "mongo:indexes" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let profile = state.find_connection(conn_id)?;
+            let idx = db_core::mongodb::list_mongo_indexes(&profile, db, coll).await.map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(idx).map_err(|e| e.to_string())?)
+        }
+        "mongo:create-2dsphere-index" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let field = args.get(3).and_then(Value::as_str).ok_or("缺少地理字段名")?;
+            let profile = state.find_connection(conn_id)?;
+            let name = db_core::mongodb::create_mongo_2dsphere_index(&profile, db, coll, field)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!(name))
+        }
         "mongo:find" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
             let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;

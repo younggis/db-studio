@@ -4,8 +4,7 @@
 // shell. Mirrors the pattern of GisPageOverlay.tsx.
 import { Suspense, lazy, useEffect, useLayoutEffect, useState } from "react";
 import ReactDOM from "react-dom/client";
-import { Button, Spin } from "antd";
-import { ArrowLeft, Radar, TerminalSquare } from "lucide-react";
+import { Spin } from "antd";
 import PanelErrorBoundary from "./PanelErrorBoundary";
 import { useWorkspaceStore } from "./workspace-store";
 
@@ -66,50 +65,6 @@ function Overlay({ host }: { host: HTMLElement }) {
         overflow: "hidden",
       }}
     >
-      <header
-        style={{
-          height: 46,
-          flexShrink: 0,
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: "0 16px",
-          background: "var(--wb-bg-toolbar, #f8faf8)",
-          borderBottom: "1px solid var(--wb-border, #cfd7d1)",
-          gap: 12,
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-          <div
-            style={{
-              width: 28,
-              height: 28,
-              borderRadius: 6,
-              background: "var(--wb-brand-soft, #e8eff6)",
-              color: "var(--wb-brand, #315e87)",
-              display: "grid",
-              placeItems: "center",
-              flex: "none",
-            }}
-          >
-            {remoteVisible ? <TerminalSquare size={16} /> : <Radar size={16} />}
-          </div>
-          <div style={{ display: "flex", flexDirection: "column", lineHeight: 1.25 }}>
-            <strong style={{ fontSize: 14, fontWeight: 600 }}>
-              {remoteVisible ? "远程运维 (SSH / FTP)" : "网络诊断工具箱"}
-            </strong>
-            <span style={{ fontSize: 11, color: "var(--wb-text-muted, #66736a)" }}>
-              {remoteVisible
-                ? "轻量级 SSH 终端与 SFTP / FTP(S) 文件传输"
-                : "TCPing / Ping、HTTP 瀑布图、DNS / TLS / CORS、端口与 Webhook 调试"}
-            </span>
-          </div>
-        </div>
-        <Button size="small" icon={<ArrowLeft size={13} />} onClick={() => setPage("query")}>
-          返回工作区
-        </Button>
-      </header>
-
       <div style={{ flex: 1, minHeight: 0, position: "relative", overflow: "hidden" }}>
         {remoteMounted && (
           <div

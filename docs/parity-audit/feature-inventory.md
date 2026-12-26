@@ -329,3 +329,14 @@
 |[web+rust]|4 Neo4j / 图谱视图 / 空间连线|已交付。HTTP Transactional Cypher、标签/关系/属性/索引/约束目录、Cypher 高亮补全、结果图谱 Tab（Web 200 / Rust 500 节点上限与截断提示、LOD 标签、点击属性、双击一度邻居展开）与经纬度节点有向空间连线；Rust 后台线程 Barnes-Hut 四叉树力导向布局与网格拾取，复用 GPU 画布；已通过 Neo4j 5.26 真库双端验收|
 
 真库容器、验收命令与结果详见 `docs/parity-audit/live-acceptance-report-2026-12-25.md` 与 `docker/run-live-acceptance.ps1`。
+
+## 矢量预览、FTP 批量传输与 Web MapLibre GPU 升级（2026-12-26）
+
+| 编号 | 功能点 | 归属 | `web` 版现状 | `rust` 版现状 | 状态 / 说明 |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| V01 | 独立 QGIS 式「矢量预览」页（置于「导入矢量数据」前，默认选中） | `[web+rust]` | `GisVectorPreviewPage.tsx`（MapLibre GL WebGL GPU 渲染、多文件/目录加载、拖拽添加、显隐勾选、底图叠加、多图层命中切换与翻页属性弹窗；上限 `200,000` 要素并显式提示） | `vector_preview.rs`（`wgpu` 原生 GPU 全量流式解析、**无条数/字节上限、不采样、不简化**；`antd_select` 统一底图控件） | **已对齐**（已打包实机验证） |
+| V02 | FTP / SFTP 双栏本地目录与多选快捷键批量上传/下载 | `[web+rust]` | `RemoteFileBrowser.tsx`（移除重复头部、左侧本地目录双栏、复选框 + `Ctrl/Shift/Ctrl+A/Esc` 快捷键、原生文件/目录弹窗、批量上传与批量下载；修复 `invoke_ipc` 命令名） | `remote_workspace.rs`（本地目录 + 远程目录双侧复选框、快捷键多选、批量上传与批量下载） | **已对齐**（已打包实机验证） |
+| V03 | Web 版地图组件全面接入 MapLibre GL v4（WebGL GPU 渲染） | `[web-only]` | 新增 `src/map/MapLibreCanvas.tsx` + `maplibre-helpers.ts`（单测 5/5 通过），已迁移 `GisVectorPreviewPage`、`GisPreviewMap`（含框选范围 + 滚轮锚点缩放）、`MongoDocumentsPage`（复用 `GisPreviewMap`）、`SpatialResultPanel`（单一/分类/分级/原生热力图 + 测距测面）及 `GisEditMap`（混合 WebGL 底图 + 透明捕捉/配准编辑层） | 原生 `wgpu` GPU 管线，无需 MapLibre | **已对齐**（锁定 `maplibre-gl` v4.7.1 兼容 `WebView2 109`） |
+| V04 | 地图预览滚轮缩放防穿透 | `[web+rust]` | `MapLibreCanvas` 拦截 `wheel` `stopPropagation()`；`MapLibrePreviewMap` 框选遮罩挂载非 passive `wheel` 监听缩放 | `map_view.rs` 兼容离散 `raw_scroll_delta.y` 并清空 `Event::MouseWheel`；`main.rs` 外层 `gx_main_scroll` 悬停地图时 `enable_scrolling(false)` | **已对齐** |
+| V05 | Tauri 原生 Rust `native_ipc.rs` 通道补齐 | `[web-only]` | 补齐 `files:*` 全量弹窗/目录通道、`gis:inspect` / `gis:inspect-table` / `gis:preview` / `gis:convert` / `gis:validate` / `gis:cancel`、`mongo:*` 全量 8 个通道，以及 `database:open-scope`、`ai:cancel`、`query-history:set-retention`、`connections:backup-and-reset-unreadable` | Rust 直连原生层，无 IPC 桥接 | **已对齐** |
+| V06 | `Spatial Harness` 收起态拖动与布局修复 | `[web-only]` | 修复 `GisAgentPanel.tsx` 在历史 `maximized=true` 且面板收起时拉伸遮挡顶部标签栏与无法拖动的 bug | 已原生正常 | **已对齐** |

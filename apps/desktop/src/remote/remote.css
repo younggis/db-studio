@@ -198,10 +198,71 @@
   outline-offset: -4px;
 }
 
+.remote-fs-split {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.remote-local-pane {
+  width: 340px;
+  min-width: 250px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border-color, #e2e8f0);
+  background: var(--bg-panel, #ffffff);
+  min-height: 0;
+}
+
+.remote-local-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-color, #e2e8f0);
+  font-size: 12.5px;
+}
+
+.remote-local-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border-color, #e2e8f0);
+}
+
+.remote-local-path {
+  padding: 3px 8px;
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-bottom: 1px solid var(--border-color, #e2e8f0);
+}
+
+.remote-local-table {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
 .remote-fs-table {
   flex: 1;
   min-height: 0;
   overflow: auto;
+}
+
+.remote-fs-table .remote-row-selected > td {
+  background: rgba(14, 165, 233, 0.12) !important;
+}
+
+.remote-select-hint {
+  font-size: 11px;
+  color: var(--text-muted, #64748b);
+  white-space: nowrap;
 }
 
 .remote-transfer-bar {

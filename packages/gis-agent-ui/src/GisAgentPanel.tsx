@@ -1216,7 +1216,7 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
   };
 
   useEffect(() => {
-    if (isStandalone || !dragPosition || maximized) return;
+    if (isStandalone || !dragPosition || (open && maximized)) return;
     const clamped = clampRootPosition(dragPosition.left, dragPosition.top);
     if (clamped.left !== dragPosition.left || clamped.top !== dragPosition.top) setDragPosition(clamped);
   }, [isStandalone, open, maximized, dragPosition]);
@@ -1238,15 +1238,15 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
 
   useEffect(() => {
     const handleResize = () => {
-      if (!dragPosition || maximized) return;
+      if (!dragPosition || (open && maximized)) return;
       setDragPosition(clampRootPosition(dragPosition.left, dragPosition.top));
     };
     window.addEventListener("resize", handleResize);
     return () => window.removeEventListener("resize", handleResize);
-  }, [dragPosition, maximized]);
+  }, [dragPosition, open, maximized]);
 
   const startRootDrag = (event: ReactPointerEvent<HTMLElement>, source: "launcher" | "panel") => {
-    if (isStandalone || event.button !== 0 || isMaximized) return;
+    if (isStandalone || event.button !== 0 || (source === "panel" && isMaximized)) return;
     if (source === "panel") {
       const target = event.target as HTMLElement | null;
       if (target?.closest("button,input,label,textarea,.ant-checkbox-wrapper,.ant-tag,.ant-select,.ant-input,a")) return;
@@ -1826,8 +1826,8 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
   return (
     <div
       ref={rootRef}
-      className={`gis-agent-root${active ? "" : " is-inactive"}${isStandalone ? " is-standalone" : ""}${isPanelOpen ? " is-open" : ""}${isMaximized ? " is-maximized" : ""}${dragging ? " is-dragging" : ""}`}
-      style={!isStandalone && !isMaximized && dragPosition
+      className={`gis-agent-root${active ? "" : " is-inactive"}${isStandalone ? " is-standalone" : ""}${isPanelOpen ? " is-open" : ""}${isPanelOpen && isMaximized ? " is-maximized" : ""}${dragging ? " is-dragging" : ""}`}
+      style={!isStandalone && !(isPanelOpen && isMaximized) && dragPosition
         ? { left: `${dragPosition.left}px`, top: `${dragPosition.top}px`, right: "auto", bottom: "auto" }
         : undefined}
     >
