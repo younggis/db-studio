@@ -36,7 +36,7 @@ fn open_file_connection(path: &str, read_only: bool) -> Result<Connection> {
         .map_err(|e| DbError::Connection(format!("打开 DuckDB 数据库失败：{e}")))
 }
 
-fn with_connection<T>(
+pub(crate) fn with_connection<T>(
     path: &str,
     read_only: bool,
     f: impl FnOnce(&Connection) -> Result<T>,

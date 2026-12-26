@@ -140,3 +140,43 @@ body,
   justify-content: space-between;
   font-size: 12px;
 }
+
+.rust-workspace {
+  display: grid;
+  grid-template-columns: minmax(320px, 37fr) minmax(0, 63fr);
+  gap: 20px;
+  align-items: start;
+  margin: 18px 0;
+}
+.rust-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.rust-panel small { color: #53667b; }
+.rust-plan {
+  padding: 16px;
+  background: #f4f7fb;
+  border: 1px solid #dce5ee;
+  border-radius: 10px;
+}
+.rust-plan input[type=file] { max-width: 250px; }
+.rust-plan input::file-selector-button {
+  border: 1px solid #c0d0e1;
+  border-radius: 6px;
+  background: white;
+  cursor: pointer;
+  padding: 7px 12px;
+  margin-right: 10px;
+}
+.rust-empty {
+  padding: 42px 22px;
+  border: 1px dashed #b9cadd;
+  border-radius: 10px;
+  color: #52647a;
+  text-align: center;
+}
+@media (max-width: 900px) {
+  .rust-workspace { grid-template-columns: minmax(0, 1fr); }
+}

@@ -33,6 +33,8 @@ pub mod objects;
 pub mod opengauss_auth;
 pub mod oracle;
 pub mod postgres;
+mod preview;
+pub use preview::PreviewBudget;
 pub mod vector;
 pub mod collections;
 pub(crate) mod rest;
@@ -41,6 +43,8 @@ pub mod rbac;
 pub mod redis;
 pub mod schema_diff;
 pub mod session;
+mod sync;
+pub use sync::sync_snapshot;
 pub mod spatial_edit;
 pub mod sqlite;
 pub mod sqlserver;
@@ -801,71 +805,8 @@ pub async fn sync_table_with(
         }
         None => columns.iter().map(|c| (c.name.clone(), c.name.clone())).collect(),
     };
-    let target_qualified = qualified_ident(target.engine, target_schema, target_table);
-    let existing_cols = list_columns(target, target_schema, target_table).await.unwrap_or_default();
-    if existing_cols.is_empty() {
-        let col_defs: Vec<String> = pairs
-            .iter()
-            .map(|(src_col, dst_col)| {
-                let src_type = columns
-                    .iter()
-                    .find(|c| &c.name == src_col)
-                    .map(|c| c.data_type.as_str())
-                    .unwrap_or("text");
-                format!("{} {}", ident(target.engine, dst_col), map_migration_type(target.engine, src_type))
-            })
-            .collect();
-        let create_sql = format!("CREATE TABLE {target_qualified} ({});", col_defs.join(", "));
-        execute_query(target, &create_sql, 1).await.map_err(|e| {
-            DbError::Query(format!("创建目标表 {} 失败：{e}", target_qualified))
-        })?;
-    } else {
-        for (_, dst_col) in &pairs {
-            if !existing_cols.iter().any(|c| &c.name == dst_col) {
-                return Err(DbError::Query(format!(
-                    "目标表 {} 不存在映射字段：{dst_col}",
-                    target_qualified
-                )));
-            }
-        }
-        if replace {
-            execute_query(target, &format!("DELETE FROM {target_qualified}"), 1).await.map_err(|e| {
-                DbError::Query(format!("清空目标表 {} 失败：{e}", target_qualified))
-            })?;
-        }
-    }
-
-    let mut offset = 0usize;
-    let mut total = 0usize;
-    loop {
-        let page_sql = migration_select_sql(source.engine, source_schema, source_table, batch_size, offset);
-        let page = execute_query(source, &page_sql, batch_size).await?;
-        if page.rows.is_empty() {
-            break;
-        }
-        let got = page.rows.len();
-        let col_names: Vec<String> = pairs.iter().map(|(_, dst)| ident(target.engine, dst)).collect();
-        let header = format!("INSERT INTO {target_qualified} ({}) VALUES ", col_names.join(", "));
-        let mut values_sql: Vec<String> = Vec::with_capacity(got);
-        for row in &page.rows {
-            let vals: Vec<String> = pairs
-                .iter()
-                .map(|(src_col, _)| sql_literal(target.engine, row.get(src_col).unwrap_or(&Value::Null)))
-                .collect();
-            values_sql.push(format!("({})", vals.join(", ")));
-        }
-        let insert_sql = format!("{header}{};", values_sql.join(", "));
-        execute_query(target, &insert_sql, 1).await.map_err(|e| {
-            DbError::Query(format!("写入目标表 {} 从 {} 行起批次失败：{e}", target_qualified, offset + 1))
-        })?;
-        total += got;
-        offset += got;
-        on_progress(total);
-        if got < batch_size {
-            break;
-        }
-    }
-    Ok(total)
+    sync::transfer(source, source_schema, source_table, target, target_schema, target_table,
+        replace, batch_size, &columns, &pairs, &mut on_progress).await
 }
 
 fn map_migration_type(engine: DatabaseEngine, source_type: &str) -> String {
@@ -970,15 +911,20 @@ pub async fn execute_query(
     sql: &str,
     max_rows: usize,
 ) -> Result<QueryResult> {
+    execute_preview(profile, sql, PreviewBudget::native(max_rows)).await
+}
+
+pub async fn execute_preview(profile:&ConnectionProfile, sql:&str, budget:PreviewBudget) -> Result<QueryResult> {
+    let max_rows = budget.rows;
     let original_host = profile.host.clone();
     let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
     let profile = &_tunnel.effective_profile;
     let sql = sql.to_string();
-    match profile.engine {
+    let mut result = match profile.engine {
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || sqlite::execute_query(&path, &sql, max_rows))
+            tokio::task::spawn_blocking(move || sqlite::execute_query_inner(&path, &sql, max_rows, budget.bytes))
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
@@ -998,13 +944,13 @@ pub async fn execute_query(
             }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
-            postgres::execute_query(profile, &sql, max_rows).await
+            postgres::execute_query_inner(profile, &sql, max_rows, budget.bytes).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::execute_query(profile, &sql, max_rows).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::execute_query_inner(profile, &sql, max_rows, budget.bytes).await,
         DatabaseEngine::Tdengine => tdengine::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Trino => trino::execute_query(profile, &sql, max_rows).await,
@@ -1019,7 +965,11 @@ pub async fn execute_query(
             redis::execute_query_with_sni(profile, original_host.as_deref(), tunneled, &sql, max_rows).await
         }
         DatabaseEngine::Neo4j => neo4j::execute_query_full(profile, &sql).await,
+    }?;
+    if budget.bytes < PREVIEW_MAX_BYTES {
+        budget.cap_serialized_rows(&mut result)?;
     }
+    Ok(result)
 }
 
 /// Attempts true server-side query cancellation for engines that support it.

@@ -53,6 +53,7 @@ use antd_ui::{
     antd_select_sized, antd_submenu, antd_switch, antd_trash_btn, antd_underline_tabs, AlertKind,
     AntPalette, BtnKind,
 };
+use gis_agent::host::{ModelHost, PlanningHost};
 use gis_agent::{AgentSession, PlanStepStatus, RiskLevel, ToolCategory};
 use icons::{paint_icon, tool_btn, Icon};
 use map_view::{measurement_value_text, render_map_canvas_with_basemap, BasemapSpec, MapCanvasState, MapLayer, MapToolMode, TileCache};
@@ -293,7 +294,7 @@ enum BgEvent {
     GisEditSaveNewDone(Result<db_core::spatial_edit::SaveSpatialTableResult, String>),
     GisEditWriteBackDone(Result<db_core::spatial_edit::WriteBackLayerDiffResult, String>),
     GisMigrateDatabasesLoaded { conn_id: String, databases: Result<Vec<String>, String> },
-    GisAgentModelPlanDone { prompt: String, preferred: String, result: Result<gis_agent::ModelPlanDraft, String> },
+    GisAgentModelPlanDone { prompt: String, run_id: String, result: Result<gis_agent::ModelPlanDraft, String> },
     AgentPreviewLoaded {
         seq: u64,
         layers: Vec<MapLayer>,
@@ -2242,6 +2243,9 @@ impl DbStudioNextApp {
                 }
                 BgEvent::AgentStepDone { session, handle_key } => {
                     self.agent_step_running = false;
+                    if session.run_id != self.agent_session.run_id || !self.agent_session.running {
+                        continue;
+                    }
                     let mut prev_keys: Vec<String> = self
                         .agent_session
                         .handles
@@ -2275,20 +2279,15 @@ impl DbStudioNextApp {
                         self.refresh_agent_preview();
                     }
                 }
-                BgEvent::GisAgentModelPlanDone { prompt, preferred: _preferred, result } => {
+                BgEvent::GisAgentModelPlanDone { prompt, run_id, result } => {
                     self.agent_model_planning = false;
-                    if !self.agent_session.running {
+                    if !self.agent_session.running || self.agent_session.run_id.as_ref() != Some(&run_id) {
                         // Run was stopped while the model call was in flight.
                     } else {
                         match result {
                             Ok(draft) => {
-                                let gis_agent::ModelPlanDraft { steps, plan_note } = draft;
-                                match self.agent_session.apply_model_plan(steps) {
+                                match self.agent_session.accept_model_plan(&run_id, draft) {
                                     Ok(()) => {
-                                        self.agent_session.last_plan_note = plan_note.clone();
-                                        if !plan_note.trim().is_empty() {
-                                            self.agent_session.logs.push(format!("[AGENT] 规划说明：{}", plan_note.trim()));
-                                        }
                                         self.step_gis_agent_plan();
                                         self.agent_timeline_open = true;
                                         self.agent_console_open = true;
@@ -14993,7 +14992,7 @@ impl DbStudioNextApp {
                                             map_ref,
                                             move |total| {
                                                 let _ = progress_tx.send(BgEvent::SyncProgress(format!(
-                                                    "已同步 {total} 行：{src_label} -> {dst_label}"
+                                                    "已处理 {total} 行：{src_label} -> {dst_label}"
                                                 )));
                                             },
                                         )
@@ -16488,8 +16487,11 @@ impl DbStudioNextApp {
         }
         self.agent_step_running = true;
         let auto = self.agent_auto_approve;
-        let connections = self.connections.clone();
         let auth = self.gis_auth_authorized_db.clone();
+        let needs_database = self.agent_session.plan.iter().any(|step|
+            gis_agent::host::requires_database(&step.tool_name));
+        let connection = auth.as_ref().filter(|_| needs_database).and_then(|(id, _, _)|
+            self.connections.iter().find(|profile| &profile.id == id).cloned());
         let mut session = self.agent_session.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -16497,9 +16499,12 @@ impl DbStudioNextApp {
                             args: &serde_json::Map<String, Value>,
                             session: &AgentSession|
              -> Result<gis_agent::DbToolResult, String> {
-                execute_gis_db_tool(tool, args, session, &connections, auth.as_ref())
+                execute_gis_db_tool(tool, args, session, connection.as_slice(), auth.as_ref())
             };
-            session.process_plan_step_with_db(auto, Some(&executor));
+            session.advance_step(gis_agent::host::ExecutionHost {
+                policy: gis_agent::host::ApprovalPolicy::from_flags(auto, false),
+                database: Some(&executor),
+            });
             let mut keys: Vec<String> = session
                 .handles
                 .values()
@@ -16531,20 +16536,20 @@ impl DbStudioNextApp {
         let outputs_snapshot: Vec<gis_agent::LayerHandle> = handles_snapshot.iter().filter(|h| h.is_temp).cloned().collect();
         let plan_snapshot = self.agent_session.plan.clone();
         let plan_note_snapshot = self.agent_session.last_plan_note.clone();
-        let pending_checkpoints: Vec<(usize, gis_agent::ApprovalCheckpoint)> = self
+        let approval_run = self.agent_session.run_id.clone().unwrap_or_default();
+        let pending_checkpoints: Vec<gis_agent::ApprovalCheckpoint> = self
             .agent_session
             .checkpoints
             .iter()
             .cloned()
-            .enumerate()
-            .filter(|(_, c)| c.approved.is_none())
+            .filter(|c| c.approved.is_none())
             .collect();
         let history_snapshot = self.agent_session.history.clone();
         let templates_snapshot = self.agent_session.templates.clone();
         let running = self.agent_session.running;
 
         let mut do_send = false;
-        let mut resolve_cp: Option<(usize, bool)> = None;
+        let mut resolve_cp: Option<(String, bool)> = None;
         let mut run_template_id: Option<String> = None;
         let mut delete_template_id: Option<String> = None;
         let mut manual_tool_run: Option<&'static str> = None;
@@ -17557,7 +17562,7 @@ impl DbStudioNextApp {
                 ui.add_space(8.0);
 
                 // 3. Pending checkpoint card(s)
-                for (cp_idx, cp) in &pending_checkpoints {
+                for cp in &pending_checkpoints {
                     let kind_label = if cp.option_continue {
                         "暂停确认"
                     } else if cp.risk == RiskLevel::L3 {
@@ -17591,13 +17596,13 @@ impl DbStudioNextApp {
                                     .on_hover_text(if cp.option_continue { "继续执行后续步骤" } else { "批准并执行当前等待确认的步骤" })
                                     .clicked()
                                 {
-                                    resolve_cp = Some((*cp_idx, true));
+                                    resolve_cp = Some((cp.id.clone(), true));
                                 }
                                 if antd_button(ui, "拒绝", None, BtnKind::Danger, dark)
                                     .on_hover_text("拒绝并跳过当前等待确认的步骤")
                                     .clicked()
                                 {
-                                    resolve_cp = Some((*cp_idx, false));
+                                    resolve_cp = Some((cp.id.clone(), false));
                                 }
                             });
                         });
@@ -18250,7 +18255,10 @@ impl DbStudioNextApp {
                     self.agent_prompt.clear();
                 } else {
                     let selected = self.agent_selected_handle.clone();
-                    if !self.ai_settings.api_key.trim().is_empty() {
+                    let host = ModelHost::embedded(&self.ai_settings, None);
+                    if let Err(e) = host {
+                        self.push_toast(ToastKind::Warning, e);
+                    } else if let Ok(Some(host)) = host {
                         if self.agent_model_planning {
                             self.push_toast(ToastKind::Info, "模型正在规划上一条指令，请稍候再试。");
                         } else {
@@ -18261,14 +18269,13 @@ impl DbStudioNextApp {
                                 self.agent_model_planning = true;
                                 self.agent_timeline_open = true;
                                 self.agent_console_open = true;
-                                let settings = self.ai_settings.clone();
-                                let snapshot = self.agent_session.clone();
+                                let request = self.agent_session.planning_request(&cmd);
+                                let run_id = self.agent_session.run_id.clone().unwrap_or_default();
                                 let tx = self.tx.clone();
                                 let prompt_c = cmd.clone();
-                                let preferred_c = selected.clone();
                                 self.rt.spawn(async move {
-                                    let result = snapshot.request_model_plan_with_note(&settings, &prompt_c).await;
-                                    let _ = tx.send(BgEvent::GisAgentModelPlanDone { prompt: prompt_c, preferred: preferred_c, result });
+                                    let result = host.plan(request).await;
+                                    let _ = tx.send(BgEvent::GisAgentModelPlanDone { prompt: prompt_c, run_id, result });
                                 });
                             }
                             Err(e) => self.push_toast(ToastKind::Warning, e),
@@ -18288,10 +18295,14 @@ impl DbStudioNextApp {
                 }
             }
         }
-        if let Some((cp_idx, ok)) = resolve_cp {
-            self.agent_session.resolve_checkpoint(cp_idx, ok);
-            self.step_gis_agent_plan();
-            preview_dirty = true;
+        if let Some((ref cp_id, ok)) = resolve_cp {
+            match self.agent_session.resolve_checkpoint_by_id(&approval_run, cp_id, ok) {
+                Ok(()) => {
+                    self.step_gis_agent_plan();
+                    preview_dirty = true;
+                }
+                Err(e) => self.push_toast(ToastKind::Warning, e),
+            }
         }
         if let Some(tpl_id) = run_template_id.clone() {
             match self.agent_session.run_template(&tpl_id) {

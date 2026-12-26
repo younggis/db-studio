@@ -61,6 +61,10 @@ docker compose -f apps/gis-agent-standalone/docker-compose.yml up -d --build
 | `GIS_AGENT_DATA_DIR` | 会话、上传文件、导出文件与配置目录 | `~/.gis-agent` |
 | `DBSTUDIO_GDAL_BIN` | GDAL `bin` 目录路径 | 自动探测 `apps/desktop/resources/gdal/bin` 或系统 `PATH` |
 
+文件配置的非空字段优先。使用环境变量提供密钥时，只修改模型或温度不会将密钥写入配置文件。通过页面主动输入的密钥仍存入独立目录的 config.json，请限制该目录的访问权限。旧版已经保存的密钥不会自动删除。
+
+切换 Base URL 后需为新地址提供凭证。仅提供 OPENAI_API_KEY 且未指定地址时使用 https://api.openai.com/v1，请同时设置 OPENAI_MODEL。使用第三方兼容接口时，请成对设置 GIS_AGENT_BASE_URL 和 GIS_AGENT_API_KEY，或成对设置 OPENAI_BASE_URL 和 OPENAI_API_KEY。嵌入 DB Studio 时不读取此独立配置。
+
 ## HTTP + SSE API 概览
 
 | 方法与路径 | 用途 |
@@ -99,3 +103,49 @@ export function MyGisWorkspace() {
   return <GisAgentPanel transport={transport} mode="standalone" active />;
 }
 ```
+
+## 可选的 Rust 任务列表
+
+只在本机回环监听时启用。将环境变量 GIS_AGENT_RUNTIME_BIN 设为支持 jobs 命令的 spatial-harness.exe 绝对路径，GIS_AGENT_DATA_DIR 指向 CLI 使用的同一个私有数据目录。启动独立 Web 后，顶栏「Rust 任务」可查看任务 ID、版本、状态及待处理请求，点击刷新重新读取。不要把可执行文件放到上传目录。未启用时保持原有工作台。
+
+只读列表仅运行固定的 jobs --json 命令。该列表不暴露任务文本、文件路径或审批按钮。原有工作台执行仍使用 TS 引擎，Rust 任务通过独立 CLI 创建与控制。
+
+## 在本机 Web 中执行 Rust 空间任务
+
+从仓库根目录打开 PowerShell，以已经安装工作区依赖为前提。先解压包含 GDAL 目录的最新独立程序，然后按实际位置设置路径。只在可信本机环境使用，不要通过代理公开服务。
+
+~~~powershell
+$env:GIS_AGENT_HOST = "127.0.0.1"
+$env:GIS_AGENT_RUNTIME_BIN = "C:\Tools\spatial-harness-0.1.0-win64\spatial-harness.exe"
+$env:GIS_AGENT_WEB_EXECUTION = "1"
+pnpm --filter @db-studio/gis-agent-standalone run build
+pnpm --filter @db-studio/gis-agent-standalone start
+~~~
+
+1. 打开服务输出的本地地址，点击顶栏「Rust 任务」。选择 GeoJSON FeatureCollection，编排 1 到 5 步缓冲区、质心、修复几何、凸包、几何指标、多部件拆分、重投影（EPSG:4326 或 EPSG:3857）操作，或选择「模型规划」后输入指令，点击「创建任务」。请求体上限 8 MiB，缓冲距离至少 0.01 米且最多 100,000 米。
+2. 核对文件名、要素数和参数后批准，或在审批前取消。可通过任务下拉框切换任务。每一步使用前一步的结果。双图层操作和几何指标输出 GeoJSON，其余工具输出 GeoPackage。预览时可叠加相同坐标系的图层样本，支持开关图层、缩放和平移。点击图形可高亮对应属性行，点击行号可高亮图形。属性样本默认 10 行，可选 100 或 500 行、20 列及 256 KiB，单元格超过 80 字符可悬停查看。下载保留完整结果。
+3. 结束后可确认删除该 Web 任务和托管结果，先下载需要保留的文件。Web 运行时位于数据目录的 web-runtime 子目录，普通 CLI 的 jobs 目录独立。请勿在 web-runtime 内混入其他工作文件。
+
+默认仅开放只读列表。开启执行后仍不接受任意路径、外部模板、数据库或导出工具。模型规划复用独立 Web 的模型设置，发送任务描述、首个要素的几何类型和是否有辅助输入，不发送文件或字段内容。模型只能提出步骤、缓冲距离和目标坐标系，服务端验证后重新构造流水线。单服务进程最多同时处理两个创建或执行请求、八个任务接口请求，子进程超时为 5 分钟。超时请刷新核对状态，中断任务不自动重放。Web 单步计算开始后不能强制停止。关闭 GIS_AGENT_WEB_EXECUTION 后重启服务即可恢复只读模式。
+
+真实执行回归测试需将 HARNESS_TEST_BIN 指向解压后的程序，再运行 `pnpm exec vitest run --pool=threads apps/gis-agent-standalone/src/server.test.ts`。该测试使用临时数据目录。
+
+## Windows 本地整合包
+
+在仓库根目录执行 `./scripts/package-spatial-harness.ps1 -IncludeWeb -OutputDirectory <新目录>`。需已构建工作区依赖、Node 22+、pnpm、Rust 和仓库内 GDAL。解压后双击 Start Spatial Harness.cmd。启动器使用内置 Node、随机本机端口与同源限制。服务使用当前用户的独立 Web 配置和数据目录。可在启动前通过 GIS_AGENT_DATA_DIR 指定其他私有目录。保留启动窗口，结束前确认任务已停止。此包只供本地测试，未完成第三方许可审查，不能对外分发。
+
+### 在 Web 和 CLI 间复用方案
+
+「复用步骤」将任务步骤复制到手动编排区。请核对当前选择的输入文件，再点创建任务。旧审批不会继承。「导出 CLI 模板」下载仅含处理方案的 spatial-plan.json。把模板放到独立包目录，使用自己的输入文件启动新任务。
+
+```powershell
+.\spatial-harness.exe prepare --input examples/point.geojson --template spatial-plan.json --json
+```
+
+通过 resume 逐步审批，详见 CLI 说明。仅使用可信模板。Web 端不接收外部模板。
+
+### 双图层与地图
+
+可在五步以内任意组合单图层和双图层工具。裁剪和差集使用合并后的面掩膜。相交按相交对输出，空间连接保留主图层并取首个相交对象。辅助属性以 join_ 开头，同名冲突时停止。两份输入使用无自定义 crs 的标准 WGS84 GeoJSON，合计请求上限 8 MiB。第二输入固定为辅助图层。双图层运行预算为每层 10 万要素、32 MiB 读取预算、两层要素数乘积不超过 200 万、输出要素 JSON 合计 64 MiB。超限请拆分输入。导出的双图层模板在 CLI 需要按主、辅顺序指定两个 --input。
+
+地图按所选级别重新预览前 N 个要素，几何预算 512 KiB。颜色控件调整图层颜色，↑ 置顶，× 移除预览。Shift 拖动按屏幕外包框选择可见样本，结果只用于快速查看。完整精确运算请使用双图层工具。

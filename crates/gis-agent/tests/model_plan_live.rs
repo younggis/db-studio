@@ -11,6 +11,7 @@ fn load_settings() -> AiModelSettings {
 }
 
 #[tokio::test]
+#[ignore = "uses local model credentials, sends layer context and runs model-selected GIS tools"]
 async fn live_model_plans_and_executes_real_shapefile() {
     let settings = load_settings();
     if settings.api_key.trim().is_empty() {

@@ -625,3 +625,24 @@ fn gis_buffer_flat_cap_does_not_extend_line_endpoints() {
     assert!(original[1] - flat[1] > 45.0 && flat[3] - original[3] > 45.0, "flat side expansion missing: {flat:?} vs {original:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn preview_rejects_oversized_geometry_before_emitting_any_unpaired_attributes() {
+    use gis_core::gdal_ffi::{gdal_preview_attributes, GdalPreviewRequest};
+    let dir = temp_dir("preview-limit");
+    let path = write_parcels(&dir);
+    let mut req = GdalPreviewRequest {
+        path: path.display().to_string(), layer_name: String::new(), limit: 4,
+        max_bytes: Some(80), open_options: vec![], gdal_bin: None, env: Default::default(),
+    };
+    let small = gdal_preview_attributes(&req).unwrap();
+    assert!(small.truncated_by_bytes);
+    assert!(small.rows.is_empty() && small.geometries.is_empty());
+    req.max_bytes = Some(1_000_000);
+    let full = gdal_preview_attributes(&req).unwrap();
+    assert!(!full.truncated_by_bytes);
+    assert_eq!(full.rows.len(), 4);
+    assert_eq!(full.rows.len(), full.geometries.len());
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+}

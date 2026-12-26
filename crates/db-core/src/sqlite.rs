@@ -8,7 +8,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::{ColumnInfo, QueryPreviewMeta, QueryResult, Result, TableInfo, PREVIEW_MAX_BYTES};
 
-fn open_sqlite(path: &str, read_only: bool) -> Result<Connection> {
+pub(crate) fn open_sqlite(path: &str, read_only: bool) -> Result<Connection> {
     if path == ":memory:" {
         return Ok(Connection::open_in_memory()?);
     }
@@ -139,7 +139,7 @@ fn is_read_query(sql: &str) -> bool {
         || upper.starts_with('(')
 }
 
-fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize) -> Result<QueryResult> {
+pub(crate) fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize) -> Result<QueryResult> {
     let started = Instant::now();
     let trimmed = sql.trim();
     if trimmed.is_empty() {
@@ -193,18 +193,28 @@ fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_bytes: usize)
     let mut omitted_rows = 0usize;
 
     while let Some(row) = rows_iter.next()? {
-        if rows.len() >= max_rows || total_bytes >= max_bytes {
+        if has_more || rows.len() >= max_rows || total_bytes >= max_bytes {
             has_more = true;
             omitted_rows += 1;
             continue;
         }
+        let before = total_bytes;
         let mut obj = Map::with_capacity(col_count);
         for (i, col_name) in columns.iter().enumerate() {
-            let (val, est) = value_ref_to_json(row.get_ref(i)?);
+            let raw = row.get_ref(i)?;
+            if matches!(raw,ValueRef::Text(text) if text.len() > max_bytes.saturating_sub(total_bytes)) {
+                has_more=true;
+                break;
+            }
+            let (val, est) = value_ref_to_json(raw);
             total_bytes += est + col_name.len() + 3;
             obj.insert(col_name.clone(), val);
         }
-        rows.push(obj);
+        if has_more || total_bytes > max_bytes {
+            total_bytes = before;
+            has_more = true;
+            omitted_rows += 1;
+        } else {rows.push(obj);}
     }
 
     let row_count = rows.len() + omitted_rows;

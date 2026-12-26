@@ -340,3 +340,20 @@
 | V04 | 地图预览滚轮缩放防穿透 | `[web+rust]` | `MapLibreCanvas` 拦截 `wheel` `stopPropagation()`；`MapLibrePreviewMap` 框选遮罩挂载非 passive `wheel` 监听缩放 | `map_view.rs` 兼容离散 `raw_scroll_delta.y` 并清空 `Event::MouseWheel`；`main.rs` 外层 `gx_main_scroll` 悬停地图时 `enable_scrolling(false)` | **已对齐** |
 | V05 | Tauri 原生 Rust `native_ipc.rs` 通道补齐 | `[web-only]` | 补齐 `files:*` 全量弹窗/目录通道、`gis:inspect` / `gis:inspect-table` / `gis:preview` / `gis:convert` / `gis:validate` / `gis:cancel`、`mongo:*` 全量 8 个通道，以及 `database:open-scope`、`ai:cancel`、`query-history:set-retention`、`connections:backup-and-reset-unreadable` | Rust 直连原生层，无 IPC 桥接 | **已对齐** |
 | V06 | `Spatial Harness` 收起态拖动与布局修复 | `[web-only]` | 修复 `GisAgentPanel.tsx` 在历史 `maximized=true` 且面板收起时拉伸遮挡顶部标签栏与无法拖动的 bug | 已原生正常 | **已对齐** |
+
+### 共享核心修复跟踪（基线 7c05f8f）
+
+| 功能 | 范围 | 实现与待验证项 |
+| --- | --- | --- |
+| H02 同步 | [web+rust] | Tauri 和原生复用 db-core 的 sync_table_with。SQLite 与 DuckDB 已验证失败回滚。远程驱动待隔离库验证。非事务替换明确拒绝，非事务追加可能部分成功。Web 增加替换确认，原生保留现有操作入口。 |
+| K07 / K09 审批 | [shared] | 两个桌面入口使用运行与检查点 ID。Tauri 暂不接受 modifiedArgs 直接执行，待参数重校验后补齐。TS 独立引擎保留自身审批实现。 |
+| K06 / K17 规划与独立运行 | [web+rust] | 内嵌 Tauri 与原生共用 PlanningHost，使用宿主模型。Rust CLI 可直接执行工具、模板、规则和模型任务，与独立 Web 共用配置格式。独立 Web 暂保留 TS 引擎。模型验证使用本机模拟服务。 |
+| K09 / K13 模板和事件 | [web+rust] | Tauri 按已完成步骤重放模板，审批纠偏后替换旧检查点。原生和 CLI 共用核心模板与风险校验，CLI 无跨进程恢复及数据库执行器。桌面交互待实测。 |
+| 查询与 GIS 预览 | [shared] | Web 主查询 1,000 行及 16 MiB，原生保留现有高预算。Tauri GIS 矢量面板限制 1,000 要素及 8 MiB，截断提供警告。其余驱动的读取侧内存界限和远端性能待验收。 |
+| K07 / K18 执行宿主 | [web+rust] | Tauri、原生和 CLI 共用 ExecutionHost。原生端仅向后台任务提供已授权的连接，Tauri、CLI 不注入数据库回调。CLI 在执行计划前拒绝不支持的数据库步骤。独立 Web 继续用 TS。 |
+| K10 几何指标 | [shared] | 按批移动属性和几何，避免逐行深拷贝。单图层 GeoJSON 使用流式读取器的默认图层，减少一次元数据扫描。 |
+| K09 / K14 持久任务 | [web+rust] | Rust 独立 CLI 支持 prepare、resume、status、jobs、pause、cancel 和版本化审批。独立 Web 按配置显示本机只读任务列表，仍以 TS 执行现有工作台任务。两个内嵌端沿用原有会话机制，未共享 CLI 的任务库。 |
+| K07 / K10 / K11 受限 Rust 执行 | [web+rust] | 独立 Web 可按配置启动本机 Rust 文件任务。支持七种单图层及四种双图层 GeoJSON 操作，审批、结果属性样本、下载、取消和清理已接入。独立 CLI 与 Web 任务库隔离，内嵌端保持现有执行路径。其余独立 Web 工具和模型仍走 TS。 |
+| K04 持久任务输入保护 | [rust-only] | 新建 CLI 持久任务在恢复时核验输入内容，独立 Web Rust 任务复用。旧任务缺少指纹时兼容恢复，内嵌会话不适用。 |
+| K06 / K10 / K12 / K17 独立整合包 | [web+rust] | 独立 Web 宿主模型或手动编排 1–5 步，Web 开放十一种 Rust 工具、逐步审批、分步产物和几何样本。独立工作台支持同 CRS 图层叠加、属性行联动、下载、复用步骤与导出 CLI 模板。其他工具及内嵌入口保留原实现。 |
+| K10 / K17 双图层协议 v1 | [web+rust] | 独立 Web 与独立 CLI 共享裁剪、相交、差集和首匹配空间连接。独立地图支持样本分级、调色、排序和外包框选择。待补齐内嵌双端与旧模板差集语义，当前旧路径按整条要素剔除。 |

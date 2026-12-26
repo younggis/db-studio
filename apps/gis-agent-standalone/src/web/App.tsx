@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { Button, ConfigProvider, Input, InputNumber, Modal, Space, Switch, Tag, message } from "antd";
 import zhCN from "antd/locale/zh_CN";
 import { Database, Play, Plus, Settings2, Trash2 } from "lucide-react";
@@ -7,6 +7,20 @@ import {
   createHttpSseGisAgentTransport,
   type GisAgentRuntimeInfo,
 } from "@db-studio/gis-agent-ui";
+
+const RustTasks = lazy(() => import("./RustTasks"));
+
+interface RustJob {
+  runId: string;
+  revision: number;
+  status: string;
+  requested: string | null;
+}
+
+const jobStates: Record<string, string> = {
+  paused: "已暂停", running: "执行中", waiting_approval: "待审批", completed: "已完成",
+  failed: "失败", aborted: "已取消", interrupted: "执行中断，请核对输出",
+};
 
 interface PublicStandaloneConnection {
   id: string;
@@ -32,7 +46,24 @@ interface PublicStandaloneConfig {
 
 export default function App() {
   const transport = useMemo(() => createHttpSseGisAgentTransport(), []);
-  const [runtime, setRuntime] = useState<GisAgentRuntimeInfo | null>(null);
+  const [runtime, setRuntime] = useState<(GisAgentRuntimeInfo & { rustJobsEnabled?: boolean; rustExecution?: boolean }) | null>(null);
+  const [jobsOpen, setJobsOpen] = useState(false);
+  const [jobs, setJobs] = useState<RustJob[]>([]);
+  const [loadingJobs, setLoadingJobs] = useState(false);
+  const [jobsError, setJobsError] = useState(false);
+  const loadJobs = async () => {
+    setLoadingJobs(true);
+    setJobsError(false);
+    try {
+      const response = await fetch("/api/rust/jobs", { cache: "no-store", headers: { "X-Harness-Jobs": "local" } });
+      if (!response.ok) throw new Error();
+      setJobs((await response.json()).jobs);
+    } catch {
+      setJobsError(true);
+    } finally {
+      setLoadingJobs(false);
+    }
+  };
   const [config, setConfig] = useState<PublicStandaloneConfig | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -84,7 +115,13 @@ export default function App() {
   };
 
   useEffect(() => {
-    void transport.runtime().then(setRuntime).catch(() => undefined);
+    void transport.runtime().then(info => {
+      setRuntime(info);
+      if ("rustExecution" in info && info.rustExecution && location.hash === "#rust") {
+        setJobsOpen(true);
+        void loadJobs();
+      }
+    }).catch(() => undefined);
     void loadConfig();
     void loadConnections();
   }, [transport]);
@@ -171,7 +208,11 @@ export default function App() {
       setConfig(saved);
       setApiKey("");
       setSettingsOpen(false);
-      message.success("已保存模型配置");
+      if (!saved.apiKeySet && config?.apiKeySet) {
+        message.warning("模型地址已改变，请为新地址配置 API Key。");
+      } else {
+        message.success("已保存模型配置");
+      }
     } catch (error) {
       message.error(error instanceof Error ? error.message : "保存模型配置失败");
     } finally {
@@ -188,12 +229,15 @@ export default function App() {
               <img src="./logo.svg" alt="DB Studio GIS AI" width={28} height={28} style={{ display: "block", borderRadius: 7 }} />
             </span>
             <div className="standalone-brand-text">
-              <b>GIS AI 助手 · 独立运行模式</b>
-              <span>Standalone Local Spatial Agent · 基于 @db-studio/gis-agent</span>
+              <b>Spatial Harness</b>
+              <span>独立空间分析工作台</span>
             </div>
           </div>
 
           <Space size={8}>
+            {runtime?.rustJobsEnabled && (
+              <Button size="small" onClick={() => { setJobsOpen(true); void loadJobs(); }}>Rust 任务</Button>
+            )}
             {runtime ? (
               runtime.available ? (
                 <Tag color={runtime.spatialAnalysisMode === "full" ? "green" : "gold"}>
@@ -231,6 +275,24 @@ export default function App() {
             </Button>
           </Space>
         </header>
+        <Modal title="Spatial Harness · 本机 Rust 任务" open={jobsOpen} width={runtime?.rustExecution ? 1160 : 660} style={{ top: 30 }} onCancel={() => setJobsOpen(false)}
+          footer={<Button loading={loadingJobs} onClick={() => void loadJobs()}>刷新</Button>}>
+          {runtime?.rustExecution && <Suspense fallback={<p>正在加载空间处理工具…</p>}><RustTasks /></Suspense>}
+          <details open={!runtime?.rustExecution}><summary style={{ cursor: "pointer", marginTop: 12 }}>命令行任务</summary>
+          <p>只读列表。请在原工作目录通过命令行继续或取消任务。</p>
+          {jobsError ? <p role="alert">无法读取任务，请检查独立程序和数据目录。</p> :
+            loadingJobs ? <p>正在读取任务…</p> : !jobs.length ? <p>暂无持久任务</p> :
+            <div style={{ maxHeight: "55vh", overflow: "auto" }}>
+              {jobs.map(job => (
+                <p key={job.runId}>
+                  <Tag>{jobStates[job.status] ?? job.status}</Tag>
+                  <code>{job.runId}</code> · 版本 {job.revision}
+                  {job.requested && (job.requested === "pause" ? " · 已请求暂停" : " · 已请求取消")}
+                </p>
+              ))}
+            </div>}
+          </details>
+        </Modal>
 
         <main className="standalone-main">
           <GisAgentPanel transport={transport} mode="standalone" active />
@@ -269,7 +331,7 @@ export default function App() {
               <Input.Password
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
-                placeholder={config?.apiKeySet ? "留空保持已保存的 API Key" : "请输入 API Key（或通过 GIS_AGENT_API_KEY 环境变量提供）"}
+                placeholder={config?.apiKeySet && baseURL.trim() === config.baseURL ? "留空保持当前 API Key" : "请输入 API Key（或通过 GIS_AGENT_API_KEY 环境变量提供）"}
                 autoComplete="new-password"
               />
             </div>

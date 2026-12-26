@@ -80,7 +80,7 @@ export interface GisAgentTransport {
     allowedOutputDir?: string;
     allowOverwrite?: boolean;
     autoApproveTempSteps?: boolean;
-  }): Promise<{ sessionId: string; scope: SessionScopeSummary; engineId: "builtin-ts" }>;
+  }): Promise<{ sessionId: string; scope: SessionScopeSummary; engineId: "builtin-ts" | "rust" }>;
   getSession(sessionId: string): Promise<{ sessionId: string; scope: SessionScopeSummary }>;
   addFiles(
     sessionId: string,

@@ -11,5 +11,11 @@ name = "spatial-harness"
 path = "src/main.rs"
 
 [dependencies]
-gis-agent = { path = "../gis-agent" }
+gis-core = { path = "../gis-core" }
+gis-agent = { path = "../gis-agent", features = ["standalone-overlay"] }
+storage-core = { path = "../storage-core" }
+ai-core = { path = "../ai-core" }
+tokio = { version = "1", features = ["macros", "rt"] }
 serde_json = "1.0"
+rusqlite = { version = "0.32", features = ["bundled"] }
+sha2 = "0.10"

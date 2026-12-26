@@ -1,3 +1,6 @@
+import { rustTasks } from "./rust-tasks.js";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -15,6 +18,9 @@ import {
   type CheckpointDecision,
   type DatasetHandleId,
 } from "@db-studio/gis-agent";
+
+import { openModelConfig, type StandaloneModelConfig } from "./model-config.js";
+export type { StandaloneModelConfig } from "./model-config.js";
 
 export interface StandaloneDatabaseConnection {
   id: string;
@@ -41,15 +47,6 @@ export interface PublicStandaloneDatabaseConnection {
   endpoint: string;
 }
 
-export interface StandaloneModelConfig {
-  baseURL: string;
-  model: string;
-  apiKey: string;
-  temperature: number;
-  maxOutputTokens: number;
-  timeoutMs: number;
-}
-
 export interface PublicStandaloneModelConfig {
   baseURL: string;
   model: string;
@@ -67,6 +64,7 @@ export interface StandaloneServerOptions {
   staticDir?: string;
   env?: NodeJS.ProcessEnv;
   modelClient?: AgentModelClient;
+  localOnly?: boolean;
 }
 
 export interface StandaloneServerHandle {
@@ -76,23 +74,10 @@ export interface StandaloneServerHandle {
   close: () => Promise<void>;
 }
 
-const DEFAULT_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1";
-const DEFAULT_MODEL = "qwen3.6-flash";
 const MAX_JSON_BODY_BYTES = 64 * 1024 * 1024; // 64 MiB (allows GeoJSON/GeoPackage uploads via base64)
 
 function defaultConfigDir(): string {
   return path.join(os.homedir(), ".gis-agent");
-}
-
-function defaultEnvConfig(env: NodeJS.ProcessEnv): StandaloneModelConfig {
-  return {
-    baseURL: (env.GIS_AGENT_BASE_URL || env.OPENAI_BASE_URL || DEFAULT_BASE_URL).trim(),
-    model: (env.GIS_AGENT_MODEL || env.OPENAI_MODEL || DEFAULT_MODEL).trim(),
-    apiKey: (env.GIS_AGENT_API_KEY || env.OPENAI_API_KEY || "").trim(),
-    temperature: Number(env.GIS_AGENT_TEMPERATURE ?? 0.2) || 0.2,
-    maxOutputTokens: Number(env.GIS_AGENT_MAX_TOKENS ?? 2048) || 2048,
-    timeoutMs: Number(env.GIS_AGENT_TIMEOUT_MS ?? 60_000) || 60_000,
-  };
 }
 
 function resolveGdalEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
@@ -118,36 +103,6 @@ function resolveGdalEnv(baseEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     }
   }
   return env;
-}
-
-async function loadModelConfig(configPath: string, env: NodeJS.ProcessEnv): Promise<StandaloneModelConfig> {
-  const fallback = defaultEnvConfig(env);
-  if (!existsSync(configPath)) return fallback;
-  try {
-    const raw = await readFile(configPath, "utf8");
-    const parsed = JSON.parse(raw) as Partial<StandaloneModelConfig>;
-    return {
-      baseURL: typeof parsed.baseURL === "string" && parsed.baseURL.trim() ? parsed.baseURL.trim() : fallback.baseURL,
-      model: typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : fallback.model,
-      apiKey: typeof parsed.apiKey === "string" && parsed.apiKey.trim() ? parsed.apiKey.trim() : fallback.apiKey,
-      temperature: typeof parsed.temperature === "number" && Number.isFinite(parsed.temperature)
-        ? parsed.temperature
-        : fallback.temperature,
-      maxOutputTokens: typeof parsed.maxOutputTokens === "number" && Number.isFinite(parsed.maxOutputTokens)
-        ? parsed.maxOutputTokens
-        : fallback.maxOutputTokens,
-      timeoutMs: typeof parsed.timeoutMs === "number" && Number.isFinite(parsed.timeoutMs)
-        ? parsed.timeoutMs
-        : fallback.timeoutMs,
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-async function saveModelConfig(configPath: string, config: StandaloneModelConfig): Promise<void> {
-  await mkdir(path.dirname(configPath), { recursive: true });
-  await writeFile(configPath, JSON.stringify(config, null, 2), "utf8");
 }
 
 function toPublicConfig(config: StandaloneModelConfig): PublicStandaloneModelConfig {
@@ -289,12 +244,35 @@ export async function createStandaloneGisAgentServer(
   const here = path.dirname(fileURLToPath(import.meta.url));
   const staticDir = options.staticDir || path.resolve(here, "../web");
   const env = resolveGdalEnv(options.env ?? process.env);
+  // Only local deployments can opt into listing CLI jobs. Never accept an
+  // executable, command, directory or approval decision from an HTTP client.
+  const binary = (options.env ?? process.env).GIS_AGENT_RUNTIME_BIN;
+  const jobsEnabled = Boolean(binary && path.isAbsolute(binary) &&
+    ["127.0.0.1", "localhost", "::1"].includes(host));
+  const taskHandler = jobsEnabled && (options.env ?? process.env).GIS_AGENT_WEB_EXECUTION === "1"
+    ? rustTasks(binary!, baseDir, () => resolveModelClient()) : undefined;
+  let pendingJobs: Promise<unknown> | undefined;
+  async function listRustJobs() {
+    const { stdout } = await promisify(execFile)(binary!, ["jobs", "--json"], {
+      timeout: 8000, windowsHide: true, maxBuffer: 4 * 1024 * 1024,
+      env: { SystemRoot: process.env.SystemRoot, TEMP: process.env.TEMP,
+        TMP: process.env.TMP, GIS_AGENT_DATA_DIR: path.resolve(baseDir) },
+    });
+    const data = JSON.parse(stdout);
+    if (!Array.isArray(data.jobs)) throw new Error("Invalid job response");
+    return data.jobs.map(({ runId, revision, status, requested }: Record<string, unknown>) => {
+      if (typeof runId !== "string" || typeof status !== "string" || typeof revision !== "number") {
+        throw new Error("Invalid job summary");
+      }
+      return { runId, status, revision, requested: typeof requested === "string" ? requested : null };
+    });
+  }
 
   await mkdir(dataDirectory, { recursive: true });
   await mkdir(uploadsDirectory, { recursive: true });
   await mkdir(exportsDirectory, { recursive: true });
 
-  let modelConfig = await loadModelConfig(configPath, env);
+  const modelSettings = await openModelConfig(configPath, env);
   let savedConnections = await loadConnections(connectionsPath);
   const sseClients = new Set<ServerResponse>();
 
@@ -337,6 +315,7 @@ export async function createStandaloneGisAgentServer(
 
   const resolveModelClient = async (): Promise<AgentModelClient> => {
     if (options.modelClient) return options.modelClient;
+    const modelConfig = modelSettings.current();
     if (!modelConfig.apiKey.trim()) {
       throw new Error("尚未配置大模型 API Key，请点击右上角「模型设置」或设置环境变量 GIS_AGENT_API_KEY。");
     }
@@ -421,6 +400,15 @@ export async function createStandaloneGisAgentServer(
 
   const server = http.createServer(async (req, res) => {
     try {
+      if (options.localOnly) {
+        const authority = "127.0.0.1:" + req.socket.localPort;
+        if (req.headers.host !== authority || (req.headers.origin && req.headers.origin !== "http://" + authority) ||
+            (req.headers["sec-fetch-site"] && !["none", "same-origin"].includes(req.headers["sec-fetch-site"]))) {
+          res.writeHead(403);
+          res.end();
+          return;
+        }
+      }
       const method = (req.method || "GET").toUpperCase();
       const url = new URL(req.url || "/", `http://${req.headers.host || `${host}:${requestedPort}`}`);
       const pathname = url.pathname;
@@ -439,39 +427,59 @@ export async function createStandaloneGisAgentServer(
         sendJson(res, 200, {
           ok: true,
           plugin: plugin.describe(),
-          modelConfigured: Boolean(modelConfig.apiKey.trim()),
+          modelConfigured: Boolean(options.modelClient || modelSettings.current().apiKey.trim()),
         });
         return;
       }
 
       if (pathname === "/api/runtime" && method === "GET") {
-        sendJson(res, 200, plugin.runtimeInfo());
+        sendJson(res, 200, { ...plugin.runtimeInfo(), rustJobsEnabled: jobsEnabled, rustExecution: !!taskHandler });
+        return;
+      }
+
+      if (pathname === "/api/rust/tasks" || pathname.startsWith("/api/rust/tasks/")) {
+        if (!taskHandler) {
+          sendJson(res, 404, { error: "未启用 Web 执行" });
+          return;
+        }
+        if (req.headers["x-harness-jobs"] !== "local" ||
+            !/^(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(req.headers.host ?? "") ||
+            (req.headers.origin && req.headers.origin !== "http://" + req.headers.host) ||
+            (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")) {
+          sendJson(res, 403, { error: "仅支持本机同源请求" });
+          return;
+        }
+        await taskHandler(req, res, pathname.slice("/api/rust/tasks".length));
+        return;
+      }
+
+      if (pathname === "/api/rust/jobs" && method === "GET") {
+        if (!jobsEnabled) {
+          sendJson(res, 404, { error: "本机 Rust 任务列表未启用" });
+          return;
+        }
+        if (req.headers["x-harness-jobs"] !== "local" ||
+            (req.headers.origin && req.headers.origin !== "http://" + req.headers.host)) {
+          sendJson(res, 403, { error: "仅支持本地同源访问" });
+          return;
+        }
+        try {
+          pendingJobs ??= listRustJobs().finally(() => { pendingJobs = undefined; });
+          sendJson(res, 200, { jobs: await pendingJobs });
+        } catch {
+          sendJson(res, 503, { error: "无法读取任务，请检查独立程序版本和数据目录。" });
+        }
         return;
       }
 
       if (pathname === "/api/config" && method === "GET") {
-        sendJson(res, 200, toPublicConfig(modelConfig));
+        sendJson(res, 200, toPublicConfig(modelSettings.current()));
         return;
       }
 
       if (pathname === "/api/config" && method === "PUT") {
         const body = await readJsonBody<Partial<StandaloneModelConfig>>(req);
-        modelConfig = {
-          baseURL: typeof body.baseURL === "string" && body.baseURL.trim() ? body.baseURL.trim() : modelConfig.baseURL,
-          model: typeof body.model === "string" && body.model.trim() ? body.model.trim() : modelConfig.model,
-          apiKey: typeof body.apiKey === "string" && body.apiKey.trim() ? body.apiKey.trim() : modelConfig.apiKey,
-          temperature: typeof body.temperature === "number" && Number.isFinite(body.temperature)
-            ? body.temperature
-            : modelConfig.temperature,
-          maxOutputTokens: typeof body.maxOutputTokens === "number" && Number.isFinite(body.maxOutputTokens)
-            ? body.maxOutputTokens
-            : modelConfig.maxOutputTokens,
-          timeoutMs: typeof body.timeoutMs === "number" && Number.isFinite(body.timeoutMs)
-            ? body.timeoutMs
-            : modelConfig.timeoutMs,
-        };
-        await saveModelConfig(configPath, modelConfig);
-        sendJson(res, 200, toPublicConfig(modelConfig));
+        sendJson(res, 200, toPublicConfig(await modelSettings.update(body)));
         return;
       }
 

@@ -1105,23 +1105,8 @@ pub struct NativePreviewResult {
 /// Reads up to `limit` features directly via GDAL C API without spawning `ogr2ogr`
 /// or hitting the 64 MiB stdout buffer ceiling.
 pub fn gdal_preview_attributes(req: &GdalPreviewRequest) -> Result<NativePreviewResult> {
-    let mut all_rows = Vec::new();
-    let mut all_geoms = Vec::new();
-    let mut truncated_by_bytes = false;
-    let tail = gdal_preview_attributes_streaming(req, usize::MAX, usize::MAX, |batch| {
-        truncated_by_bytes |= batch.truncated_by_bytes;
-        all_rows.extend(batch.rows);
-        all_geoms.extend(batch.geometries);
-        true
-    })?;
-    truncated_by_bytes |= tail.truncated_by_bytes;
-    all_rows.extend(tail.rows);
-    all_geoms.extend(tail.geometries);
-    Ok(NativePreviewResult {
-        rows: all_rows,
-        geometries: all_geoms,
-        truncated_by_bytes,
-    })
+    // No intermediate batches or extra rows/geometries vectors in one-shot mode.
+    gdal_preview_attributes_streaming(req, usize::MAX, usize::MAX, |_| true)
 }
 
 /// Streams vector preview features in progressive batches using binary WKB export
@@ -1223,10 +1208,13 @@ where
                 break;
             }
 
+            // Count the property keys and scalar payload as well as text and WKB.
             let mut props = Map::with_capacity(field_meta.len());
             for (fi, (fname, ftype, subtype)) in field_meta.iter().enumerate() {
+                used_bytes = used_bytes.saturating_add(fname.len()+3);
                 let idx = fi as c_int;
                 if (lib.OGR_F_IsFieldSetAndNotNull)(feat, idx) == 0 {
+                    used_bytes = used_bytes.saturating_add(4);
                     props.insert(fname.clone(), Value::Null);
                     continue;
                 }
@@ -1251,13 +1239,23 @@ where
                     }
                     _ => {
                         let s = cstr_to_string((lib.OGR_F_GetFieldAsString)(feat, idx));
-                        used_bytes += s.len();
                         Value::String(s)
                     }
                 };
+                used_bytes = used_bytes.saturating_add(match &val {
+                    Value::String(text) => text.len() + 2,
+                    Value::Bool(_) => 5,
+                    _ => 8,
+                });
+                if used_bytes > max_bytes {break;}
                 props.insert(fname.clone(), val);
             }
 
+            if used_bytes > max_bytes {
+                (lib.OGR_F_Destroy)(feat);
+                truncated_by_bytes = true;
+                break;
+            }
             // Binary WKB export into a reused buffer avoids GDAL GeoJSON formatting +
             // `serde_json::from_str` text parsing (5x-15x faster on dense vector files).
             let geom = (lib.OGR_F_GetGeometryRef)(feat);
@@ -1267,15 +1265,19 @@ where
                 let wkb_size = (lib.OGR_G_WkbSize)(geom);
                 let parsed = if wkb_size > 0 {
                     let sz = wkb_size as usize;
+                    if sz > max_bytes.saturating_sub(used_bytes) {
+                        (lib.OGR_F_Destroy)(feat);
+                        truncated_by_bytes = true;
+                        break;
+                    }
                     if wkb_buf.len() < sz {
                         wkb_buf.resize(sz, 0);
                     }
                     // 1 = wkbNDR (little-endian)
                     if (lib.OGR_G_ExportToWkb)(geom, 1, wkb_buf.as_mut_ptr()) == 0 {
-                        used_bytes += sz;
                         crate::wkb::parse_wkb_bytes(&wkb_buf[..sz], 0.0)
                             .ok()
-                            .map(|r| r.geometry)
+                            .map(|r| {used_bytes += sz; r.geometry})
                     } else {
                         None
                     }
@@ -1291,20 +1293,19 @@ where
                     } else {
                         let s = cstr_to_string(json_ptr);
                         (lib.VSIFree)(json_ptr as *mut c_void);
-                        used_bytes += s.len();
+                        used_bytes = used_bytes.saturating_add(s.len());
                         serde_json::from_str(&s).unwrap_or(Value::Null)
                     }
                 }
             };
 
             (lib.OGR_F_Destroy)(feat);
-            rows.push(props);
-            geometries.push(geom_val);
-
-            if used_bytes >= max_bytes && !(rows.is_empty() && total_emitted == 0) {
+            if used_bytes > max_bytes {
                 truncated_by_bytes = true;
                 break;
             }
+            rows.push(props);
+            geometries.push(geom_val);
 
             if rows.len() >= current_batch_limit && total_emitted + rows.len() < req.limit {
                 let batch_len = rows.len();

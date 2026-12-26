@@ -26,11 +26,11 @@ use storage_core::{
     QueryHistoryEntry, QueryHistoryStore,
 };
 use tauri::ipc::InvokeResponseBody;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, Emitter};
 use uuid::Uuid;
 
 /// Conservative WebView2 row limit per AGENTS.md dual-edition threshold rules.
-pub const WEB_PREVIEW_MAX_ROWS: usize = 1_000;
+pub const WEB_PREVIEW_MAX_ROWS: usize = db_core::PreviewBudget::WEB.rows;
 const MAX_CACHED_RESULTS: usize = 32;
 
 pub type NativeReply = Result<InvokeResponseBody, String>;
@@ -39,7 +39,7 @@ pub struct NativeState {
     pub store: Arc<LocalStore>,
     pub gis_agent: NativeGisAgentManager,
     active_queries: Mutex<HashMap<String, tokio::task::AbortHandle>>,
-    cached_results: Mutex<HashMap<String, QueryResult>>,
+    cached_results: Mutex<HashMap<String, Arc<QueryResult>>>,
     schema_indexes: Mutex<HashMap<String, Vec<SchemaDoc>>>,
 }
 
@@ -64,7 +64,7 @@ impl NativeState {
             .ok_or_else(|| format!("未找到数据库连接：{id}"))
     }
 
-    fn cache_result(&self, result: &QueryResult) -> String {
+    fn cache_result(&self, result: Arc<QueryResult>) -> String {
         let id = Uuid::new_v4().to_string();
         if let Ok(mut map) = self.cached_results.lock() {
             if map.len() >= MAX_CACHED_RESULTS {
@@ -72,7 +72,7 @@ impl NativeState {
                     map.remove(&first_key);
                 }
             }
-            map.insert(id.clone(), result.clone());
+            map.insert(id.clone(), result);
         }
         id
     }
@@ -686,7 +686,22 @@ pub async fn handle(app: &AppHandle, channel: &str, args: &[Value]) -> NativeRep
         }
         _ => {
             let state = app.state::<NativeState>();
-            dispatch(&state, channel, args).await
+            let reply = dispatch(&state, channel, args).await?;
+            let start = matches!(channel, "gis-agent:run:start" | "gis-agent:template:run");
+            if start || matches!(channel, "gis-agent:run:resolve-checkpoint" | "gis-agent:run:abort" | "gis-agent:run:steer" | "gis-agent:run:pause") {
+                if let InvokeResponseBody::Json(raw) = &reply {
+                    if let Ok(result) = serde_json::from_str::<Value>(raw) {
+                        if let Some(id) = result["runId"].as_str() {
+                            if let Ok(events) = state.gis_agent.ui_events(id, start) {
+                                for event in events {
+                                    let _ = app.emit_to("main", "db-studio:gis-agent-event", event);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(reply)
         }
     }
 }
@@ -842,7 +857,7 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             let profile = state.find_connection(id)?;
             let sql_owned = sql.to_owned();
             let handle = tokio::spawn(async move {
-                db_core::execute_query(&profile, &sql_owned, WEB_PREVIEW_MAX_ROWS).await
+                db_core::execute_preview(&profile, &sql_owned, db_core::PreviewBudget::WEB).await
             });
             if let Some(ref key) = op_id {
                 if let Ok(mut map) = state.active_queries.lock() {
@@ -858,12 +873,18 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             let res = joined
                 .map_err(|_| "查询已取消。".to_string())?
                 .map_err(|e| e.to_string())?;
-            let cache_id = state.cache_result(&res);
-            let mut val = serde_json::to_value(&res).map_err(|e| e.to_string())?;
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("cachedResultId".into(), Value::String(cache_id));
+            #[derive(serde::Serialize)]
+            #[serde(rename_all="camelCase")]
+            struct CachedPreview<'a> {
+                #[serde(flatten)]
+                result:&'a QueryResult,
+                cached_result_id:String,
             }
-            ok_json(val)
+            let result = Arc::new(res);
+            let cached_result_id = state.cache_result(Arc::clone(&result));
+            let raw = serde_json::to_string(&CachedPreview{result:&result,cached_result_id})
+                .map_err(|e|e.to_string())?;
+            Ok(InvokeResponseBody::Json(raw))
         }
         "database:query:cancel" => {
             let op_id = args.first().and_then(Value::as_str).ok_or("缺少操作 ID")?;
@@ -887,7 +908,7 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 .ok()
                 .and_then(|m| m.get(cache_id).cloned());
             match found {
-                Some(r) => ok_json(serde_json::to_value(r).map_err(|e| e.to_string())?),
+                Some(r) => Ok(InvokeResponseBody::Json(serde_json::to_string(r.as_ref()).map_err(|e| e.to_string())?)),
                 None => ok_json(Value::Null),
             }
         }
@@ -1258,72 +1279,33 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             .map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true, "rowsRead": res.rows.len(), "executedStatements": count }))
         }
-        "sync:data-preview" => {
-            let src_id = args.first().and_then(Value::as_str).ok_or("缺少源连接 ID")?;
-            let src_schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
-            let src_table = args.get(2).and_then(Value::as_str).ok_or("缺少源表名")?;
-            let tgt_id = args.get(3).and_then(Value::as_str).ok_or("缺少目标连接 ID")?;
-            let tgt_schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
-            let tgt_table = args.get(5).and_then(Value::as_str).ok_or("缺少目标表名")?;
-            let src_profile = state.find_connection(src_id)?;
-            let tgt_profile = state.find_connection(tgt_id)?;
-            let qsrc = format!(
-                "{}.{}",
-                db_core::query_builder::quote_ident(src_profile.engine, src_schema),
-                db_core::query_builder::quote_ident(src_profile.engine, src_table)
-            );
-            let qtgt = format!(
-                "{}.{}",
-                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_schema),
-                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_table)
-            );
-            let s_res = db_core::execute_query(&src_profile, &format!("SELECT COUNT(*) AS cnt FROM {qsrc}"), 1)
-                .await
-                .map_err(|e| e.to_string())?;
-            let t_res = db_core::execute_query(&tgt_profile, &format!("SELECT COUNT(*) AS cnt FROM {qtgt}"), 1)
-                .await
-                .map_err(|e| e.to_string())?;
-            ok_json(json!({
-                "ok": true,
-                "sourceCount": s_res.rows.first().and_then(|r| r.values().next()).cloned().unwrap_or(Value::Null),
-                "targetCount": t_res.rows.first().and_then(|r| r.values().next()).cloned().unwrap_or(Value::Null),
-            }))
-        }
-        "sync:data-run" => {
-            let src_id = args.first().and_then(Value::as_str).ok_or("缺少源连接 ID")?;
-            let src_schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
-            let src_table = args.get(2).and_then(Value::as_str).ok_or("缺少源表名")?;
-            let tgt_id = args.get(3).and_then(Value::as_str).ok_or("缺少目标连接 ID")?;
-            let tgt_schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
-            let tgt_table = args.get(5).and_then(Value::as_str).ok_or("缺少目标表名")?;
-            let mode = args.get(6).and_then(Value::as_str).unwrap_or("append");
-            let limit = args.get(7).and_then(Value::as_u64).unwrap_or(WEB_PREVIEW_MAX_ROWS as u64).min(WEB_PREVIEW_MAX_ROWS as u64) as usize;
-            let src_profile = state.find_connection(src_id)?;
-            let tgt_profile = state.find_connection(tgt_id)?;
-            let qsrc = format!(
-                "{}.{}",
-                db_core::query_builder::quote_ident(src_profile.engine, src_schema),
-                db_core::query_builder::quote_ident(src_profile.engine, src_table)
-            );
-            let qtgt = format!(
-                "{}.{}",
-                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_schema),
-                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_table)
-            );
-            if mode == "replace" {
-                let _ = db_core::execute_query(&tgt_profile, &format!("DELETE FROM {qtgt}"), 1)
-                    .await
-                    .map_err(|e| e.to_string())?;
+        "sync:data-preview" | "sync:data-run" => {
+            let required = |i: usize| args.get(i).and_then(Value::as_str)
+                .filter(|v| !v.trim().is_empty()).ok_or("缺少同步连接或表名");
+            let src = state.find_connection(required(0)?)?;
+            let ss = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let st = required(2)?;
+            let dst = state.find_connection(required(3)?)?;
+            let ds = args.get(4).and_then(Value::as_str).unwrap_or("public");
+            let dt = required(5)?;
+            if channel == "sync:data-preview" {
+                let count = args.get(6).and_then(Value::as_bool).unwrap_or(false);
+                let source = db_core::sync_snapshot(&src, ss, st, count).await.map_err(|e| e.to_string())?;
+                let target = db_core::sync_snapshot(&dst, ds, dt, count).await.map_err(|e| e.to_string())?;
+                return ok_json(json!({
+                    "ok": true, "sourceCount": source["rowCount"], "targetCount": target["rowCount"],
+                    "source": source, "target": target
+                }));
             }
-            let res = db_core::execute_query(&src_profile, &format!("SELECT * FROM {qsrc} LIMIT {limit}"), limit)
-                .await
-                .map_err(|e| e.to_string())?;
-            let script = db_core::export::export_sql_inserts(tgt_profile.engine, tgt_schema, tgt_table, &res, 100)
-                .map_err(|e| e.to_string())?;
-            let count = db_core::backup::restore_backup_script(&tgt_profile, tgt_schema, &script)
-                .await
-                .map_err(|e| e.to_string())?;
-            ok_json(json!({ "ok": true, "mode": mode, "rowsTransferred": res.rows.len(), "executedStatements": count }))
+            let mode = args.get(6).and_then(Value::as_str).unwrap_or("append");
+            if !matches!(mode, "append" | "replace") { return Err("未知同步模式".into()); }
+            let size = args.get(7).and_then(Value::as_u64).unwrap_or(500).clamp(1, 1000) as usize;
+            let columns: Vec<_> = db_core::list_columns(&src, ss, st).await.map_err(|e| e.to_string())?
+                .into_iter().map(|c| c.name).collect();
+            let n = db_core::sync_table(&src, ss, st, &dst, ds, dt, mode == "replace", size)
+                .await.map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "mode": mode, "rowsTransferred": n,
+                "sourceRows": n, "insertedRows": n, "columns": columns }))
         }
         "gis:inspect" => {
             let path = args.first().and_then(Value::as_str).ok_or("缺少文件路径")?;
@@ -1612,6 +1594,7 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
 
         // ---------------- Spatial Harness (gis-agent) ----------------
         "gis-agent:runtime" => {
+            let available = gis_agent::host::check_gdal().is_ok();
             let all = all_tool_descriptors();
             let implemented = implemented_tool_descriptors();
             let l1 = implemented.iter().filter(|t| t.risk == RiskLevel::L1).count();
@@ -1620,6 +1603,7 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             ok_json(json!({
                 "backend": "rust",
                 "mode": "in-process",
+                "available":available,"spatialAnalysisMode":"limited",
                 "registeredTools": all.len(),
                 "implementedTools": implemented.len(),
                 "riskBreakdown": { "L1": l1, "L2": l2, "L3": l3 },
@@ -1666,7 +1650,7 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(WEB_PREVIEW_MAX_ROWS);
-            ok_json(state.gis_agent.preview_layer(sid, handle, limit)?)
+            ok_json(state.gis_agent.preview_for_panel(sid, handle, limit)?)
         }
         "gis-agent:session:export-layer" => {
             let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
@@ -1683,7 +1667,8 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         }
         "gis-agent:run:start" => {
             let opts = args.first().ok_or("缺少运行参数")?;
-            ok_json(state.gis_agent.start_run(opts)?)
+            let settings = state.store.load_ai_settings().map_err(|e|e.to_string())?;
+            ok_json(state.gis_agent.start_embedded(opts, &settings).await?)
         }
         "gis-agent:run:resolve-checkpoint" => {
             let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
@@ -2316,6 +2301,101 @@ mod tests {
     fn temp_state(tag: &str) -> NativeState {
         let dir = std::env::temp_dir().join(format!("db-studio-native-ipc-{tag}-{}", Uuid::new_v4()));
         NativeState::new(dir)
+    }
+
+    #[tokio::test]
+    async fn harness_uses_host_model_and_emits_approval_then_completion() {
+        use std::io::{Read,Write};
+        let state = temp_state("harness-model");
+        let manager = &state.gis_agent;
+        let created = manager.create_session(&json!({}));
+        let sid = created["sessionId"].as_str().unwrap();
+        let added = manager.add_geojson(sid,"input.geojson",r#"{"type":"FeatureCollection","features":[]}"#).unwrap();
+        assert_eq!(added["scope"]["activeInputs"][0]["handleId"], "L1");
+        assert_eq!(added["added"]["handleId"], "L1");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1",listener.local_addr().unwrap());
+        let mut cfg = AiModelSettings::default();
+        cfg.chat_models = serde_json::from_value(json!([{
+            "id":"selected","name":"local","model":"fixture","baseUrl":url,"apiKey":"fixture-local-key"
+        }])).unwrap();
+        cfg.default_chat_id = Some("selected".into());
+        state.store.save_ai_settings(&cfg).unwrap();
+        let responder = std::thread::spawn(move || {
+            let (mut conn,_) = listener.accept().unwrap();
+            conn.set_read_timeout(Some(std::time::Duration::from_secs(10))).unwrap();
+            let mut data=Vec::new();
+            let mut buf=[0;4096];
+            loop {
+                let n=conn.read(&mut buf).unwrap();
+                assert!(n>0);
+                data.extend_from_slice(&buf[..n]);
+                if let Some(i)=data.windows(4).position(|w|w==b"\r\n\r\n") {
+                    let headers=String::from_utf8_lossy(&data[..i]).to_ascii_lowercase();
+                    let len:usize=headers.lines().find_map(|line|line.strip_prefix("content-length: ")).unwrap().parse().unwrap();
+                    if data.len()>=i+4+len {
+                        assert!(headers.contains("authorization: bearer fixture-local-key"));
+                        assert_eq!(serde_json::from_slice::<Value>(&data[i+4..]).unwrap()["model"],"fixture");
+                        break;
+                    }
+                }
+            }
+            let plan=json!({"planNote":"fixture","steps":[{"toolName":"gis_buffer","args":{"sourceHandle":"L1","distanceMeters":42}}]});
+            let body=json!({"choices":[{"message":{"content":plan.to_string()}}]}).to_string();
+            write!(conn,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).unwrap();
+        });
+        let reply=dispatch(&state,"gis-agent:run:start",&[json!({"sessionId":sid,"prompt":"inspect"})]).await.unwrap();
+        responder.join().unwrap();
+        let InvokeResponseBody::Json(raw)=reply else {panic!()};
+        assert!(!raw.contains("fixture-local-key"));
+        let run:Value=serde_json::from_str(&raw).unwrap();
+        assert_eq!(run["modelId"],"selected");
+        assert_eq!(run["events"][0]["planner"],"model");
+        assert_eq!(run["events"][0]["planSteps"][0]["args"]["distanceMeters"].as_f64(),Some(42.0));
+        let rid=run["runId"].as_str().unwrap();
+        let events=manager.ui_events(rid,true).unwrap();
+        assert_eq!(events[0]["event"]["type"],"run_started");
+        let cp=&events.last().unwrap()["event"];
+        assert_eq!(cp["type"],"checkpoint_requested");
+        manager.update_run_status(rid,"running","run_steered",Some("改为 100 米")).unwrap();
+        let changed = manager.ui_events(rid,false).unwrap();
+        assert_eq!(changed[0]["event"]["type"],"checkpoint_resolved");
+        assert_eq!(changed[0]["event"]["checkpointId"],cp["checkpointId"]);
+        let updated = &changed.last().unwrap()["event"];
+        assert_ne!(cp["checkpointId"],updated["checkpointId"]);
+        let cp = updated;
+        manager.resolve_checkpoint(rid,cp["checkpointId"].as_str().unwrap(),&json!({"decision":"rejected"})).unwrap();
+        let events=manager.ui_events(rid,false).unwrap();
+        assert_eq!(events[0]["event"]["type"],"checkpoint_resolved");
+        assert_eq!(events.last().unwrap()["event"]["type"],"run_completed");
+        assert!(dispatch(&state,"gis-agent:run:start",&[json!({"sessionId":sid,"prompt":"inspect","modelId":"missing"})]).await.is_err());
+        manager.close_session(sid);
+    }
+
+    #[tokio::test]
+    async fn sync_preview_and_run_match_panel_contract() {
+        let state = temp_state("sync");
+        let path = std::env::temp_dir().join(format!("sync-{}.sqlite", Uuid::new_v4()));
+        let profile = ConnectionProfile::new_sqlite("sync", path.display().to_string());
+        state.store.save_connections(std::slice::from_ref(&profile)).unwrap();
+        for sql in ["CREATE TABLE src(id INTEGER)", "CREATE TABLE dst(id INTEGER)",
+                    "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<501) INSERT INTO src SELECT i FROM n"] {
+            db_core::execute_query(&profile, sql, 1).await.unwrap();
+        }
+        let mut args = vec![json!(profile.id),json!("main"),json!("src"),json!(profile.id),json!("main"),json!("dst"),json!(false)];
+        let InvokeResponseBody::Json(raw) = dispatch(&state, "sync:data-preview", &args).await.unwrap() else { panic!() };
+        let preview: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(preview["source"]["columns"][0]["name"], "id");
+        assert!(preview["target"]["rowCount"].is_null());
+        args[6] = json!("replace");
+        args.push(json!(500));
+        let InvokeResponseBody::Json(raw) = dispatch(&state, "sync:data-run", &args).await.unwrap() else { panic!() };
+        let result: Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(result["sourceRows"], 501);
+        assert_eq!(result["insertedRows"], 501);
+        assert_eq!(result["columns"], json!(["id"]));
+        assert_eq!(db_core::sync_snapshot(&profile,"main","dst",true).await.unwrap()["rowCount"], 501);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[tokio::test]

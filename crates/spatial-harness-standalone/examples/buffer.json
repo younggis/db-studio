@@ -1,0 +1,15 @@
+{
+  "id": "sample-buffer",
+  "name": "500 m buffer",
+  "createdAt": "2026-01-01T00:00:00Z",
+  "steps": [
+    {
+      "title": "500 m buffer",
+      "toolName": "gis_buffer",
+      "risk": "L2",
+      "args": {"sourceHandle":"L1","distanceMeters":500,"outputHandle":"T1"},
+      "inputHandles": ["L1"],
+      "outputHandle": "T1"
+    }
+  ]
+}

@@ -17,5 +17,10 @@ serde_json = "1.0"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+libloading = { version = "0.8", optional = true }
+
+[features]
+standalone-overlay = ["dep:libloading"]
+
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

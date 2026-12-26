@@ -1670,3 +1670,7 @@ pub fn run_micro_op(
         Vec::new(),
     ))
 }
+
+#[cfg(feature = "standalone-overlay")]
+#[path = "overlay.rs"]
+pub(crate) mod overlay;

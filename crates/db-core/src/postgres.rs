@@ -384,7 +384,7 @@ pub async fn execute_query_full(
     execute_query_inner(profile, sql, usize::MAX / 4, usize::MAX / 4).await
 }
 
-async fn execute_query_inner(
+pub(crate) async fn execute_query_inner(
     profile: &ConnectionProfile,
     sql: &str,
     max_rows: usize,
@@ -400,7 +400,9 @@ async fn execute_query_inner(
     // `geometry`/`geography` (EWKB hex), `numeric`, `timestamp`, `uuid`, arrays,
     // and custom types—are returned cleanly in text format instead of failing
     // binary `String::from_sql` type checks.
-    let messages = client.simple_query(trimmed).await?;
+    use futures_util::{pin_mut,TryStreamExt};
+    let messages = client.simple_query_raw(trimmed).await?;
+    pin_mut!(messages);
 
     let mut columns: Vec<String> = Vec::new();
     let mut out_rows = Vec::new();
@@ -415,7 +417,7 @@ async fn execute_query_inner(
     let mut cur_bytes = 0usize;
     let mut cur_omitted = 0usize;
 
-    for msg in messages {
+    while let Some(msg) = messages.try_next().await? {
         match msg {
             tokio_postgres::SimpleQueryMessage::Row(row) => {
                 if cur_columns.is_empty() {
@@ -423,14 +425,20 @@ async fn execute_query_inner(
                         row.columns().iter().map(|c| c.name().to_string()).collect(),
                     );
                 }
-                if cur_rows.len() >= max_rows || cur_bytes >= max_bytes {
+                if cur_rows.len() >= max_rows || cur_bytes >= max_bytes || cur_omitted > 0 {
                     cur_omitted += 1;
                     continue;
                 }
                 let mut obj = Map::with_capacity(cur_columns.len());
+                let before = cur_bytes;
                 for (i, col_name) in cur_columns.iter().enumerate() {
                     let val = match row.get(i) {
                         Some(text) => {
+                            if text.len() > max_bytes.saturating_sub(cur_bytes) {
+                                cur_bytes = before;
+                                cur_omitted += 1;
+                                break;
+                            }
                             cur_bytes += text.len() + col_name.len() + 3;
                             Value::String(text.to_string())
                         }
@@ -441,7 +449,10 @@ async fn execute_query_inner(
                     };
                     obj.insert(col_name.clone(), val);
                 }
-                cur_rows.push(obj);
+                if cur_omitted == 0 {
+                    if cur_bytes > max_bytes { cur_bytes = before; cur_omitted += 1; }
+                    else {cur_rows.push(obj);}
+                }
             }
             tokio_postgres::SimpleQueryMessage::CommandComplete(n) => {
                 last_affected = Some(n);

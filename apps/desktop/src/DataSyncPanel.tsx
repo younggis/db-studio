@@ -1,7 +1,7 @@
 // Row-level data sync between two SQL tables. Preview compares row counts and
 // columns; run reuses the existing paged, type-aware table transfer engine.
 import { useEffect, useState } from "react";
-import { Alert, Button, Drawer, Radio, Select, Space, Table, Tag, Typography, message } from "antd";
+import { Alert, Button, Drawer, Popconfirm, Radio, Select, Space, Table, Tag, Typography, message } from "antd";
 import { Play, RefreshCw } from "lucide-react";
 import type { DatabaseEngine } from "@db-studio/shared";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
@@ -33,6 +33,8 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
   const [targetTables, setTargetTables] = useState<string[]>([]);
   const [mode, setMode] = useState<"append" | "replace">("replace");
   const [preview, setPreview] = useState<{ source: Snapshot; target: Snapshot }>();
+  const selection = JSON.stringify([sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable]);
+  const [previewSelection, setPreviewSelection] = useState("");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string>();
 
@@ -89,17 +91,20 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
     return () => { cancelled = true; };
   }, [targetId, targetSchema]);
 
+  useEffect(() => { setResult(undefined); }, [selection]);
+
   async function runPreview(count = false) {
     if (!sourceId || !sourceTable || !targetId || !targetTable) { message.warning("请选择源表与目标表。"); return; }
-    setBusy(true); setPreview(undefined); setResult(undefined);
+    setBusy(true); setPreview(undefined);
     try {
+      setPreviewSelection(selection);
       setPreview(await window.dbStudio.sync.dataPreview(sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable, count));
     } catch (error) { message.error(error instanceof Error ? error.message : "预览失败。"); }
     finally { setBusy(false); }
   }
 
   async function runSync() {
-    if (!preview) { message.warning("请先预览数据差异。"); return; }
+    if (!preview || selection !== previewSelection) { message.warning("请先预览数据差异。"); return; }
     setBusy(true); setResult(undefined);
     try {
       const output = await window.dbStudio.sync.dataRun(sourceId, sourceSchema, sourceTable, targetId, targetSchema, targetTable, mode, 500);
@@ -110,7 +115,7 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
     finally { setBusy(false); }
   }
 
-  const columnRows = preview
+  const columnRows = preview && selection === previewSelection
     ? [...new Set([...preview.source.columns.map((column) => column.name), ...preview.target.columns.map((column) => column.name)])]
       .map((name) => {
         const source = preview.source.columns.find((column) => column.name === name);
@@ -119,6 +124,7 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
       })
     : [];
 
+  const ready = !!preview && previewSelection === selection && !busy;
   return (
     <Drawer
       title="数据同步"
@@ -156,7 +162,7 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
         </Radio.Group>
         <Button icon={<RefreshCw size={14} />} loading={busy} onClick={() => void runPreview()}>预览差异</Button>
       </Space>
-      {preview && (
+      {preview && selection === previewSelection && (
         <>
           {preview.source.rowCount === null
             ? <Button loading={busy} onClick={() => void runPreview(true)}>统计源表和目标表行数</Button>
@@ -174,8 +180,16 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
       )}
       {result && <Alert showIcon type="success" message={result} />}
       <div className="dbtools-actions">
-        <Button type="primary" className="mongo-primary" icon={<Play size={14} />} loading={busy} disabled={!preview} onClick={() => void runSync()}>开始同步</Button>
-        <Text type="secondary">替换模式会先清空目标表；同步使用主键游标分批读取，保留字段类型转换。</Text>
+        <Popconfirm
+          disabled={!ready || mode !== "replace"}
+          title={`确认替换 ${targetSchema}.${targetTable} 的全部数据？`}
+          description="如果源表为空，目标表也将被清空。"
+          onConfirm={() => void runSync()}
+        >
+          <Button type="primary" className="mongo-primary" icon={<Play size={14} />} loading={busy}
+            disabled={!ready} onClick={() => { if (mode === "append") void runSync(); }}>开始同步</Button>
+        </Popconfirm>
+        <Text type="secondary">替换会覆盖目标表全部数据，追加会保留已有数据。</Text>
       </div>
     </Drawer>
   );

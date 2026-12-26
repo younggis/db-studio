@@ -2379,6 +2379,7 @@ dependencies = [
  "ai-core",
  "chrono",
  "gis-core",
+ "libloading 0.8.9",
  "map-export",
  "serde",
  "serde_json",
@@ -6408,8 +6409,14 @@ dependencies = [
 name = "spatial-harness-standalone"
 version = "0.1.0"
 dependencies = [
+ "ai-core",
  "gis-agent",
+ "gis-core",
+ "rusqlite",
  "serde_json",
+ "sha2 0.10.9",
+ "storage-core",
+ "tokio",
 ]
 
 [[package]]

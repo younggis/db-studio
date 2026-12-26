@@ -223,7 +223,7 @@ fn format_fraction_us(us: u32) -> String {
     format!(".{trimmed}")
 }
 
-fn mysql_val_to_json(v: MyVal) -> Value {
+pub(crate) fn mysql_val_to_json(v: MyVal) -> Value {
     match v {
         MyVal::NULL => Value::Null,
         MyVal::Bytes(b) => match String::from_utf8(b) {
@@ -347,7 +347,7 @@ pub async fn execute_query_full(
     execute_query_inner(profile, sql, usize::MAX / 4, usize::MAX / 4).await
 }
 
-async fn execute_query_inner(
+pub(crate) async fn execute_query_inner(
     profile: &ConnectionProfile,
     sql: &str,
     max_rows: usize,
@@ -371,30 +371,31 @@ async fn execute_query_inner(
             .unwrap_or_default(),
     );
 
-    let rows: Vec<mysql_async::Row> = result
-        .collect()
-        .await
-        .map_err(|e| DbError::Query(e.to_string()))?;
-    drop(result);
-    drop(conn);
-    let _ = pool.disconnect().await;
-
-    let mut out_rows = Vec::with_capacity(rows.len().min(max_rows));
+    let mut out_rows = Vec::with_capacity(max_rows.min(1024));
     let mut total_bytes = 0usize;
     let mut omitted_rows = 0usize;
-    for mut row in rows {
-        if out_rows.len() >= max_rows || total_bytes >= max_bytes {
+    while let Some(mut row) = result.next().await.map_err(|e|DbError::Query(e.to_string()))? {
+        if out_rows.len() >= max_rows || total_bytes >= max_bytes || omitted_rows > 0 {
             omitted_rows += 1;
             continue;
         }
+        let before = total_bytes;
         let mut obj = Map::with_capacity(columns.len());
         for (i, col) in columns.iter().enumerate() {
             let val = row.take::<MyVal, _>(i).map(mysql_val_to_json).unwrap_or(Value::Null);
-            total_bytes += val.to_string().len() + col.len() + 3;
+            total_bytes += val.as_str().map_or_else(||val.to_string().len(), |s|s.len()+2) + col.len() + 3;
+            if total_bytes > max_bytes {
+                total_bytes = before;
+                omitted_rows += 1;
+                break;
+            }
             obj.insert(col.clone(), val);
         }
-        out_rows.push(obj);
+        if omitted_rows == 0 {out_rows.push(obj);}
     }
+    drop(result);
+    drop(conn);
+    let _ = pool.disconnect().await;
 
     Ok(QueryResult {
         vector_columns: Vec::new(),
