@@ -35,7 +35,7 @@
   pointer-events: none;
 }
 .gis-agent-root.is-maximized {
-  top: var(--wb-topbar-h, 58px);
+  top: var(--sql-workbench-top, 90px);
   left: var(--wb-sidebar-w, 258px);
   right: 0;
   bottom: var(--wb-statusbar-h, 24px);

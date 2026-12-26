@@ -54,8 +54,8 @@ function Overlay({ host }: { host: HTMLElement }) {
       className="rn-overlay-backdrop"
       style={{
         position: "fixed",
-        top: "var(--wb-topbar-h, 58px)",
-        left: 0,
+        top: "var(--sql-workbench-top, 90px)",
+        left: "var(--wb-sidebar-w, 258px)",
         right: 0,
         bottom: "var(--wb-statusbar-h, 24px)",
         zIndex: 540,

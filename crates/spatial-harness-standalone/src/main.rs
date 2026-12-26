@@ -69,7 +69,15 @@ fn main() {
         println!(
             "Spatial Harness Standalone v{}\n\
              Status: ready (decoupled from app-native)\n\
-             Tools:  {} implemented / {} registered (L1: {}, L2: {}, L3: {})",
+             Tools:  {} implemented / {} registered (L1: {}, L2: {}, L3: {})\n\
+             \n\
+             Tips:\n\
+             \tspatial-harness --list-tools\n\
+             \tspatial-harness --list-tools --json\n\
+             \tspatial-harness --info --json\n\
+             \n\
+             Note: This binary is the standalone headless CLI runtime.\n\
+                   Use DB Studio / DB Studio Next -> 更多 -> Spatial Harness for the GUI workspace.",
             env!("CARGO_PKG_VERSION"),
             implemented.len(),
             all.len(),
@@ -77,5 +85,10 @@ fn main() {
             l2,
             l3
         );
+        if args.is_empty() {
+            println!("\nPress Enter to exit...");
+            let mut buf = String::new();
+            let _ = std::io::stdin().read_line(&mut buf);
+        }
     }
 }

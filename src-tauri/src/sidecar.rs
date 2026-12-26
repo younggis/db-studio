@@ -111,9 +111,9 @@ impl Sidecar {
     pub fn spawn(mut command: Command, app: AppHandle) -> Result<Self, String> {
         #[cfg(windows)]
         {
-            // Keep the IPC pipes and start node.exe without a console.
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            command.creation_flags(DETACHED_PROCESS);
+            // Keep the IPC pipes and start node.exe without any console window flash.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
         }
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
             .spawn().map_err(|error| format!("无法启动服务进程：{error}"))?;

@@ -11547,13 +11547,18 @@ impl DbStudioNextApp {
         let min_top = bounds_top + margin;
         let maximized = self.agent_maximized;
         let (panel_w, panel_h, cur_pos) = if maximized {
-            let full_top = screen.top() + 64.0;
-            let full_bottom = screen.bottom() - 24.0;
-            let full_left = screen.left() + self.sidebar_width;
+            let ws_rect = ctx
+                .data(|d| d.get_temp::<egui::Rect>(egui::Id::new("workspace_avail_rect")))
+                .unwrap_or_else(|| {
+                    egui::Rect::from_min_max(
+                        egui::pos2(screen.left() + self.sidebar_width, screen.top() + 72.0),
+                        egui::pos2(screen.right(), screen.bottom() - 24.0),
+                    )
+                });
             (
-                (bounds_right - full_left).max(420.0),
-                (full_bottom - full_top).max(360.0),
-                egui::pos2(full_left, full_top),
+                ws_rect.width().max(420.0),
+                ws_rect.height().max(360.0),
+                ws_rect.min,
             )
         } else {
             let w = 460.0_f32.min((bounds_right - min_left - margin).max(360.0));
@@ -20809,6 +20814,14 @@ fn connection_engine_label(engine: DatabaseEngine) -> &'static str {
 
 
 impl eframe::App for DbStudioNextApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if self.dark_mode {
+            egui::Color32::from_rgb(0x1E, 0x24, 0x22).to_normalized_gamma_f32()
+        } else {
+            egui::Color32::from_rgb(0xF4, 0xF6, 0xF2).to_normalized_gamma_f32()
+        }
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_events(ctx);
         let agent_paused_for_checkpoint = self
@@ -20931,6 +20944,8 @@ impl eframe::App for DbStudioNextApp {
 
         self.render_right_drawer(ctx);
 
+        let ws_rect = ctx.available_rect();
+        ctx.data_mut(|d| d.insert_temp(egui::Id::new("workspace_avail_rect"), ws_rect));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(surface_bg).inner_margin(Margin::symmetric(8, 0)))
             .show(ctx, |ui| match self.workspace {
