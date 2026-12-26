@@ -25,7 +25,6 @@ pub mod sidecar;
 mod desktop_dialog;
 mod dpapi;
 
-use sidecar::Sidecar;
 use tauri::{AppHandle, Manager, Runtime};
 
 /// The renderer bridge, injected before the page's own scripts run.
@@ -96,47 +95,12 @@ pub fn run() {
             // Fail fast: an application whose backend is missing would show
             // an empty workbench and every call would reject, which is far
             // harder to diagnose than a startup error.
-            let mut command = sidecar::sidecar_command(&resource_dir);
+            let config_dir = app.path().app_config_dir()?;
             let gdal = resource_dir.join("gdal");
             if gdal.is_dir() {
-                command.env("DBSTUDIO_TAURI_GDAL_ROOT", gdal);
+                unsafe { std::env::set_var("DBSTUDIO_TAURI_GDAL_ROOT", gdal); }
             }
-            let config_dir = app.path().app_config_dir()?;
-            let config_override = std::env::var_os("DBSTUDIO_TAURI_CONFIG_DIR");
-            if config_override.is_none() {
-                command.env("DBSTUDIO_TAURI_CONFIG_DIR", config_dir);
-                #[cfg(target_os = "windows")]
-                if let Some(app_data) = std::env::var_os("APPDATA") {
-                    // The legacy channel reads the data directory the previous
-                    // shell's R2 build used, and the modern channel reads that
-                    // shell's current profile, so an existing installation keeps
-                    // its connections after switching shells.
-                    let folder = if app.config().identifier.ends_with(".legacy") {
-                        "DB Studio Legacy"
-                    } else {
-                        "@db-studio/desktop"
-                    };
-                    command.env(
-                        "DBSTUDIO_TAURI_LEGACY_CONNECTIONS",
-                        std::path::PathBuf::from(app_data)
-                            .join(folder)
-                            .join("connections.enc"),
-                    );
-                }
-            }
-            let sidecar = match Sidecar::spawn(command, app.handle().clone()) {
-                Ok(sidecar) => sidecar,
-                Err(message) => {
-                    eprintln!("{message}");
-                    std::process::exit(1);
-                }
-            };
-            // Prove the backend is really answering before the window opens.
-            if let Err(message) = sidecar.verify() {
-                eprintln!("{message}");
-                std::process::exit(1);
-            }
-            app.manage(sidecar);
+            app.manage(native_ipc::NativeState::new(config_dir));
             app.manage(print_commands::MapPrintManager::new());
             app.manage(remote_commands::RemoteState::new());
             app.manage(netdiag_commands::NetDiagState::new());
@@ -298,7 +262,6 @@ pub fn run() {
                     mgr.close_all().await;
                     netdiag_mgr.stop_all().await;
                 });
-                app.state::<Sidecar>().close();
             }
         });
 }

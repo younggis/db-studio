@@ -25,14 +25,12 @@ run(process.execPath, [pnpm, "run", "build:tauri-assets"]);
 console.log("tauri app: release build");
 run("cargo", ["build", "--release", "--manifest-path", path.join("src-tauri", "Cargo.toml")]);
 
-// An unpackaged build resolves the sidecar next to the executable first. A
-// previous `tauri build` may have left the other channel's bundle there, so
-// the freshly built bundle is copied over it.
-const from = path.join(root, "apps", "tauri-sidecar", "dist", "bundle");
-const to = path.join(root, "src-tauri", "target", "release", "sidecar");
-fs.rmSync(to, { recursive: true, force: true });
-fs.cpSync(from, to, { recursive: true, dereference: true });
-console.log(`tauri app: sidecar staged at ${to}`);
+// Remove any legacy staged Node sidecar directory — backend is now 100% pure Rust.
+const legacySidecar = path.join(root, "src-tauri", "target", "release", "sidecar");
+if (fs.existsSync(legacySidecar)) {
+  fs.rmSync(legacySidecar, { recursive: true, force: true });
+  console.log(`tauri app: removed legacy sidecar dir ${legacySidecar}`);
+}
 
 // Keep the packaged GDAL runtime in sync for unpackaged runs/tests; a full
 // `tauri build` copies the same resources through tauri.windows.conf.json.

@@ -96,6 +96,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ai-core"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "storage-core",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "alloc-no-stdlib"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1318,7 +1330,10 @@ dependencies = [
 name = "db-studio-desktop"
 version = "0.1.64"
 dependencies = [
+ "ai-core",
+ "chrono",
  "db-core",
+ "gis-agent",
  "gis-core",
  "log",
  "map-export",
@@ -2288,6 +2303,21 @@ dependencies = [
  "libc",
  "system-deps 9.0.1",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "gis-agent"
+version = "0.1.0"
+dependencies = [
+ "ai-core",
+ "chrono",
+ "gis-core",
+ "map-export",
+ "serde",
+ "serde_json",
+ "storage-core",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

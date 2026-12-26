@@ -13,7 +13,7 @@ use std::os::windows::process::CommandExt;
 use serde::Deserialize;
 use serde_json::{json, value::RawValue, Value};
 use tauri::ipc::InvokeResponseBody;
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter};
 
 use crate::desktop_dialog::{self, DialogKind, DialogOptions};
 use crate::dpapi;
@@ -464,14 +464,7 @@ fn bundled_node(app_dir: &std::path::Path) -> std::path::PathBuf {
 
 #[tauri::command]
 pub async fn invoke_ipc(app: AppHandle, channel: String, args: Vec<Value>) -> Reply {
-    if let Some(reply) = crate::native_ipc::try_handle(&app, &channel, &args).await {
-        return reply;
-    }
-    let (sender, mut receiver) = tauri::async_runtime::channel(1);
-    // One writer owns the pipe. Commands only enqueue and then await their
-    // replies, even when many database requests are in flight.
-    app.state::<Sidecar>().send_request(&channel, args, PendingReply::Command(sender))?;
-    receiver.recv().await.ok_or_else(|| "服务进程响应通道已断开。".to_string())?
+    crate::native_ipc::handle(&app, &channel, &args).await
 }
 
 #[cfg(test)]

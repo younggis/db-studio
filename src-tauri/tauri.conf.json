@@ -25,9 +25,7 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "resources": {
-      "../apps/tauri-sidecar/dist/bundle": "sidecar"
-    },
+    "resources": {},
     "externalBin": []
   }
 }
