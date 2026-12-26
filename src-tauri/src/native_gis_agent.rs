@@ -12,7 +12,7 @@ use gis_agent::harness::{
     build_spatial_manifest, evaluate_preflight_guardrails, GuardrailAction, HarnessEvent,
     ManifestField, SpatialHarnessState,
 };
-use gis_agent::{all_tool_descriptors, LayerHandle, RiskLevel};
+use gis_agent::{all_tool_descriptors, AgentSession, LayerHandle, RiskLevel};
 use gis_core::gdal_ffi::{
     gdal_inspect, gdal_preview_attributes, GdalInspectRequest, GdalPreviewRequest,
 };
@@ -54,6 +54,8 @@ pub struct SessionState {
     pub created_at: String,
     #[serde(skip)]
     pub harness: SpatialHarnessState,
+    #[serde(skip)]
+    pub agent: AgentSession,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +151,7 @@ impl NativeGisAgentManager {
                 .unwrap_or(false),
             created_at: Utc::now().to_rfc3339(),
             harness: SpatialHarnessState::default(),
+            agent: AgentSession::new(),
         };
         if let Some(files) = opts.get("files").and_then(Value::as_array) {
             self.push_files_into_session(&mut session, files);
@@ -223,6 +226,7 @@ impl NativeGisAgentManager {
                 .collect::<Vec<_>>();
             let manifest = build_spatial_manifest(&lh, None, manifest_fields);
             session.harness.upsert_manifest(manifest);
+            session.agent.register_file(&path_str, &display_name);
             session.layers.push(LayerEntry {
                 handle,
                 name: display_name,
@@ -279,13 +283,22 @@ impl NativeGisAgentManager {
             .and_then(|s| s.to_str())
             .unwrap_or(filename)
             .to_owned();
+        let temp_path = std::env::temp_dir()
+            .join("db-studio-gis-agent-web")
+            .join(format!("{}-{handle}.geojson", session_id));
+        if let Some(parent) = temp_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(&temp_path, content);
+        let registered = session.agent.register_file(temp_path.to_string_lossy().as_ref(), &name);
         if let Ok(mut cache) = self.geo_cache.lock() {
             cache.insert(format!("{session_id}::{handle}"), parsed);
+            cache.insert(format!("{session_id}::{}", registered.id), json!({ "registeredHandle": registered.id }));
         }
         session.layers.push(LayerEntry {
             handle,
             name,
-            path: None,
+            path: Some(temp_path.to_string_lossy().into_owned()),
             source_type: "geojson".to_owned(),
             feature_count,
             crs: Some("EPSG:4326".to_owned()),
@@ -454,7 +467,11 @@ impl NativeGisAgentManager {
         let run_id = format!("run-{}", Uuid::new_v4().simple());
         let now = Utc::now().to_rfc3339();
 
-        let (context_summary, preflight_blocked) = {
+        let auto_approve_all = opts
+            .get("autoApproveAllSteps")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let (context_summary, preflight_blocked, plan_json, checkpoints_json, agent_logs, plan_error) = {
             let mut map = self.sessions.lock().map_err(|e| e.to_string())?;
             let session = map
                 .get_mut(session_id)
@@ -471,11 +488,39 @@ impl NativeGisAgentManager {
                 title: prompt.to_owned(),
                 input_handles: session.layers.iter().map(|l| l.handle.clone()).collect(),
             });
-            (ctx, blocked)
+            let preferred = session
+                .agent
+                .handles
+                .keys()
+                .next()
+                .cloned()
+                .unwrap_or_default();
+            let plan_err = if !preferred.is_empty() {
+                match session.agent.start_plan(prompt, &preferred) {
+                    Ok(()) => {
+                        session.agent.process_plan(auto_approve_all);
+                        None
+                    }
+                    Err(e) => Some(e),
+                }
+            } else {
+                None
+            };
+            let plan_val = serde_json::to_value(&session.agent.plan).unwrap_or(json!([]));
+            let cp_val = serde_json::to_value(&session.agent.checkpoints).unwrap_or(json!([]));
+            let logs_val = serde_json::to_value(&session.agent.logs).unwrap_or(json!([]));
+            (ctx, blocked, plan_val, cp_val, logs_val, plan_err)
         };
 
         let all_tools = all_tool_descriptors();
         let l3_count = all_tools.iter().filter(|t| t.risk == RiskLevel::L3).count();
+        let status = if plan_error.is_some() {
+            "error"
+        } else if checkpoints_json.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
+            "waiting_approval"
+        } else {
+            "completed"
+        };
         let event = json!({
             "id": Uuid::new_v4().to_string(),
             "type": "run_started",
@@ -486,15 +531,22 @@ impl NativeGisAgentManager {
             "l3ToolCount": l3_count,
             "contextPreview": context_summary.chars().take(600).collect::<String>(),
             "preflightBlocked": preflight_blocked,
+            "planSteps": plan_json,
+            "agentLogs": agent_logs,
+            "planError": plan_error,
         });
+        let checkpoints = checkpoints_json
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
         let run = RunState {
             run_id: run_id.clone(),
             session_id: session_id.to_owned(),
             prompt: prompt.to_owned(),
             model_id,
-            status: "running".to_owned(),
+            status: status.to_owned(),
             events: vec![event],
-            checkpoints: Vec::new(),
+            checkpoints,
             created_at: now.clone(),
             updated_at: now,
         };
@@ -511,20 +563,38 @@ impl NativeGisAgentManager {
         checkpoint_id: &str,
         decision: &Value,
     ) -> Result<Value, String> {
-        let mut runs = self.runs.lock().map_err(|e| e.to_string())?;
-        let run = runs
-            .get_mut(run_id)
-            .ok_or_else(|| format!("未找到运行：{run_id}"))?;
-        let now = Utc::now().to_rfc3339();
-        run.updated_at = now.clone();
-        run.events.push(json!({
-            "id": Uuid::new_v4().to_string(),
-            "type": "checkpoint_resolved",
-            "checkpointId": checkpoint_id,
-            "decision": decision,
-            "timestamp": now,
-        }));
-        Ok(json!({ "ok": true, "runId": run_id, "checkpointId": checkpoint_id }))
+        let session_id = {
+            let mut runs = self.runs.lock().map_err(|e| e.to_string())?;
+            let run = runs
+                .get_mut(run_id)
+                .ok_or_else(|| format!("未找到运行：{run_id}"))?;
+            let now = Utc::now().to_rfc3339();
+            run.updated_at = now.clone();
+            run.events.push(json!({
+                "id": Uuid::new_v4().to_string(),
+                "type": "checkpoint_resolved",
+                "checkpointId": checkpoint_id,
+                "decision": decision,
+                "timestamp": now,
+            }));
+            run.session_id.clone()
+        };
+        let approved = matches!(
+            decision.get("decision").and_then(Value::as_str),
+            Some("approved") | Some("modified")
+        );
+        if let Ok(mut sessions) = self.sessions.lock() {
+            if let Some(session) = sessions.get_mut(&session_id) {
+                if let Ok(idx) = checkpoint_id.parse::<usize>() {
+                    session.agent.resolve_checkpoint(idx, approved);
+                    session.agent.process_plan(false);
+                } else if !session.agent.checkpoints.is_empty() {
+                    session.agent.resolve_checkpoint(0, approved);
+                    session.agent.process_plan(false);
+                }
+            }
+        }
+        Ok(json!({ "ok": true, "runId": run_id, "checkpointId": checkpoint_id, "approved": approved }))
     }
 
     pub fn update_run_status(
@@ -534,20 +604,36 @@ impl NativeGisAgentManager {
         event_type: &str,
         note: Option<&str>,
     ) -> Result<Value, String> {
-        let mut runs = self.runs.lock().map_err(|e| e.to_string())?;
-        let run = runs
-            .get_mut(run_id)
-            .ok_or_else(|| format!("未找到运行：{run_id}"))?;
-        let now = Utc::now().to_rfc3339();
-        run.status = status.to_owned();
-        run.updated_at = now.clone();
-        run.events.push(json!({
-            "id": Uuid::new_v4().to_string(),
-            "type": event_type,
-            "note": note,
-            "timestamp": now,
-        }));
-        serde_json::to_value(run).map_err(|e| e.to_string())
+        let (out, session_id) = {
+            let mut runs = self.runs.lock().map_err(|e| e.to_string())?;
+            let run = runs
+                .get_mut(run_id)
+                .ok_or_else(|| format!("未找到运行：{run_id}"))?;
+            let now = Utc::now().to_rfc3339();
+            run.status = status.to_owned();
+            run.updated_at = now.clone();
+            run.events.push(json!({
+                "id": Uuid::new_v4().to_string(),
+                "type": event_type,
+                "note": note,
+                "timestamp": now,
+            }));
+            (
+                serde_json::to_value(&*run).map_err(|e| e.to_string())?,
+                run.session_id.clone(),
+            )
+        };
+        if let Ok(mut sessions) = self.sessions.lock() {
+            if let Some(session) = sessions.get_mut(&session_id) {
+                match event_type {
+                    "run_paused" => session.agent.request_pause(),
+                    "run_steered" => session.agent.steer(note.unwrap_or("")),
+                    "run_aborted" => session.agent.abort_run(note.unwrap_or("aborted")),
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub fn run_events(&self, run_id: &str) -> Result<Value, String> {
