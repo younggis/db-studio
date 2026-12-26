@@ -6685,6 +6685,9 @@ impl DbStudioNextApp {
                 ui.painter().galley(egui::pos2(ir.right() + 5.0, rect.center().y - galley.size().y * 0.5), galley, text_col);
                 if resp.clicked() {
                     self.workspace = target;
+                    if self.drawer == RightDrawer::GisAgent && self.agent_maximized {
+                        self.drawer = RightDrawer::None;
+                    }
                 }
             }
         });

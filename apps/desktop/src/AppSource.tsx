@@ -1127,10 +1127,9 @@ export default function App() {
                 onChange={(value: any) => { setActiveId(value); setQueryFailure(undefined); if (connections.find((item: any) => item.id === value)?.engine === "mongodb") setPage("mongo"); }}
                 options={connections.map((connection) => ({ value: connection.id, label: connection.name }))}
               />
-              <Button type={page === "query" ? "primary" : "default"} icon={<Code2 size={15} />} onClick={() => setPage("query")}>SQL 编辑器</Button>
-              <Button type={page === "gis" ? "primary" : "default"} icon={<Globe2 size={15} />} onClick={() => setPage("gis")}>GIS 交换</Button>
-              <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => setPage("mongo")}>Mongo 文档</Button>
-              {page !== "query" && <Button icon={<Sparkles size={15} />} onClick={() => openAiAssistant("generate")}>AI 助手</Button>}
+              <Button type={page === "query" ? "primary" : "default"} icon={<Code2 size={15} />} onClick={() => { window.dispatchEvent(new CustomEvent("db-studio:close-spatial-harness")); setPage("query"); }}>SQL 编辑器</Button>
+              <Button type={page === "gis" ? "primary" : "default"} icon={<Globe2 size={15} />} onClick={() => { window.dispatchEvent(new CustomEvent("db-studio:close-spatial-harness")); setPage("gis"); }}>GIS 交换</Button>
+              <Button type={page === "mongo" ? "primary" : "default"} icon={<Braces size={15} />} onClick={() => { window.dispatchEvent(new CustomEvent("db-studio:close-spatial-harness")); setPage("mongo"); }}>Mongo 文档</Button>
             </div>
           </div>
 

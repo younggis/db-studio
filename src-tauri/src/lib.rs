@@ -184,6 +184,7 @@ pub fn run() {
                 // snap and the Windows 11 frame.
                 .decorations(false)
                 .shadow(true)
+                .background_color(tauri::window::Color(0xF4, 0xF6, 0xF2, 0xFF))
                 .initialization_script(BRIDGE_SCRIPT);
             #[cfg(target_os = "windows")]
             {

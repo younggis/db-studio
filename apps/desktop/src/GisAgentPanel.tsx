@@ -6,7 +6,7 @@ import {
   subscribeGisAgentPluginEnabled,
 } from "./gis-agent-plugin";
 
-export default function GisAgentPanel({ active }: { active: boolean }) {
+export default function GisAgentPanel({ active, initialOpen = false }: { active: boolean; initialOpen?: boolean }) {
   const [pluginEnabled, setPluginEnabled] = useState(isGisAgentPluginEnabled);
   const transport = useMemo(() => createDesktopGisAgentTransport(), []);
 
@@ -16,6 +16,7 @@ export default function GisAgentPanel({ active }: { active: boolean }) {
   return (
     <GisAgentPanelCore
       active={active}
+      initialOpen={initialOpen}
       transport={transport}
       mode="drawer"
       onImportToDatabase={(filePath, displayName) => {

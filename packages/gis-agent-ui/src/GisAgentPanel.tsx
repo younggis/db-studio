@@ -878,12 +878,13 @@ export interface GisAgentPanelProps {
   active?: boolean;
   transport: GisAgentTransport;
   mode?: "drawer" | "standalone";
+  initialOpen?: boolean;
   onImportToDatabase?: (filePath: string, displayName: string) => void;
 }
 
-export default function GisAgentPanel({ active = true, transport, mode = "drawer", onImportToDatabase }: GisAgentPanelProps) {
+export default function GisAgentPanel({ active = true, initialOpen = false, transport, mode = "drawer", onImportToDatabase }: GisAgentPanelProps) {
   const isStandalone = mode === "standalone";
-  const [open, setOpen] = useState(isStandalone);
+  const [open, setOpen] = useState(isStandalone || initialOpen);
   const [maximized, setMaximized] = useState(true);
   const [lastSubmittedPrompt, setLastSubmittedPrompt] = useState("");
   const isPanelOpen = isStandalone || open;
@@ -901,8 +902,15 @@ export default function GisAgentPanel({ active = true, transport, mode = "drawer
       setMaximized(true);
       setOpen(true);
     };
+    const onCloseSpatialHarness = () => {
+      setOpen(false);
+    };
     window.addEventListener("db-studio:open-spatial-harness", onOpenSpatialHarness);
-    return () => window.removeEventListener("db-studio:open-spatial-harness", onOpenSpatialHarness);
+    window.addEventListener("db-studio:close-spatial-harness", onCloseSpatialHarness);
+    return () => {
+      window.removeEventListener("db-studio:open-spatial-harness", onOpenSpatialHarness);
+      window.removeEventListener("db-studio:close-spatial-harness", onCloseSpatialHarness);
+    };
   }, [isStandalone]);
   const [dragPosition, setDragPosition] = useState<{ left: number; top: number } | null>(() => {
     try {

@@ -39,14 +39,19 @@ function Overlay({ host }: { host: HTMLElement }) {
       setHarnessMounted(true);
       setHarnessOpen(true);
     };
+    const onCloseHarness = () => {
+      setHarnessOpen(false);
+    };
     const onHarnessOpenChanged = (event: Event) => {
       const detail = (event as CustomEvent<{ open?: boolean }>).detail;
       if (typeof detail?.open === "boolean") setHarnessOpen(detail.open);
     };
     window.addEventListener("db-studio:open-spatial-harness", onOpenHarness);
+    window.addEventListener("db-studio:close-spatial-harness", onCloseHarness);
     window.addEventListener("db-studio:spatial-harness-open-changed", onHarnessOpenChanged);
     return () => {
       window.removeEventListener("db-studio:open-spatial-harness", onOpenHarness);
+      window.removeEventListener("db-studio:close-spatial-harness", onCloseHarness);
       window.removeEventListener("db-studio:spatial-harness-open-changed", onHarnessOpenChanged);
     };
   }, []);
@@ -67,7 +72,7 @@ function Overlay({ host }: { host: HTMLElement }) {
           <StableGisPage />
         </div>
       )}
-      {createPortal(<GisAgentPanel active={visible || harnessOpen} />, document.body)}
+      {createPortal(<GisAgentPanel active={visible || harnessOpen} initialOpen={harnessOpen} />, document.body)}
     </>
   );
 }
