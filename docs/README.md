@@ -4,6 +4,7 @@
 
 | 文档 | 说明 |
 | :--- | :--- |
+| [产品迭代路线与实施方案](product-iteration-roadmap.md) | 从工作台提效到空间数据治理与自动化的四阶段交付范围、双端分工及验收标准 |
 | [打包与发布指南](packaging-guide.md) | 测试包、现代版部署包、Windows Server 2012 R2 兼容包、独立 GIS AI 助手部署包与 Docker 镜像的一键打包说明 |
 | [双版本（Web / Rust）长期维护规范](dual-edition-maintenance.md) | `web` 版（Rust + React / Tauri）与 `rust` 版（纯 Rust GPU 原生版）的目录映射、分支策略、差异化限制与迭代检查清单 |
 | [GIS AI Agent 架构与设计](gis-ai-agent-design.md) | 受控空间分析引擎、作用域安全模型（`ScopeGuard`）、可插拔架构（`@db-studio/gis-agent-ui`）与多空间库读写设计 |
