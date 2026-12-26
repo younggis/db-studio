@@ -82,6 +82,16 @@ fn ok_json(value: Value) -> NativeReply {
     Ok(InvokeResponseBody::Json(value.to_string()))
 }
 
+fn sql_literal(v: &Value) -> String {
+    match v {
+        Value::Null => "NULL".to_owned(),
+        Value::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_owned(),
+        Value::Number(n) => n.to_string(),
+        Value::String(s) => format!("'{}'", s.replace('\'', "''")),
+        other => format!("'{}'", other.to_string().replace('\'', "''")),
+    }
+}
+
 fn public_connection(c: &ConnectionProfile) -> Value {
     json!({
         "id": c.id,
@@ -135,8 +145,31 @@ fn supported_channels() -> Vec<&'static str> {
         "automation:save",
         "automation:remove",
         "bi:list",
+        "bi:chart",
         "bi:save",
         "bi:remove",
+        "automation:list",
+        "automation:save",
+        "automation:remove",
+        "automation:run",
+        "database:foreign-keys",
+        "database:functions",
+        "database:query:export",
+        "database:query:export-geojson-temp",
+        "database:table-indexes",
+        "database:table-partitions",
+        "database:transfer-table",
+        "database:update-rows",
+        "database:vector-search",
+        "files:open-gis-files",
+        "files:open-image",
+        "gis:edit-export-file",
+        "gis:edit-load-file",
+        "gis:edit-load-reference-image",
+        "gis:export",
+        "gis:import",
+        "sync:data-preview",
+        "sync:data-run",
         "audit:list",
         "mongo:find",
         "mongo:aggregate",
@@ -208,8 +241,46 @@ fn redact_ai_settings(settings: &AiModelSettings) -> Value {
 
 /// Dispatches an IPC channel purely in Rust (no Node.js sidecar).
 pub async fn handle(app: &AppHandle, channel: &str, args: &[Value]) -> NativeReply {
-    let state = app.state::<NativeState>();
-    dispatch(&state, channel, args).await
+    match channel {
+        "files:open-gis-files" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择 GIS 空间文件",
+                "properties": ["openFile", "multiSelections"],
+                "filters": [
+                    { "name": "空间矢量/栅格", "extensions": ["geojson", "json", "shp", "gpkg", "kml", "kmz", "gml", "dxf", "csv", "tif", "tiff"] },
+                    { "name": "所有文件", "extensions": ["*"] }
+                ]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let list: Vec<String> = paths.into_iter().map(|p| p.to_string_lossy().into_owned()).collect();
+            ok_json(json!(list))
+        }
+        "files:open-image" => {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            let opts: crate::desktop_dialog::DialogOptions = serde_json::from_value(json!({
+                "title": "选择参考图片",
+                "properties": ["openFile"],
+                "filters": [
+                    { "name": "图片文件", "extensions": ["png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff"] },
+                    { "name": "所有文件", "extensions": ["*"] }
+                ]
+            })).map_err(|e| e.to_string())?;
+            crate::desktop_dialog::select(app, crate::desktop_dialog::DialogKind::Open, opts, move |res| {
+                let _ = tx.send(res);
+            });
+            let paths = rx.await.map_err(|e| e.to_string())??;
+            let first = paths.first().map(|p| p.to_string_lossy().into_owned());
+            ok_json(json!(first))
+        }
+        _ => {
+            let state = app.state::<NativeState>();
+            dispatch(&state, channel, args).await
+        }
+    }
 }
 
 /// Pure core dispatcher (directly testable without a Tauri AppHandle).
@@ -530,11 +601,434 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             state.store.save_automations(&items).map_err(|e| e.to_string())?;
             ok_json(json!({ "ok": true }))
         }
+        "automation:run" => {
+            let id = args.first().and_then(Value::as_str).ok_or("缺少任务 ID")?;
+            let items = state.store.load_automations().unwrap_or_default();
+            let task = items
+                .into_iter()
+                .find(|t| t.id == id)
+                .ok_or_else(|| format!("未找到自动化任务：{id}"))?;
+            let payload: Value = serde_json::from_str(&task.payload_json).unwrap_or(json!({}));
+            let conn_id = payload
+                .get("connectionId")
+                .and_then(Value::as_str)
+                .ok_or("自动化任务缺少 connectionId")?;
+            let sql = payload
+                .get("sql")
+                .and_then(Value::as_str)
+                .ok_or("自动化任务缺少 sql")?;
+            let profile = state.find_connection(conn_id)?;
+            let res = db_core::execute_query(&profile, sql, WEB_PREVIEW_MAX_ROWS)
+                .await
+                .map_err(|e| e.to_string())?;
+            let _ = state.store.append_audit("automation", "run", &task.name, "ok");
+            ok_json(json!({
+                "ok": true,
+                "taskId": task.id,
+                "rowCount": res.rows.len(),
+                "durationMs": res.duration_ms,
+            }))
+        }
+
+        // ---------------- Additional Database Channels ----------------
+        "database:functions" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let list = db_core::objects::list_objects(&profile, schema, db_core::objects::DbObjectKind::Function)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(list).map_err(|e| e.to_string())?)
+        }
+        "database:foreign-keys" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let table = args.get(1).and_then(Value::as_str).ok_or("缺少表名")?;
+            let schema = args.get(2).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let esc_t = table.replace('\'', "''");
+            let esc_s = schema.replace('\'', "''");
+            let sql = match profile.engine {
+                storage_core::DatabaseEngine::Sqlite => {
+                    format!("PRAGMA foreign_key_list(\"{}\")", table.replace('"', "\"\""))
+                }
+                _ => format!(
+                    "SELECT kcu.constraint_name, kcu.column_name, ccu.table_schema AS referenced_schema, \
+                     ccu.table_name AS referenced_table, ccu.column_name AS referenced_column \
+                     FROM information_schema.key_column_usage kcu \
+                     JOIN information_schema.constraint_column_usage ccu ON ccu.constraint_name = kcu.constraint_name \
+                     WHERE kcu.table_schema = '{esc_s}' AND kcu.table_name = '{esc_t}'"
+                ),
+            };
+            let res = db_core::execute_query(&profile, &sql, WEB_PREVIEW_MAX_ROWS)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res.rows).map_err(|e| e.to_string())?)
+        }
+        "database:table-indexes" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let table = args.get(1).and_then(Value::as_str).ok_or("缺少表名")?;
+            let schema = args.get(2).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let esc_t = table.replace('\'', "''");
+            let esc_s = schema.replace('\'', "''");
+            let sql = match profile.engine {
+                storage_core::DatabaseEngine::Sqlite => {
+                    format!("PRAGMA index_list(\"{}\")", table.replace('"', "\"\""))
+                }
+                storage_core::DatabaseEngine::Mysql | storage_core::DatabaseEngine::Mariadb => {
+                    format!("SHOW INDEX FROM `{}`.`{}`", schema.replace('`', "``"), table.replace('`', "``"))
+                }
+                _ => format!(
+                    "SELECT indexname AS name, indexdef AS definition FROM pg_indexes WHERE schemaname = '{esc_s}' AND tablename = '{esc_t}'"
+                ),
+            };
+            let res = db_core::execute_query(&profile, &sql, WEB_PREVIEW_MAX_ROWS)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res.rows).map_err(|e| e.to_string())?)
+        }
+        "database:table-partitions" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let table = args.get(1).and_then(Value::as_str).ok_or("缺少表名")?;
+            let schema = args.get(2).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let esc_t = table.replace('\'', "''");
+            let esc_s = schema.replace('\'', "''");
+            let sql = match profile.engine {
+                storage_core::DatabaseEngine::Mysql | storage_core::DatabaseEngine::Mariadb => format!(
+                    "SELECT partition_name, partition_method, table_rows FROM information_schema.partitions \
+                     WHERE table_schema = '{esc_s}' AND table_name = '{esc_t}' AND partition_name IS NOT NULL"
+                ),
+                storage_core::DatabaseEngine::Postgres | storage_core::DatabaseEngine::Kingbase | storage_core::DatabaseEngine::Opengauss => format!(
+                    "SELECT c.relname AS partition_name, pg_get_expr(c.relpartbound, c.oid) AS bound \
+                     FROM pg_inherits i JOIN pg_class p ON p.oid = i.inhparent JOIN pg_class c ON c.oid = i.inhrelid \
+                     JOIN pg_namespace n ON n.oid = p.relnamespace WHERE n.nspname = '{esc_s}' AND p.relname = '{esc_t}'"
+                ),
+                _ => return ok_json(json!([])),
+            };
+            let res = db_core::execute_query(&profile, &sql, WEB_PREVIEW_MAX_ROWS)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res.rows).map_err(|e| e.to_string())?)
+        }
+        "database:vector-search" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let opts = args.get(1).ok_or("缺少向量检索参数")?;
+            let schema = opts.get("schema").and_then(Value::as_str).unwrap_or("public");
+            let table = opts.get("table").and_then(Value::as_str).ok_or("缺少表名")?;
+            let col_name = opts.get("column").and_then(Value::as_str).ok_or("缺少向量列名")?;
+            let k = opts.get("k").and_then(Value::as_u64).unwrap_or(10) as usize;
+            let metric_str = opts.get("metric").and_then(Value::as_str).unwrap_or("cosine");
+            let metric = match metric_str {
+                "l2" => db_core::vector::Distance::L2,
+                "inner_product" | "ip" => db_core::vector::Distance::InnerProduct,
+                _ => db_core::vector::Distance::Cosine,
+            };
+            let values: Vec<f32> = opts
+                .get("vector")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(|v| v.as_f64().map(|n| n as f32)).collect())
+                .unwrap_or_default();
+            let profile = state.find_connection(conn_id)?;
+            let cols = db_core::list_columns(&profile, schema, table)
+                .await
+                .map_err(|e| e.to_string())?;
+            let col = cols
+                .into_iter()
+                .find(|c| c.name == col_name)
+                .ok_or_else(|| format!("未找到列：{col_name}"))?;
+            let res = db_core::vector::search(&profile, schema, table, &col, &values, metric, k)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "database:query:export" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let sql = args.get(1).and_then(Value::as_str).ok_or("缺少 SQL")?;
+            let format = args.get(3).and_then(Value::as_str).unwrap_or("ndjson");
+            let profile = state.find_connection(conn_id)?;
+            let res = db_core::execute_query_full(&profile, sql)
+                .await
+                .map_err(|e| e.to_string())?;
+            let content = match format.to_ascii_lowercase().as_str() {
+                "sql" | "inserts" => db_core::export::export_sql_inserts(profile.engine, "", "export_table", &res, 100).map_err(|e| e.to_string())?,
+                "md" | "markdown" => db_core::export::export_markdown(&res),
+                "json" => serde_json::to_string_pretty(&res.rows).map_err(|e| e.to_string())?,
+                _ => db_core::export::export_ndjson(&res).map_err(|e| e.to_string())?,
+            };
+            let ext = if format.eq_ignore_ascii_case("sql") { "sql" } else if format.eq_ignore_ascii_case("json") { "json" } else if format.eq_ignore_ascii_case("markdown") || format.eq_ignore_ascii_case("md") { "md" } else { "ndjson" };
+            let out_path = std::env::temp_dir().join(format!("db-studio-export-{}.{ext}", Uuid::new_v4().simple()));
+            std::fs::write(&out_path, content.as_bytes()).map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "path": out_path.to_string_lossy(), "rowCount": res.rows.len(), "format": format }))
+        }
+        "database:query:export-geojson-temp" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let sql = args.get(1).and_then(Value::as_str).ok_or("缺少 SQL")?;
+            let geom_col = args.get(3).and_then(Value::as_str);
+            let profile = state.find_connection(conn_id)?;
+            let layer = db_core::spatial_edit::load_spatial_query(&profile, sql, geom_col, WEB_PREVIEW_MAX_ROWS)
+                .await
+                .map_err(|e| e.to_string())?;
+            let features: Vec<Value> = layer
+                .features
+                .into_iter()
+                .map(|f| json!({ "type": "Feature", "properties": f.properties, "geometry": f.geometry }))
+                .collect();
+            let fc = json!({ "type": "FeatureCollection", "features": features });
+            let out_path = std::env::temp_dir().join(format!("db-studio-query-{}.geojson", Uuid::new_v4().simple()));
+            std::fs::write(&out_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "path": out_path.to_string_lossy(), "featureCount": features.len() }))
+        }
+        "database:update-rows" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let opts = args.get(1).ok_or("缺少更新参数")?;
+            let schema = opts.get("schema").and_then(Value::as_str).unwrap_or("");
+            let table = opts.get("table").and_then(Value::as_str).ok_or("缺少表名")?;
+            let updates = opts.get("updates").and_then(Value::as_array).ok_or("缺少 updates")?;
+            let profile = state.find_connection(conn_id)?;
+            let qtable = if schema.is_empty() {
+                db_core::query_builder::quote_ident(profile.engine, table)
+            } else {
+                format!(
+                    "{}.{}",
+                    db_core::query_builder::quote_ident(profile.engine, schema),
+                    db_core::query_builder::quote_ident(profile.engine, table)
+                )
+            };
+            let mut updated = 0usize;
+            for item in updates {
+                if let (Some(set_obj), Some(where_obj)) = (
+                    item.get("set").and_then(Value::as_object),
+                    item.get("where").and_then(Value::as_object),
+                ) {
+                    let set_sql = set_obj
+                        .iter()
+                        .map(|(k, v)| format!("{} = {}", db_core::query_builder::quote_ident(profile.engine, k), sql_literal(v)))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let where_sql = where_obj
+                        .iter()
+                        .map(|(k, v)| format!("{} = {}", db_core::query_builder::quote_ident(profile.engine, k), sql_literal(v)))
+                        .collect::<Vec<_>>()
+                        .join(" AND ");
+                    if !set_sql.is_empty() && !where_sql.is_empty() {
+                        let sql = format!("UPDATE {qtable} SET {set_sql} WHERE {where_sql}");
+                        db_core::execute_query(&profile, &sql, 1).await.map_err(|e| e.to_string())?;
+                        updated += 1;
+                    }
+                }
+            }
+            ok_json(json!({ "ok": true, "updated": updated }))
+        }
+        "database:transfer-table" => {
+            let src_id = args.first().and_then(Value::as_str).ok_or("缺少源连接 ID")?;
+            let opts = args.get(1).ok_or("缺少传输参数")?;
+            let tgt_id = opts.get("targetConnectionId").and_then(Value::as_str).unwrap_or(src_id);
+            let src_schema = opts.get("sourceSchema").and_then(Value::as_str).unwrap_or("public");
+            let src_table = opts.get("sourceTable").and_then(Value::as_str).ok_or("缺少源表名")?;
+            let tgt_schema = opts.get("targetSchema").and_then(Value::as_str).unwrap_or(src_schema);
+            let tgt_table = opts.get("targetTable").and_then(Value::as_str).unwrap_or(src_table);
+            let limit = opts.get("limit").and_then(Value::as_u64).unwrap_or(WEB_PREVIEW_MAX_ROWS as u64).min(WEB_PREVIEW_MAX_ROWS as u64) as usize;
+            let src_profile = state.find_connection(src_id)?;
+            let tgt_profile = state.find_connection(tgt_id)?;
+            let qsrc = format!(
+                "{}.{}",
+                db_core::query_builder::quote_ident(src_profile.engine, src_schema),
+                db_core::query_builder::quote_ident(src_profile.engine, src_table)
+            );
+            let res = db_core::execute_query(&src_profile, &format!("SELECT * FROM {qsrc} LIMIT {limit}"), limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            let script = db_core::export::export_sql_inserts(tgt_profile.engine, tgt_schema, tgt_table, &res, 100)
+                .map_err(|e| e.to_string())?;
+            let count = if tgt_schema.is_empty() {
+                db_core::backup::execute_sql_script(&tgt_profile, &script).await
+            } else {
+                db_core::backup::restore_backup_script(&tgt_profile, tgt_schema, &script).await
+            }
+            .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "rowsRead": res.rows.len(), "executedStatements": count }))
+        }
+        "sync:data-preview" => {
+            let src_id = args.first().and_then(Value::as_str).ok_or("缺少源连接 ID")?;
+            let src_schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let src_table = args.get(2).and_then(Value::as_str).ok_or("缺少源表名")?;
+            let tgt_id = args.get(3).and_then(Value::as_str).ok_or("缺少目标连接 ID")?;
+            let tgt_schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
+            let tgt_table = args.get(5).and_then(Value::as_str).ok_or("缺少目标表名")?;
+            let src_profile = state.find_connection(src_id)?;
+            let tgt_profile = state.find_connection(tgt_id)?;
+            let qsrc = format!(
+                "{}.{}",
+                db_core::query_builder::quote_ident(src_profile.engine, src_schema),
+                db_core::query_builder::quote_ident(src_profile.engine, src_table)
+            );
+            let qtgt = format!(
+                "{}.{}",
+                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_schema),
+                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_table)
+            );
+            let s_res = db_core::execute_query(&src_profile, &format!("SELECT COUNT(*) AS cnt FROM {qsrc}"), 1)
+                .await
+                .map_err(|e| e.to_string())?;
+            let t_res = db_core::execute_query(&tgt_profile, &format!("SELECT COUNT(*) AS cnt FROM {qtgt}"), 1)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({
+                "ok": true,
+                "sourceCount": s_res.rows.first().and_then(|r| r.values().next()).cloned().unwrap_or(Value::Null),
+                "targetCount": t_res.rows.first().and_then(|r| r.values().next()).cloned().unwrap_or(Value::Null),
+            }))
+        }
+        "sync:data-run" => {
+            let src_id = args.first().and_then(Value::as_str).ok_or("缺少源连接 ID")?;
+            let src_schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let src_table = args.get(2).and_then(Value::as_str).ok_or("缺少源表名")?;
+            let tgt_id = args.get(3).and_then(Value::as_str).ok_or("缺少目标连接 ID")?;
+            let tgt_schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
+            let tgt_table = args.get(5).and_then(Value::as_str).ok_or("缺少目标表名")?;
+            let mode = args.get(6).and_then(Value::as_str).unwrap_or("append");
+            let limit = args.get(7).and_then(Value::as_u64).unwrap_or(WEB_PREVIEW_MAX_ROWS as u64).min(WEB_PREVIEW_MAX_ROWS as u64) as usize;
+            let src_profile = state.find_connection(src_id)?;
+            let tgt_profile = state.find_connection(tgt_id)?;
+            let qsrc = format!(
+                "{}.{}",
+                db_core::query_builder::quote_ident(src_profile.engine, src_schema),
+                db_core::query_builder::quote_ident(src_profile.engine, src_table)
+            );
+            let qtgt = format!(
+                "{}.{}",
+                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_schema),
+                db_core::query_builder::quote_ident(tgt_profile.engine, tgt_table)
+            );
+            if mode == "replace" {
+                let _ = db_core::execute_query(&tgt_profile, &format!("DELETE FROM {qtgt}"), 1)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            }
+            let res = db_core::execute_query(&src_profile, &format!("SELECT * FROM {qsrc} LIMIT {limit}"), limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            let script = db_core::export::export_sql_inserts(tgt_profile.engine, tgt_schema, tgt_table, &res, 100)
+                .map_err(|e| e.to_string())?;
+            let count = db_core::backup::restore_backup_script(&tgt_profile, tgt_schema, &script)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "mode": mode, "rowsTransferred": res.rows.len(), "executedStatements": count }))
+        }
+        "gis:edit-load-file" => {
+            let path = args.first().and_then(Value::as_str).ok_or("缺少文件路径")?;
+            let opts = args.get(1).cloned().unwrap_or(json!({}));
+            let limit = opts.get("limit").and_then(Value::as_u64).unwrap_or(WEB_PREVIEW_MAX_ROWS as u64).min(WEB_PREVIEW_MAX_ROWS as u64) as usize;
+            let layer_name = opts.get("sourceLayer").and_then(Value::as_str).unwrap_or("").to_owned();
+            let req = gis_core::gdal_ffi::GdalPreviewRequest {
+                path: path.to_owned(),
+                layer_name,
+                limit,
+                max_bytes: Some(16 * 1024 * 1024),
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            let preview = gis_core::gdal_ffi::gdal_preview_attributes(&req).map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(preview).map_err(|e| e.to_string())?)
+        }
+        "gis:edit-export-file" => {
+            let opts = args.first().ok_or("缺少导出参数")?;
+            let output_path = opts.get("outputPath").and_then(Value::as_str).ok_or("缺少 outputPath")?;
+            let layer = opts.get("layer").cloned().ok_or("缺少 layer")?;
+            let tmp_in = std::env::temp_dir().join(format!("db-studio-edit-{}.geojson", Uuid::new_v4().simple()));
+            std::fs::write(&tmp_in, serde_json::to_string(&layer).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            if output_path.to_ascii_lowercase().ends_with(".geojson") || output_path.to_ascii_lowercase().ends_with(".json") {
+                std::fs::copy(&tmp_in, output_path).map_err(|e| e.to_string())?;
+            } else {
+                let mut targs = Vec::new();
+                if let Some(crs) = opts.get("targetCrs").and_then(Value::as_str) {
+                    targs.push("-t_srs".to_owned());
+                    targs.push(crs.to_owned());
+                }
+                let req = gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                    input_path: tmp_in.to_string_lossy().into_owned(),
+                    output_path: output_path.to_owned(),
+                    args: targs,
+                    open_options: Vec::new(),
+                    gdal_bin: None,
+                    env: Default::default(),
+                };
+                gis_core::gdal_ffi::gdal_vector_translate(&req).map_err(|e| e.to_string())?;
+            }
+            let _ = std::fs::remove_file(&tmp_in);
+            ok_json(json!({ "ok": true, "outputPath": output_path }))
+        }
+        "gis:edit-load-reference-image" => {
+            let path = args.first().and_then(Value::as_str).ok_or("缺少图片路径")?;
+            let meta = std::fs::metadata(path).map_err(|e| e.to_string())?;
+            if meta.len() > 25 * 1024 * 1024 {
+                return Err("参考图片超过 25 MiB 上限".into());
+            }
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "path": path, "byteLength": bytes.len() }))
+        }
+        "gis:import" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let file_path = args.get(1).and_then(Value::as_str).ok_or("缺少源文件路径")?;
+            let table = args.get(2).and_then(Value::as_str).ok_or("缺少目标表名")?;
+            let opts = args.get(3).cloned().unwrap_or(json!({}));
+            let schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let req = gis_core::gdal_ffi::GdalPreviewRequest {
+                path: file_path.to_owned(),
+                layer_name: opts.get("layerName").and_then(Value::as_str).unwrap_or("").to_owned(),
+                limit: WEB_PREVIEW_MAX_ROWS,
+                max_bytes: Some(16 * 1024 * 1024),
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: Default::default(),
+            };
+            let preview = gis_core::gdal_ffi::gdal_preview_attributes(&req).map_err(|e| e.to_string())?;
+            ok_json(json!({
+                "ok": true,
+                "engine": profile.engine,
+                "schema": schema,
+                "table": table,
+                "previewRows": preview.rows.len(),
+            }))
+        }
+        "gis:export" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let table = args.get(1).and_then(Value::as_str).ok_or("缺少源表名")?;
+            let out_path = args.get(2).and_then(Value::as_str).ok_or("缺少输出路径")?;
+            let schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let layer = db_core::spatial_edit::load_spatial_table(&profile, schema, table, None, WEB_PREVIEW_MAX_ROWS)
+                .await
+                .map_err(|e| e.to_string())?;
+            let features: Vec<Value> = layer
+                .features
+                .into_iter()
+                .map(|f| json!({ "type": "Feature", "properties": f.properties, "geometry": f.geometry }))
+                .collect();
+            let fc = json!({ "type": "FeatureCollection", "features": features });
+            std::fs::write(out_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "outputPath": out_path, "featureCount": features.len() }))
+        }
 
         // ---------------- BI Charts ----------------
         "bi:list" => {
             let items = state.store.load_bi_charts().unwrap_or_default();
             ok_json(serde_json::to_value(items).map_err(|e| e.to_string())?)
+        }
+        "bi:chart" => {
+            let id = args.first().and_then(Value::as_str).ok_or("缺少图表 ID")?;
+            let items = state.store.load_bi_charts().unwrap_or_default();
+            let found = items
+                .into_iter()
+                .find(|c| c.id == id)
+                .ok_or_else(|| format!("未找到图表：{id}"))?;
+            ok_json(serde_json::to_value(found).map_err(|e| e.to_string())?)
         }
         "bi:save" => {
             let input = args.first().cloned().unwrap_or(Value::Null);
