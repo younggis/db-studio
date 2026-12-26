@@ -475,6 +475,8 @@ struct DbStudioNextApp {
     sidebar_width: f32,
     ui_layout_dirty: bool,
     focus_table_filter: bool,
+    cmd_palette: workbench_p1::NativeCommandPaletteState,
+    task_center: workbench_p1::NativeTaskCenterState,
     tables: Vec<TableInfo>,
     tables_loading: bool,
     tables_error: Option<String>,
@@ -1270,6 +1272,8 @@ impl DbStudioNextApp {
             sidebar_width: ui_layout.sidebar_width,
             ui_layout_dirty: false,
             focus_table_filter: false,
+            cmd_palette: workbench_p1::NativeCommandPaletteState::default(),
+            task_center: workbench_p1::NativeTaskCenterState::default(),
             tables: Vec::new(),
             tables_loading: false,
             tables_error: None,
@@ -4996,8 +5000,21 @@ impl DbStudioNextApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 tool_btn(ui, Icon::Help, None, muted, false).on_hover_text(
-                    "快捷键：Ctrl+Enter 执行 SQL · Ctrl+Shift+F 格式化 · Ctrl+/ 注释 · Ctrl+P 搜索对象",
+                    "快捷键：Ctrl+K 全局命令面板 · Ctrl+Enter 执行 SQL · Ctrl+Shift+F 格式化 · Ctrl+/ 注释 · Ctrl+P 搜索对象",
                 );
+                let task_label = format!("任务 {}", self.task_center.tasks.len());
+                if tool_btn(ui, Icon::Activity, Some(&task_label), fg, self.task_center.open)
+                    .on_hover_text("打开统一后台任务中心")
+                    .clicked()
+                {
+                    self.task_center.open = !self.task_center.open;
+                }
+                if tool_btn(ui, Icon::Search, Some("命令"), fg, self.cmd_palette.open)
+                    .on_hover_text("打开全局命令面板 (Ctrl+K)")
+                    .clicked()
+                {
+                    self.cmd_palette.open = !self.cmd_palette.open;
+                }
                 let more_popup_id = ui.make_persistent_id("topbar_more_tools_popup");
                 let more_open = ui.memory(|m| m.is_popup_open(more_popup_id));
                 let more_active = more_open
@@ -20929,6 +20946,104 @@ impl eframe::App for DbStudioNextApp {
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
             self.focus_table_filter = true;
         }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
+            self.cmd_palette.open = !self.cmd_palette.open;
+        }
+        let native_cmds = vec![
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:sql".into(),
+                title: "切换到 SQL 查询工作台".into(),
+                subtitle: Some("编辑与执行 SQL、查看结果与空间预览".into()),
+                category: storage_core::workbench::CommandCategory::Action,
+                keywords: vec!["sql".into(), "query".into(), "查询".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:gis".into(),
+                title: "进入 GIS 数据交换".into(),
+                subtitle: Some("矢量预览、导入、导出、转换与迁移".into()),
+                category: storage_core::workbench::CommandCategory::Gis,
+                keywords: vec!["gis".into(), "shapefile".into(), "导入".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:remote".into(),
+                title: "打开远程终端 / FTP".into(),
+                subtitle: Some("SSH 终端与 SFTP/FTP 批量传输".into()),
+                category: storage_core::workbench::CommandCategory::Remote,
+                keywords: vec!["ssh".into(), "ftp".into(), "远程".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:netdiag".into(),
+                title: "打开网络诊断".into(),
+                subtitle: Some("TCP / DNS / TLS / HTTP 连通性排查".into()),
+                category: storage_core::workbench::CommandCategory::Remote,
+                keywords: vec!["netdiag".into(), "tcp".into(), "网络".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:task-center".into(),
+                title: "打开统一后台任务中心".into(),
+                subtitle: Some("查看任务进度、脱敏日志、产物与取消操作".into()),
+                category: storage_core::workbench::CommandCategory::Tool,
+                keywords: vec!["task".into(), "任务".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:backup".into(),
+                title: "逻辑备份与 SQL 恢复".into(),
+                subtitle: None,
+                category: storage_core::workbench::CommandCategory::Tool,
+                keywords: vec!["backup".into(), "备份".into()],
+                shortcut: None,
+                requires_connection: true,
+                disabled_reason: if self.active_conn_id.is_none() { Some("请先选择一个数据库连接".into()) } else { None },
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:toggle-theme".into(),
+                title: if self.dark_mode { "切换浅色主题".into() } else { "切换深色护眼主题".into() },
+                subtitle: None,
+                category: storage_core::workbench::CommandCategory::Action,
+                keywords: vec!["theme".into(), "主题".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+        ];
+        if let Some(cmd_id) = self.cmd_palette.show(ctx, &native_cmds) {
+            match cmd_id.as_str() {
+                "nav:sql" => self.workspace = WorkspaceMode::SqlEditor,
+                "nav:gis" => self.workspace = WorkspaceMode::GisExchange,
+                "nav:remote" => self.workspace = WorkspaceMode::RemoteOps,
+                "nav:netdiag" => self.workspace = WorkspaceMode::NetDiag,
+                "tool:task-center" => self.task_center.open = true,
+                "tool:backup" => self.drawer = RightDrawer::Backup,
+                "tool:toggle-theme" => {
+                    self.dark_mode = !self.dark_mode;
+                    apply_theme(ctx, self.dark_mode);
+                }
+                _ => {}
+            }
+        }
+        let _ = self.task_center.show(ctx);
 
         let dark = self.dark_mode;
         let header_bg = if dark { Color32::from_rgb(0x1E, 0x24, 0x22) } else { Color32::from_rgb(0xF4, 0xF6, 0xF2) };
