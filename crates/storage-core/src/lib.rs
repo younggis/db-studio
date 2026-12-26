@@ -7,6 +7,7 @@
 //! - AI model settings & basemap preferences
 
 pub mod analytics;
+pub mod ops_intel;
 pub mod remote;
 pub mod snippets;
 pub mod spatial_governance;

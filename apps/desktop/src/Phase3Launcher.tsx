@@ -14,6 +14,7 @@ import ResultAnalysisDrawer from "./phase2/ResultAnalysisDrawer";
 import type { PinnedResultSnapshot } from "./phase2/result-diff";
 import SpatialGovernanceDrawer from "./phase3/SpatialGovernanceDrawer";
 import type { SpatialFeatureRecord } from "./phase3/spatial-sync";
+import OpsIntelDrawer from "./phase4/OpsIntelDrawer";
 import { loadCommandPaletteConfig, matchesConfiguredShortcut, type CommandItem } from "./phase1/command-palette";
 import { loadRecentObjects } from "./phase1/high-freq-actions";
 import { taskCenterStore } from "./phase1/task-center";
@@ -119,6 +120,7 @@ export default function Phase3Launcher() {
   const [pinnedSnapshots, setPinnedSnapshots] = useState<PinnedResultSnapshot[]>([]);
   const [spatialGovOpen, setSpatialGovOpen] = useState(false);
   const [spatialGovFeatures, setSpatialGovFeatures] = useState<SpatialFeatureRecord[]>([]);
+  const [opsIntelOpen, setOpsIntelOpen] = useState(false);
   const [paletteShortcut, setPaletteShortcut] = useState(() => loadCommandPaletteConfig().shortcut);
 
   useEffect(() => {
@@ -134,6 +136,7 @@ export default function Phase3Launcher() {
       if (Array.isArray(detail)) setSpatialGovFeatures(detail);
       setSpatialGovOpen(true);
     };
+    const onOpenOpsIntel = () => setOpsIntelOpen(true);
     const onPinSnapshot = (event: Event) => {
       const snap = (event as CustomEvent<PinnedResultSnapshot>).detail;
       if (snap && snap.resultId) {
@@ -151,6 +154,7 @@ export default function Phase3Launcher() {
     window.addEventListener("db-studio:open-task-center", onOpenTaskCenter);
     window.addEventListener("db-studio:open-result-analysis", onOpenAnalysis);
     window.addEventListener("db-studio:open-spatial-governance", onOpenSpatialGov);
+    window.addEventListener("db-studio:open-ops-intel", onOpenOpsIntel);
     window.addEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -159,6 +163,7 @@ export default function Phase3Launcher() {
       window.removeEventListener("db-studio:open-task-center", onOpenTaskCenter);
       window.removeEventListener("db-studio:open-result-analysis", onOpenAnalysis);
       window.removeEventListener("db-studio:open-spatial-governance", onOpenSpatialGov);
+      window.removeEventListener("db-studio:open-ops-intel", onOpenOpsIntel);
       window.removeEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -227,6 +232,14 @@ export default function Phase3Launcher() {
       category: "gis",
       keywords: ["qa", "repair", "postgis", "质检", "修复", "空间治理"],
       execute: () => setSpatialGovOpen(true),
+    },
+    {
+      id: "tool:ops-intel",
+      title: "打开智能化与运维诊断中心 (D1-D5)",
+      subtitle: "数据库监控、远程运维关联、上下文 AI 诊断、团队配置包 v2",
+      category: "remote",
+      keywords: ["monitor", "explain", "ai", "ops", "team", "监控", "诊断", "团队配置"],
+      execute: () => setOpsIntelOpen(true),
     },
     {
       id: "tool:spatial-harness",
@@ -576,6 +589,21 @@ export default function Phase3Launcher() {
         onInsertSqlDraft={(draft) => {
           useWorkspaceStore.getState().setSql(draft);
           window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
+        }}
+      />
+      <OpsIntelDrawer
+        open={opsIntelOpen}
+        onClose={() => setOpsIntelOpen(false)}
+        connectionId={activeId}
+        connectionName={selected?.name}
+        engine={selected?.engine}
+        activeSql={useWorkspaceStore.getState().sql}
+        onInsertSqlDraft={(draft) => {
+          useWorkspaceStore.getState().setSql(draft);
+          window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
+        }}
+        onOpenNetDiag={(host, port, label) => {
+          useWorkspaceStore.getState().openNetDiag(host, port, label, true);
         }}
       />
     </>
