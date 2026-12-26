@@ -9,6 +9,7 @@
 pub mod analytics;
 pub mod remote;
 pub mod snippets;
+pub mod spatial_governance;
 pub mod workbench;
 
 use std::path::{Path, PathBuf};

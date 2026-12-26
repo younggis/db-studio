@@ -12,6 +12,8 @@ import CommandPaletteModal from "./phase1/CommandPaletteModal";
 import TaskCenterDrawer, { TaskCenterStatusBadge } from "./phase1/TaskCenterDrawer";
 import ResultAnalysisDrawer from "./phase2/ResultAnalysisDrawer";
 import type { PinnedResultSnapshot } from "./phase2/result-diff";
+import SpatialGovernanceDrawer from "./phase3/SpatialGovernanceDrawer";
+import type { SpatialFeatureRecord } from "./phase3/spatial-sync";
 import { loadCommandPaletteConfig, matchesConfiguredShortcut, type CommandItem } from "./phase1/command-palette";
 import { loadRecentObjects } from "./phase1/high-freq-actions";
 import { taskCenterStore } from "./phase1/task-center";
@@ -115,6 +117,8 @@ export default function Phase3Launcher() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [analysisDrawerOpen, setAnalysisDrawerOpen] = useState(false);
   const [pinnedSnapshots, setPinnedSnapshots] = useState<PinnedResultSnapshot[]>([]);
+  const [spatialGovOpen, setSpatialGovOpen] = useState(false);
+  const [spatialGovFeatures, setSpatialGovFeatures] = useState<SpatialFeatureRecord[]>([]);
   const [paletteShortcut, setPaletteShortcut] = useState(() => loadCommandPaletteConfig().shortcut);
 
   useEffect(() => {
@@ -125,6 +129,11 @@ export default function Phase3Launcher() {
     const onOpenPalette = () => setCommandPaletteOpen(true);
     const onOpenTaskCenter = () => taskCenterStore.getState().setDrawerOpen(true);
     const onOpenAnalysis = () => setAnalysisDrawerOpen(true);
+    const onOpenSpatialGov = (event: Event) => {
+      const detail = (event as CustomEvent<SpatialFeatureRecord[] | undefined>).detail;
+      if (Array.isArray(detail)) setSpatialGovFeatures(detail);
+      setSpatialGovOpen(true);
+    };
     const onPinSnapshot = (event: Event) => {
       const snap = (event as CustomEvent<PinnedResultSnapshot>).detail;
       if (snap && snap.resultId) {
@@ -141,6 +150,7 @@ export default function Phase3Launcher() {
     window.addEventListener("db-studio:open-command-palette", onOpenPalette);
     window.addEventListener("db-studio:open-task-center", onOpenTaskCenter);
     window.addEventListener("db-studio:open-result-analysis", onOpenAnalysis);
+    window.addEventListener("db-studio:open-spatial-governance", onOpenSpatialGov);
     window.addEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -148,6 +158,7 @@ export default function Phase3Launcher() {
       window.removeEventListener("db-studio:open-command-palette", onOpenPalette);
       window.removeEventListener("db-studio:open-task-center", onOpenTaskCenter);
       window.removeEventListener("db-studio:open-result-analysis", onOpenAnalysis);
+      window.removeEventListener("db-studio:open-spatial-governance", onOpenSpatialGov);
       window.removeEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -208,6 +219,14 @@ export default function Phase3Launcher() {
       category: "tool",
       keywords: ["diff", "profile", "param", "csv", "对比", "画像", "快照", "参数"],
       execute: () => setAnalysisDrawerOpen(true),
+    },
+    {
+      id: "tool:spatial-governance",
+      title: "打开 GIS 空间数据治理 (C1-C5)",
+      subtitle: "空间质检、修复预览与复检、地图生成 PostGIS SQL 草稿",
+      category: "gis",
+      keywords: ["qa", "repair", "postgis", "质检", "修复", "空间治理"],
+      execute: () => setSpatialGovOpen(true),
     },
     {
       id: "tool:spatial-harness",
@@ -545,6 +564,15 @@ export default function Phase3Launcher() {
         onClose={() => setAnalysisDrawerOpen(false)}
         snapshots={pinnedSnapshots}
         activeSql={useWorkspaceStore.getState().sql}
+        onInsertSqlDraft={(draft) => {
+          useWorkspaceStore.getState().setSql(draft);
+          window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
+        }}
+      />
+      <SpatialGovernanceDrawer
+        open={spatialGovOpen}
+        onClose={() => setSpatialGovOpen(false)}
+        features={spatialGovFeatures}
         onInsertSqlDraft={(draft) => {
           useWorkspaceStore.getState().setSql(draft);
           window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
