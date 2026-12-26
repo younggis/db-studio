@@ -80,6 +80,8 @@ import { getWorkbenchPageState, subscribeWorkbenchPage } from "./dom-watch";
 import { selectShowSql, useWorkbenchPage } from "./dom-watch-react";
 import { buildExplainSql, buildKillSessionSql, buildListSessionsSql, extractSessionId, parseExplainResult } from "./workbench-parity";
 import { enforceInactiveTabResultBudget } from "./tab-result-budget";
+import { formatValuesAsInClause, parseSqlErrorLocation, sanitizeErrorForCopy } from "./phase1/high-freq-actions";
+import { taskCenterStore } from "./phase1/task-center";
 
 const RESULT_PAGINATION = { pageSize: 100, showSizeChanger: false, size: "small" as const };
 const INSPECTOR_COLUMNS = [
@@ -2267,7 +2269,7 @@ export default function SqlWorkbenchPage() {
   }
 
   // Copy selected cells to clipboard (Navicat-style formats)
-  const handleCopy = useCallback(async (format: 'plain' | 'csv' | 'csv-headers' | 'json' | 'insert') => {
+  const handleCopy = useCallback(async (format: 'plain' | 'csv' | 'csv-headers' | 'json' | 'insert' | 'in-clause') => {
     if (!result || selectedCells.size === 0) return;
 
     try {
@@ -2282,18 +2284,28 @@ export default function SqlWorkbenchPage() {
 
       const selectedCols = getSelectedColumnIndices().map((i) => result.columns[i] ?? '');
       let text = '';
+      let note: string | undefined;
       switch (format) {
         case 'plain':       text = formatSelectionAsPlainText(data); break;
         case 'csv':         text = formatSelectionAsCsv(data, false); break;
         case 'csv-headers': text = formatSelectionAsCsv(data, true, selectedCols); break;
         case 'json':        text = formatSelectionAsJson(data, selectedCols); break;
         case 'insert':      text = formatSelectionAsInsert(data, selectedCols, 'table'); break;
+        case 'in-clause': {
+          const flatValues = data.flat();
+          const inRes = formatValuesAsInClause(flatValues, {
+            columnName: selectedCols.length === 1 ? selectedCols[0] : undefined,
+          });
+          text = inRes.sql;
+          note = inRes.note;
+          break;
+        }
       }
 
       await copyTextWithFallback(text);
-      message.success(`已复制 ${stats.rowCount} 行 × ${stats.colCount} 列`);
+      message.success(note ? `已复制 IN 条件（${note}）` : `已复制 ${stats.rowCount} 行 × ${stats.colCount} 列`);
     } catch (cause) {
-      message.error(`复制失败：${cause instanceof Error ? cause.message : String(cause)}`);
+      message.error(`复制失败：${sanitizeErrorForCopy(cause instanceof Error ? cause.message : String(cause))}`);
     }
   }, [result, selectedCells, getSelectedData, getSelectedColumnIndices]);
 

@@ -32,6 +32,8 @@ mod sql_format;
 mod sql_highlight;
 mod theme;
 mod vector_search;
+#[allow(dead_code)]
+mod workbench_p1;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};

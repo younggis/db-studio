@@ -7,7 +7,12 @@ import { createPortal } from "react-dom";
 import { useMonaco } from "@monaco-editor/react";
 import { Dropdown, type MenuProps } from "antd";
 import { WbToolButton } from "./workbench/Workbench";
-import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, Braces, ChevronDown, Database, DatabaseZap, GitCompareArrows, ListTree, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";
+import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, Braces, ChevronDown, Command, Database, DatabaseZap, GitCompareArrows, ListTree, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";
+import CommandPaletteModal from "./phase1/CommandPaletteModal";
+import TaskCenterDrawer, { TaskCenterStatusBadge } from "./phase1/TaskCenterDrawer";
+import { loadCommandPaletteConfig, matchesConfiguredShortcut, type CommandItem } from "./phase1/command-palette";
+import { loadRecentObjects } from "./phase1/high-freq-actions";
+import { taskCenterStore } from "./phase1/task-center";
 import SpatialIndexPanel from "./SpatialIndexPanel";
 import LayerHealthPanel from "./LayerHealthPanel";
 import BackupPanel from "./BackupPanel";
@@ -105,6 +110,191 @@ export default function Phase3Launcher() {
 
   const openSpatialIndex = useCallback(() => { if (activeId) setPanel("spatial-index"); }, [activeId]);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [paletteShortcut, setPaletteShortcut] = useState(() => loadCommandPaletteConfig().shortcut);
+
+  useEffect(() => {
+    const onShortcutChanged = (event: Event) => {
+      const next = (event as CustomEvent<string>).detail;
+      if (typeof next === "string" && next.trim()) setPaletteShortcut(next.trim());
+    };
+    const onOpenPalette = () => setCommandPaletteOpen(true);
+    const onOpenTaskCenter = () => taskCenterStore.getState().setDrawerOpen(true);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (matchesConfiguredShortcut(event, paletteShortcut)) {
+        event.preventDefault();
+        setCommandPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("db-studio:command-palette-shortcut-changed", onShortcutChanged);
+    window.addEventListener("db-studio:open-command-palette", onOpenPalette);
+    window.addEventListener("db-studio:open-task-center", onOpenTaskCenter);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("db-studio:command-palette-shortcut-changed", onShortcutChanged);
+      window.removeEventListener("db-studio:open-command-palette", onOpenPalette);
+      window.removeEventListener("db-studio:open-task-center", onOpenTaskCenter);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [paletteShortcut]);
+
+  const paletteCommands: CommandItem[] = [
+    {
+      id: "nav:sql",
+      title: "切换到 SQL 查询工作台",
+      subtitle: "编辑与执行 SQL、查看结果与空间预览",
+      category: "action",
+      keywords: ["sql", "query", "查询"],
+      execute: () => useWorkspaceStore.getState().setPage("query"),
+    },
+    {
+      id: "nav:gis",
+      title: "进入 GIS 数据交换",
+      subtitle: "矢量导入、导出、格式转换、跨库迁移",
+      category: "gis",
+      keywords: ["gis", "shapefile", "geojson", "导入", "导出", "转换", "迁移"],
+      execute: () => useWorkspaceStore.getState().setPage("gis"),
+    },
+    {
+      id: "nav:mongo",
+      title: "切换到 MongoDB 文档工作台",
+      category: "action",
+      keywords: ["mongo", "document", "集合"],
+      execute: () => useWorkspaceStore.getState().setPage("mongo"),
+    },
+    {
+      id: "nav:remote",
+      title: "打开远程终端 / FTP",
+      subtitle: "SSH 终端与 SFTP/FTP 文件传输",
+      category: "remote",
+      keywords: ["ssh", "ftp", "sftp", "remote", "远程"],
+      execute: () => useWorkspaceStore.getState().setPage("remote"),
+    },
+    {
+      id: "nav:netdiag",
+      title: "打开网络诊断",
+      subtitle: "TCP / DNS / TLS / HTTP 连通性排查",
+      category: "remote",
+      keywords: ["netdiag", "ping", "tcp", "dns", "网络"],
+      execute: () => useWorkspaceStore.getState().setPage("netdiag"),
+    },
+    {
+      id: "tool:task-center",
+      title: "打开后台任务中心",
+      subtitle: "查看运行中任务、日志、输出产物与取消操作",
+      category: "tool",
+      keywords: ["task", "export", "任务", "后台"],
+      execute: () => taskCenterStore.getState().setDrawerOpen(true),
+    },
+    {
+      id: "tool:spatial-harness",
+      title: "打开 Spatial Harness 空间智能工作台",
+      category: "gis",
+      keywords: ["harness", "ai", "gis", "空间智能"],
+      execute: () => {
+        const current = useWorkspaceStore.getState().page;
+        if (current === "remote" || current === "netdiag") useWorkspaceStore.getState().setPage("query");
+        window.dispatchEvent(new CustomEvent("db-studio:open-spatial-harness"));
+      },
+    },
+    {
+      id: "tool:backup",
+      title: "逻辑备份与 SQL 恢复",
+      category: "tool",
+      requiresConnection: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : selected?.engine === "mongodb" ? "MongoDB 请使用文档工作台导出" : undefined,
+      execute: () => setPanel("backup"),
+    },
+    {
+      id: "tool:schema-sync",
+      title: "结构同步（Schema 对比）",
+      category: "tool",
+      requiresConnection: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : selected?.engine === "mongodb" ? "MongoDB 不支持 SQL 结构同步" : undefined,
+      execute: () => setPanel("schema-sync"),
+    },
+    {
+      id: "tool:data-sync",
+      title: "跨库数据同步",
+      category: "tool",
+      requiresConnection: true,
+      dangerous: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : selected?.engine === "mongodb" ? "MongoDB 不支持 SQL 数据同步" : undefined,
+      execute: () => setPanel("data-sync"),
+    },
+    {
+      id: "tool:table-designer",
+      title: "表结构设计器",
+      category: "tool",
+      requiresConnection: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : selected?.engine === "mongodb" ? "MongoDB 不支持 SQL 表设计器" : undefined,
+      execute: () => setPanel("table-designer"),
+    },
+    {
+      id: "tool:spatial-index",
+      title: "空间索引诊断",
+      category: "gis",
+      requiresConnection: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : undefined,
+      execute: () => setPanel("spatial-index"),
+    },
+    {
+      id: "tool:layer-health",
+      title: "矢量图层体检",
+      category: "gis",
+      execute: () => void openLayerHealth(),
+    },
+    {
+      id: "tool:sessions",
+      title: "活动会话监控",
+      category: "tool",
+      requiresConnection: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : undefined,
+      execute: () => window.dispatchEvent(new CustomEvent("db-studio:open-sessions")),
+    },
+    {
+      id: "tool:explain",
+      title: "分析当前 SQL 执行计划",
+      category: "tool",
+      requiresConnection: true,
+      disabledReason: !activeId ? "请先在左侧选择一个数据库连接" : undefined,
+      execute: () => window.dispatchEvent(new CustomEvent("db-studio:open-explain")),
+    },
+    {
+      id: "tool:team-diagnostics",
+      title: "安全审计与团队配置包",
+      category: "tool",
+      execute: () => setPanel("team-diagnostics"),
+    },
+    {
+      id: "tool:toggle-theme",
+      title: dark ? "切换浅色主题" : "切换深色护眼主题",
+      category: "action",
+      execute: () => toggleTheme(),
+    },
+    ...connections.map((conn): CommandItem => ({
+      id: `conn:${conn.id}`,
+      title: `连接：${conn.name}`,
+      subtitle: `${conn.engine} · 切换到此连接`,
+      category: "connection",
+      keywords: [conn.name, conn.engine],
+      execute: () => {
+        setActiveId(conn.id);
+        window.dispatchEvent(new CustomEvent("db-studio:select-connection", { detail: conn.id }));
+      },
+    })),
+    ...loadRecentObjects().slice(0, 15).map((obj): CommandItem => ({
+      id: `obj:${obj.key}`,
+      title: `${obj.favorite ? "★ " : ""}${obj.schema ? `${obj.schema}.` : ""}${obj.name}`,
+      subtitle: `${obj.connectionName ?? obj.connectionId} · ${obj.objectType}`,
+      category: "object",
+      keywords: [obj.name, obj.schema, obj.objectType],
+      execute: () => {
+        useWorkspaceStore.getState().setPage("query");
+        window.dispatchEvent(new CustomEvent("db-studio:open-object", { detail: obj }));
+      },
+    })),
+  ];
 
   const moreMenuItems: MenuProps["items"] = [
     { key: "spatial-harness", icon: <Sparkles size={14} />, label: "Spatial Harness" },
@@ -187,6 +377,8 @@ export default function Phase3Launcher() {
           <span className="phase3-tool-group" role="group" aria-label="自动化和分析">
           <WbToolButton label="自动化" ariaLabel="自动化调度" tooltip="定时备份与 SQL 任务" icon={<AlarmClock size={14} />} onClick={() => setPanel("automation")} />
           <WbToolButton label="图表" ariaLabel="BI 图表" tooltip="查询结果图表与仪表盘" icon={<BarChart3 size={14} />} onClick={() => setPanel("bi")} />
+          <WbToolButton label="命令" ariaLabel="全局命令面板" tooltip={`打开全局命令面板 (${paletteShortcut})`} icon={<Command size={14} />} onClick={() => setCommandPaletteOpen(true)} />
+          <TaskCenterStatusBadge />
           <WbToolButton label="审计与诊断" ariaLabel="安全审计与团队配置" tooltip="查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包" icon={<ShieldCheck size={14} />} onClick={() => setPanel("team-diagnostics")} />
           <Dropdown
             menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
@@ -319,6 +511,12 @@ export default function Phase3Launcher() {
           onClose={() => setPanel(null)}
         />
       )}
+      <CommandPaletteModal
+        open={commandPaletteOpen}
+        commands={paletteCommands}
+        onClose={() => setCommandPaletteOpen(false)}
+      />
+      <TaskCenterDrawer />
     </>
   );
 }

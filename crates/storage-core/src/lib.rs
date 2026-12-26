@@ -8,6 +8,7 @@
 
 pub mod remote;
 pub mod snippets;
+pub mod workbench;
 
 use std::path::{Path, PathBuf};
 

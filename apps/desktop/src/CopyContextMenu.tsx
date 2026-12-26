@@ -7,7 +7,7 @@ export interface CopyContextMenuProps {
     rowCount: number;
     colCount: number;
   };
-  onCopy: (format: 'plain' | 'csv' | 'csv-headers' | 'json' | 'insert') => void;
+  onCopy: (format: 'plain' | 'csv' | 'csv-headers' | 'json' | 'insert' | 'in-clause') => void;
   onCopyWithHeaders: () => void;
   onCopyHeadersOnly: () => void;
   onCopyCell: () => void;
@@ -92,6 +92,12 @@ export default function CopyContextMenu({
         label: '复制为 INSERT 语句',
         icon: <Code size={13} />,
         onClick: () => onCopy('insert'),
+      },
+      {
+        key: 'copy-in-clause',
+        label: '复制为 SQL IN (...) 条件',
+        icon: <Code size={13} />,
+        onClick: () => onCopy('in-clause'),
       },
     );
   }
