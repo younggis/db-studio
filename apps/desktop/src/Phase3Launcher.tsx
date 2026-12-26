@@ -10,6 +10,8 @@ import { WbToolButton } from "./workbench/Workbench";
 import { Activity, AlarmClock, ArchiveRestore, BarChart3, Blocks, Braces, ChevronDown, Command, Database, DatabaseZap, GitCompareArrows, ListTree, Map as MapIcon, Moon, PlayCircle, Printer, Radar, ScanSearch, Settings2, Share2, Shield, ShieldCheck, Sparkles, Sun, TableProperties, TerminalSquare } from "lucide-react";
 import CommandPaletteModal from "./phase1/CommandPaletteModal";
 import TaskCenterDrawer, { TaskCenterStatusBadge } from "./phase1/TaskCenterDrawer";
+import ResultAnalysisDrawer from "./phase2/ResultAnalysisDrawer";
+import type { PinnedResultSnapshot } from "./phase2/result-diff";
 import { loadCommandPaletteConfig, matchesConfiguredShortcut, type CommandItem } from "./phase1/command-palette";
 import { loadRecentObjects } from "./phase1/high-freq-actions";
 import { taskCenterStore } from "./phase1/task-center";
@@ -111,6 +113,8 @@ export default function Phase3Launcher() {
   const openSpatialIndex = useCallback(() => { if (activeId) setPanel("spatial-index"); }, [activeId]);
   const [moreOpen, setMoreOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [analysisDrawerOpen, setAnalysisDrawerOpen] = useState(false);
+  const [pinnedSnapshots, setPinnedSnapshots] = useState<PinnedResultSnapshot[]>([]);
   const [paletteShortcut, setPaletteShortcut] = useState(() => loadCommandPaletteConfig().shortcut);
 
   useEffect(() => {
@@ -120,6 +124,13 @@ export default function Phase3Launcher() {
     };
     const onOpenPalette = () => setCommandPaletteOpen(true);
     const onOpenTaskCenter = () => taskCenterStore.getState().setDrawerOpen(true);
+    const onOpenAnalysis = () => setAnalysisDrawerOpen(true);
+    const onPinSnapshot = (event: Event) => {
+      const snap = (event as CustomEvent<PinnedResultSnapshot>).detail;
+      if (snap && snap.resultId) {
+        setPinnedSnapshots((prev) => [snap, ...prev.filter((p) => p.resultId !== snap.resultId)].slice(0, 12));
+      }
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (matchesConfiguredShortcut(event, paletteShortcut)) {
         event.preventDefault();
@@ -129,11 +140,15 @@ export default function Phase3Launcher() {
     window.addEventListener("db-studio:command-palette-shortcut-changed", onShortcutChanged);
     window.addEventListener("db-studio:open-command-palette", onOpenPalette);
     window.addEventListener("db-studio:open-task-center", onOpenTaskCenter);
+    window.addEventListener("db-studio:open-result-analysis", onOpenAnalysis);
+    window.addEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("db-studio:command-palette-shortcut-changed", onShortcutChanged);
       window.removeEventListener("db-studio:open-command-palette", onOpenPalette);
       window.removeEventListener("db-studio:open-task-center", onOpenTaskCenter);
+      window.removeEventListener("db-studio:open-result-analysis", onOpenAnalysis);
+      window.removeEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
       window.removeEventListener("keydown", onKeyDown);
     };
   }, [paletteShortcut]);
@@ -185,6 +200,14 @@ export default function Phase3Launcher() {
       category: "tool",
       keywords: ["task", "export", "任务", "后台"],
       execute: () => taskCenterStore.getState().setDrawerOpen(true),
+    },
+    {
+      id: "tool:result-analysis",
+      title: "打开数据分析与快照对比 (B1-B4)",
+      subtitle: "结果快照对比、列画像、参数化 SQL 与本地 CSV 关联",
+      category: "tool",
+      keywords: ["diff", "profile", "param", "csv", "对比", "画像", "快照", "参数"],
+      execute: () => setAnalysisDrawerOpen(true),
     },
     {
       id: "tool:spatial-harness",
@@ -517,6 +540,16 @@ export default function Phase3Launcher() {
         onClose={() => setCommandPaletteOpen(false)}
       />
       <TaskCenterDrawer />
+      <ResultAnalysisDrawer
+        open={analysisDrawerOpen}
+        onClose={() => setAnalysisDrawerOpen(false)}
+        snapshots={pinnedSnapshots}
+        activeSql={useWorkspaceStore.getState().sql}
+        onInsertSqlDraft={(draft) => {
+          useWorkspaceStore.getState().setSql(draft);
+          window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
+        }}
+      />
     </>
   );
 }

@@ -6,6 +6,7 @@
 //! - Security / operation audit log
 //! - AI model settings & basemap preferences
 
+pub mod analytics;
 pub mod remote;
 pub mod snippets;
 pub mod workbench;
