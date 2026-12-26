@@ -11,6 +11,12 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use crate::native_gis_agent::NativeGisAgentManager;
+use ai_core::{
+    chat_completion, classify_sql_risk, retrieve_relevant_tables, test_chat_connection,
+    test_embedding_connection, test_rerank_connection, ChatMessage, EmbeddingProbeConfig,
+    RerankProbeConfig, SchemaDoc, SqlRisk,
+};
 use chrono::Utc;
 use db_core::QueryResult;
 use gis_agent::{all_tool_descriptors, implemented_tool_descriptors, RiskLevel};
@@ -31,8 +37,10 @@ pub type NativeReply = Result<InvokeResponseBody, String>;
 
 pub struct NativeState {
     pub store: Arc<LocalStore>,
+    pub gis_agent: NativeGisAgentManager,
     active_queries: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     cached_results: Mutex<HashMap<String, QueryResult>>,
+    schema_indexes: Mutex<HashMap<String, Vec<SchemaDoc>>>,
 }
 
 impl NativeState {
@@ -41,8 +49,10 @@ impl NativeState {
             .unwrap_or_else(|_| LocalStore::open(LocalStore::default_dir()).expect("open local store"));
         Self {
             store: Arc::new(store),
+            gis_agent: NativeGisAgentManager::new(),
             active_queries: Mutex::new(HashMap::new()),
             cached_results: Mutex::new(HashMap::new()),
+            schema_indexes: Mutex::new(HashMap::new()),
         }
     }
 
@@ -115,6 +125,10 @@ fn supported_channels() -> Vec<&'static str> {
         "query-history:favorite:remove",
         "ai:settings:get",
         "ai:settings:save",
+        "ai:model:test",
+        "ai:schema-index:build",
+        "ai:schema-index:clear",
+        "ai:assistant:run",
         "basemaps:list",
         "basemaps:save",
         "automation:list",
@@ -124,7 +138,44 @@ fn supported_channels() -> Vec<&'static str> {
         "bi:save",
         "bi:remove",
         "audit:list",
+        "mongo:find",
+        "mongo:aggregate",
+        "mongo:delete-document",
+        "mongo:replace-document",
+        "backup:create",
+        "backup:restore",
+        "sync:preview",
+        "sync:apply",
+        "designer:preview",
+        "designer:apply",
+        "gis:edit-load-db-table",
+        "gis:edit-load-db-query",
+        "gis:edit-save-db-new",
+        "gis:edit-write-db-back",
         "gis-agent:runtime",
+        "gis-agent:session:create",
+        "gis-agent:session:add-files",
+        "gis-agent:session:add-geojson",
+        "gis-agent:session:add-postgis-table",
+        "gis-agent:session:authorize-connection",
+        "gis-agent:session:revoke-connection",
+        "gis-agent:session:preview-layer",
+        "gis-agent:session:export-layer",
+        "gis-agent:session:get",
+        "gis-agent:session:close",
+        "gis-agent:run:start",
+        "gis-agent:run:resolve-checkpoint",
+        "gis-agent:run:pause",
+        "gis-agent:run:steer",
+        "gis-agent:run:abort",
+        "gis-agent:run:events",
+        "gis-agent:run:snapshot",
+        "gis-agent:run:export-log",
+        "gis-agent:template:save",
+        "gis-agent:template:list",
+        "gis-agent:template:get",
+        "gis-agent:template:delete",
+        "gis-agent:template:run",
     ]
 }
 
@@ -528,6 +579,598 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 "tools": implemented,
             }))
         }
+        "gis-agent:session:create" => {
+            let opts = args.first().cloned().unwrap_or(json!({}));
+            ok_json(state.gis_agent.create_session(&opts))
+        }
+        "gis-agent:session:add-files" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let files = args.get(1).and_then(Value::as_array).ok_or("缺少 files")?;
+            ok_json(state.gis_agent.add_files(sid, files)?)
+        }
+        "gis-agent:session:add-geojson" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let opts = args.get(1).ok_or("缺少 GeoJSON 参数")?;
+            let filename = opts.get("filename").and_then(Value::as_str).unwrap_or("layer.geojson");
+            let content = opts.get("content").and_then(Value::as_str).ok_or("缺少 content")?;
+            ok_json(state.gis_agent.add_geojson(sid, filename, content)?)
+        }
+        "gis-agent:session:add-postgis-table" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let opts = args.get(1).ok_or("缺少 PostGIS 参数")?;
+            ok_json(state.gis_agent.add_postgis_table(sid, opts)?)
+        }
+        "gis-agent:session:authorize-connection" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let opts = args.get(1).ok_or("缺少授权参数")?;
+            ok_json(state.gis_agent.authorize_connection(sid, opts)?)
+        }
+        "gis-agent:session:revoke-connection" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let cid = args.get(1).and_then(Value::as_str).ok_or("缺少 connectionId")?;
+            ok_json(state.gis_agent.revoke_connection(sid, cid)?)
+        }
+        "gis-agent:session:preview-layer" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let handle = args.get(1).and_then(Value::as_str).ok_or("缺少图层句柄")?;
+            let limit = args
+                .get(2)
+                .and_then(|v| v.get("limit"))
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(WEB_PREVIEW_MAX_ROWS);
+            ok_json(state.gis_agent.preview_layer(sid, handle, limit)?)
+        }
+        "gis-agent:session:export-layer" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            let handle = args.get(1).and_then(Value::as_str).ok_or("缺少图层句柄")?;
+            ok_json(state.gis_agent.export_layer(sid, handle)?)
+        }
+        "gis-agent:session:get" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            ok_json(state.gis_agent.get_session(sid)?)
+        }
+        "gis-agent:session:close" => {
+            let sid = args.first().and_then(Value::as_str).ok_or("缺少 sessionId")?;
+            ok_json(state.gis_agent.close_session(sid))
+        }
+        "gis-agent:run:start" => {
+            let opts = args.first().ok_or("缺少运行参数")?;
+            ok_json(state.gis_agent.start_run(opts)?)
+        }
+        "gis-agent:run:resolve-checkpoint" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            let cid = args.get(1).and_then(Value::as_str).ok_or("缺少 checkpointId")?;
+            let decision = args.get(2).cloned().unwrap_or(json!({}));
+            ok_json(state.gis_agent.resolve_checkpoint(rid, cid, &decision)?)
+        }
+        "gis-agent:run:pause" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            ok_json(state.gis_agent.update_run_status(rid, "paused", "run_paused", None)?)
+        }
+        "gis-agent:run:steer" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            let note = args.get(1).and_then(Value::as_str).unwrap_or("");
+            ok_json(state.gis_agent.update_run_status(rid, "running", "run_steered", Some(note))?)
+        }
+        "gis-agent:run:abort" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            let reason = args.get(1).and_then(Value::as_str);
+            ok_json(state.gis_agent.update_run_status(rid, "aborted", "run_aborted", reason)?)
+        }
+        "gis-agent:run:events" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            ok_json(state.gis_agent.run_events(rid)?)
+        }
+        "gis-agent:run:snapshot" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            ok_json(state.gis_agent.run_snapshot(rid)?)
+        }
+        "gis-agent:run:export-log" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            let fmt = args.get(1).and_then(Value::as_str).unwrap_or("json");
+            ok_json(state.gis_agent.export_run_log(rid, fmt)?)
+        }
+        "gis-agent:template:save" => {
+            let rid = args.first().and_then(Value::as_str).ok_or("缺少 runId")?;
+            let meta = args.get(1).cloned().unwrap_or(json!({}));
+            ok_json(state.gis_agent.save_template(rid, &meta)?)
+        }
+        "gis-agent:template:list" => ok_json(state.gis_agent.list_templates()),
+        "gis-agent:template:get" => {
+            let id = args.first().and_then(Value::as_str).ok_or("缺少模板 ID")?;
+            ok_json(state.gis_agent.get_template(id)?)
+        }
+        "gis-agent:template:delete" => {
+            let id = args.first().and_then(Value::as_str).ok_or("缺少模板 ID")?;
+            ok_json(state.gis_agent.delete_template(id))
+        }
+        "gis-agent:template:run" => {
+            let opts = args.first().ok_or("缺少模板运行参数")?;
+            ok_json(state.gis_agent.run_template(opts)?)
+        }
+
+        // ---------------- MongoDB Workbench ----------------
+        "mongo:find" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let opts = args.get(3).cloned().unwrap_or(json!({}));
+            let to_json_str = |k: &str, default: &str| {
+                opts.get(k)
+                    .map(|v| if let Some(s) = v.as_str() { s.to_owned() } else { v.to_string() })
+                    .unwrap_or_else(|| default.to_owned())
+            };
+            let skip = opts.get("skip").and_then(Value::as_u64).unwrap_or(0) as usize;
+            let limit = opts
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).min(WEB_PREVIEW_MAX_ROWS))
+                .unwrap_or(100);
+            let profile = state.find_connection(conn_id)?;
+            let res = db_core::mongodb::find_documents(
+                &profile,
+                db,
+                coll,
+                &to_json_str("filter", "{}"),
+                &to_json_str("projection", "{}"),
+                &to_json_str("sort", "{}"),
+                skip,
+                limit,
+            )
+            .await
+            .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "mongo:aggregate" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let pipeline = args.get(3).cloned().unwrap_or(json!([]));
+            let pipeline_str = if let Some(s) = pipeline.as_str() {
+                s.to_owned()
+            } else {
+                pipeline.to_string()
+            };
+            let profile = state.find_connection(conn_id)?;
+            let res = db_core::mongodb::aggregate_documents(&profile, db, coll, &pipeline_str)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "mongo:delete-document" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let filter_json = args.get(3).and_then(Value::as_str).ok_or("缺少过滤条件")?;
+            let profile = state.find_connection(conn_id)?;
+            let deleted = db_core::mongodb::delete_document(&profile, db, coll, filter_json)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "deletedCount": deleted }))
+        }
+        "mongo:replace-document" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let db = args.get(1).and_then(Value::as_str).ok_or("缺少数据库名")?;
+            let coll = args.get(2).and_then(Value::as_str).ok_or("缺少集合名")?;
+            let filter_json = args.get(3).and_then(Value::as_str).ok_or("缺少过滤条件")?;
+            let doc_json = args.get(4).and_then(Value::as_str).ok_or("缺少替换文档")?;
+            let profile = state.find_connection(conn_id)?;
+            let modified = db_core::mongodb::replace_document(&profile, db, coll, filter_json, doc_json)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "modifiedCount": modified }))
+        }
+
+        // ---------------- Backup / Sync / Designer ----------------
+        "backup:create" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let opts = args.get(2).cloned().unwrap_or(json!({}));
+            let include_data = opts
+                .get("includeData")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let profile = state.find_connection(conn_id)?;
+            let tables: Vec<String> = match opts.get("tables").and_then(Value::as_array) {
+                Some(arr) if !arr.is_empty() => arr
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect(),
+                _ => db_core::list_tables(&profile, schema, 500)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|t| t.table_type != "view")
+                    .map(|t| t.name)
+                    .collect(),
+            };
+            let out_path = opts
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    std::env::temp_dir().join(format!("db-studio-backup-{}.sql", Uuid::new_v4().simple()))
+                });
+            let (table_count, row_count) =
+                db_core::backup::backup_tables_to_file(&profile, schema, &tables, include_data, &out_path)
+                    .await
+                    .map_err(|e| e.to_string())?;
+            let sql = std::fs::read_to_string(&out_path).unwrap_or_default();
+            ok_json(json!({
+                "ok": true,
+                "tableCount": table_count,
+                "rowCount": row_count,
+                "outputPath": out_path.to_string_lossy(),
+                "sql": sql,
+            }))
+        }
+        "backup:restore" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let script = args.get(1).and_then(Value::as_str).ok_or("缺少 SQL 备份脚本")?;
+            let schema = args.get(2).and_then(Value::as_str).unwrap_or("public");
+            let profile = state.find_connection(conn_id)?;
+            let count = db_core::backup::restore_backup_script(&profile, schema, script)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "executedStatements": count }))
+        }
+        "sync:preview" => {
+            let src_id = args.first().and_then(Value::as_str).ok_or("缺少源连接 ID")?;
+            let src_schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let tgt_id = args.get(2).and_then(Value::as_str).ok_or("缺少目标连接 ID")?;
+            let tgt_schema = args.get(3).and_then(Value::as_str).unwrap_or("public");
+            let include_drops = args
+                .get(4)
+                .and_then(|v| v.get("includeDrops"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let src_profile = state.find_connection(src_id)?;
+            let tgt_profile = state.find_connection(tgt_id)?;
+            let src_snap = db_core::schema_diff::capture_schema_snapshot(&src_profile, src_schema)
+                .await
+                .map_err(|e| e.to_string())?;
+            let tgt_snap = db_core::schema_diff::capture_schema_snapshot(&tgt_profile, tgt_schema)
+                .await
+                .map_err(|e| e.to_string())?;
+            let items = db_core::schema_diff::diff_tables_with_drops(
+                tgt_profile.engine,
+                &src_snap,
+                &tgt_snap,
+                include_drops,
+            );
+            ok_json(json!({ "ok": true, "items": items }))
+        }
+        "sync:apply" | "designer:apply" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let stmts = args.get(1).and_then(Value::as_array).ok_or("缺少 SQL 语句列表")?;
+            let script = stmts
+                .iter()
+                .filter_map(|v| v.get("sql").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join(";\n");
+            let profile = state.find_connection(conn_id)?;
+            let count = db_core::backup::execute_sql_script(&profile, &script)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(json!({ "ok": true, "executedStatements": count }))
+        }
+        "designer:preview" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let mode = args.get(2).and_then(Value::as_str).unwrap_or("create");
+            let spec = args.get(3).cloned().unwrap_or(json!({}));
+            let profile = state.find_connection(conn_id)?;
+            let table = spec
+                .get("table")
+                .and_then(Value::as_str)
+                .unwrap_or("new_table");
+            let cols = spec
+                .get("columns")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            let qtable = if schema.trim().is_empty() {
+                format!("\"{table}\"")
+            } else {
+                format!("\"{schema}\".\"{table}\"")
+            };
+            let statements: Vec<Value> = if mode == "create" {
+                let col_defs: Vec<String> = cols
+                    .iter()
+                    .filter_map(|c| {
+                        let name = c.get("name").and_then(Value::as_str)?;
+                        let dtype = c.get("dataType").and_then(Value::as_str).unwrap_or("text");
+                        let not_null = if c.get("nullable").and_then(Value::as_bool) == Some(false) {
+                            " NOT NULL"
+                        } else {
+                            ""
+                        };
+                        let pk = if c.get("primaryKey").and_then(Value::as_bool) == Some(true) {
+                            " PRIMARY KEY"
+                        } else {
+                            ""
+                        };
+                        Some(format!("\"{name}\" {dtype}{not_null}{pk}"))
+                    })
+                    .collect();
+                vec![json!({
+                    "sql": format!("CREATE TABLE {qtable} ({})", col_defs.join(", "))
+                })]
+            } else {
+                cols.iter()
+                    .filter_map(|c| {
+                        let name = c.get("name").and_then(Value::as_str)?;
+                        let dtype = c.get("dataType").and_then(Value::as_str).unwrap_or("text");
+                        Some(json!({
+                            "sql": format!("ALTER TABLE {qtable} ADD COLUMN IF NOT EXISTS \"{name}\" {dtype}")
+                        }))
+                    })
+                    .collect()
+            };
+            ok_json(json!({ "ok": true, "engine": profile.engine, "statements": statements }))
+        }
+
+        // ---------------- GIS Layer Editing (db-core::spatial_edit) ----------------
+        "gis:edit-load-db-table" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let opts = args.get(1).ok_or("缺少图层参数")?;
+            let schema = opts.get("schema").and_then(Value::as_str).unwrap_or("public");
+            let table = opts.get("table").and_then(Value::as_str).ok_or("缺少表名")?;
+            let geom_col = opts.get("geometryColumn").and_then(Value::as_str);
+            let limit = opts
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).min(WEB_PREVIEW_MAX_ROWS))
+                .unwrap_or(WEB_PREVIEW_MAX_ROWS);
+            let profile = state.find_connection(conn_id)?;
+            let layer = db_core::spatial_edit::load_spatial_table(&profile, schema, table, geom_col, limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(layer).map_err(|e| e.to_string())?)
+        }
+        "gis:edit-load-db-query" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let opts = args.get(1).ok_or("缺少查询参数")?;
+            let sql = opts.get("sql").and_then(Value::as_str).ok_or("缺少 SQL")?;
+            let geom_col = opts.get("geometryColumn").and_then(Value::as_str);
+            let limit = opts
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| (n as usize).min(WEB_PREVIEW_MAX_ROWS))
+                .unwrap_or(WEB_PREVIEW_MAX_ROWS);
+            let profile = state.find_connection(conn_id)?;
+            let layer = db_core::spatial_edit::load_spatial_query(&profile, sql, geom_col, limit)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(layer).map_err(|e| e.to_string())?)
+        }
+        "gis:edit-save-db-new" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let req_val = args.get(1).cloned().ok_or("缺少保存参数")?;
+            let req: db_core::spatial_edit::SaveSpatialTableRequest =
+                serde_json::from_value(req_val).map_err(|e| format!("参数格式无效：{e}"))?;
+            let profile = state.find_connection(conn_id)?;
+            let res = db_core::spatial_edit::save_layer_as_new_table(&profile, &req)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+        "gis:edit-write-db-back" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let req_val = args.get(1).cloned().ok_or("缺少回写参数")?;
+            let req: db_core::spatial_edit::WriteBackLayerDiffRequest =
+                serde_json::from_value(req_val).map_err(|e| format!("参数格式无效：{e}"))?;
+            let profile = state.find_connection(conn_id)?;
+            let res = db_core::spatial_edit::write_back_layer_diff(&profile, &req)
+                .await
+                .map_err(|e| e.to_string())?;
+            ok_json(serde_json::to_value(res).map_err(|e| e.to_string())?)
+        }
+
+        // ---------------- AI Model Test / Schema Index / Assistant ----------------
+        "ai:model:test" => {
+            let kind = args.first().and_then(Value::as_str).unwrap_or("chat");
+            let cfg = args.get(1).cloned().unwrap_or(Value::Object(Default::default()));
+            let saved = state.store.load_ai_settings().unwrap_or_default();
+            let str_or = |key: &str, fallback: &str| {
+                cfg.get(key)
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| fallback.to_owned())
+            };
+            let msg = match kind {
+                "embedding" => {
+                    let probe = EmbeddingProbeConfig {
+                        provider: str_or("provider", &saved.emb_provider),
+                        base_url: str_or("baseUrl", &saved.emb_base_url),
+                        model: str_or("model", &saved.emb_model),
+                        api_key: str_or("apiKey", &saved.emb_api_key),
+                        dimensions: cfg
+                            .get("dimensions")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as u32)
+                            .unwrap_or(saved.emb_dimensions),
+                        timeout_ms: cfg
+                            .get("timeoutMs")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(saved.emb_timeout_ms),
+                    };
+                    test_embedding_connection(&probe).await.map_err(|e| e.to_string())?
+                }
+                "rerank" => {
+                    let probe = RerankProbeConfig {
+                        provider: str_or("provider", &saved.rerank_provider),
+                        base_url: str_or("baseUrl", &saved.rerank_base_url),
+                        model: str_or("model", &saved.rerank_model),
+                        api_key: str_or("apiKey", &saved.rerank_api_key),
+                        timeout_ms: cfg
+                            .get("timeoutMs")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(saved.rerank_timeout_ms),
+                    };
+                    test_rerank_connection(&probe).await.map_err(|e| e.to_string())?
+                }
+                _ => {
+                    let mut settings = saved.clone();
+                    settings.base_url = str_or("baseUrl", &saved.base_url);
+                    settings.model = str_or("model", &saved.model);
+                    settings.api_key = str_or("apiKey", &saved.api_key);
+                    if let Some(t) = cfg.get("timeoutMs").and_then(Value::as_u64) {
+                        settings.timeout_ms = t;
+                    }
+                    test_chat_connection(&settings).await.map_err(|e| e.to_string())?
+                }
+            };
+            ok_json(json!({ "ok": true, "kind": kind, "message": msg }))
+        }
+        "ai:schema-index:build" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let tables: Vec<String> = args
+                .get(2)
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let profile = state.find_connection(conn_id)?;
+            let mut docs = Vec::new();
+            for table in tables {
+                let columns = db_core::list_columns(&profile, schema, &table)
+                    .await
+                    .map(|cols| cols.into_iter().map(|c| c.name).collect())
+                    .unwrap_or_default();
+                docs.push(SchemaDoc {
+                    schema: schema.to_owned(),
+                    table,
+                    columns,
+                });
+            }
+            let count = docs.len();
+            if let Ok(mut idx) = state.schema_indexes.lock() {
+                idx.insert(format!("{conn_id}::{schema}"), docs);
+            }
+            ok_json(json!({ "ok": true, "indexedTables": count, "schema": schema }))
+        }
+        "ai:schema-index:clear" => {
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            if let Ok(mut idx) = state.schema_indexes.lock() {
+                idx.remove(&format!("{conn_id}::{schema}"));
+            }
+            ok_json(json!({ "ok": true }))
+        }
+        "ai:assistant:run" => {
+            let payload = args.first().cloned().unwrap_or(Value::Null);
+            let request_id = payload
+                .get("requestId")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let conn_id = payload
+                .get("connectionId")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let task = payload
+                .get("task")
+                .and_then(Value::as_str)
+                .unwrap_or("ask");
+            let user_request = payload
+                .get("request")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let schema = payload
+                .get("schema")
+                .and_then(Value::as_str)
+                .unwrap_or("public");
+            let include_schema = payload
+                .get("includeSchema")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let model_id = payload.get("modelId").and_then(Value::as_str);
+
+            let mut settings = state.store.load_ai_settings().unwrap_or_default();
+            if let Some(mid) = model_id.filter(|s| !s.is_empty()) {
+                if let Some(found) = settings.chat_models.iter().find(|m| m.id == mid) {
+                    settings.base_url = found.base_url.clone();
+                    settings.model = found.model.clone();
+                    if !found.api_key.trim().is_empty() {
+                        settings.api_key = found.api_key.clone();
+                    }
+                    settings.timeout_ms = found.timeout_ms;
+                }
+            }
+
+            let mut context_parts = Vec::new();
+            let mut used_tables: Vec<String> = Vec::new();
+            if include_schema && !conn_id.is_empty() {
+                let key = format!("{conn_id}::{schema}");
+                let cached_docs = state
+                    .schema_indexes
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&key).cloned())
+                    .unwrap_or_default();
+                if !cached_docs.is_empty() {
+                    let hits = retrieve_relevant_tables(&cached_docs, user_request, 8);
+                    for h in hits {
+                        used_tables.push(format!("{}.{}", h.schema, h.table));
+                        context_parts.push(format!(
+                            "TABLE {}.{} ({})",
+                            h.schema,
+                            h.table,
+                            h.columns.join(", ")
+                        ));
+                    }
+                }
+            }
+            if let Some(sql) = payload.get("selectedSql").and_then(Value::as_str) {
+                context_parts.push(format!("SELECTED_SQL:\n{sql}"));
+            }
+            if let Some(plan) = payload.get("executionPlan").and_then(Value::as_str) {
+                context_parts.push(format!("EXECUTION_PLAN:\n{plan}"));
+            }
+            if let Some(err) = payload.get("error") {
+                context_parts.push(format!("ERROR:\n{err}"));
+            }
+
+            let system = format!(
+                "You are DB Studio AI SQL & GIS assistant (pure Rust backend). Task mode: {task}. Return concise, actionable guidance and SQL when appropriate."
+            );
+            let user_msg = if context_parts.is_empty() {
+                user_request.to_owned()
+            } else {
+                format!("{}\n\nUSER REQUEST:\n{}", context_parts.join("\n"), user_request)
+            };
+            let messages = vec![
+                ChatMessage { role: "system".into(), content: system },
+                ChatMessage { role: "user".into(), content: user_msg },
+            ];
+            let content = chat_completion(&settings, &messages)
+                .await
+                .map_err(|e| e.to_string())?;
+            let risk = match classify_sql_risk(&content) {
+                SqlRisk::ReadOnly => "read_only",
+                SqlRisk::Write => "write",
+                SqlRisk::Destructive => "destructive",
+            };
+            ok_json(json!({
+                "requestId": request_id,
+                "task": task,
+                "model": settings.model,
+                "content": content,
+                "risk": risk,
+                "usedTables": used_tables,
+                "backend": "rust",
+            }))
+        }
 
         other => Err(format!(
             "通道 `{other}` 已脱离 Node sidecar，当前原生 Rust 适配待补齐。"
@@ -673,5 +1316,116 @@ mod tests {
         assert_eq!(v["backend"], "rust");
         assert_eq!(v["implementedTools"], 63);
         assert_eq!(v["registeredTools"], 63);
+    }
+
+    #[tokio::test]
+    async fn spatial_harness_session_run_and_template_roundtrip() {
+        let state = temp_state("harness");
+        let created = dispatch(
+            &state,
+            "gis-agent:session:create",
+            &[json!({ "autoApproveTempSteps": true })],
+        )
+        .await
+        .unwrap();
+        let InvokeResponseBody::Json(raw) = created else { panic!("expected json") };
+        let sid = serde_json::from_str::<Value>(&raw).unwrap()["sessionId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let fc = json!({
+            "type": "FeatureCollection",
+            "features": [{
+                "type": "Feature",
+                "properties": { "name": "road-1" },
+                "geometry": { "type": "Point", "coordinates": [116.4, 39.9] }
+            }]
+        })
+        .to_string();
+        let added = dispatch(
+            &state,
+            "gis-agent:session:add-geojson",
+            &[json!(sid), json!({ "filename": "roads.geojson", "content": fc })],
+        )
+        .await
+        .unwrap();
+        let InvokeResponseBody::Json(raw_a) = added else { panic!("expected json") };
+        let av: Value = serde_json::from_str(&raw_a).unwrap();
+        assert_eq!(av["layers"][0]["handle"], "L1");
+        assert_eq!(av["layers"][0]["featureCount"], 1);
+
+        let started = dispatch(
+            &state,
+            "gis-agent:run:start",
+            &[json!({ "sessionId": sid, "prompt": "检查道路图层" })],
+        )
+        .await
+        .unwrap();
+        let InvokeResponseBody::Json(raw_r) = started else { panic!("expected json") };
+        let rid = serde_json::from_str::<Value>(&raw_r).unwrap()["runId"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let saved_tpl = dispatch(
+            &state,
+            "gis-agent:template:save",
+            &[json!(rid), json!({ "name": "质检模板", "description": "demo" })],
+        )
+        .await
+        .unwrap();
+        let InvokeResponseBody::Json(raw_t) = saved_tpl else { panic!("expected json") };
+        assert_eq!(serde_json::from_str::<Value>(&raw_t).unwrap()["name"], "质检模板");
+
+        let _ = dispatch(&state, "gis-agent:session:close", &[json!(sid)]).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn designer_preview_and_ai_schema_index_work_natively() {
+        let state = temp_state("groups");
+        let saved = dispatch(
+            &state,
+            "connections:save",
+            &[json!({ "name": "mem", "engine": "sqlite", "path": ":memory:" })],
+        )
+        .await
+        .unwrap();
+        let InvokeResponseBody::Json(raw) = saved else { panic!("expected json") };
+        let id = serde_json::from_str::<Value>(&raw).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+
+        let preview = dispatch(
+            &state,
+            "designer:preview",
+            &[
+                json!(id),
+                json!("main"),
+                json!("create"),
+                json!({
+                    "table": "parcels",
+                    "columns": [
+                        { "name": "id", "dataType": "INTEGER", "primaryKey": true, "nullable": false },
+                        { "name": "label", "dataType": "TEXT" }
+                    ]
+                }),
+            ],
+        )
+        .await
+        .unwrap();
+        let InvokeResponseBody::Json(raw_p) = preview else { panic!("expected json") };
+        let pv: Value = serde_json::from_str(&raw_p).unwrap();
+        assert!(pv["statements"][0]["sql"]
+            .as_str()
+            .unwrap()
+            .contains("CREATE TABLE \"main\".\"parcels\""));
+
+        let clear = dispatch(&state, "ai:schema-index:clear", &[json!(id), json!("main")])
+            .await
+            .unwrap();
+        let InvokeResponseBody::Json(raw_c) = clear else { panic!("expected json") };
+        assert_eq!(serde_json::from_str::<Value>(&raw_c).unwrap()["ok"], true);
     }
 }

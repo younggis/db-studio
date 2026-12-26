@@ -17,6 +17,7 @@ pub mod commands;
 pub mod dm8_commands;
 pub mod gis_commands;
 pub mod menu;
+pub mod native_gis_agent;
 pub mod native_ipc;
 pub mod netdiag_commands;
 pub mod print_commands;
