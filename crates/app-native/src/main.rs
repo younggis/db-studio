@@ -8203,30 +8203,21 @@ impl DbStudioNextApp {
                             if copy_event && shift_down {
                                 let ranges = combined_ranges(sel_bounds(sel_state), &extra_sel);
                                 if !ranges.is_empty() {
-                                    let (txt, label) = if extra_sel.is_empty() {
-                                        let (r0, r1, c0, c1) = ranges[0];
-                                        let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, true);
-                                        (txt, format!("已复制 {} 行 × {} 列（含表头）", r1 - r0 + 1, c1 - c0 + 1))
-                                    } else {
-                                        (sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, true), format!("已复制多选区 {} 格（含表头）", ranges.len()))
-                                    };
-                                    copy_status = Some((txt, label));
+                                    let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &ranges);
+                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, true);
+                                    copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列（含表头）")));
                                 } else {
                                     copy_status = Some((sql_drafts::format_result_tsv(qr, true), format!("已复制 {} 行（含表头）", qr.rows.len())));
                                 }
                             } else if copy_event {
                                 let ranges = combined_ranges(sel_bounds(sel_state), &extra_sel);
-                                if let Some(&(r0, r1, c0, c1)) = ranges.first() {
-                                    let (txt, label) = if extra_sel.is_empty() {
-                                        let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, false);
-                                        let label = if r0 == r1 && c0 == c1 {
-                                            "已复制单元格".into()
-                                        } else {
-                                            format!("已复制 {} 行 × {} 列 (TSV)", r1 - r0 + 1, c1 - c0 + 1)
-                                        };
-                                        (txt, label)
+                                if !ranges.is_empty() {
+                                    let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &ranges);
+                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, false);
+                                    let label = if rc == 1 && cc == 1 {
+                                        "已复制单元格".into()
                                     } else {
-                                        (sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, false), format!("已复制多选区 {} 格 (TSV)", ranges.len()))
+                                        format!("已复制 {rc} 行 × {cc} 列 (TSV)")
                                     };
                                     copy_status = Some((txt, label));
                                 }
@@ -8302,7 +8293,9 @@ impl DbStudioNextApp {
                                     let cur_w = col_widths_map.get(col).copied().unwrap_or(default_w);
                                     header.col(|ui| {
                                         let cell_rect = ui.max_rect();
-                                        let col_selected = sel_bounds(sel_state).is_some_and(|(_, _, c0, c1)| c_idx >= c0 && c_idx <= c1);
+                                        let col_in_primary = sel_bounds(sel_state).is_some_and(|(_, _, c0, c1)| c_idx >= c0 && c_idx <= c1);
+                                        let col_in_extra = extra_sel.iter().any(|&(_, _, c0, c1)| c_idx >= c0 && c_idx <= c1);
+                                        let col_selected = col_in_primary || col_in_extra;
                                         ui.painter().rect_filled(cell_rect, 0.0, if col_selected { sel_bg } else { th_bg });
                                         ui.painter().line_segment([cell_rect.right_top(), cell_rect.right_bottom()], Stroke::new(1.0_f32, grid_line));
                                         ui.painter().line_segment([cell_rect.left_bottom(), cell_rect.right_bottom()], Stroke::new(1.0_f32, head_line));
@@ -8355,24 +8348,110 @@ impl DbStudioNextApp {
                                             egui::pos2((cell_rect.right() - 7.0).max(cell_rect.left() + 1.0), cell_rect.bottom()),
                                         );
                                         let hresp = ui
-                                            .interact(click_rect, ui.id().with(("res_header", &qr.columns, c_idx)), egui::Sense::click())
-                                            .on_hover_text(format!("{col}（单击选整列，Ctrl/Shift 多选列，拖动右边缘调列宽）"));
+                                            .interact(click_rect, ui.id().with(("res_header", &qr.columns, c_idx)), egui::Sense::click_and_drag())
+                                            .on_hover_text(format!("{col}（单击选整列，拖动或 Ctrl/Shift 多选列，拖动右边缘调列宽）"));
+                                        let ptr_in_header = ui.rect_contains_pointer(click_rect);
+                                        if hresp.drag_started() && !hover_handle && !filtered_indices.is_empty() {
+                                            ui.memory_mut(|m| m.stop_text_input());
+                                            sel_state = Some(((0, c_idx), (filtered_indices.len() - 1, c_idx)));
+                                            extra_sel.clear();
+                                        } else if primary_down && ptr_in_header && !hover_handle && ui.input(|i| i.pointer.is_moving()) && !filtered_indices.is_empty() {
+                                            if let Some(((ar, ac), _)) = sel_state {
+                                                if ar == 0 {
+                                                    sel_state = Some(((0, ac), (filtered_indices.len() - 1, c_idx)));
+                                                }
+                                            }
+                                        }
                                         if hresp.clicked() && !hover_handle && !filtered_indices.is_empty() {
+                                            ui.memory_mut(|m| m.stop_text_input());
+                                            let last_r = filtered_indices.len() - 1;
+                                            if shift_down {
+                                                let anchor_c = sel_state.map(|((_, ac), _)| ac).unwrap_or(c_idx);
+                                                sel_state = Some(((0, anchor_c), (last_r, c_idx)));
+                                                extra_sel.clear();
+                                            } else if ctrl_down {
+                                                // Collect currently selected columns as individual column ranges so toggling is exact.
+                                                let mut cols: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                                                for (r0, r1, c0, c1) in combined_ranges(sel_bounds(sel_state), &extra_sel) {
+                                                    if r0 == 0 && r1 == last_r {
+                                                        for c in c0..=c1 {
+                                                            cols.insert(c);
+                                                        }
+                                                    }
+                                                }
+                                                if cols.contains(&c_idx) {
+                                                    cols.remove(&c_idx);
+                                                } else {
+                                                    cols.insert(c_idx);
+                                                }
+                                                extra_sel.clear();
+                                                let mut iter = cols.into_iter();
+                                                if let Some(first_c) = iter.next() {
+                                                    sel_state = Some(((0, first_c), (last_r, first_c)));
+                                                    for c in iter {
+                                                        extra_sel.push((0, last_r, c, c));
+                                                    }
+                                                } else {
+                                                    sel_state = None;
+                                                }
+                                            } else {
+                                                sel_state = Some(((0, c_idx), (last_r, c_idx)));
+                                                extra_sel.clear();
+                                            }
+                                        } else if hresp.secondary_clicked() && !col_selected && !filtered_indices.is_empty() {
                                             sel_state = Some(((0, c_idx), (filtered_indices.len() - 1, c_idx)));
                                             extra_sel.clear();
                                         }
                                         hresp.context_menu(|ui| {
                                             antd_context_menu_style(ui, dark);
+                                            let active_ranges = {
+                                                let mut r = combined_ranges(sel_bounds(sel_state), &extra_sel);
+                                                if r.is_empty() && !filtered_indices.is_empty() {
+                                                    r.push((0, filtered_indices.len() - 1, c_idx, c_idx));
+                                                }
+                                                r
+                                            };
+                                            let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &active_ranges);
+                                            let multi_col = cc > 1;
+                                            let col_scope = if multi_col { format!("选中 {cc} 列") } else { "整列".into() };
+                                            if antd_menu_item(ui, None, &format!("复制{col_scope}（含表头）"), Some("Ctrl+Shift+C"), false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, true);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列（含表头）")));
+                                                ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, &format!("复制{col_scope}（仅数据）"), Some("Ctrl+C"), false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, false);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (TSV)")));
+                                                ui.close_menu();
+                                            }
+                                            if multi_col && antd_menu_item(ui, None, &format!("复制选中 {cc} 个列名"), None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_headers_multi(qr, &filtered_indices, &active_ranges);
+                                                copy_status = Some((txt, format!("已复制 {cc} 个列名")));
+                                                ui.close_menu();
+                                            }
                                             if antd_menu_item(ui, None, "复制当前列名", None, false, dark).clicked() {
                                                 copy_status = Some((col.clone(), format!("已复制列名：{col}")));
                                                 ui.close_menu();
                                             }
-                                            if antd_menu_item(ui, None, "复制整列（含表头）", None, false, dark).clicked() {
-                                                copy_status = Some((sql_drafts::format_column_text(qr, c_idx, true), format!("已复制列 {col}（含表头）")));
+                                            antd_menu_divider(ui, dark);
+                                            if antd_menu_item(ui, None, "复制为 CSV（含表头）", None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, true);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV 含表头)")));
                                                 ui.close_menu();
                                             }
-                                            if antd_menu_item(ui, None, "复制整列（仅数据）", None, false, dark).clicked() {
-                                                copy_status = Some((sql_drafts::format_column_text(qr, c_idx, false), format!("已复制列 {col}")));
+                                            if antd_menu_item(ui, None, "复制为 CSV（仅数据）", None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, false);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV)")));
+                                                ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, "复制为 JSON", None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_json_multi(qr, &filtered_indices, &active_ranges);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (JSON)")));
+                                                ui.close_menu();
+                                            }
+                                            if can_sql_insert && antd_menu_item(ui, None, "复制为 INSERT 语句", None, false, dark).clicked() {
+                                                let ins = sql_drafts::format_selection_insert_multi(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, &active_ranges);
+                                                copy_status = Some((ins, format!("已复制 {rc} 行 × {cc} 列为 INSERT 语句")));
                                                 ui.close_menu();
                                             }
                                             antd_menu_divider(ui, dark);
@@ -8383,6 +8462,7 @@ impl DbStudioNextApp {
                                             if antd_menu_item(ui, None, "全选结果", Some("Ctrl+A"), false, dark).clicked() {
                                                 if !filtered_indices.is_empty() && !qr.columns.is_empty() {
                                                     sel_state = Some(((0, 0), (filtered_indices.len() - 1, qr.columns.len() - 1)));
+                                                    extra_sel.clear();
                                                 }
                                                 ui.close_menu();
                                             }
@@ -8408,7 +8488,8 @@ impl DbStudioNextApp {
                                         if ui.rect_contains_pointer(cell_rect) {
                                             next_hovered_row = Some(vis_idx);
                                         }
-                                        let row_selected = sel_bounds(sel_state).is_some_and(|(r0, r1, _, _)| vis_idx >= r0 && vis_idx <= r1);
+                                        let row_selected = sel_bounds(sel_state).is_some_and(|(r0, r1, _, _)| vis_idx >= r0 && vis_idx <= r1)
+                                            || extra_sel.iter().any(|&(r0, r1, _, _)| vis_idx >= r0 && vis_idx <= r1);
                                         ui.painter().rect_filled(cell_rect, 0.0, if row_selected { sel_bg } else if is_hovered { row_hover_bg } else { row_num_bg });
                                         ui.painter().line_segment([cell_rect.right_top(), cell_rect.right_bottom()], Stroke::new(1.0_f32, grid_line));
                                         ui.painter().line_segment([cell_rect.left_bottom(), cell_rect.right_bottom()], Stroke::new(1.0_f32, grid_line));
@@ -8419,10 +8500,42 @@ impl DbStudioNextApp {
                                                     .selectable(false)
                                                     .sense(egui::Sense::click()),
                                             )
-                                        }).inner.on_hover_text(format!("第 {} 行（单击选整行，复制时不包含序号列）", r_idx + 1));
+                                        }).inner.on_hover_text(format!("第 {} 行（单击选整行，Ctrl/Shift 多选行，复制时不包含序号列）", r_idx + 1));
                                         if nresp.clicked() && !qr.columns.is_empty() {
-                                            sel_state = Some(((vis_idx, 0), (vis_idx, qr.columns.len() - 1)));
-                                            extra_sel.clear();
+                                            ui.memory_mut(|m| m.stop_text_input());
+                                            let last_c = qr.columns.len() - 1;
+                                            if shift_down {
+                                                let anchor_r = sel_state.map(|((ar, _), _)| ar).unwrap_or(vis_idx);
+                                                sel_state = Some(((anchor_r, 0), (vis_idx, last_c)));
+                                                extra_sel.clear();
+                                            } else if ctrl_down {
+                                                let mut rows_set: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                                                for (r0, r1, c0, c1) in combined_ranges(sel_bounds(sel_state), &extra_sel) {
+                                                    if c0 == 0 && c1 == last_c {
+                                                        for r in r0..=r1 {
+                                                            rows_set.insert(r);
+                                                        }
+                                                    }
+                                                }
+                                                if rows_set.contains(&vis_idx) {
+                                                    rows_set.remove(&vis_idx);
+                                                } else {
+                                                    rows_set.insert(vis_idx);
+                                                }
+                                                extra_sel.clear();
+                                                let mut iter = rows_set.into_iter();
+                                                if let Some(first_r) = iter.next() {
+                                                    sel_state = Some(((first_r, 0), (first_r, last_c)));
+                                                    for r in iter {
+                                                        extra_sel.push((r, r, 0, last_c));
+                                                    }
+                                                } else {
+                                                    sel_state = None;
+                                                }
+                                            } else {
+                                                sel_state = Some(((vis_idx, 0), (vis_idx, last_c)));
+                                                extra_sel.clear();
+                                            }
                                         }
                                         nresp.context_menu(|ui| {
                                             antd_context_menu_style(ui, dark);
@@ -8532,10 +8645,14 @@ impl DbStudioNextApp {
                                                     copy_status = Some((text.clone(), "已复制完整向量".into()));
                                                     ui.close_menu();
                                                 }
-                                                let cur_bounds = sel_bounds(sel_state).unwrap_or((vis_idx, vis_idx, c_idx, c_idx));
-                                                let (r0, r1, c0, c1) = cur_bounds;
-                                                let rc = r1 - r0 + 1;
-                                                let cc = c1 - c0 + 1;
+                                                let active_ranges = {
+                                                    let mut r = combined_ranges(sel_bounds(sel_state), &extra_sel);
+                                                    if r.is_empty() {
+                                                        r.push((vis_idx, vis_idx, c_idx, c_idx));
+                                                    }
+                                                    r
+                                                };
+                                                let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &active_ranges);
                                                 let cell_count = rc * cc;
                                                 if antd_menu_item(ui, None, "查看单元格详情…", Some("双击"), false, dark).clicked() {
                                                     open_cell_inspector = Some((r_idx + 1, col.clone(), text.clone()));
@@ -8547,39 +8664,39 @@ impl DbStudioNextApp {
                                                 }
                                                 antd_menu_divider(ui, dark);
                                                 if antd_menu_item(ui, None, "复制数据（Tab 分隔）", Some("Ctrl+C"), false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, false);
+                                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, false);
                                                     copy_status = Some((txt, if cell_count == 1 { "已复制单元格".into() } else { format!("已复制 {rc} 行 × {cc} 列 (TSV)") }));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "复制表头和数据", Some("Ctrl+Shift+C"), false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, true);
+                                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, true);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列（含表头）")));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "仅复制表头（选中列名）", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_headers(qr, c0, c1);
+                                                    let txt = sql_drafts::format_selection_headers_multi(qr, &filtered_indices, &active_ranges);
                                                     copy_status = Some((txt, format!("已复制 {cc} 个列名")));
                                                     ui.close_menu();
                                                 }
                                                 antd_menu_divider(ui, dark);
                                                 if antd_menu_item(ui, None, "复制为 CSV（含表头）", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_csv(qr, &filtered_indices, r0, r1, c0, c1, true);
+                                                    let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, true);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV 含表头)")));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "复制为 CSV（仅数据）", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_csv(qr, &filtered_indices, r0, r1, c0, c1, false);
+                                                    let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, false);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV)")));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "复制为 JSON", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_json(qr, &filtered_indices, r0, r1, c0, c1);
+                                                    let txt = sql_drafts::format_selection_json_multi(qr, &filtered_indices, &active_ranges);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (JSON)")));
                                                     ui.close_menu();
                                                 }
                                                 if can_sql_insert && antd_menu_item(ui, None, "复制为 INSERT 语句", None, false, dark).clicked() {
-                                                    let ins = sql_drafts::format_selection_insert(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, r0, r1, c0, c1);
-                                                    copy_status = Some((ins, format!("已复制 {rc} 行为 INSERT 语句")));
+                                                    let ins = sql_drafts::format_selection_insert_multi(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, &active_ranges);
+                                                    copy_status = Some((ins, format!("已复制 {rc} 行 × {cc} 列为 INSERT 语句")));
                                                     ui.close_menu();
                                                 }
                                                 antd_menu_divider(ui, dark);

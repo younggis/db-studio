@@ -506,14 +506,13 @@ pub fn format_selection_tsv(
     lines.join("\n")
 }
 
-pub fn format_selection_tsv_multi(
+fn normalize_selection_ranges(
     qr: &QueryResult,
     filtered_indices: &[usize],
     ranges: &[(usize, usize, usize, usize)],
-    with_headers: bool,
-) -> String {
+) -> (Vec<(usize, usize, usize, usize)>, Vec<usize>, Vec<usize>) {
     if ranges.is_empty() || filtered_indices.is_empty() || qr.columns.is_empty() {
-        return String::new();
+        return (Vec::new(), Vec::new(), Vec::new());
     }
     let row_limit = filtered_indices.len() - 1;
     let col_limit = qr.columns.len() - 1;
@@ -529,38 +528,63 @@ pub fn format_selection_tsv_multi(
         })
         .collect();
     if normalized.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new());
+    }
+    let mut row_set = std::collections::BTreeSet::new();
+    let mut col_set = std::collections::BTreeSet::new();
+    for &(r0, r1, c0, c1) in &normalized {
+        for r in r0..=r1 {
+            row_set.insert(r);
+        }
+        for c in c0..=c1 {
+            col_set.insert(c);
+        }
+    }
+    (normalized, row_set.into_iter().collect(), col_set.into_iter().collect())
+}
+
+pub fn format_selection_headers_multi(
+    qr: &QueryResult,
+    filtered_indices: &[usize],
+    ranges: &[(usize, usize, usize, usize)],
+) -> String {
+    let (_, _, cols) = normalize_selection_ranges(qr, filtered_indices, ranges);
+    cols.iter()
+        .map(|&c| qr.columns[c].as_str())
+        .collect::<Vec<_>>()
+        .join("\t")
+}
+
+pub fn format_selection_tsv_multi(
+    qr: &QueryResult,
+    filtered_indices: &[usize],
+    ranges: &[(usize, usize, usize, usize)],
+    with_headers: bool,
+) -> String {
+    let (normalized, rows, cols) = normalize_selection_ranges(qr, filtered_indices, ranges);
+    if normalized.is_empty() || rows.is_empty() || cols.is_empty() {
         return String::new();
     }
-    let r_min = normalized.iter().map(|r| r.0).min().unwrap_or(0);
-    let r_max = normalized.iter().map(|r| r.1).max().unwrap_or(0);
-    let c_min = normalized.iter().map(|r| r.2).min().unwrap_or(0);
-    let c_max = normalized.iter().map(|r| r.3).max().unwrap_or(0);
     let selected = |r: usize, c: usize| {
         normalized
             .iter()
             .any(|&(r0, r1, c0, c1)| r >= r0 && r <= r1 && c >= c0 && c <= c1)
     };
-    let mut lines = Vec::with_capacity(r_max - r_min + 2);
+    let mut lines = Vec::with_capacity(rows.len() + 1);
     if with_headers {
         lines.push(
-            (c_min..=c_max)
-                .map(|c| {
-                    if normalized.iter().any(|&(_, _, c0, c1)| c >= c0 && c <= c1) {
-                        qr.columns[c].clone()
-                    } else {
-                        String::new()
-                    }
-                })
+            cols.iter()
+                .map(|&c| qr.columns[c].as_str())
                 .collect::<Vec<_>>()
                 .join("\t"),
         );
     }
-    for vis in r_min..=r_max {
+    for vis in rows {
         let Some(&raw) = filtered_indices.get(vis) else { continue };
         let Some(row) = qr.rows.get(raw) else { continue };
         lines.push(
-            (c_min..=c_max)
-                .map(|c| {
+            cols.iter()
+                .map(|&c| {
                     if selected(vis, c) {
                         format_cell_text(row.get(&qr.columns[c]))
                     } else {
@@ -572,6 +596,134 @@ pub fn format_selection_tsv_multi(
         );
     }
     lines.join("\n")
+}
+
+pub fn format_selection_csv_multi(
+    qr: &QueryResult,
+    filtered_indices: &[usize],
+    ranges: &[(usize, usize, usize, usize)],
+    with_headers: bool,
+) -> String {
+    let (normalized, rows, cols) = normalize_selection_ranges(qr, filtered_indices, ranges);
+    if normalized.is_empty() || rows.is_empty() || cols.is_empty() {
+        return String::new();
+    }
+    let selected = |r: usize, c: usize| {
+        normalized
+            .iter()
+            .any(|&(r0, r1, c0, c1)| r >= r0 && r <= r1 && c >= c0 && c <= c1)
+    };
+    let mut lines = Vec::with_capacity(rows.len() + 1);
+    if with_headers {
+        lines.push(
+            cols.iter()
+                .map(|&c| csv_escape(&qr.columns[c]))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    for vis in rows {
+        let Some(&raw) = filtered_indices.get(vis) else { continue };
+        let Some(row) = qr.rows.get(raw) else { continue };
+        lines.push(
+            cols.iter()
+                .map(|&c| {
+                    if selected(vis, c) {
+                        csv_escape(&format_cell_text(row.get(&qr.columns[c])))
+                    } else {
+                        String::new()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+    }
+    lines.join("\n")
+}
+
+pub fn format_selection_json_multi(
+    qr: &QueryResult,
+    filtered_indices: &[usize],
+    ranges: &[(usize, usize, usize, usize)],
+) -> String {
+    let (normalized, rows, cols) = normalize_selection_ranges(qr, filtered_indices, ranges);
+    if normalized.is_empty() || rows.is_empty() || cols.is_empty() {
+        return "[]".into();
+    }
+    let selected = |r: usize, c: usize| {
+        normalized
+            .iter()
+            .any(|&(r0, r1, c0, c1)| r >= r0 && r <= r1 && c >= c0 && c <= c1)
+    };
+    let mut items = Vec::with_capacity(rows.len());
+    for vis in rows {
+        let Some(&raw) = filtered_indices.get(vis) else { continue };
+        let Some(row) = qr.rows.get(raw) else { continue };
+        let mut obj = Map::new();
+        for &c in &cols {
+            let col_name = &qr.columns[c];
+            let val = if selected(vis, c) {
+                row.get(col_name).cloned().unwrap_or(Value::Null)
+            } else {
+                Value::Null
+            };
+            obj.insert(col_name.clone(), val);
+        }
+        items.push(Value::Object(obj));
+    }
+    serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into())
+}
+
+pub fn format_selection_insert_multi(
+    qr: &QueryResult,
+    engine: DatabaseEngine,
+    schema: &str,
+    table: &str,
+    filtered_indices: &[usize],
+    ranges: &[(usize, usize, usize, usize)],
+) -> String {
+    let (normalized, rows, cols) = normalize_selection_ranges(qr, filtered_indices, ranges);
+    if normalized.is_empty() || rows.is_empty() || cols.is_empty() {
+        return String::new();
+    }
+    let selected = |r: usize, c: usize| {
+        normalized
+            .iter()
+            .any(|&(r0, r1, c0, c1)| r >= r0 && r <= r1 && c >= c0 && c <= c1)
+    };
+    let q_tbl = quote_qualified(engine, schema, if table.is_empty() { "target_table" } else { table });
+    let cols_sql = cols
+        .iter()
+        .map(|&c| quote_ident(engine, &qr.columns[c]))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut stmts = Vec::with_capacity(rows.len());
+    for vis in rows {
+        let Some(&raw) = filtered_indices.get(vis) else { continue };
+        let Some(row) = qr.rows.get(raw) else { continue };
+        let vals = cols
+            .iter()
+            .map(|&c| {
+                if selected(vis, c) {
+                    sql_literal(row.get(&qr.columns[c]))
+                } else {
+                    "NULL".into()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        stmts.push(format!("INSERT INTO {q_tbl} ({cols_sql}) VALUES ({vals});"));
+    }
+    stmts.join("\n")
+}
+
+pub fn selection_dimensions(
+    qr: &QueryResult,
+    filtered_indices: &[usize],
+    ranges: &[(usize, usize, usize, usize)],
+) -> (usize, usize) {
+    let (_, rows, cols) = normalize_selection_ranges(qr, filtered_indices, ranges);
+    (rows.len(), cols.len())
 }
 
 pub fn format_selection_csv(
@@ -638,6 +790,7 @@ pub fn format_selection_json(
     serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into())
 }
 
+#[allow(dead_code)]
 pub fn format_selection_insert(
     qr: &QueryResult,
     engine: DatabaseEngine,
@@ -2487,6 +2640,17 @@ mod tests {
         assert!(multi_h.starts_with("id\tname\tcity\n"), "multi_h={multi_h}");
         assert!(format_selection_tsv_multi(&qr, &filtered, &[], true).is_empty());
         assert!(format_selection_tsv_multi(&qr, &filtered, &[(99, 99, 0, 0)], true).is_empty());
+
+        // Non-contiguous multi-column selection (col 0 + col 2) compacts to only those 2 columns.
+        let non_adj_cols = vec![(0usize, 1usize, 0usize, 0usize), (0, 1, 2, 2)];
+        assert_eq!(selection_dimensions(&qr, &filtered, &non_adj_cols), (2, 2));
+        assert_eq!(format_selection_headers_multi(&qr, &filtered, &non_adj_cols), "id\tcity");
+        assert_eq!(format_selection_tsv_multi(&qr, &filtered, &non_adj_cols, true), "id\tcity\n2\tChong,Du\n1\tChengdu");
+        assert_eq!(format_selection_csv_multi(&qr, &filtered, &non_adj_cols, true), "id,city\n2,\"Chong,Du\"\n1,Chengdu");
+        let json_multi = format_selection_json_multi(&qr, &filtered, &non_adj_cols);
+        assert!(json_multi.contains("\"id\"") && json_multi.contains("\"city\"") && !json_multi.contains("\"name\""), "json={json_multi}");
+        let ins_multi = format_selection_insert_multi(&qr, DatabaseEngine::Postgres, "public", "users", &filtered, &non_adj_cols);
+        assert!(ins_multi.contains("\"id\", \"city\"") && !ins_multi.contains("\"name\""), "ins={ins_multi}");
     }
 
     #[test]
