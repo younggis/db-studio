@@ -462,9 +462,9 @@ export default function Phase3Launcher() {
           <span className="phase3-tool-group" role="group" aria-label="自动化和分析">
           <WbToolButton label="自动化" ariaLabel="自动化调度" tooltip="定时备份与 SQL 任务" icon={<AlarmClock size={14} />} onClick={() => setPanel("automation")} />
           <WbToolButton label="图表" ariaLabel="BI 图表" tooltip="查询结果图表与仪表盘" icon={<BarChart3 size={14} />} onClick={() => setPanel("bi")} />
+          <WbToolButton label="审计与诊断" ariaLabel="安全审计与团队配置" tooltip="查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包" icon={<ShieldCheck size={14} />} onClick={() => setPanel("team-diagnostics")} />
           <WbToolButton label="命令" ariaLabel="全局命令面板" tooltip={`打开全局命令面板 (${paletteShortcut})`} icon={<Command size={14} />} onClick={() => setCommandPaletteOpen(true)} />
           <TaskCenterStatusBadge />
-          <WbToolButton label="审计与诊断" ariaLabel="安全审计与团队配置" tooltip="查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包" icon={<ShieldCheck size={14} />} onClick={() => setPanel("team-diagnostics")} />
           <Dropdown
             menu={{ items: moreMenuItems, onClick: handleMoreMenuClick }}
             trigger={["click"]}

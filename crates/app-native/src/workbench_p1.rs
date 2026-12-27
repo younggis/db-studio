@@ -70,7 +70,7 @@ impl NativeCommandPaletteState {
                 }
 
                 ui.separator();
-                egui::ScrollArea::vertical().max_height(290.0).show(ui, |ui| {
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                     if ranked.is_empty() {
                         ui.weak("未匹配到命令");
                     }

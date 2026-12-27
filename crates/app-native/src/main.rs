@@ -5007,29 +5007,13 @@ impl DbStudioNextApp {
             ui.add_space(10.0);
             ui.label(RichText::new(self.workspace_title()).size(12.0).color(muted));
 
-            // Desktop Phase3Launcher.tsx exact Left->Right order:
-            // 主题 | 索引诊断 | 图层体检 || 备份 | 结构同步 | 数据同步 | 表设计 || 自动化 | 图表 | 审计与诊断 | 更多▾ | 帮助(tooltip)
+            // Exact Left->Right parity with Web Phase3Launcher.tsx:
+            // 主题 | 索引诊断 | 图层体检 || 权限 | 对象 | 事务 | ER图 | 片段 | 会话 | 执行计划 || 备份 | 结构同步 | 数据同步 | 表设计 || 自动化 | 图表 | 审计与诊断 | 命令 | 任务 | 更多▾ | 帮助
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 tool_btn(ui, Icon::Help, None, muted, false).on_hover_text(
                     "快捷键：Ctrl+K 全局命令面板 · Ctrl+Enter 执行 SQL · Ctrl+Shift+F 格式化 · Ctrl+/ 注释 · Ctrl+P 搜索对象",
                 );
-                let task_label = format!("任务 {}", self.task_center.tasks.len());
-                if tool_btn(ui, Icon::Activity, Some(&task_label), fg, self.task_center.open)
-                    .on_hover_text("打开统一后台任务中心")
-                    .clicked()
-                {
-                    self.task_center.open = !self.task_center.open;
-                }
-                if tool_btn(ui, Icon::Search, Some("命令"), fg, self.cmd_palette.open)
-                    .on_hover_text("打开全局命令面板 (Ctrl+K)")
-                    .clicked()
-                {
-                    self.cmd_palette.open = !self.cmd_palette.open;
-                    if self.cmd_palette.open {
-                        self.cmd_palette.just_opened = true;
-                    }
-                }
                 let more_popup_id = ui.make_persistent_id("topbar_more_tools_popup");
                 let more_open = ui.memory(|m| m.is_popup_open(more_popup_id));
                 let more_active = more_open
@@ -5167,6 +5151,22 @@ impl DbStudioNextApp {
                         }
                     },
                 );
+                let task_label = format!("任务 {}", self.task_center.tasks.len());
+                if tool_btn(ui, Icon::Activity, Some(&task_label), fg, self.task_center.open)
+                    .on_hover_text("打开统一后台任务中心")
+                    .clicked()
+                {
+                    self.task_center.open = !self.task_center.open;
+                }
+                if tool_btn(ui, Icon::Search, Some("命令"), fg, self.cmd_palette.open)
+                    .on_hover_text("打开全局命令面板 (Ctrl+K)")
+                    .clicked()
+                {
+                    self.cmd_palette.open = !self.cmd_palette.open;
+                    if self.cmd_palette.open {
+                        self.cmd_palette.just_opened = true;
+                    }
+                }
                 if tool_btn(ui, Icon::ShieldCheck, Some("审计与诊断"), fg, self.modal == ActiveModal::AuditDiagnostics)
                     .on_hover_text("查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包")
                     .clicked()
@@ -8899,17 +8899,22 @@ impl DbStudioNextApp {
             return;
         }
 
-        let map_hovered_recently = ui.ctx().data(|d| {
-            let last_rect: Option<egui::Rect> = d.get_temp(egui::Id::new("gx_last_map_rect"));
-            let last_frame: Option<u64> = d.get_temp(egui::Id::new("gx_map_hovered_frame"));
-            let cur_frame = ui.ctx().cumulative_pass_nr();
+        let cur_frame = ui.ctx().cumulative_pass_nr();
+        let hover_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+        let (last_rect, last_frame): (Option<egui::Rect>, Option<u64>) = ui.ctx().data(|d| {
+            (
+                d.get_temp(egui::Id::new("gx_last_map_rect")),
+                d.get_temp(egui::Id::new("gx_map_hovered_frame")),
+            )
+        });
+        let map_hovered_recently = {
             let recent = last_frame.map(|f| cur_frame.saturating_sub(f) <= 2).unwrap_or(false);
             let in_rect = last_rect
-                .zip(ui.ctx().input(|i| i.pointer.hover_pos()))
+                .zip(hover_pos)
                 .map(|(r, p)| r.contains(p))
                 .unwrap_or(false);
             recent && in_rect
-        });
+        };
 
         ScrollArea::vertical()
             .id_salt("gx_main_scroll")

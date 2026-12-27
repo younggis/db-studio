@@ -1373,9 +1373,10 @@ fn render_map_canvas_inner(
         .ctx()
         .input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
     if pointer_in_map {
+        let cur_frame = ui.ctx().cumulative_pass_nr();
         ui.ctx().data_mut(|d| {
             d.insert_temp(egui::Id::new("gx_last_map_rect"), rect);
-            d.insert_temp(egui::Id::new("gx_map_hovered_frame"), ui.ctx().cumulative_pass_nr());
+            d.insert_temp(egui::Id::new("gx_map_hovered_frame"), cur_frame);
         });
     }
     let painter = ui.painter_at(rect);
@@ -1952,9 +1953,10 @@ pub fn render_map_canvas_editor(
         .ctx()
         .input(|i| i.pointer.hover_pos().map(|p| rect.contains(p)).unwrap_or(false));
     if pointer_in_map {
+        let cur_frame = ui.ctx().cumulative_pass_nr();
         ui.ctx().data_mut(|d| {
             d.insert_temp(egui::Id::new("gx_last_map_rect"), rect);
-            d.insert_temp(egui::Id::new("gx_map_hovered_frame"), ui.ctx().cumulative_pass_nr());
+            d.insert_temp(egui::Id::new("gx_map_hovered_frame"), cur_frame);
         });
     }
     let painter = ui.painter_at(rect);

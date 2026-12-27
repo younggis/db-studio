@@ -108,12 +108,12 @@ pub fn run() {
                 if legacy_config_dir != shared_config_dir && legacy_config_dir.is_dir() {
                     for name in [
                         "connections.json",
-                        "ai_settings.json",
+                        "ai-settings.json",
                         "basemaps.json",
-                        "query_history.json",
-                        "bi_charts.json",
+                        "query-history.json",
+                        "bi-charts.json",
                         "automations.json",
-                        "audit_log.json",
+                        "audit-log.json",
                         "remote_hosts.json",
                     ] {
                         let src = legacy_config_dir.join(name);

@@ -1591,7 +1591,7 @@ export default function App() {
         </main>
       </div>
 
-      <footer className="statusbar"><div className="status-left"><span className="status-ready"><Check size={12} /></span><span>{activeConnection ? `${activeConnection.name} · ${activeConnection.database ?? activeConnection.path ?? activeConnection.endpoint ?? "已配置"}` : "未连接数据库"}</span>{activeConnection && <span className="status-host">{activeConnection.path ?? activeConnection.endpoint ?? `${activeConnection.host}:${activeConnection.port}`}</span>}</div><div className="status-right"><span>{queryBusy || gisBusy || gisValidationBusy || dataBusy ? <><Spin size="small" /> 正在处理</> : "就绪"}</span><span className="status-separator" /><span>Core Service</span><span className="status-separator" /><span>GDAL / OGR</span></div></footer>
+      <footer className="statusbar"><div className="status-left"><span className="status-ready"><Check size={12} /></span><span>{activeConnection ? `${activeConnection.name} · ${activeConnection.database ?? activeConnection.path ?? activeConnection.endpoint ?? "已配置"}` : "未连接数据库"}</span>{activeConnection && <span className="status-host"> · {activeConnection.path ?? activeConnection.endpoint ?? `${activeConnection.host}:${activeConnection.port}`}</span>}</div><div className="status-right"><span>{queryBusy || gisBusy || gisValidationBusy || dataBusy ? <><Spin size="small" /> 正在处理</> : "就绪"}</span><span className="status-separator" /><span>Core Service</span><span className="status-separator" /><span>GDAL / OGR</span></div></footer>
 
       {inspectedTable && <Suspense fallback={null}><TableStructureModal
         table={inspectedTable}
