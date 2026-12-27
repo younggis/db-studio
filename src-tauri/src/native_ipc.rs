@@ -1595,6 +1595,16 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         // ---------------- Spatial Harness (gis-agent) ----------------
         "gis-agent:runtime" => {
             let available = gis_agent::host::check_gdal().is_ok();
+            let geos_available = gis_core::geos_ffi::geos(None).is_ok();
+            let spatialite_available = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("gdal").join("bin").join("spatialite.dll").exists()))
+                .unwrap_or(false)
+                || std::env::var("DBSTUDIO_GDAL_BIN")
+                    .ok()
+                    .map(|d| std::path::Path::new(&d).join("spatialite.dll").exists())
+                    .unwrap_or(false);
+            let spatial_mode = if available && geos_available { "full" } else { "limited" };
             let all = all_tool_descriptors();
             let implemented = implemented_tool_descriptors();
             let l1 = implemented.iter().filter(|t| t.risk == RiskLevel::L1).count();
@@ -1603,7 +1613,12 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             ok_json(json!({
                 "backend": "rust",
                 "mode": "in-process",
-                "available":available,"spatialAnalysisMode":"limited",
+                "available": available,
+                "version": if available { Value::String("GDAL 3.12 (bundled)".into()) } else { Value::Null },
+                "spatialAnalysisMode": spatial_mode,
+                "sqliteVersion": if available { Value::String("bundled".into()) } else { Value::Null },
+                "spatialiteVersion": if spatialite_available { Value::String("bundled".into()) } else { Value::Null },
+                "geosVersion": if geos_available { Value::String("bundled".into()) } else { Value::Null },
                 "registeredTools": all.len(),
                 "implementedTools": implemented.len(),
                 "riskBreakdown": { "L1": l1, "L2": l2, "L3": l3 },
