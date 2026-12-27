@@ -679,13 +679,6 @@ export default function GisVectorPreviewPage() {
             onMapReady={handleMapReady}
             style={{ width: "100%", height: "100%" }}
           >
-            {layers.length === 0 && (
-              <div className="vp-map-placeholder">
-                <Layers3 size={36} strokeWidth={1.5} />
-                <span>请在左侧添加并勾选矢量图层开始 WebGL 预览</span>
-              </div>
-            )}
-
             {activeBasemap && hasUnsupportedCrs && (
               <div className="vp-crs-warn">
                 部分图层非 EPSG:4326/3857 坐标系，与 Web 墨卡托底图叠合可能存在偏移。

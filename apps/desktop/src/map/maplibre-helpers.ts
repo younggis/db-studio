@@ -34,7 +34,8 @@ export function buildEmptyMapStyle(): StyleSpecification {
         id: "__wb_bg__",
         type: "background",
         paint: {
-          "background-color": "#eef2f6",
+          "background-color": "rgba(0, 0, 0, 0)",
+          "background-opacity": 0,
         },
       },
     ],

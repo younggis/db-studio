@@ -177,7 +177,18 @@
   position: relative;
   overflow: hidden;
   user-select: none;
-  background: #e9eff5;
+  background-color: var(--wb-bg-surface, #ffffff);
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.22) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.22) 1px, transparent 1px);
+  background-size: 48px 48px;
+}
+
+[data-theme="dark"] .vp-map-canvas-wrap {
+  background-color: #1c2220;
+  background-image:
+    linear-gradient(to right, rgba(148, 163, 184, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
 }
 
 .vp-map-canvas-wrap.is-dragover {
