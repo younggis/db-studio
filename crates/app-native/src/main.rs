@@ -600,6 +600,12 @@ struct DbStudioNextApp {
     gis_gdal_options: String,
     gis_extra_args: String,
     export_busy: bool,
+    result_export_open: bool,
+    result_export_format: String,
+    result_export_delimiter_preset: String,
+    result_export_custom_delimiter: String,
+    result_export_include_header: bool,
+    result_export_include_bom: bool,
     gis_buffer_dist: String,
     gis_simplify_tol: String,
     map_state: MapCanvasState,
@@ -1396,6 +1402,12 @@ impl DbStudioNextApp {
             gis_gdal_options: String::new(),
             gis_extra_args: String::new(),
             export_busy: false,
+            result_export_open: false,
+            result_export_format: "text".into(),
+            result_export_delimiter_preset: ",".into(),
+            result_export_custom_delimiter: "|".into(),
+            result_export_include_header: true,
+            result_export_include_bom: true,
             gis_buffer_dist: "100".into(),
             gis_simplify_tol: "0.001".into(),
             map_state: MapCanvasState::default(),
@@ -8071,61 +8083,162 @@ impl DbStudioNextApp {
                         });
                     } else if let Some(ref qr) = tab.result {
                         if export_clicked {
-                            if let Some(out) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file() {
-                                let output_path = out.display().to_string();
-                                let preview_truncated = qr.preview.as_ref().is_some_and(|p| p.omitted_rows > 0);
-                                let export_sql = self.tabs.get(self.active_tab_idx).and_then(|tab| {
-                                    tab.results.get(tab.active_result_idx).map(|sr| sr.sql.clone()).or_else(|| {
-                                        if tab.sql.trim().is_empty() { None } else { Some(tab.sql.clone()) }
-                                    })
-                                });
-                                let is_read_sql = export_sql.as_deref().is_some_and(|sql| {
-                                    let up = sql.trim_start().to_ascii_uppercase();
-                                    up.starts_with("SELECT") || up.starts_with("WITH") || up.starts_with("SHOW")
-                                        || up.starts_with("EXPLAIN") || up.starts_with("DESCRIBE") || up.starts_with("PRAGMA")
-                                });
-                                let tx = self.tx.clone();
-                                if preview_truncated && is_read_sql {
-                                    if let (Some(profile), Some(sql)) = (self.effective_profile(), export_sql) {
-                                        self.export_busy = true;
-                                        self.rt.spawn(async move {
-                                            let res = match db_core::execute_query_full(&profile, &sql).await {
-                                                Ok(full) => {
-                                                    let req = gis_core::export::ExportRowsRequest {
-                                                        output_path,
-                                                        format: "csv".into(),
-                                                        columns: full.columns,
-                                                        rows: full.rows,
-                                                        include_bom: true,
-                                                        append: false,
-                                                    };
-                                                    match tokio::task::spawn_blocking(move || gis_core::export::export_rows_to_file(&req)).await {
-                                                        Ok(Ok(r)) => Ok(format!("已导出完整结果 {} 行 ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0)),
-                                                        Ok(Err(e)) => Err(e.to_string()),
-                                                        Err(e) => Err(e.to_string()),
+                            self.result_export_open = true;
+                        }
+                        if self.result_export_open {
+                            let mut trigger_export = false;
+                            let mut close_export = false;
+                            let mut open_flag = self.result_export_open;
+                            egui::Window::new(if qr.preview.is_some() { "导出当前预览结果" } else { "导出查询结果" })
+                                .id(egui::Id::new("sql_result_export_modal"))
+                                .open(&mut open_flag)
+                                .collapsible(false)
+                                .resizable(false)
+                                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                                .default_width(440.0)
+                                .max_width(460.0)
+                                .frame(antd_modal_frame(dark))
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 10.0;
+                                        antd_field_label(ui, "导出格式", false, dark);
+                                        ui.horizontal(|ui| {
+                                            for (val, lbl) in [
+                                                ("text", "文本 (CSV/TSV/TXT)"),
+                                                ("json", "JSON 数组"),
+                                                ("ndjson", "NDJSON"),
+                                            ] {
+                                                let active = self.result_export_format == val;
+                                                if antd_button(ui, lbl, None, if active { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() {
+                                                    self.result_export_format = val.into();
+                                                }
+                                            }
+                                        });
+
+                                        if self.result_export_format == "text" {
+                                            antd_field_label(ui, "字段分隔符", false, dark);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (val, lbl) in [
+                                                    (",", "逗号 (,)"),
+                                                    ("\t", "制表符 (Tab)"),
+                                                    ("|", "竖线 (|)"),
+                                                    (";", "分号 (;)"),
+                                                    ("custom", "自定义"),
+                                                ] {
+                                                    let active = self.result_export_delimiter_preset == val;
+                                                    if antd_button(ui, lbl, None, if active { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() {
+                                                        self.result_export_delimiter_preset = val.into();
                                                     }
                                                 }
-                                                Err(e) => Err(format!("读取完整结果失败：{e}")),
-                                            };
+                                            });
+                                            if self.result_export_delimiter_preset == "custom" {
+                                                antd_input(ui, &mut self.result_export_custom_delimiter, "输入自定义分隔符，如 | 或 ::", 220.0, false, dark);
+                                            }
+                                            ui.label(
+                                                RichText::new("适用于文本导出；表含 WKT 坐标逗号时推荐选择制表符 (Tab) 或竖线 (|)。")
+                                                    .size(11.0)
+                                                    .color(muted),
+                                            );
+                                            ui.horizontal(|ui| {
+                                                antd_checkbox(ui, &mut self.result_export_include_header, "包含表头行", dark);
+                                                ui.add_space(12.0);
+                                                antd_checkbox(ui, &mut self.result_export_include_bom, "UTF-8 BOM（Excel 兼容）", dark);
+                                            });
+                                        }
+
+                                        ui.separator();
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if antd_button(ui, "选择路径并导出", Some(Icon::Download), BtnKind::Primary, dark).clicked() {
+                                                trigger_export = true;
+                                            }
+                                            if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
+                                                close_export = true;
+                                            }
+                                        });
+                                    });
+                                });
+                            if !open_flag || close_export {
+                                self.result_export_open = false;
+                            }
+                            if trigger_export {
+                                let fmt = self.result_export_format.clone();
+                                let delimiter = if self.result_export_delimiter_preset == "custom" {
+                                    if self.result_export_custom_delimiter.is_empty() {
+                                        ",".to_string()
+                                    } else {
+                                        self.result_export_custom_delimiter.clone()
+                                    }
+                                } else {
+                                    self.result_export_delimiter_preset.clone()
+                                };
+                                let include_header = self.result_export_include_header;
+                                let include_bom = self.result_export_include_bom;
+                                let dialog = match fmt.as_str() {
+                                    "json" => rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name("query_result.json"),
+                                    "ndjson" => rfd::FileDialog::new().add_filter("NDJSON", &["ndjson", "jsonl"]).set_file_name("query_result.ndjson"),
+                                    _ if delimiter == "\t" => rfd::FileDialog::new().add_filter("TSV / TXT", &["tsv", "txt", "csv"]).set_file_name("query_result.tsv"),
+                                    _ if delimiter == "," => rfd::FileDialog::new().add_filter("CSV / TXT", &["csv", "txt"]).set_file_name("query_result.csv"),
+                                    _ => rfd::FileDialog::new().add_filter("TXT / CSV", &["txt", "csv"]).set_file_name("query_result.txt"),
+                                };
+                                if let Some(out) = dialog.save_file() {
+                                    self.result_export_open = false;
+                                    let output_path = out.display().to_string();
+                                    let preview_truncated = qr.preview.as_ref().is_some_and(|p| p.omitted_rows > 0);
+                                    let export_sql = self.tabs.get(self.active_tab_idx).and_then(|tab| {
+                                        tab.results.get(tab.active_result_idx).map(|sr| sr.sql.clone()).or_else(|| {
+                                            if tab.sql.trim().is_empty() { None } else { Some(tab.sql.clone()) }
+                                        })
+                                    });
+                                    let is_read_sql = export_sql.as_deref().is_some_and(|sql| {
+                                        let up = sql.trim_start().to_ascii_uppercase();
+                                        up.starts_with("SELECT") || up.starts_with("WITH") || up.starts_with("SHOW")
+                                            || up.starts_with("EXPLAIN") || up.starts_with("DESCRIBE") || up.starts_with("PRAGMA")
+                                    });
+                                    let tx = self.tx.clone();
+                                    let run_write = move |columns: Vec<String>, rows: Vec<serde_json::Map<String, serde_json::Value>>| -> Result<String, String> {
+                                        match fmt.as_str() {
+                                            "json" => sql_drafts::write_json_rows_to_file(&output_path, &columns, &rows)
+                                                .map(|(rc, b)| format!("已导出 {rc} 行 JSON ({:.1} KiB)", b as f64 / 1024.0)),
+                                            "ndjson" => {
+                                                let req = gis_core::export::ExportRowsRequest {
+                                                    output_path,
+                                                    format: "ndjson".into(),
+                                                    columns,
+                                                    rows,
+                                                    include_bom: false,
+                                                    append: false,
+                                                };
+                                                gis_core::export::export_rows_to_file(&req)
+                                                    .map(|r| format!("已导出 {} 行 NDJSON ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0))
+                                                    .map_err(|e| e.to_string())
+                                            }
+                                            _ => sql_drafts::write_delimited_rows_to_file(&output_path, &columns, &rows, &delimiter, include_header, include_bom)
+                                                .map(|(rc, b)| format!("已导出 {rc} 行 ({:.1} KiB)", b as f64 / 1024.0)),
+                                        }
+                                    };
+                                    if preview_truncated && is_read_sql {
+                                        if let (Some(profile), Some(sql)) = (self.effective_profile(), export_sql) {
+                                            self.export_busy = true;
+                                            self.rt.spawn(async move {
+                                                let res = match db_core::execute_query_full(&profile, &sql).await {
+                                                    Ok(full) => match tokio::task::spawn_blocking(move || run_write(full.columns, full.rows)).await {
+                                                        Ok(r) => r,
+                                                        Err(e) => Err(e.to_string()),
+                                                    },
+                                                    Err(e) => Err(format!("读取完整结果失败：{e}")),
+                                                };
+                                                let _ = tx.send(BgEvent::ExportDone(res));
+                                            });
+                                        }
+                                    } else {
+                                        let cols = qr.columns.clone();
+                                        let rows = qr.rows.clone();
+                                        self.export_busy = true;
+                                        self.rt.spawn_blocking(move || {
+                                            let res = run_write(cols, rows);
                                             let _ = tx.send(BgEvent::ExportDone(res));
                                         });
                                     }
-                                } else {
-                                    let req = gis_core::export::ExportRowsRequest {
-                                        output_path,
-                                        format: "csv".into(),
-                                        columns: qr.columns.clone(),
-                                        rows: qr.rows.clone(),
-                                        include_bom: true,
-                                        append: false,
-                                    };
-                                    self.export_busy = true;
-                                    self.rt.spawn_blocking(move || {
-                                        let res = gis_core::export::export_rows_to_file(&req)
-                                            .map(|r| format!("已流式导出 {} 行 ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0))
-                                            .map_err(|e| e.to_string());
-                                        let _ = tx.send(BgEvent::ExportDone(res));
-                                    });
                                 }
                             }
                         }

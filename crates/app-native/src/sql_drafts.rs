@@ -790,6 +790,80 @@ pub fn format_selection_json(
     serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into())
 }
 
+fn escape_delimited_cell(text: &str, delimiter: &str) -> String {
+    let needs_quote = text.contains(delimiter)
+        || text.contains('"')
+        || text.contains('\n')
+        || text.contains('\r');
+    if !needs_quote {
+        return text.to_string();
+    }
+    format!("\"{}\"", text.replace('"', "\"\""))
+}
+
+pub fn write_delimited_rows_to_file(
+    output_path: &str,
+    columns: &[String],
+    rows: &[serde_json::Map<String, Value>],
+    delimiter: &str,
+    include_header: bool,
+    include_bom: bool,
+) -> std::result::Result<(usize, u64), String> {
+    use std::io::{BufWriter, Write};
+    let delim = if delimiter.is_empty() { "," } else { delimiter };
+    let file = std::fs::File::create(output_path).map_err(|e| format!("创建文件失败：{e}"))?;
+    let mut w = BufWriter::with_capacity(256 * 1024, file);
+    let mut bytes: u64 = 0;
+    if include_bom {
+        w.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| e.to_string())?;
+        bytes += 3;
+    }
+    if include_header && !columns.is_empty() {
+        let line = columns
+            .iter()
+            .map(|c| escape_delimited_cell(c, delim))
+            .collect::<Vec<_>>()
+            .join(delim);
+        w.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        w.write_all(b"\n").map_err(|e| e.to_string())?;
+        bytes += line.len() as u64 + 1;
+    }
+    for row in rows {
+        let line = columns
+            .iter()
+            .map(|c| escape_delimited_cell(&format_cell_text(row.get(c)), delim))
+            .collect::<Vec<_>>()
+            .join(delim);
+        w.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
+        w.write_all(b"\n").map_err(|e| e.to_string())?;
+        bytes += line.len() as u64 + 1;
+    }
+    w.flush().map_err(|e| e.to_string())?;
+    Ok((rows.len(), bytes))
+}
+
+pub fn write_json_rows_to_file(
+    output_path: &str,
+    columns: &[String],
+    rows: &[serde_json::Map<String, Value>],
+) -> std::result::Result<(usize, u64), String> {
+    use std::io::{BufWriter, Write};
+    let file = std::fs::File::create(output_path).map_err(|e| format!("创建文件失败：{e}"))?;
+    let mut w = BufWriter::with_capacity(256 * 1024, file);
+    let mut items = Vec::with_capacity(rows.len());
+    for row in rows {
+        let mut obj = Map::new();
+        for c in columns {
+            obj.insert(c.clone(), row.get(c).cloned().unwrap_or(Value::Null));
+        }
+        items.push(Value::Object(obj));
+    }
+    let body = serde_json::to_string_pretty(&items).map_err(|e| e.to_string())?;
+    w.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    w.flush().map_err(|e| e.to_string())?;
+    Ok((rows.len(), body.len() as u64))
+}
+
 #[allow(dead_code)]
 pub fn format_selection_insert(
     qr: &QueryResult,
@@ -2651,6 +2725,16 @@ mod tests {
         assert!(json_multi.contains("\"id\"") && json_multi.contains("\"city\"") && !json_multi.contains("\"name\""), "json={json_multi}");
         let ins_multi = format_selection_insert_multi(&qr, DatabaseEngine::Postgres, "public", "users", &filtered, &non_adj_cols);
         assert!(ins_multi.contains("\"id\", \"city\"") && !ins_multi.contains("\"name\""), "ins={ins_multi}");
+
+        // Custom delimiter file export (pipe |) avoids quoting WKT/comma fields while preserving headers & BOM.
+        let tmp = std::env::temp_dir().join(format!("db_studio_delim_test_{}.txt", std::process::id()));
+        let tmp_str = tmp.to_string_lossy().to_string();
+        let (rc, bytes) = write_delimited_rows_to_file(&tmp_str, &qr.columns, &qr.rows, "|", true, false).unwrap();
+        assert_eq!(rc, 2);
+        assert!(bytes > 0);
+        let written = std::fs::read_to_string(&tmp).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+        assert_eq!(written, "id|name|city\n1|Alice|Chengdu\n2|Bob\tX|Chong,Du\n");
     }
 
     #[test]
