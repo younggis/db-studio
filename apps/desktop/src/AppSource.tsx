@@ -1069,7 +1069,12 @@ export default function App() {
             ) : connections.length === 0 ? (
               <div className="sidebar-empty"><Database size={20} /><span>还没有连接</span><Button type="link" size="small" onClick={() => { setConnectionSaveError(undefined); setConnectionModal(true); }}>添加数据库</Button></div>
             ) : connections.map((connection) => (
-              <div className={`connection-card ${activeId === connection.id ? "selected" : ""}`} key={connection.id}>
+              <div
+                className={`connection-card ${activeId === connection.id ? "selected" : ""}`}
+                data-connection-id={connection.id}
+                data-engine={connection.engine}
+                key={connection.id}
+              >
                 <button className="connection-select" onClick={() => { setActiveId(connection.id); setQueryFailure(undefined); setTestedConnection(undefined); if (connection.engine === "mongodb") setPage("mongo"); }}>
                   <span className={`db-icon ${activeId === connection.id ? "active" : ""}`}><Database size={15} /></span>
                   <span className="connection-name"><b>{connection.name}</b><small>{connection.path ?? connection.endpoint ?? `${connection.host}:${connection.port}`}</small></span>

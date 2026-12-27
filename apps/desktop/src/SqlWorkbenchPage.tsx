@@ -839,13 +839,22 @@ export default function SqlWorkbenchPage() {
     const markUserSelection = (event: MouseEvent) => {
       const target = event.target;
       if (!(target instanceof Element)) return;
+      if (target.closest(".connection-tools")) return;
       const card = target.closest<HTMLElement>(".connection-card");
       const id = card?.dataset.connectionId;
       if (!id) return;
       userSelectedCard.current = id;
       if (!knownIds.has(id)) {
         refreshConnectionsRef.current();
+        return;
       }
+      if (!connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
+      lastSelectedCard.current = id;
+      hasSeenSelectedCard.current = true;
+      setQueryTabs((tabs) => tabs.map((tab) =>
+        tab.id === activeQueryId && tab.connectionId !== id
+          ? { ...tab, connectionId: id, databaseScope: undefined, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined }
+          : tab));
     };
     const sync = () => {
       const page = getWorkbenchPageState();

@@ -93,15 +93,23 @@ function DatabaseObjectTree({
   }, []);
 
   // Default: expand only the connection(s), never the whole tree.
+  // When switching to a different connection root, reset expandedKeys so the
+  // newly selected connection and its active database expand immediately.
+  const lastRootKeyRef = useRef<string | null>(null);
   useEffect(() => {
-    if (data.length && !expandedKeys.length) {
+    const nextRootKey = data[0]?.key != null ? String(data[0].key) : null;
+    const switchedRoot = nextRootKey !== null && nextRootKey !== lastRootKeyRef.current;
+    if (switchedRoot) {
+      lastRootKeyRef.current = nextRootKey;
+    }
+    if (data.length && (switchedRoot || !expandedKeys.length)) {
       setExpandedKeys(data.flatMap((node) => [
         node.key,
         ...(node.children ?? []).filter((child) => activeDatabaseKey
           ? child.key === activeDatabaseKey : String(child.key).startsWith("db:")).map((child) => child.key),
       ]).filter((key): key is Key => key != null));
     }
-  }, [data]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [data, activeDatabaseKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const expandNode = (keys: Key[]) => {
     const newlyExpanded = keys.find((key) => !expandedKeys.includes(key));
