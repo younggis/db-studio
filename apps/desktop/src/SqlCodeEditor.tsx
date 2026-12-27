@@ -96,7 +96,7 @@ function SqlCodeEditor({
   const menuRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
   const pointerMayBeHiddenRef = useRef(true);
-  const cursorWakeRafRef = useRef<number | null>(null);
+  const cursorWakeTimerRef = useRef<number | null>(null);
   const [value, setValue] = useState(propValue);
   const valueRef = useRef(propValue);
   const lastSyncedRef = useRef(propValue);
@@ -235,9 +235,9 @@ function SqlCodeEditor({
   }, [documentId, propValue]);
 
   useEffect(() => () => {
-    if (cursorWakeRafRef.current !== null) {
-      cancelAnimationFrame(cursorWakeRafRef.current);
-      cursorWakeRafRef.current = null;
+    if (cursorWakeTimerRef.current !== null) {
+      window.clearTimeout(cursorWakeTimerRef.current);
+      cursorWakeTimerRef.current = null;
     }
     if (completionTimerRef.current !== null) {
       window.clearTimeout(completionTimerRef.current);
@@ -844,6 +844,21 @@ function SqlCodeEditor({
           }}
           onClick={() => setCompletionState(null)}
           onKeyDown={handleKeyDown}
+          onFocus={() => {
+            pointerMayBeHiddenRef.current = true;
+          }}
+          onCompositionStart={() => {
+            pointerMayBeHiddenRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            pointerMayBeHiddenRef.current = true;
+          }}
+          onPointerEnter={(event) => {
+            if (event.buttons === 0 && document.body.style.cursor) {
+              document.body.style.cursor = "";
+            }
+            pointerMayBeHiddenRef.current = true;
+          }}
           onPointerMove={(event) => {
             if (event.buttons === 0 && document.body.style.cursor) {
               document.body.style.cursor = "";
@@ -852,11 +867,13 @@ function SqlCodeEditor({
               pointerMayBeHiddenRef.current = false;
               const target = event.currentTarget;
               target.style.cursor = "default";
-              if (cursorWakeRafRef.current !== null) cancelAnimationFrame(cursorWakeRafRef.current);
-              cursorWakeRafRef.current = requestAnimationFrame(() => {
-                cursorWakeRafRef.current = null;
+              if (cursorWakeTimerRef.current !== null) {
+                window.clearTimeout(cursorWakeTimerRef.current);
+              }
+              cursorWakeTimerRef.current = window.setTimeout(() => {
+                cursorWakeTimerRef.current = null;
                 target.style.cursor = "";
-              });
+              }, 45);
             }
           }}
           onContextMenu={handleContextMenu}

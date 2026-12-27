@@ -7659,6 +7659,9 @@ impl DbStudioNextApp {
                                     .hint_text(editor_hint)
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                if edit_out.response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                                }
                                 let menu_open = edit_out.response.context_menu_opened();
                                 let secondary_in_editor = ui.input(|i| {
                                     (i.pointer.button_pressed(egui::PointerButton::Secondary)

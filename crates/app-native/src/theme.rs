@@ -161,6 +161,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, BRAND_SKY_DARK);
         visuals.selection.bg_fill = Color32::from_rgb(0x2A, 0x3B, 0x49);            // dark --wb-brand-soft: #2a3b49
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY_DARK);
+        visuals.text_cursor.stroke = Stroke::new(1.25_f32, text);
     } else {
         let border = Color32::from_rgb(0xC5, 0xCF, 0xC8);                // sharpened light border for crisp 1px lines
         let input_border = Color32::from_rgb(0xA8, 0xB5, 0xAC);          // sharpened control border
@@ -189,6 +190,7 @@ pub fn apply_theme(ctx: &egui::Context, dark: bool) {
         visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, BRAND_SKY);
         visuals.selection.bg_fill = Color32::from_rgb(0xE8, 0xEF, 0xF6);
         visuals.selection.stroke = Stroke::new(1.0_f32, BRAND_SKY);
+        visuals.text_cursor.stroke = Stroke::new(1.25_f32, text);
     }
     // Flat design matching workbench-theme.css (`box-shadow: none !important`)
     visuals.window_shadow = egui::Shadow::NONE;
