@@ -443,7 +443,11 @@ impl VectorPreviewState {
 
     pub fn poll(&mut self, ctx: &egui::Context, viewport_hint: Vec2) {
         let mut added_any = false;
-        while let Ok(msg) = self.rx.try_recv() {
+        const MAX_MSGS_PER_FRAME: usize = 32;
+        let mut drained = 0usize;
+        while drained < MAX_MSGS_PER_FRAME {
+            let Ok(msg) = self.rx.try_recv() else { break; };
+            drained += 1;
             match msg {
                 LoadMsg::Progress {
                     layer_name,

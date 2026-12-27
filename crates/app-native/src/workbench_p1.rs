@@ -8,6 +8,7 @@ use storage_core::workbench::{
 #[derive(Default)]
 pub struct NativeCommandPaletteState {
     pub open: bool,
+    pub just_opened: bool,
     pub query: String,
     pub selected_idx: usize,
     pub mru: Vec<String>,
@@ -46,7 +47,10 @@ impl NativeCommandPaletteState {
                 if resp.changed() {
                     self.selected_idx = 0;
                 }
-                resp.request_focus();
+                if self.just_opened {
+                    resp.request_focus();
+                    self.just_opened = false;
+                }
 
                 let ranked = rank_commands(commands, &self.query, &self.mru);
 

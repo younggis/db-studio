@@ -1719,7 +1719,12 @@ impl DbStudioNextApp {
 
     fn poll_events(&mut self, ctx: &egui::Context) {
         self.tile_cache.poll_uploads(ctx);
-        while let Ok(ev) = self.rx.try_recv() {
+        // Cap per-frame event drain so rapid background streams never starve the Windows message pump ("Not Responding").
+        const MAX_EVENTS_PER_FRAME: usize = 64;
+        let mut drained = 0usize;
+        while drained < MAX_EVENTS_PER_FRAME {
+            let Ok(ev) = self.rx.try_recv() else { break; };
+            drained += 1;
             match ev {
                 BgEvent::QueryDone { tab_id, results } => {
                     self.running_query_aborts.remove(&tab_id);
@@ -5021,6 +5026,9 @@ impl DbStudioNextApp {
                     .clicked()
                 {
                     self.cmd_palette.open = !self.cmd_palette.open;
+                    if self.cmd_palette.open {
+                        self.cmd_palette.just_opened = true;
+                    }
                 }
                 let more_popup_id = ui.make_persistent_id("topbar_more_tools_popup");
                 let more_open = ui.memory(|m| m.is_popup_open(more_popup_id));
@@ -20955,7 +20963,11 @@ impl eframe::App for DbStudioNextApp {
         }
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.cmd_palette.open = !self.cmd_palette.open;
+            if self.cmd_palette.open {
+                self.cmd_palette.just_opened = true;
+            }
         }
+        if self.cmd_palette.open {
         let mut native_cmds = vec![
             storage_core::workbench::CommandDescriptor {
                 id: "nav:sql".into(),
@@ -21200,39 +21212,48 @@ impl eframe::App for DbStudioNextApp {
                 }
             }
         }
-        // A3: Handle real task cancellation from NativeTaskCenterState
-        if let Some(cancel_id) = self.task_center.show(ctx) {
-            if let Some(ah) = self.running_query_aborts.remove(&cancel_id) {
-                ah.abort();
+        }
+        // A3: Handle real task cancellation from NativeTaskCenterState (only when open)
+        if self.task_center.open {
+            if let Some(cancel_id) = self.task_center.show(ctx) {
+                if let Some(ah) = self.running_query_aborts.remove(&cancel_id) {
+                    ah.abort();
+                }
+                for task in &mut self.task_center.tasks {
+                    if task.id == cancel_id {
+                        task.status = storage_core::workbench::TaskStatus::Cancelled;
+                        task.detail = Some("已由用户取消".into());
+                        task.updated_at = Utc::now();
+                    }
+                }
+                self.push_toast(ToastKind::Warning, format!("已取消后台任务：{cancel_id}"));
             }
-            for task in &mut self.task_center.tasks {
-                if task.id == cancel_id {
-                    task.status = storage_core::workbench::TaskStatus::Cancelled;
-                    task.detail = Some("已由用户取消".into());
-                    task.updated_at = Utc::now();
+        }
+        // Phase 2-4 Native Windows (B1-B5, C1-C5, D1-D5) — zero per-frame work when closed
+        if self.analytics_win.open {
+            if let Some(draft) = self.analytics_win.show(ctx) {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = draft;
                 }
             }
-            self.push_toast(ToastKind::Warning, format!("已取消后台任务：{cancel_id}"));
         }
-        // Phase 2-4 Native Windows (B1-B5, C1-C5, D1-D5)
-        if let Some(draft) = self.analytics_win.show(ctx) {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-                tab.sql = draft;
+        if self.spatial_gov_win.open {
+            let (gov_draft, gov_locate) = self.spatial_gov_win.show(ctx);
+            if let Some(draft) = gov_draft {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = draft;
+                }
+            }
+            if let Some(row_idx) = gov_locate {
+                self.push_toast(ToastKind::Info, format!("空间质检反向定位：源结果第 {} 行", row_idx + 1));
             }
         }
-        let (gov_draft, gov_locate) = self.spatial_gov_win.show(ctx);
-        if let Some(draft) = gov_draft {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-                tab.sql = draft;
-            }
-        }
-        if let Some(row_idx) = gov_locate {
-            self.push_toast(ToastKind::Info, format!("空间质检反向定位：源结果第 {} 行", row_idx + 1));
-        }
-        let active_sql_owned = self.tabs.get(self.active_tab_idx).map(|t| t.sql.clone()).unwrap_or_default();
-        if let Some(draft) = self.ops_intel_win.show(ctx, self.active_conn_id.as_deref(), &active_sql_owned) {
-            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
-                tab.sql = draft;
+        if self.ops_intel_win.open {
+            let active_sql_owned = self.tabs.get(self.active_tab_idx).map(|t| t.sql.clone()).unwrap_or_default();
+            if let Some(draft) = self.ops_intel_win.show(ctx, self.active_conn_id.as_deref(), &active_sql_owned) {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = draft;
+                }
             }
         }
 
