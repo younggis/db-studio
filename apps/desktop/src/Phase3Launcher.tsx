@@ -404,8 +404,12 @@ export default function Phase3Launcher() {
       setMapPrintContext(null);
       setPanel("map-print");
     } else if (key === "remote") {
+      setPanel(null);
+      window.dispatchEvent(new CustomEvent("db-studio:close-spatial-harness"));
       useWorkspaceStore.getState().setPage("remote");
     } else if (key === "netdiag") {
+      setPanel(null);
+      window.dispatchEvent(new CustomEvent("db-studio:close-spatial-harness"));
       useWorkspaceStore.getState().setPage("netdiag");
     }
   };

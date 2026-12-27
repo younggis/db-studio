@@ -4913,9 +4913,9 @@ impl DbStudioNextApp {
                     ui.separator();
                     if ui.button("SQL 编辑器").clicked() { self.workspace = WorkspaceMode::SqlEditor; ui.close_menu(); }
                     if ui.button("GIS 交换").clicked() { self.workspace = WorkspaceMode::GisExchange; ui.close_menu(); }
-                    if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; ui.close_menu(); }
-                    if ui.button("远程终端 / FTP").clicked() { self.workspace = WorkspaceMode::RemoteOps; ui.close_menu(); }
-                    if ui.button("网络诊断工具箱").clicked() { self.workspace = WorkspaceMode::NetDiag; ui.close_menu(); }
+                    if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
+                    if ui.button("远程终端 / FTP").clicked() { self.workspace = WorkspaceMode::RemoteOps; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
+                    if ui.button("网络诊断工具箱").clicked() { self.workspace = WorkspaceMode::NetDiag; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
                     if ui.button("Spatial Harness (63 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
@@ -5149,6 +5149,9 @@ impl DbStudioNextApp {
                             .on_hover_text("轻量级 SSH 终端与 SFTP / FTP(S) 文件传输")
                             .clicked()
                         {
+                            if self.drawer == RightDrawer::GisAgent {
+                                self.drawer = RightDrawer::None;
+                            }
                             self.workspace = WorkspaceMode::RemoteOps;
                             ui.memory_mut(|m| m.close_popup());
                         }
@@ -5156,6 +5159,9 @@ impl DbStudioNextApp {
                             .on_hover_text("TCPing / Ping、HTTP 瀑布图、DNS / TLS / CORS、端口与 Webhook 调试")
                             .clicked()
                         {
+                            if self.drawer == RightDrawer::GisAgent {
+                                self.drawer = RightDrawer::None;
+                            }
                             self.workspace = WorkspaceMode::NetDiag;
                             ui.memory_mut(|m| m.close_popup());
                         }
@@ -21154,10 +21160,10 @@ impl eframe::App for DbStudioNextApp {
                 }
             } else {
                 match cmd_id.as_str() {
-                    "nav:sql" => self.workspace = WorkspaceMode::SqlEditor,
-                    "nav:gis" => self.workspace = WorkspaceMode::GisExchange,
-                    "nav:remote" => self.workspace = WorkspaceMode::RemoteOps,
-                    "nav:netdiag" => self.workspace = WorkspaceMode::NetDiag,
+                    "nav:sql" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::SqlEditor; }
+                    "nav:gis" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::GisExchange; }
+                    "nav:remote" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::RemoteOps; }
+                    "nav:netdiag" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::NetDiag; }
                     "tool:task-center" => self.task_center.open = true,
                     "action:pin-snapshot" => {
                         if let Some(tab) = self.tabs.get(self.active_tab_idx) {

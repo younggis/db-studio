@@ -27,21 +27,32 @@ export interface WorkspaceState {
   openNetDiag: (host: string, port: number, label?: string, autoRun?: boolean) => void;
 }
 
+function closeSpatialHarnessOverlay(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("db-studio:close-spatial-harness"));
+  }
+}
+
 export const workspaceStore = createStore<WorkspaceState>((set) => ({
   page: "query",
   sql: "",
   sqlPath: null,
   result: undefined,
   netdiagPrefill: null,
-  setPage: (page) => set({ page }),
+  setPage: (page) => {
+    closeSpatialHarnessOverlay();
+    set({ page });
+  },
   setSql: (sql) => set({ sql }),
   setSqlPath: (sqlPath) => set({ sqlPath }),
   setResult: (result) => set({ result }),
-  openNetDiag: (host, port, label, autoRun = true) =>
+  openNetDiag: (host, port, label, autoRun = true) => {
+    closeSpatialHarnessOverlay();
     set({
       page: "netdiag",
       netdiagPrefill: { host, port, label, autoRun, nonce: Date.now() },
-    }),
+    });
+  },
 }));
 
 export function useWorkspaceStore<T>(selector: (state: WorkspaceState) => T): T {
