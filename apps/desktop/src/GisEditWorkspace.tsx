@@ -1662,83 +1662,122 @@ export default function GisEditWorkspace({ connections }: GisEditWorkspaceProps)
 
       {/* Modal 1: New Layer */}
       <Modal
+        className="gxe-modal"
         title="新建编辑图层"
         open={newLayerOpen}
         onCancel={() => setNewLayerOpen(false)}
         onOk={handleCreateNewLayer}
         okText="创建图层"
         cancelText="取消"
-        width={620}
+        width={600}
+        centered
       >
-        <div className="gx-row">
-          <div className="gx-field">
-            <label>图层名称</label>
-            <Input value={newLayerName} onChange={(e) => setNewLayerName(e.target.value)} placeholder="new_layer" />
-          </div>
-          <div className="gx-field">
-            <label>几何类型</label>
-            <Select
-              value={newLayerGeomType}
-              onChange={(v) => setNewLayerGeomType(v as EditGeometryType)}
-              options={[
-                { value: "Point", label: "点 (Point)" },
-                { value: "LineString", label: "线 (LineString)" },
-                { value: "Polygon", label: "面 (Polygon)" },
-              ]}
-            />
-          </div>
-        </div>
-        <div className="gx-field">
-          <label>坐标系 (CRS)</label>
-          <AutoComplete value={newLayerCrs} onChange={setNewLayerCrs} options={CRS_PRESETS} />
-        </div>
-        <div className="gxe-schema-head">
-          <b>自定义属性字段</b>
-          <Button
-            size="small"
-            icon={<Plus size={12} />}
-            onClick={() => setNewLayerFields((prev) => [
-              ...prev,
-              { name: `field_${prev.length + 1}`, dataType: "String", nullable: true },
-            ])}
-          >
-            添加字段
-          </Button>
-        </div>
-        <div className="gxe-schema-list">
-          {newLayerFields.map((f, idx) => (
-            <div key={idx} className="gxe-schema-row">
+        <div className="gxe-modal-body">
+          <div className="gx-row">
+            <div className="gx-field">
+              <label>图层名称</label>
               <Input
-                size="small"
-                value={f.name}
-                placeholder="字段名"
-                onChange={(e) => setNewLayerFields((prev) => prev.map((x, j) => j === idx ? { ...x, name: e.target.value } : x))}
-              />
-              <Select
-                size="small"
-                value={f.dataType}
-                options={FIELD_TYPES}
-                onChange={(val) => setNewLayerFields((prev) => prev.map((x, j) => j === idx ? { ...x, dataType: val } : x))}
-              />
-              <Checkbox
-                checked={f.nullable}
-                onChange={(e) => setNewLayerFields((prev) => prev.map((x, j) => j === idx ? { ...x, nullable: e.target.checked } : x))}
-              >
-                可空
-              </Checkbox>
-              <Button
-                size="small"
-                danger
-                icon={<Trash2 size={12} />}
-                onClick={() => setNewLayerFields((prev) => prev.filter((_, j) => j !== idx))}
+                value={newLayerName}
+                onChange={(e) => setNewLayerName(e.target.value)}
+                placeholder="例如：roads_edit / parcels"
               />
             </div>
-          ))}
+            <div className="gx-field">
+              <label>几何类型</label>
+              <Select
+                value={newLayerGeomType}
+                onChange={(v) => setNewLayerGeomType(v as EditGeometryType)}
+                options={[
+                  { value: "Point", label: "点 (Point)" },
+                  { value: "LineString", label: "线 (LineString)" },
+                  { value: "Polygon", label: "面 (Polygon)" },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div className="gx-field">
+            <label>坐标系 (CRS)</label>
+            <AutoComplete
+              value={newLayerCrs}
+              onChange={setNewLayerCrs}
+              options={CRS_PRESETS}
+              placeholder="EPSG:4326"
+            />
+            <span className="gxe-field-hint">默认 WGS 84 (EPSG:4326)，支持输入或选择 CGCS2000 / Web 墨卡托等常用坐标系</span>
+          </div>
+
+          <div className="gxe-schema-card">
+            <div className="gxe-schema-head">
+              <div className="gxe-schema-title">
+                <span>自定义属性字段</span>
+                <span className="gxe-schema-count">{newLayerFields.length} 项</span>
+              </div>
+              <Button
+                size="small"
+                icon={<Plus size={12} />}
+                onClick={() => setNewLayerFields((prev) => [
+                  ...prev,
+                  { name: `field_${prev.length + 1}`, dataType: "String", nullable: true },
+                ])}
+              >
+                添加字段
+              </Button>
+            </div>
+
+            {newLayerFields.length === 0 ? (
+              <div className="gxe-schema-empty">暂无自定义属性字段，可点击右上角「添加字段」新增</div>
+            ) : (
+              <>
+                <div className="gxe-schema-cols" aria-hidden="true">
+                  <span>字段名称</span>
+                  <span>数据类型</span>
+                  <span>可空</span>
+                  <span />
+                </div>
+                <div className="gxe-schema-list">
+                  {newLayerFields.map((f, idx) => (
+                    <div key={idx} className="gxe-schema-row">
+                      <Input
+                        size="small"
+                        value={f.name}
+                        placeholder="字段名"
+                        onChange={(e) => setNewLayerFields((prev) => prev.map((x, j) => j === idx ? { ...x, name: e.target.value } : x))}
+                      />
+                      <Select
+                        size="small"
+                        value={f.dataType}
+                        options={FIELD_TYPES}
+                        onChange={(val) => setNewLayerFields((prev) => prev.map((x, j) => j === idx ? { ...x, dataType: val } : x))}
+                      />
+                      <div className="gxe-schema-nullable">
+                        <Checkbox
+                          checked={f.nullable}
+                          onChange={(e) => setNewLayerFields((prev) => prev.map((x, j) => j === idx ? { ...x, nullable: e.target.checked } : x))}
+                        >
+                          可空
+                        </Checkbox>
+                      </div>
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        aria-label="删除字段"
+                        icon={<Trash2 size={13} />}
+                        onClick={() => setNewLayerFields((prev) => prev.filter((_, j) => j !== idx))}
+                      />
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </Modal>
 
       {/* Modal 2: Pick Layer & Encoding Recovery for Vector Files */}
       <Modal
+        className="gxe-modal"
         title={
           filePickModal.encodingIssue || filePickModal.errorMessage
             ? "矢量文件编码确认与图层加载"

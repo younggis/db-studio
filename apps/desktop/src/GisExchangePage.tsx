@@ -25,6 +25,14 @@ import { selectGis, useWorkbenchPage } from "./dom-watch-react";
 import { detectMapCrsKind, loadActiveBasemapId, loadBasemaps } from "./basemap-store";
 import type { MapPrintLaunchContext, PreviewSampleFeature } from "./map-print-types";
 import { basemapConfigToPrintSpec, createDefaultLayerSpec, extractSamplesFromGeometry } from "./map-print-utils";
+import { taskCenterStore } from "./phase1/task-center";
+import {
+  duplicateExchangeProfile,
+  loadExchangeProfiles,
+  preflightExchangeProfile,
+  saveExchangeProfile,
+  type GisExchangeProfile,
+} from "./phase2/exchange-profiles";
 
 const { Text, Title } = Typography;
 
@@ -292,6 +300,8 @@ export default function GisExchangePage() {
   const [fieldMappings, setFieldMappings] = useState<GisFieldMapping[]>([]);
   const [makeValid, setMakeValid] = useState(false);
   const [createSpatialIndex, setCreateSpatialIndex] = useState(true);
+  const [exchangeProfiles, setExchangeProfiles] = useState<GisExchangeProfile[]>(() => loadExchangeProfiles());
+  const [activeProfileId, setActiveProfileId] = useState<string>("");
   const [initializeSpatialite, setInitializeSpatialite] = useState(false);
   const [geometryColumn, setGeometryColumn] = useState("geom");
   const [sqlServerSpatialColumnType, setSqlServerSpatialColumnType] = useState<"geometry" | "geography">("geometry");
@@ -730,8 +740,26 @@ export default function GisExchangePage() {
       message.warning("源文件编码已修改，请先应用编码并重新读取图层。");
       return;
     }
+    const activeProfile = exchangeProfiles.find((p) => p.id === activeProfileId);
+    if (activeProfile) {
+      const currentFields = fieldMappings.map((m) => m.source);
+      const preflight = preflightExchangeProfile(activeProfile, currentFields, {
+        connectionId: importDb.effectiveConnectionId ?? importConn ?? "",
+        table: targetTable.trim(),
+      });
+      if (preflight.needsReconfirmation) {
+        message.warning(`交换方案预检提示：${preflight.warnings.join("；")}`);
+      }
+    }
     const op = globalThis.crypto?.randomUUID?.() ?? `gis-import-${Date.now()}-${Math.random().toString(36).slice(2)}`;
     opRef.current = op;
+    const taskId = taskCenterStore.getState().startTask({
+      kind: "gis-import",
+      title: `GIS 导入 → ${targetTable.trim()}`,
+      detail: `${filePath} (${importMode})`,
+      isWriteTask: true,
+      onCancel: () => { window.dbStudio.gis.cancel(op); },
+    });
     setBusy(true); setActiveTask("import"); setProgress(0); setReport(undefined); setImportErrorText(undefined);
     try {
       const result = await window.dbStudio.gis.import(importDb.effectiveConnectionId!, filePath, targetTable.trim(), {
@@ -754,14 +782,37 @@ export default function GisExchangePage() {
       if (result?.report) setReport(result.report);
       if (result?.ok) {
         setProgress(100);
+        taskCenterStore.getState().completeTask(
+          taskId,
+          `导入完成 · 共 ${result.report?.successfulFeatures ?? "未知"} 个要素`,
+        );
+        if (activeProfile) {
+          const updated = saveExchangeProfile({
+            ...activeProfile,
+            history: [
+              {
+                at: Date.now(),
+                sourcePath: filePath,
+                targetConnectionId: importDb.effectiveConnectionId ?? importConn ?? "",
+                targetTable: targetTable.trim(),
+                status: "succeeded" as const,
+                rowCount: result.report?.successfulFeatures ?? undefined,
+              },
+              ...activeProfile.history,
+            ].slice(0, 20),
+          });
+          setExchangeProfiles(updated);
+        }
         message.success({ content: `矢量数据导入完成 · 共导入 ${result.report?.successfulFeatures ?? "未知"} 个要素`, duration: 8 });
       } else {
         const err = result?.error ?? "导入失败。";
+        taskCenterStore.getState().failTask(taskId, err);
         setImportErrorText(err);
         message.error({ content: err, duration: 8 });
       }
     } catch (e) {
       const err = errorText(e, "导入失败。");
+      taskCenterStore.getState().failTask(taskId, err);
       setImportErrorText(err);
       message.error({ content: err, duration: 8 });
     }
@@ -799,6 +850,13 @@ export default function GisExchangePage() {
     setBusy(true); setActiveTask("export"); setProgress(0); setExportReport(undefined); setExportSuccess(undefined); setExportErrorText(undefined);
     const normalizedOutputPath = outputPathWithExtension(outputPath.trim(), exportFormat);
     setOutputPath(normalizedOutputPath);
+    const exportTaskId = taskCenterStore.getState().startTask({
+      kind: "gis-export",
+      title: `GIS 导出 ${sourceTable}`,
+      detail: normalizedOutputPath,
+      isWriteTask: false,
+      onCancel: () => { window.dbStudio.gis.cancel(op); },
+    });
     try {
       const hasExportFieldChanges = exportFieldMappings.some((m) => m.include === false || m.source !== m.target);
       const result = await window.dbStudio.gis.export(exportDb.effectiveConnectionId!, sourceTable, normalizedOutputPath, {
@@ -815,14 +873,21 @@ export default function GisExchangePage() {
         setProgress(100);
         const count = result.dataset?.layers?.[0]?.featureCount ?? null;
         setExportSuccess({ path: normalizedOutputPath, featureCount: count });
+        taskCenterStore.getState().completeTask(
+          exportTaskId,
+          `导出完成 · ${count ?? "未知"} 个要素`,
+          [{ label: "导出矢量文件", path: normalizedOutputPath }],
+        );
         message.success({ content: `矢量数据导出完成 · 共导出 ${count ?? "未知"} 个要素`, duration: 8 });
       } else {
         if (result?.report) setExportReport(result.report);
         const err = result?.error ?? "导出失败。";
+        taskCenterStore.getState().failTask(exportTaskId, err);
         setExportErrorText(err);
         message.error({ content: err, duration: 8 });
       }
     } catch (e) {
+      taskCenterStore.getState().failTask(exportTaskId, errorText(e, "导出失败。"));
       const err = errorText(e, "导出失败。");
       setExportErrorText(err);
       message.error({ content: err, duration: 8 });
@@ -1089,6 +1154,78 @@ export default function GisExchangePage() {
                     </label>
                     {fieldMappings.length > 0 && (
                       <Space size={8}>
+                        <Select
+                          size="small"
+                          style={{ width: 150 }}
+                          placeholder="加载交换方案 (B5)"
+                          value={activeProfileId || undefined}
+                          allowClear
+                          onChange={(pid) => {
+                            setActiveProfileId(pid ?? "");
+                            const found = exchangeProfiles.find((p) => p.id === pid);
+                            if (found) {
+                              if (found.targetTable) setTargetTable(found.targetTable);
+                              if (found.targetCrs) setTargetCrs(found.targetCrs);
+                              if (found.sourceCrs) setSourceCrs(found.sourceCrs);
+                              setMakeValid(found.fixInvalidGeometry);
+                              setCreateSpatialIndex(found.createSpatialIndex);
+                              message.success(`已应用交换方案：${found.name}`);
+                            }
+                          }}
+                          options={exchangeProfiles.map((p) => ({ value: p.id, label: p.name }))}
+                        />
+                        <Button
+                          size="small"
+                          type="link"
+                          style={{ padding: 0, height: "auto" }}
+                          onClick={() => {
+                            const saved = saveExchangeProfile({
+                              id: activeProfileId || `gxp-${Date.now()}`,
+                              name: `${layerName || "图层"} → ${targetTable || "目标表"}`,
+                              encoding: appliedSourceEncoding || "UTF-8",
+                              sourceCrs: sourceCrs || undefined,
+                              targetCrs: targetCrs || undefined,
+                              writeStrategy: importMode === "overwrite" ? "overwrite" : importMode === "append" ? "append" : "create",
+                              targetConnectionId: importDb.effectiveConnectionId ?? importConn ?? "",
+                              targetTable: targetTable.trim(),
+                              geomColumn: geometryColumn.trim() || "geom",
+                              checkGeometry: true,
+                              fixInvalidGeometry: makeValid,
+                              createSpatialIndex,
+                              fieldMappings: fieldMappings.map((m) => ({
+                                sourceField: m.source,
+                                targetField: m.target,
+                                targetType: m.targetType,
+                                include: m.include !== false,
+                              })),
+                              history: exchangeProfiles.find((p) => p.id === activeProfileId)?.history ?? [],
+                              updatedAt: Date.now(),
+                            });
+                            setExchangeProfiles(saved);
+                            if (saved[0]) setActiveProfileId(saved[0].id);
+                            message.success("已保存 GIS 交换方案 (B5)");
+                          }}
+                        >
+                          保存方案
+                        </Button>
+                        {activeProfileId && (
+                          <Button
+                            size="small"
+                            type="link"
+                            style={{ padding: 0, height: "auto" }}
+                            onClick={() => {
+                              const cur = exchangeProfiles.find((p) => p.id === activeProfileId);
+                              if (!cur) return;
+                              const copy = duplicateExchangeProfile(cur);
+                              const next = saveExchangeProfile(copy);
+                              setExchangeProfiles(next);
+                              setActiveProfileId(copy.id);
+                              message.success(`已复制方案：${copy.name}`);
+                            }}
+                          >
+                            复制方案
+                          </Button>
+                        )}
                         <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setFieldMappings((cur) => cur.map((x) => ({ ...x, include: true })))}>全选</Button>
                         <Button size="small" type="link" style={{ padding: 0, height: "auto" }} onClick={() => setFieldMappings((cur) => cur.map((x) => ({ ...x, include: false })))}>全不选</Button>
                       </Space>

@@ -357,3 +357,27 @@
 | K04 持久任务输入保护 | [rust-only] | 新建 CLI 持久任务在恢复时核验输入内容，独立 Web Rust 任务复用。旧任务缺少指纹时兼容恢复，内嵌会话不适用。 |
 | K06 / K10 / K12 / K17 独立整合包 | [web+rust] | 独立 Web 宿主模型或手动编排 1–5 步，Web 开放十一种 Rust 工具、逐步审批、分步产物和几何样本。独立工作台支持同 CRS 图层叠加、属性行联动、下载、复用步骤与导出 CLI 模板。其他工具及内嵌入口保留原实现。 |
 | K10 / K17 双图层协议 v1 | [web+rust] | 独立 Web 与独立 CLI 共享裁剪、相交、差集和首匹配空间连接。独立地图支持样本分级、调色、排序和外包框选择。待补齐内嵌双端与旧模板差集语义，当前旧路径按整条要素剔除。 |
+
+## 产品迭代路线全阶段交付（基线 07ae087 · 分支 `feat/product-iteration-roadmap` · 2026-12-27）
+
+| 编号 | 阶段 | 功能点 | 归属 | `web` 版实现 | `rust` 版实现 | 状态 / 验收说明 |
+| :--- | :---: | :--- | :---: | :--- | :--- | :--- |
+| A1 | 一 | 全局命令面板 | `[web+rust]` | `apps/desktop/src/phase1/command-palette.ts` + `CommandPaletteModal.tsx`（接入 `Phase3Launcher.tsx`，保留 `Ctrl+P` 给对象搜索，可配置快捷键默认 `Ctrl+K`，支持拼音首字母/模糊匹配/MRU/不可用原因提示） | `crates/storage-core/src/workbench.rs` + `crates/app-native/src/workbench_p1.rs` | **已交付**（双端单测通过） |
+| A2 | 一 | 工作现场恢复 | `[web+rust]` | `apps/desktop/src/phase1/workspace-session.ts`（按项目隔离、标签顺序/固定/草稿/光标/连接与库 Schema、`.bak` 损坏回退、恢复关闭标签、自动恢复开关、缺失连接保留草稿不自动执行） | `crates/storage-core/src/workbench.rs` (`WorkspaceSessionStore`) | **已交付**（双端单测通过） |
+| A3 | 一 | 统一后台任务中心 | `[web+rust]` | `apps/desktop/src/phase1/task-center.ts` + `TaskCenterDrawer.tsx` + `TaskCenterStatusBadge`（并行独立取消、状态栏运行/异常计数、脱敏日志与产物路径、重启后运行中任务标记中断且写入任务禁止自动重试） | `crates/storage-core/src/workbench.rs` (`TaskCenterStore`) + `crates/app-native/src/workbench_p1.rs` | **已交付**（双端单测通过） |
+| A4 | 一 | 高频操作增强 | `[web+rust]` | `apps/desktop/src/phase1/high-freq-actions.ts` + `CopyContextMenu.tsx` + `SqlWorkbenchPage.tsx`（最近/收藏对象、复制为 `IN (...)` 含引号/`NULL`/空字符串语义、SQL 错误行定位、脱敏错误详情复制、显式筛选范围提示） | `crates/storage-core/src/workbench.rs` (`format_in_clause` / `parse_sql_error_location` / `sanitize_secret_text`) | **已交付**（双端单测通过） |
+| B1 | 二 | 结果固定与快照对比 | `[web+rust]` | `apps/desktop/src/phase2/result-diff.ts` + `ResultAnalysisDrawer.tsx`（乱序无关主键/联合键对比、忽略字段与浮点容差、空键/重复键异常提示、严格区分 `NULL` 与 `""`、截断预览禁止误报全表删除） | `crates/storage-core/src/analytics.rs` (`diff_snapshots`) | **已交付**（双端单测通过） |
+| B2 | 二 | 数据画像与快速图表 | `[web+rust]` | `apps/desktop/src/phase2/column-profile.ts` + `ResultAnalysisDrawer.tsx`（缺失率、高频值、分位数、直方图、时间分布、显式统计口径标记） | `crates/storage-core/src/analytics.rs`（共享语义） | **已交付**（Web 单测通过） |
+| B3 | 二 | 参数化 SQL 模板 | `[web+rust]` | `apps/desktop/src/phase2/parameterized-sql.ts` + `ResultAnalysisDrawer.tsx`（`:param`/`{{param}}` 提取忽略 `::cast`、按方言安全绑定与标识符引用、缺参阻止执行、敏感参数禁止持久化） | `crates/storage-core/src/analytics.rs` (`extract_sql_params`) | **已交付**（双端单测通过） |
+| B4 | 二 | 文件查询与多源关联 | `[web+rust]` | `apps/desktop/src/phase2/local-file-query.ts` + `ResultAnalysisDrawer.tsx`（本地 CSV/TSV 解析、类型推断、编码警告与跳过行统计、行数预算中止、与查询结果内存关联） | `crates/storage-core/src/analytics.rs`（共享模型，Rust 原生可进一步复用 DuckDB） | **已交付**（Web 单测通过） |
+| B5 | 二 | GIS 交换方案 | `[web+rust]` | `apps/desktop/src/phase2/exchange-profiles.ts`（字段映射/编码/CRS/写入策略/执行历史、复制方案、源字段/目标库/覆盖写入预检差异确认） | `crates/storage-core/src/analytics.rs` (`preflight_exchange_profile`) | **已交付**（双端单测通过） |
+| C1 | 三 | SQL、表格与地图联动 | `[web+rust]` | `apps/desktop/src/phase3/spatial-sync.ts`（`resultId::sourceRowIndex` 稳定行标识、多图层叠加、框选多选、仅看选中、跨排序/筛选不串选、采样与空几何提示） | `crates/storage-core/src/spatial_governance.rs` (`feature_uid`) | **已交付**（双端单测通过） |
+| C2 | 三 | 地图生成 SQL | `[web+rust]` | `apps/desktop/src/phase3/map-to-sql.ts` + `SpatialGovernanceDrawer.tsx`（PostGIS `ST_Contains`/`ST_Intersects`/`ST_DWithin` 草稿、显式 SRID 与距离单位、SRID 未知阻止生成、永不自动执行） | `crates/storage-core/src/spatial_governance.rs` (`generate_postgis_bbox_draft`) | **已交付**（双端单测通过） |
+| C3 | 三 | 空间质检 | `[web+rust]` | `apps/desktop/src/phase3/spatial-qa.ts` + `SpatialGovernanceDrawer.tsx`（空几何/无效几何/重复要素/异常 SRID/必填字段 5 项规则、规则版本/容差/范围、反向定位与 GeoJSON 导出） | `crates/storage-core/src/spatial_governance.rs` (`run_spatial_qa`) | **已交付**（双端单测通过） |
+| C4 | 三 | 修复与版本对比 | `[web+rust]` | `apps/desktop/src/phase3/repair-diff.ts` + `SpatialGovernanceDrawer.tsx`（不可变修复预览不改源数据、同规则复检、提交前乐观并发校验、按批次区分已提交/已回滚/部分完成/未执行） | `crates/storage-core/src/spatial_governance.rs` (`classify_repair_commit`) | **已交付**（双端单测通过） |
+| C5 | 三 | 空间处理模板 | `[web+rust]` | `apps/desktop/src/phase3/spatial-templates.ts`（Spatial Harness 步骤模板化、更换数据源重验字段/CRS/双端支持度） | `crates/storage-core/src/spatial_governance.rs` (`revalidate_template_datasource`) | **已交付**（双端单测通过） |
+| D1 | 四 | 数据库监控 | `[web+rust]` | `apps/desktop/src/phase4/db-monitoring.ts` + `OpsIntelDrawer.tsx`（PG 活动会话/慢查询/锁阻塞链、静态 `EXPLAIN` 与实际 `EXPLAIN ANALYZE` 区分、缺权限不显示为 0、关闭面板停止轮询） | `crates/storage-core/src/ops_intel.rs` (`classify_monitoring_error` / `build_pg_explain`) | **已交付**（双端单测通过） |
+| D2 | 四 | 远程运维关联 | `[web+rust]` | `apps/desktop/src/phase4/remote-ops-binding.ts` + `OpsIntelDrawer.tsx`（按项目隔离绑定 SSH/远程目录/网络诊断目标、连接失败带脱敏上下文进入诊断、打开终端前确认目标） | `crates/storage-core/src/ops_intel.rs` (`lookup_remote_binding`) | **已交付**（双端单测通过） |
+| D3 | 四 | 上下文 AI | `[web+rust]` | `apps/desktop/src/phase4/contextual-ai.ts` + `OpsIntelDrawer.tsx`（4 处入口、发送前脱敏预览、默认剥离完整业务数据、本地离线诊断降级、生成 SQL 仅进草稿） | `crates/storage-core/src/ops_intel.rs` (`local_sql_diagnostics`) | **已交付**（双端单测通过） |
+| D4 | 四 | 可复用工作流 | `[web+rust]` | `apps/desktop/src/phase4/reusable-workflow.ts`（上游变更自动失效下游并清除审批、重跑前复核风险与目标、失败保留已完成步骤且禁止重复写入） | `crates/storage-core/src/ops_intel.rs` (`invalidate_downstream_steps` / `check_step_runnable`) | **已交付**（双端单测通过） |
+| D5 | 四 | 团队配置包 v2 | `[web+rust]` | `apps/desktop/src/phase4/team-config-v2.ts` + `OpsIntelDrawer.tsx`（选择性共享布局/参数化模板/交换方案/质检规则、严格剥离凭据/草稿/原始结果/本机路径、导入前冲突预览与策略合并） | `crates/storage-core/src/ops_intel.rs` (`sanitize_team_export_text`) | **已交付**（双端单测通过） |

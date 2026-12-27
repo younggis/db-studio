@@ -317,12 +317,16 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
   height: 100%;
   overflow: auto;
   resize: none;
-  outline: none;
+  outline: none !important;
   background: transparent !important;
   color: transparent !important;
   -webkit-text-fill-color: transparent;
   caret-color: var(--wb-text, #202b38);
   cursor: text;
+}
+.wb-sql-input:focus,
+.wb-sql-input:focus-visible {
+  outline: none !important;
 }
 .wb-sql-input::placeholder {
   color: var(--wb-text-muted, #94a3b8) !important;

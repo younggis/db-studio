@@ -737,24 +737,134 @@ body.gis-page-active #gis-page-overlay-root,
   font-size: 10px;
 }
 
-/* Schema Builder */
-.gis-exchange .gxe-schema-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 8px 0 6px;
+/* Schema Builder & Portaled GIS Edit Modals (.gxe-modal) */
+.gxe-modal .ant-modal-header {
+  padding-bottom: 12px;
+  margin-bottom: 14px;
+  border-bottom: 1px solid var(--wb-border-subtle, var(--ds-line, #e5e7eb));
 }
-.gis-exchange .gxe-schema-list {
+.gxe-modal .ant-modal-title {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--wb-text-primary, #1f2937);
+}
+.gxe-modal .ant-modal-footer {
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--wb-border-subtle, var(--ds-line, #e5e7eb));
+}
+.gxe-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.gxe-modal .gx-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 12px;
+}
+.gxe-modal .gx-row > * {
+  min-width: 0;
+}
+.gxe-modal .gx-field {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 240px;
-  overflow-y: auto;
+  margin-bottom: 0;
+  min-width: 0;
 }
-.gis-exchange .gxe-schema-row {
-  display: grid;
-  grid-template-columns: minmax(90px, 1.2fr) minmax(105px, 1fr) auto auto;
-  gap: 6px;
+.gxe-modal .gx-field > label {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--wb-text-secondary, var(--ds-ink-2, #4b5563));
+}
+.gxe-modal .gx-field > .ant-select,
+.gxe-modal .gx-field > .ant-select-auto-complete,
+.gxe-modal .gx-field > .ant-input-affix-wrapper,
+.gxe-modal .gx-field > input.ant-input {
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+}
+.gxe-field-hint {
+  font-size: 11px;
+  color: var(--wb-text-muted, #6b7280);
+  line-height: 1.4;
+}
+.gxe-schema-card {
+  border: 1px solid var(--wb-border-subtle, var(--ds-line, #e5e7eb));
+  border-radius: 8px;
+  background: var(--wb-bg-subtle, #f8fafc);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.gis-exchange .gxe-schema-head,
+.gxe-modal .gxe-schema-head {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.gxe-schema-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--wb-text-primary, #1f2937);
+}
+.gxe-schema-count {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: var(--wb-bg-surface, #ffffff);
+  border: 1px solid var(--wb-border-subtle, var(--ds-line, #e5e7eb));
+  color: var(--wb-text-secondary, #4b5563);
+}
+.gxe-schema-cols {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) minmax(130px, 1fr) 72px 32px;
+  gap: 8px;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--wb-text-muted, #6b7280);
+}
+.gis-exchange .gxe-schema-list,
+.gxe-modal .gxe-schema-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.gis-exchange .gxe-schema-row,
+.gxe-modal .gxe-schema-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 1.4fr) minmax(130px, 1fr) 72px 32px;
+  gap: 8px;
+  align-items: center;
+}
+.gxe-modal .gxe-schema-row .ant-select {
+  width: 100%;
+}
+.gxe-schema-nullable {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  white-space: nowrap;
+}
+.gxe-schema-empty {
+  padding: 14px 8px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--wb-text-muted, #6b7280);
+  background: var(--wb-bg-surface, #ffffff);
+  border: 1px dashed var(--wb-border-subtle, #d1d5db);
+  border-radius: 6px;
 }
 

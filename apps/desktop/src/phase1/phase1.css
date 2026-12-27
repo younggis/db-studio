@@ -1,0 +1,345 @@
+/* Phase 1: Command Palette & Background Task Center styles */
+.p1-cp-shell {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg-surface, #ffffff);
+  color: var(--text-primary, #1f2937);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.p1-cp-search-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border-subtle, #e5e7eb);
+}
+
+.p1-cp-search-icon {
+  color: var(--text-muted, #6b7280);
+  flex-shrink: 0;
+}
+
+.p1-cp-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: 14px;
+  color: inherit;
+}
+
+.p1-cp-shortcut-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle, #d1d5db);
+  background: var(--bg-subtle, #f9fafb);
+  color: var(--text-muted, #4b5563);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.p1-cp-shortcut-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  background: var(--bg-subtle, #f9fafb);
+  border-bottom: 1px solid var(--border-subtle, #e5e7eb);
+  font-size: 12px;
+}
+
+.p1-cp-preset {
+  padding: 2px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle, #d1d5db);
+  background: transparent;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.p1-cp-preset.is-active {
+  border-color: #1677ff;
+  color: #1677ff;
+  background: rgba(22, 119, 255, 0.08);
+}
+
+.p1-cp-list {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.p1-cp-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--text-muted, #6b7280);
+  font-size: 13px;
+}
+
+.p1-cp-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.p1-cp-item.is-active {
+  background: rgba(22, 119, 255, 0.1);
+}
+
+.p1-cp-item.is-disabled {
+  opacity: 0.65;
+}
+
+.p1-cp-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.p1-cp-item-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.p1-cp-danger-icon {
+  color: #dc2626;
+}
+
+.p1-cp-item-sub {
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p1-cp-item-reason {
+  font-size: 11px;
+  color: #d97706;
+}
+
+.p1-cp-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.p1-cp-recent {
+  color: #1677ff;
+  display: inline-flex;
+}
+
+.p1-cp-cat {
+  margin: 0 !important;
+  font-size: 11px !important;
+}
+
+.p1-cp-kbd {
+  padding: 1px 5px;
+  font-size: 11px;
+  border: 1px solid var(--border-subtle, #d1d5db);
+  border-radius: 4px;
+  background: var(--bg-subtle, #f3f4f6);
+}
+
+.p1-cp-footer {
+  display: flex;
+  justify-content: space-between;
+  padding: 7px 14px;
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+  border-top: 1px solid var(--border-subtle, #e5e7eb);
+}
+
+.p1-tc-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.p1-tc-layout {
+  display: grid;
+  grid-template-columns: 240px 1fr;
+  gap: 14px;
+  height: 100%;
+}
+
+.p1-tc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.p1-tc-card {
+  padding: 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border-subtle, #e5e7eb);
+  cursor: pointer;
+}
+
+.p1-tc-card.is-active {
+  border-color: #1677ff;
+  background: rgba(22, 119, 255, 0.05);
+}
+
+.p1-tc-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 4px;
+}
+
+.p1-tc-card-title {
+  font-weight: 600;
+  font-size: 13px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p1-tc-card-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+}
+
+.p1-tc-card-detail {
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--text-muted, #6b7280);
+  word-break: break-all;
+}
+
+.p1-tc-detail {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+}
+
+.p1-tc-detail-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.p1-tc-detail-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.p1-tc-detail-sub {
+  font-size: 12px;
+  color: var(--text-muted, #6b7280);
+}
+
+.p1-tc-warn-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  font-size: 12px;
+}
+
+.p1-tc-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.p1-tc-section-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.p1-tc-artifact {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 4px;
+  background: var(--bg-subtle, #f9fafb);
+  font-size: 12px;
+}
+
+.p1-tc-artifact-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p1-tc-logs {
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--bg-subtle, #0f172a);
+  color: #e2e8f0;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 11px;
+}
+
+.p1-tc-log {
+  margin-bottom: 4px;
+  word-break: break-all;
+}
+
+.p1-tc-log.is-warn { color: #fbbf24; }
+.p1-tc-log.is-error { color: #f87171; }
+.p1-tc-log-time { color: #94a3b8; margin-right: 6px; }
+
+.p1-tc-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--border-subtle, #d1d5db);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.p1-tc-status-pill.is-running {
+  border-color: #1677ff;
+  color: #1677ff;
+}
+
+.p1-tc-status-pill.is-failed {
+  border-color: #dc2626;
+  color: #dc2626;
+}

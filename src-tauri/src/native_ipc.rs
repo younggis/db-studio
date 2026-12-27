@@ -41,6 +41,7 @@ pub struct NativeState {
     active_queries: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     cached_results: Mutex<HashMap<String, Arc<QueryResult>>>,
     schema_indexes: Mutex<HashMap<String, Vec<SchemaDoc>>>,
+    scoped_connections: Mutex<HashMap<String, ConnectionProfile>>,
 }
 
 impl NativeState {
@@ -53,10 +54,16 @@ impl NativeState {
             active_queries: Mutex::new(HashMap::new()),
             cached_results: Mutex::new(HashMap::new()),
             schema_indexes: Mutex::new(HashMap::new()),
+            scoped_connections: Mutex::new(HashMap::new()),
         }
     }
 
     fn find_connection(&self, id: &str) -> Result<ConnectionProfile, String> {
+        if let Ok(scoped) = self.scoped_connections.lock() {
+            if let Some(p) = scoped.get(id) {
+                return Ok(p.clone());
+            }
+        }
         let items = self.store.load_connections().map_err(|e| e.to_string())?;
         items
             .into_iter()
@@ -813,10 +820,72 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         "database:databases" => {
             let id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
             let profile = state.find_connection(id)?;
-            let dbs = match profile.database.clone() {
-                Some(db) if !db.is_empty() => vec![db],
-                _ => vec!["main".to_string()],
+            let fallback_db = profile
+                .database
+                .clone()
+                .filter(|d| !d.trim().is_empty())
+                .unwrap_or_else(|| "main".to_string());
+            let mut dbs: Vec<String> = match profile.engine {
+                storage_core::DatabaseEngine::Postgres
+                | storage_core::DatabaseEngine::Kingbase
+                | storage_core::DatabaseEngine::Opengauss
+                | storage_core::DatabaseEngine::Greenplum => {
+                    match db_core::execute_query(
+                        &profile,
+                        "SELECT datname AS name FROM pg_database WHERE datistemplate = false ORDER BY datname",
+                        500,
+                    )
+                    .await
+                    {
+                        Ok(res) => res
+                            .rows
+                            .into_iter()
+                            .filter_map(|r| r.values().next().and_then(Value::as_str).map(String::from))
+                            .collect(),
+                        Err(_) => vec![fallback_db.clone()],
+                    }
+                }
+                storage_core::DatabaseEngine::Mysql
+                | storage_core::DatabaseEngine::Mariadb
+                | storage_core::DatabaseEngine::Doris
+                | storage_core::DatabaseEngine::Starrocks
+                | storage_core::DatabaseEngine::Tidb
+                | storage_core::DatabaseEngine::Oceanbase => {
+                    match db_core::execute_query(&profile, "SHOW DATABASES", 500).await {
+                        Ok(res) => res
+                            .rows
+                            .into_iter()
+                            .filter_map(|r| r.values().next().and_then(Value::as_str).map(String::from))
+                            .collect(),
+                        Err(_) => vec![fallback_db.clone()],
+                    }
+                }
+                storage_core::DatabaseEngine::Sqlserver => {
+                    match db_core::execute_query(
+                        &profile,
+                        "SELECT name FROM sys.databases WHERE state = 0 ORDER BY name",
+                        500,
+                    )
+                    .await
+                    {
+                        Ok(res) => res
+                            .rows
+                            .into_iter()
+                            .filter_map(|r| r.values().next().and_then(Value::as_str).map(String::from))
+                            .collect(),
+                        Err(_) => vec![fallback_db.clone()],
+                    }
+                }
+                storage_core::DatabaseEngine::Mongodb => {
+                    db_core::mongodb::list_databases(&profile)
+                        .await
+                        .unwrap_or_else(|_| vec![fallback_db.clone()])
+                }
+                _ => vec![fallback_db.clone()],
             };
+            if dbs.is_empty() {
+                dbs.push(fallback_db);
+            }
             ok_json(json!(dbs))
         }
         "database:schemas" => {
@@ -827,7 +896,11 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         }
         "database:tables" => {
             let id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
-            let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");
+            let schema_arg = args
+                .get(1)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let limit = args
                 .get(2)
                 .and_then(|v| v.get("limit"))
@@ -835,10 +908,63 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 .map(|n| n as usize)
                 .unwrap_or(WEB_PREVIEW_MAX_ROWS);
             let profile = state.find_connection(id)?;
-            let tables = db_core::list_tables(&profile, schema, limit)
-                .await
-                .map_err(|e| e.to_string())?;
-            ok_json(serde_json::to_value(tables).map_err(|e| e.to_string())?)
+            let tables = if let Some(schema) = schema_arg {
+                db_core::list_tables(&profile, schema, limit)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                // No schema specified (e.g. GIS Exchange table picker): aggregate across user schemas.
+                let user_schemas: Vec<String> = db_core::list_schemas(&profile)
+                    .await
+                    .unwrap_or_else(|_| vec!["public".to_string()])
+                    .into_iter()
+                    .filter(|s| {
+                        let lower = s.to_lowercase();
+                        !matches!(
+                            lower.as_str(),
+                            "pg_catalog" | "information_schema" | "pg_toast" | "sys" | "mysql" | "performance_schema"
+                        ) && !lower.starts_with("pg_temp_") && !lower.starts_with("pg_toast_temp_")
+                    })
+                    .collect();
+                let schemas_to_query = if user_schemas.is_empty() {
+                    vec!["public".to_string()]
+                } else {
+                    user_schemas
+                };
+                let mut all_tables = Vec::new();
+                for sc in schemas_to_query {
+                    if all_tables.len() >= limit {
+                        break;
+                    }
+                    let remaining = limit - all_tables.len();
+                    if let Ok(mut part) = db_core::list_tables(&profile, &sc, remaining).await {
+                        all_tables.append(&mut part);
+                    }
+                }
+                all_tables
+            };
+            let mapped: Vec<Value> = tables
+                .into_iter()
+                .map(|t| {
+                    let norm_type = match t.table_type.to_lowercase().as_str() {
+                        "view" | "materialized view" | "system view" => "view",
+                        "collection" => "collection",
+                        _ => "table",
+                    };
+                    json!({
+                        "schema": t.schema,
+                        "name": t.name,
+                        "type": norm_type,
+                        "tableType": t.table_type,
+                        "estimatedRows": t.estimated_rows,
+                        "geometryColumns": t.geometry_columns,
+                        "distribution": t.distribution,
+                        "timeSeriesKind": t.time_series_kind,
+                        "stableName": t.stable_name,
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(mapped))
         }
         "database:columns" => {
             let id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
@@ -1067,7 +1193,25 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             let list = db_core::objects::list_objects(&profile, schema, db_core::objects::DbObjectKind::Function)
                 .await
                 .map_err(|e| e.to_string())?;
-            ok_json(serde_json::to_value(list).map_err(|e| e.to_string())?)
+            let mapped: Vec<Value> = list
+                .into_iter()
+                .map(|item| {
+                    let (fn_name, sig) = if let Some(idx) = item.name.find('(') {
+                        let base = item.name[..idx].trim().to_string();
+                        let args_part = item.name[idx + 1..].trim_end_matches(')').trim().to_string();
+                        (base, args_part)
+                    } else {
+                        (item.name.clone(), String::new())
+                    };
+                    json!({
+                        "schema": item.schema,
+                        "name": fn_name,
+                        "signature": sig,
+                        "returnType": "",
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(mapped))
         }
         "database:foreign-keys" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
@@ -1595,6 +1739,16 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         // ---------------- Spatial Harness (gis-agent) ----------------
         "gis-agent:runtime" => {
             let available = gis_agent::host::check_gdal().is_ok();
+            let geos_available = gis_core::geos_ffi::geos(None).is_ok();
+            let spatialite_available = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.join("gdal").join("bin").join("spatialite.dll").exists()))
+                .unwrap_or(false)
+                || std::env::var("DBSTUDIO_GDAL_BIN")
+                    .ok()
+                    .map(|d| std::path::Path::new(&d).join("spatialite.dll").exists())
+                    .unwrap_or(false);
+            let spatial_mode = if available && geos_available { "full" } else { "limited" };
             let all = all_tool_descriptors();
             let implemented = implemented_tool_descriptors();
             let l1 = implemented.iter().filter(|t| t.risk == RiskLevel::L1).count();
@@ -1603,7 +1757,12 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             ok_json(json!({
                 "backend": "rust",
                 "mode": "in-process",
-                "available":available,"spatialAnalysisMode":"limited",
+                "available": available,
+                "version": if available { Value::String("GDAL 3.12 (bundled)".into()) } else { Value::Null },
+                "spatialAnalysisMode": spatial_mode,
+                "sqliteVersion": if available { Value::String("bundled".into()) } else { Value::Null },
+                "spatialiteVersion": if spatialite_available { Value::String("bundled".into()) } else { Value::Null },
+                "geosVersion": if geos_available { Value::String("bundled".into()) } else { Value::Null },
                 "registeredTools": all.len(),
                 "implementedTools": implemented.len(),
                 "riskBreakdown": { "L1": l1, "L2": l2, "L3": l3 },
@@ -1742,7 +1901,24 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         }
         "database:open-scope" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
-            ok_json(json!(conn_id))
+            let db_name = args
+                .get(1)
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if let Some(db) = db_name {
+                let mut profile = state.find_connection(conn_id)?;
+                profile.database = Some(db.to_string());
+                let base_id = conn_id.split("::db::").next().unwrap_or(conn_id);
+                let scoped_id = format!("{base_id}::db::{db}");
+                profile.id = scoped_id.clone();
+                if let Ok(mut scoped) = state.scoped_connections.lock() {
+                    scoped.insert(scoped_id.clone(), profile);
+                }
+                ok_json(json!(scoped_id))
+            } else {
+                ok_json(json!(conn_id))
+            }
         }
         "gis:inspect-table" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;

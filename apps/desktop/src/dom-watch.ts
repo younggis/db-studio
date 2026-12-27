@@ -228,7 +228,8 @@ function shallowEqual(a: WorkbenchPageState, b: WorkbenchPageState): boolean {
 export function computeWorkbenchPageState(root: ParentNode, body: { classList: DOMTokenList }): WorkbenchPageState {
   const header = root.querySelector(".workspace-head");
   const gis = (root.querySelector(".gis-workspace")?.closest(".workspace") ?? null) !== null;
-  const mongo = body.classList.contains("mongo-page-active");
+  const queryWorkspace = root.querySelector(".query-workspace") !== null;
+  const mongo = !queryWorkspace && body.classList.contains("mongo-page-active");
   let sqlButtonActive = false;
   if (header) {
     const buttons = header.querySelectorAll("button");
@@ -262,8 +263,8 @@ export function computeWorkbenchPageState(root: ParentNode, body: { classList: D
     gis,
     mongo,
     sqlButtonActive,
-    queryWorkspace: root.querySelector(".query-workspace") !== null,
-    showSql: !otherPage && sqlButtonActive,
+    queryWorkspace,
+    showSql: !otherPage && (sqlButtonActive || queryWorkspace),
     showTreeOnly: gis && !mongo,
     header,
     topbar: root.querySelector(".topbar"),

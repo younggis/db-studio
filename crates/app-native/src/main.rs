@@ -32,6 +32,9 @@ mod sql_format;
 mod sql_highlight;
 mod theme;
 mod vector_search;
+#[allow(dead_code)]
+mod workbench_p1;
+mod workbench_p2_p4;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -473,6 +476,11 @@ struct DbStudioNextApp {
     sidebar_width: f32,
     ui_layout_dirty: bool,
     focus_table_filter: bool,
+    cmd_palette: workbench_p1::NativeCommandPaletteState,
+    task_center: workbench_p1::NativeTaskCenterState,
+    analytics_win: workbench_p2_p4::NativeAnalyticsState,
+    spatial_gov_win: workbench_p2_p4::NativeSpatialGovState,
+    ops_intel_win: workbench_p2_p4::NativeOpsIntelState,
     tables: Vec<TableInfo>,
     tables_loading: bool,
     tables_error: Option<String>,
@@ -592,6 +600,12 @@ struct DbStudioNextApp {
     gis_gdal_options: String,
     gis_extra_args: String,
     export_busy: bool,
+    result_export_open: bool,
+    result_export_format: String,
+    result_export_delimiter_preset: String,
+    result_export_custom_delimiter: String,
+    result_export_include_header: bool,
+    result_export_include_bom: bool,
     gis_buffer_dist: String,
     gis_simplify_tol: String,
     map_state: MapCanvasState,
@@ -1268,6 +1282,11 @@ impl DbStudioNextApp {
             sidebar_width: ui_layout.sidebar_width,
             ui_layout_dirty: false,
             focus_table_filter: false,
+            cmd_palette: workbench_p1::NativeCommandPaletteState::default(),
+            task_center: workbench_p1::NativeTaskCenterState::default(),
+            analytics_win: workbench_p2_p4::NativeAnalyticsState::default(),
+            spatial_gov_win: workbench_p2_p4::NativeSpatialGovState::default(),
+            ops_intel_win: workbench_p2_p4::NativeOpsIntelState::default(),
             tables: Vec::new(),
             tables_loading: false,
             tables_error: None,
@@ -1383,6 +1402,12 @@ impl DbStudioNextApp {
             gis_gdal_options: String::new(),
             gis_extra_args: String::new(),
             export_busy: false,
+            result_export_open: false,
+            result_export_format: "text".into(),
+            result_export_delimiter_preset: ",".into(),
+            result_export_custom_delimiter: "|".into(),
+            result_export_include_header: true,
+            result_export_include_bom: true,
             gis_buffer_dist: "100".into(),
             gis_simplify_tol: "0.001".into(),
             map_state: MapCanvasState::default(),
@@ -1706,7 +1731,12 @@ impl DbStudioNextApp {
 
     fn poll_events(&mut self, ctx: &egui::Context) {
         self.tile_cache.poll_uploads(ctx);
-        while let Ok(ev) = self.rx.try_recv() {
+        // Cap per-frame event drain so rapid background streams never starve the Windows message pump ("Not Responding").
+        const MAX_EVENTS_PER_FRAME: usize = 64;
+        let mut drained = 0usize;
+        while drained < MAX_EVENTS_PER_FRAME {
+            let Ok(ev) = self.rx.try_recv() else { break; };
+            drained += 1;
             match ev {
                 BgEvent::QueryDone { tab_id, results } => {
                     self.running_query_aborts.remove(&tab_id);
@@ -4895,9 +4925,9 @@ impl DbStudioNextApp {
                     ui.separator();
                     if ui.button("SQL 编辑器").clicked() { self.workspace = WorkspaceMode::SqlEditor; ui.close_menu(); }
                     if ui.button("GIS 交换").clicked() { self.workspace = WorkspaceMode::GisExchange; ui.close_menu(); }
-                    if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; ui.close_menu(); }
-                    if ui.button("远程终端 / FTP").clicked() { self.workspace = WorkspaceMode::RemoteOps; ui.close_menu(); }
-                    if ui.button("网络诊断工具箱").clicked() { self.workspace = WorkspaceMode::NetDiag; ui.close_menu(); }
+                    if ui.button("Mongo 文档").clicked() { self.workspace = WorkspaceMode::MongoDocuments; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
+                    if ui.button("远程终端 / FTP").clicked() { self.workspace = WorkspaceMode::RemoteOps; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
+                    if ui.button("网络诊断工具箱").clicked() { self.workspace = WorkspaceMode::NetDiag; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
                     if ui.button("Spatial Harness (63 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
@@ -4989,12 +5019,12 @@ impl DbStudioNextApp {
             ui.add_space(10.0);
             ui.label(RichText::new(self.workspace_title()).size(12.0).color(muted));
 
-            // Desktop Phase3Launcher.tsx exact Left->Right order:
-            // 主题 | 索引诊断 | 图层体检 || 备份 | 结构同步 | 数据同步 | 表设计 || 自动化 | 图表 | 审计与诊断 | 更多▾ | 帮助(tooltip)
+            // Exact Left->Right parity with Web Phase3Launcher.tsx:
+            // 主题 | 索引诊断 | 图层体检 || 权限 | 对象 | 事务 | ER图 | 片段 | 会话 | 执行计划 || 备份 | 结构同步 | 数据同步 | 表设计 || 自动化 | 图表 | 审计与诊断 | 命令 | 任务 | 更多▾ | 帮助
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
                 tool_btn(ui, Icon::Help, None, muted, false).on_hover_text(
-                    "快捷键：Ctrl+Enter 执行 SQL · Ctrl+Shift+F 格式化 · Ctrl+/ 注释 · Ctrl+P 搜索对象",
+                    "快捷键：Ctrl+K 全局命令面板 · Ctrl+Enter 执行 SQL · Ctrl+Shift+F 格式化 · Ctrl+/ 注释 · Ctrl+P 搜索对象",
                 );
                 let more_popup_id = ui.make_persistent_id("topbar_more_tools_popup");
                 let more_open = ui.memory(|m| m.is_popup_open(more_popup_id));
@@ -5115,6 +5145,9 @@ impl DbStudioNextApp {
                             .on_hover_text("轻量级 SSH 终端与 SFTP / FTP(S) 文件传输")
                             .clicked()
                         {
+                            if self.drawer == RightDrawer::GisAgent {
+                                self.drawer = RightDrawer::None;
+                            }
                             self.workspace = WorkspaceMode::RemoteOps;
                             ui.memory_mut(|m| m.close_popup());
                         }
@@ -5122,11 +5155,30 @@ impl DbStudioNextApp {
                             .on_hover_text("TCPing / Ping、HTTP 瀑布图、DNS / TLS / CORS、端口与 Webhook 调试")
                             .clicked()
                         {
+                            if self.drawer == RightDrawer::GisAgent {
+                                self.drawer = RightDrawer::None;
+                            }
                             self.workspace = WorkspaceMode::NetDiag;
                             ui.memory_mut(|m| m.close_popup());
                         }
                     },
                 );
+                let task_label = format!("任务 {}", self.task_center.tasks.len());
+                if tool_btn(ui, Icon::Activity, Some(&task_label), fg, self.task_center.open)
+                    .on_hover_text("打开统一后台任务中心")
+                    .clicked()
+                {
+                    self.task_center.open = !self.task_center.open;
+                }
+                if tool_btn(ui, Icon::Search, Some("命令"), fg, self.cmd_palette.open)
+                    .on_hover_text("打开全局命令面板 (Ctrl+K)")
+                    .clicked()
+                {
+                    self.cmd_palette.open = !self.cmd_palette.open;
+                    if self.cmd_palette.open {
+                        self.cmd_palette.just_opened = true;
+                    }
+                }
                 if tool_btn(ui, Icon::ShieldCheck, Some("审计与诊断"), fg, self.modal == ActiveModal::AuditDiagnostics)
                     .on_hover_text("查看操作审计日志、导出/导入脱敏团队配置包、一键导出诊断包")
                     .clicked()
@@ -7619,6 +7671,9 @@ impl DbStudioNextApp {
                                     .hint_text(editor_hint)
                                     .layouter(&mut layouter)
                                     .show(ui);
+                                if edit_out.response.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                                }
                                 let menu_open = edit_out.response.context_menu_opened();
                                 let secondary_in_editor = ui.input(|i| {
                                     (i.pointer.button_pressed(egui::PointerButton::Secondary)
@@ -8028,61 +8083,162 @@ impl DbStudioNextApp {
                         });
                     } else if let Some(ref qr) = tab.result {
                         if export_clicked {
-                            if let Some(out) = rfd::FileDialog::new().add_filter("CSV", &["csv"]).save_file() {
-                                let output_path = out.display().to_string();
-                                let preview_truncated = qr.preview.as_ref().is_some_and(|p| p.omitted_rows > 0);
-                                let export_sql = self.tabs.get(self.active_tab_idx).and_then(|tab| {
-                                    tab.results.get(tab.active_result_idx).map(|sr| sr.sql.clone()).or_else(|| {
-                                        if tab.sql.trim().is_empty() { None } else { Some(tab.sql.clone()) }
-                                    })
-                                });
-                                let is_read_sql = export_sql.as_deref().is_some_and(|sql| {
-                                    let up = sql.trim_start().to_ascii_uppercase();
-                                    up.starts_with("SELECT") || up.starts_with("WITH") || up.starts_with("SHOW")
-                                        || up.starts_with("EXPLAIN") || up.starts_with("DESCRIBE") || up.starts_with("PRAGMA")
-                                });
-                                let tx = self.tx.clone();
-                                if preview_truncated && is_read_sql {
-                                    if let (Some(profile), Some(sql)) = (self.effective_profile(), export_sql) {
-                                        self.export_busy = true;
-                                        self.rt.spawn(async move {
-                                            let res = match db_core::execute_query_full(&profile, &sql).await {
-                                                Ok(full) => {
-                                                    let req = gis_core::export::ExportRowsRequest {
-                                                        output_path,
-                                                        format: "csv".into(),
-                                                        columns: full.columns,
-                                                        rows: full.rows,
-                                                        include_bom: true,
-                                                        append: false,
-                                                    };
-                                                    match tokio::task::spawn_blocking(move || gis_core::export::export_rows_to_file(&req)).await {
-                                                        Ok(Ok(r)) => Ok(format!("已导出完整结果 {} 行 ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0)),
-                                                        Ok(Err(e)) => Err(e.to_string()),
-                                                        Err(e) => Err(e.to_string()),
+                            self.result_export_open = true;
+                        }
+                        if self.result_export_open {
+                            let mut trigger_export = false;
+                            let mut close_export = false;
+                            let mut open_flag = self.result_export_open;
+                            egui::Window::new(if qr.preview.is_some() { "导出当前预览结果" } else { "导出查询结果" })
+                                .id(egui::Id::new("sql_result_export_modal"))
+                                .open(&mut open_flag)
+                                .collapsible(false)
+                                .resizable(false)
+                                .anchor(egui::Align2::CENTER_CENTER, egui::vec2(0.0, 0.0))
+                                .default_width(440.0)
+                                .max_width(460.0)
+                                .frame(antd_modal_frame(dark))
+                                .show(ui.ctx(), |ui| {
+                                    egui::Frame::new().inner_margin(Margin::same(16)).show(ui, |ui| {
+                                        ui.spacing_mut().item_spacing.y = 10.0;
+                                        antd_field_label(ui, "导出格式", false, dark);
+                                        ui.horizontal(|ui| {
+                                            for (val, lbl) in [
+                                                ("text", "文本 (CSV/TSV/TXT)"),
+                                                ("json", "JSON 数组"),
+                                                ("ndjson", "NDJSON"),
+                                            ] {
+                                                let active = self.result_export_format == val;
+                                                if antd_button(ui, lbl, None, if active { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() {
+                                                    self.result_export_format = val.into();
+                                                }
+                                            }
+                                        });
+
+                                        if self.result_export_format == "text" {
+                                            antd_field_label(ui, "字段分隔符", false, dark);
+                                            ui.horizontal_wrapped(|ui| {
+                                                for (val, lbl) in [
+                                                    (",", "逗号 (,)"),
+                                                    ("\t", "制表符 (Tab)"),
+                                                    ("|", "竖线 (|)"),
+                                                    (";", "分号 (;)"),
+                                                    ("custom", "自定义"),
+                                                ] {
+                                                    let active = self.result_export_delimiter_preset == val;
+                                                    if antd_button(ui, lbl, None, if active { BtnKind::Primary } else { BtnKind::Default }, dark).clicked() {
+                                                        self.result_export_delimiter_preset = val.into();
                                                     }
                                                 }
-                                                Err(e) => Err(format!("读取完整结果失败：{e}")),
-                                            };
+                                            });
+                                            if self.result_export_delimiter_preset == "custom" {
+                                                antd_input(ui, &mut self.result_export_custom_delimiter, "输入自定义分隔符，如 | 或 ::", 220.0, false, dark);
+                                            }
+                                            ui.label(
+                                                RichText::new("适用于文本导出；表含 WKT 坐标逗号时推荐选择制表符 (Tab) 或竖线 (|)。")
+                                                    .size(11.0)
+                                                    .color(muted),
+                                            );
+                                            ui.horizontal(|ui| {
+                                                antd_checkbox(ui, &mut self.result_export_include_header, "包含表头行", dark);
+                                                ui.add_space(12.0);
+                                                antd_checkbox(ui, &mut self.result_export_include_bom, "UTF-8 BOM（Excel 兼容）", dark);
+                                            });
+                                        }
+
+                                        ui.separator();
+                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                            if antd_button(ui, "选择路径并导出", Some(Icon::Download), BtnKind::Primary, dark).clicked() {
+                                                trigger_export = true;
+                                            }
+                                            if antd_button(ui, "取消", None, BtnKind::Default, dark).clicked() {
+                                                close_export = true;
+                                            }
+                                        });
+                                    });
+                                });
+                            if !open_flag || close_export {
+                                self.result_export_open = false;
+                            }
+                            if trigger_export {
+                                let fmt = self.result_export_format.clone();
+                                let delimiter = if self.result_export_delimiter_preset == "custom" {
+                                    if self.result_export_custom_delimiter.is_empty() {
+                                        ",".to_string()
+                                    } else {
+                                        self.result_export_custom_delimiter.clone()
+                                    }
+                                } else {
+                                    self.result_export_delimiter_preset.clone()
+                                };
+                                let include_header = self.result_export_include_header;
+                                let include_bom = self.result_export_include_bom;
+                                let dialog = match fmt.as_str() {
+                                    "json" => rfd::FileDialog::new().add_filter("JSON", &["json"]).set_file_name("query_result.json"),
+                                    "ndjson" => rfd::FileDialog::new().add_filter("NDJSON", &["ndjson", "jsonl"]).set_file_name("query_result.ndjson"),
+                                    _ if delimiter == "\t" => rfd::FileDialog::new().add_filter("TSV / TXT", &["tsv", "txt", "csv"]).set_file_name("query_result.tsv"),
+                                    _ if delimiter == "," => rfd::FileDialog::new().add_filter("CSV / TXT", &["csv", "txt"]).set_file_name("query_result.csv"),
+                                    _ => rfd::FileDialog::new().add_filter("TXT / CSV", &["txt", "csv"]).set_file_name("query_result.txt"),
+                                };
+                                if let Some(out) = dialog.save_file() {
+                                    self.result_export_open = false;
+                                    let output_path = out.display().to_string();
+                                    let preview_truncated = qr.preview.as_ref().is_some_and(|p| p.omitted_rows > 0);
+                                    let export_sql = self.tabs.get(self.active_tab_idx).and_then(|tab| {
+                                        tab.results.get(tab.active_result_idx).map(|sr| sr.sql.clone()).or_else(|| {
+                                            if tab.sql.trim().is_empty() { None } else { Some(tab.sql.clone()) }
+                                        })
+                                    });
+                                    let is_read_sql = export_sql.as_deref().is_some_and(|sql| {
+                                        let up = sql.trim_start().to_ascii_uppercase();
+                                        up.starts_with("SELECT") || up.starts_with("WITH") || up.starts_with("SHOW")
+                                            || up.starts_with("EXPLAIN") || up.starts_with("DESCRIBE") || up.starts_with("PRAGMA")
+                                    });
+                                    let tx = self.tx.clone();
+                                    let run_write = move |columns: Vec<String>, rows: Vec<serde_json::Map<String, serde_json::Value>>| -> Result<String, String> {
+                                        match fmt.as_str() {
+                                            "json" => sql_drafts::write_json_rows_to_file(&output_path, &columns, &rows)
+                                                .map(|(rc, b)| format!("已导出 {rc} 行 JSON ({:.1} KiB)", b as f64 / 1024.0)),
+                                            "ndjson" => {
+                                                let req = gis_core::export::ExportRowsRequest {
+                                                    output_path,
+                                                    format: "ndjson".into(),
+                                                    columns,
+                                                    rows,
+                                                    include_bom: false,
+                                                    append: false,
+                                                };
+                                                gis_core::export::export_rows_to_file(&req)
+                                                    .map(|r| format!("已导出 {} 行 NDJSON ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0))
+                                                    .map_err(|e| e.to_string())
+                                            }
+                                            _ => sql_drafts::write_delimited_rows_to_file(&output_path, &columns, &rows, &delimiter, include_header, include_bom)
+                                                .map(|(rc, b)| format!("已导出 {rc} 行 ({:.1} KiB)", b as f64 / 1024.0)),
+                                        }
+                                    };
+                                    if preview_truncated && is_read_sql {
+                                        if let (Some(profile), Some(sql)) = (self.effective_profile(), export_sql) {
+                                            self.export_busy = true;
+                                            self.rt.spawn(async move {
+                                                let res = match db_core::execute_query_full(&profile, &sql).await {
+                                                    Ok(full) => match tokio::task::spawn_blocking(move || run_write(full.columns, full.rows)).await {
+                                                        Ok(r) => r,
+                                                        Err(e) => Err(e.to_string()),
+                                                    },
+                                                    Err(e) => Err(format!("读取完整结果失败：{e}")),
+                                                };
+                                                let _ = tx.send(BgEvent::ExportDone(res));
+                                            });
+                                        }
+                                    } else {
+                                        let cols = qr.columns.clone();
+                                        let rows = qr.rows.clone();
+                                        self.export_busy = true;
+                                        self.rt.spawn_blocking(move || {
+                                            let res = run_write(cols, rows);
                                             let _ = tx.send(BgEvent::ExportDone(res));
                                         });
                                     }
-                                } else {
-                                    let req = gis_core::export::ExportRowsRequest {
-                                        output_path,
-                                        format: "csv".into(),
-                                        columns: qr.columns.clone(),
-                                        rows: qr.rows.clone(),
-                                        include_bom: true,
-                                        append: false,
-                                    };
-                                    self.export_busy = true;
-                                    self.rt.spawn_blocking(move || {
-                                        let res = gis_core::export::export_rows_to_file(&req)
-                                            .map(|r| format!("已流式导出 {} 行 ({:.1} KiB)", r.row_count, r.bytes_written as f64 / 1024.0))
-                                            .map_err(|e| e.to_string());
-                                        let _ = tx.send(BgEvent::ExportDone(res));
-                                    });
                                 }
                             }
                         }
@@ -8160,30 +8316,21 @@ impl DbStudioNextApp {
                             if copy_event && shift_down {
                                 let ranges = combined_ranges(sel_bounds(sel_state), &extra_sel);
                                 if !ranges.is_empty() {
-                                    let (txt, label) = if extra_sel.is_empty() {
-                                        let (r0, r1, c0, c1) = ranges[0];
-                                        let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, true);
-                                        (txt, format!("已复制 {} 行 × {} 列（含表头）", r1 - r0 + 1, c1 - c0 + 1))
-                                    } else {
-                                        (sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, true), format!("已复制多选区 {} 格（含表头）", ranges.len()))
-                                    };
-                                    copy_status = Some((txt, label));
+                                    let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &ranges);
+                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, true);
+                                    copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列（含表头）")));
                                 } else {
                                     copy_status = Some((sql_drafts::format_result_tsv(qr, true), format!("已复制 {} 行（含表头）", qr.rows.len())));
                                 }
                             } else if copy_event {
                                 let ranges = combined_ranges(sel_bounds(sel_state), &extra_sel);
-                                if let Some(&(r0, r1, c0, c1)) = ranges.first() {
-                                    let (txt, label) = if extra_sel.is_empty() {
-                                        let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, false);
-                                        let label = if r0 == r1 && c0 == c1 {
-                                            "已复制单元格".into()
-                                        } else {
-                                            format!("已复制 {} 行 × {} 列 (TSV)", r1 - r0 + 1, c1 - c0 + 1)
-                                        };
-                                        (txt, label)
+                                if !ranges.is_empty() {
+                                    let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &ranges);
+                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, false);
+                                    let label = if rc == 1 && cc == 1 {
+                                        "已复制单元格".into()
                                     } else {
-                                        (sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &ranges, false), format!("已复制多选区 {} 格 (TSV)", ranges.len()))
+                                        format!("已复制 {rc} 行 × {cc} 列 (TSV)")
                                     };
                                     copy_status = Some((txt, label));
                                 }
@@ -8259,7 +8406,9 @@ impl DbStudioNextApp {
                                     let cur_w = col_widths_map.get(col).copied().unwrap_or(default_w);
                                     header.col(|ui| {
                                         let cell_rect = ui.max_rect();
-                                        let col_selected = sel_bounds(sel_state).is_some_and(|(_, _, c0, c1)| c_idx >= c0 && c_idx <= c1);
+                                        let col_in_primary = sel_bounds(sel_state).is_some_and(|(_, _, c0, c1)| c_idx >= c0 && c_idx <= c1);
+                                        let col_in_extra = extra_sel.iter().any(|&(_, _, c0, c1)| c_idx >= c0 && c_idx <= c1);
+                                        let col_selected = col_in_primary || col_in_extra;
                                         ui.painter().rect_filled(cell_rect, 0.0, if col_selected { sel_bg } else { th_bg });
                                         ui.painter().line_segment([cell_rect.right_top(), cell_rect.right_bottom()], Stroke::new(1.0_f32, grid_line));
                                         ui.painter().line_segment([cell_rect.left_bottom(), cell_rect.right_bottom()], Stroke::new(1.0_f32, head_line));
@@ -8312,24 +8461,110 @@ impl DbStudioNextApp {
                                             egui::pos2((cell_rect.right() - 7.0).max(cell_rect.left() + 1.0), cell_rect.bottom()),
                                         );
                                         let hresp = ui
-                                            .interact(click_rect, ui.id().with(("res_header", &qr.columns, c_idx)), egui::Sense::click())
-                                            .on_hover_text(format!("{col}（单击选整列，Ctrl/Shift 多选列，拖动右边缘调列宽）"));
+                                            .interact(click_rect, ui.id().with(("res_header", &qr.columns, c_idx)), egui::Sense::click_and_drag())
+                                            .on_hover_text(format!("{col}（单击选整列，拖动或 Ctrl/Shift 多选列，拖动右边缘调列宽）"));
+                                        let ptr_in_header = ui.rect_contains_pointer(click_rect);
+                                        if hresp.drag_started() && !hover_handle && !ctrl_down && !shift_down && !filtered_indices.is_empty() {
+                                            ui.memory_mut(|m| m.stop_text_input());
+                                            sel_state = Some(((0, c_idx), (filtered_indices.len() - 1, c_idx)));
+                                            extra_sel.clear();
+                                        } else if primary_down && !ctrl_down && !shift_down && ptr_in_header && !hover_handle && ui.input(|i| i.pointer.is_moving()) && !filtered_indices.is_empty() {
+                                            if let Some(((ar, ac), _)) = sel_state {
+                                                if ar == 0 {
+                                                    sel_state = Some(((0, ac), (filtered_indices.len() - 1, c_idx)));
+                                                }
+                                            }
+                                        }
                                         if hresp.clicked() && !hover_handle && !filtered_indices.is_empty() {
+                                            ui.memory_mut(|m| m.stop_text_input());
+                                            let last_r = filtered_indices.len() - 1;
+                                            if shift_down {
+                                                let anchor_c = sel_state.map(|((_, ac), _)| ac).unwrap_or(c_idx);
+                                                sel_state = Some(((0, anchor_c), (last_r, c_idx)));
+                                                extra_sel.clear();
+                                            } else if ctrl_down {
+                                                // Collect currently selected columns as individual column ranges so toggling is exact.
+                                                let mut cols: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                                                for (r0, r1, c0, c1) in combined_ranges(sel_bounds(sel_state), &extra_sel) {
+                                                    if r0 == 0 && r1 == last_r {
+                                                        for c in c0..=c1 {
+                                                            cols.insert(c);
+                                                        }
+                                                    }
+                                                }
+                                                if cols.contains(&c_idx) {
+                                                    cols.remove(&c_idx);
+                                                } else {
+                                                    cols.insert(c_idx);
+                                                }
+                                                extra_sel.clear();
+                                                let mut iter = cols.into_iter();
+                                                if let Some(first_c) = iter.next() {
+                                                    sel_state = Some(((0, first_c), (last_r, first_c)));
+                                                    for c in iter {
+                                                        extra_sel.push((0, last_r, c, c));
+                                                    }
+                                                } else {
+                                                    sel_state = None;
+                                                }
+                                            } else {
+                                                sel_state = Some(((0, c_idx), (last_r, c_idx)));
+                                                extra_sel.clear();
+                                            }
+                                        } else if hresp.secondary_clicked() && !col_selected && !filtered_indices.is_empty() {
                                             sel_state = Some(((0, c_idx), (filtered_indices.len() - 1, c_idx)));
                                             extra_sel.clear();
                                         }
                                         hresp.context_menu(|ui| {
                                             antd_context_menu_style(ui, dark);
+                                            let active_ranges = {
+                                                let mut r = combined_ranges(sel_bounds(sel_state), &extra_sel);
+                                                if r.is_empty() && !filtered_indices.is_empty() {
+                                                    r.push((0, filtered_indices.len() - 1, c_idx, c_idx));
+                                                }
+                                                r
+                                            };
+                                            let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &active_ranges);
+                                            let multi_col = cc > 1;
+                                            let col_scope = if multi_col { format!("选中 {cc} 列") } else { "整列".into() };
+                                            if antd_menu_item(ui, None, &format!("复制{col_scope}（含表头）"), Some("Ctrl+Shift+C"), false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, true);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列（含表头）")));
+                                                ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, &format!("复制{col_scope}（仅数据）"), Some("Ctrl+C"), false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, false);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (TSV)")));
+                                                ui.close_menu();
+                                            }
+                                            if multi_col && antd_menu_item(ui, None, &format!("复制选中 {cc} 个列名"), None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_headers_multi(qr, &filtered_indices, &active_ranges);
+                                                copy_status = Some((txt, format!("已复制 {cc} 个列名")));
+                                                ui.close_menu();
+                                            }
                                             if antd_menu_item(ui, None, "复制当前列名", None, false, dark).clicked() {
                                                 copy_status = Some((col.clone(), format!("已复制列名：{col}")));
                                                 ui.close_menu();
                                             }
-                                            if antd_menu_item(ui, None, "复制整列（含表头）", None, false, dark).clicked() {
-                                                copy_status = Some((sql_drafts::format_column_text(qr, c_idx, true), format!("已复制列 {col}（含表头）")));
+                                            antd_menu_divider(ui, dark);
+                                            if antd_menu_item(ui, None, "复制为 CSV（含表头）", None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, true);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV 含表头)")));
                                                 ui.close_menu();
                                             }
-                                            if antd_menu_item(ui, None, "复制整列（仅数据）", None, false, dark).clicked() {
-                                                copy_status = Some((sql_drafts::format_column_text(qr, c_idx, false), format!("已复制列 {col}")));
+                                            if antd_menu_item(ui, None, "复制为 CSV（仅数据）", None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, false);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV)")));
+                                                ui.close_menu();
+                                            }
+                                            if antd_menu_item(ui, None, "复制为 JSON", None, false, dark).clicked() {
+                                                let txt = sql_drafts::format_selection_json_multi(qr, &filtered_indices, &active_ranges);
+                                                copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (JSON)")));
+                                                ui.close_menu();
+                                            }
+                                            if can_sql_insert && antd_menu_item(ui, None, "复制为 INSERT 语句", None, false, dark).clicked() {
+                                                let ins = sql_drafts::format_selection_insert_multi(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, &active_ranges);
+                                                copy_status = Some((ins, format!("已复制 {rc} 行 × {cc} 列为 INSERT 语句")));
                                                 ui.close_menu();
                                             }
                                             antd_menu_divider(ui, dark);
@@ -8340,6 +8575,7 @@ impl DbStudioNextApp {
                                             if antd_menu_item(ui, None, "全选结果", Some("Ctrl+A"), false, dark).clicked() {
                                                 if !filtered_indices.is_empty() && !qr.columns.is_empty() {
                                                     sel_state = Some(((0, 0), (filtered_indices.len() - 1, qr.columns.len() - 1)));
+                                                    extra_sel.clear();
                                                 }
                                                 ui.close_menu();
                                             }
@@ -8365,7 +8601,8 @@ impl DbStudioNextApp {
                                         if ui.rect_contains_pointer(cell_rect) {
                                             next_hovered_row = Some(vis_idx);
                                         }
-                                        let row_selected = sel_bounds(sel_state).is_some_and(|(r0, r1, _, _)| vis_idx >= r0 && vis_idx <= r1);
+                                        let row_selected = sel_bounds(sel_state).is_some_and(|(r0, r1, _, _)| vis_idx >= r0 && vis_idx <= r1)
+                                            || extra_sel.iter().any(|&(r0, r1, _, _)| vis_idx >= r0 && vis_idx <= r1);
                                         ui.painter().rect_filled(cell_rect, 0.0, if row_selected { sel_bg } else if is_hovered { row_hover_bg } else { row_num_bg });
                                         ui.painter().line_segment([cell_rect.right_top(), cell_rect.right_bottom()], Stroke::new(1.0_f32, grid_line));
                                         ui.painter().line_segment([cell_rect.left_bottom(), cell_rect.right_bottom()], Stroke::new(1.0_f32, grid_line));
@@ -8376,10 +8613,42 @@ impl DbStudioNextApp {
                                                     .selectable(false)
                                                     .sense(egui::Sense::click()),
                                             )
-                                        }).inner.on_hover_text(format!("第 {} 行（单击选整行，复制时不包含序号列）", r_idx + 1));
+                                        }).inner.on_hover_text(format!("第 {} 行（单击选整行，Ctrl/Shift 多选行，复制时不包含序号列）", r_idx + 1));
                                         if nresp.clicked() && !qr.columns.is_empty() {
-                                            sel_state = Some(((vis_idx, 0), (vis_idx, qr.columns.len() - 1)));
-                                            extra_sel.clear();
+                                            ui.memory_mut(|m| m.stop_text_input());
+                                            let last_c = qr.columns.len() - 1;
+                                            if shift_down {
+                                                let anchor_r = sel_state.map(|((ar, _), _)| ar).unwrap_or(vis_idx);
+                                                sel_state = Some(((anchor_r, 0), (vis_idx, last_c)));
+                                                extra_sel.clear();
+                                            } else if ctrl_down {
+                                                let mut rows_set: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+                                                for (r0, r1, c0, c1) in combined_ranges(sel_bounds(sel_state), &extra_sel) {
+                                                    if c0 == 0 && c1 == last_c {
+                                                        for r in r0..=r1 {
+                                                            rows_set.insert(r);
+                                                        }
+                                                    }
+                                                }
+                                                if rows_set.contains(&vis_idx) {
+                                                    rows_set.remove(&vis_idx);
+                                                } else {
+                                                    rows_set.insert(vis_idx);
+                                                }
+                                                extra_sel.clear();
+                                                let mut iter = rows_set.into_iter();
+                                                if let Some(first_r) = iter.next() {
+                                                    sel_state = Some(((first_r, 0), (first_r, last_c)));
+                                                    for r in iter {
+                                                        extra_sel.push((r, r, 0, last_c));
+                                                    }
+                                                } else {
+                                                    sel_state = None;
+                                                }
+                                            } else {
+                                                sel_state = Some(((vis_idx, 0), (vis_idx, last_c)));
+                                                extra_sel.clear();
+                                            }
                                         }
                                         nresp.context_menu(|ui| {
                                             antd_context_menu_style(ui, dark);
@@ -8440,7 +8709,7 @@ impl DbStudioNextApp {
                                             if let Some(summary) = &vector_summary {
                                                 cell_hit.clone().on_hover_text(format!("{summary}\n双击查看全文，右键复制完整向量"));
                                             }
-                                            if cell_hit.drag_started() {
+                                            if cell_hit.drag_started() && !ctrl_down && !shift_down {
                                                 ui.memory_mut(|m| m.stop_text_input());
                                                 extra_sel.clear();
                                                 sel_state = Some(((vis_idx, c_idx), (vis_idx, c_idx)));
@@ -8489,10 +8758,14 @@ impl DbStudioNextApp {
                                                     copy_status = Some((text.clone(), "已复制完整向量".into()));
                                                     ui.close_menu();
                                                 }
-                                                let cur_bounds = sel_bounds(sel_state).unwrap_or((vis_idx, vis_idx, c_idx, c_idx));
-                                                let (r0, r1, c0, c1) = cur_bounds;
-                                                let rc = r1 - r0 + 1;
-                                                let cc = c1 - c0 + 1;
+                                                let active_ranges = {
+                                                    let mut r = combined_ranges(sel_bounds(sel_state), &extra_sel);
+                                                    if r.is_empty() {
+                                                        r.push((vis_idx, vis_idx, c_idx, c_idx));
+                                                    }
+                                                    r
+                                                };
+                                                let (rc, cc) = sql_drafts::selection_dimensions(qr, &filtered_indices, &active_ranges);
                                                 let cell_count = rc * cc;
                                                 if antd_menu_item(ui, None, "查看单元格详情…", Some("双击"), false, dark).clicked() {
                                                     open_cell_inspector = Some((r_idx + 1, col.clone(), text.clone()));
@@ -8504,39 +8777,39 @@ impl DbStudioNextApp {
                                                 }
                                                 antd_menu_divider(ui, dark);
                                                 if antd_menu_item(ui, None, "复制数据（Tab 分隔）", Some("Ctrl+C"), false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, false);
+                                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, false);
                                                     copy_status = Some((txt, if cell_count == 1 { "已复制单元格".into() } else { format!("已复制 {rc} 行 × {cc} 列 (TSV)") }));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "复制表头和数据", Some("Ctrl+Shift+C"), false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_tsv(qr, &filtered_indices, r0, r1, c0, c1, true);
+                                                    let txt = sql_drafts::format_selection_tsv_multi(qr, &filtered_indices, &active_ranges, true);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列（含表头）")));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "仅复制表头（选中列名）", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_headers(qr, c0, c1);
+                                                    let txt = sql_drafts::format_selection_headers_multi(qr, &filtered_indices, &active_ranges);
                                                     copy_status = Some((txt, format!("已复制 {cc} 个列名")));
                                                     ui.close_menu();
                                                 }
                                                 antd_menu_divider(ui, dark);
                                                 if antd_menu_item(ui, None, "复制为 CSV（含表头）", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_csv(qr, &filtered_indices, r0, r1, c0, c1, true);
+                                                    let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, true);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV 含表头)")));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "复制为 CSV（仅数据）", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_csv(qr, &filtered_indices, r0, r1, c0, c1, false);
+                                                    let txt = sql_drafts::format_selection_csv_multi(qr, &filtered_indices, &active_ranges, false);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (CSV)")));
                                                     ui.close_menu();
                                                 }
                                                 if antd_menu_item(ui, None, "复制为 JSON", None, false, dark).clicked() {
-                                                    let txt = sql_drafts::format_selection_json(qr, &filtered_indices, r0, r1, c0, c1);
+                                                    let txt = sql_drafts::format_selection_json_multi(qr, &filtered_indices, &active_ranges);
                                                     copy_status = Some((txt, format!("已复制 {rc} 行 × {cc} 列 (JSON)")));
                                                     ui.close_menu();
                                                 }
                                                 if can_sql_insert && antd_menu_item(ui, None, "复制为 INSERT 语句", None, false, dark).clicked() {
-                                                    let ins = sql_drafts::format_selection_insert(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, r0, r1, c0, c1);
-                                                    copy_status = Some((ins, format!("已复制 {rc} 行为 INSERT 语句")));
+                                                    let ins = sql_drafts::format_selection_insert_multi(qr, active_engine, &active_schema, &selected_tbl_for_insert, &filtered_indices, &active_ranges);
+                                                    copy_status = Some((ins, format!("已复制 {rc} 行 × {cc} 列为 INSERT 语句")));
                                                     ui.close_menu();
                                                 }
                                                 antd_menu_divider(ui, dark);
@@ -8859,17 +9132,22 @@ impl DbStudioNextApp {
             return;
         }
 
-        let map_hovered_recently = ui.ctx().data(|d| {
-            let last_rect: Option<egui::Rect> = d.get_temp(egui::Id::new("gx_last_map_rect"));
-            let last_frame: Option<u64> = d.get_temp(egui::Id::new("gx_map_hovered_frame"));
-            let cur_frame = ui.ctx().cumulative_pass_nr();
+        let cur_frame = ui.ctx().cumulative_pass_nr();
+        let hover_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+        let (last_rect, last_frame): (Option<egui::Rect>, Option<u64>) = ui.ctx().data(|d| {
+            (
+                d.get_temp(egui::Id::new("gx_last_map_rect")),
+                d.get_temp(egui::Id::new("gx_map_hovered_frame")),
+            )
+        });
+        let map_hovered_recently = {
             let recent = last_frame.map(|f| cur_frame.saturating_sub(f) <= 2).unwrap_or(false);
             let in_rect = last_rect
-                .zip(ui.ctx().input(|i| i.pointer.hover_pos()))
+                .zip(hover_pos)
                 .map(|(r, p)| r.contains(p))
                 .unwrap_or(false);
             recent && in_rect
-        });
+        };
 
         ScrollArea::vertical()
             .id_salt("gx_main_scroll")
@@ -20926,6 +21204,301 @@ impl eframe::App for DbStudioNextApp {
 
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::P)) {
             self.focus_table_filter = true;
+        }
+        if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
+            self.cmd_palette.open = !self.cmd_palette.open;
+            if self.cmd_palette.open {
+                self.cmd_palette.just_opened = true;
+            }
+        }
+        if self.cmd_palette.open {
+        let mut native_cmds = vec![
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:sql".into(),
+                title: "切换到 SQL 查询工作台".into(),
+                subtitle: Some("编辑与执行 SQL、查看结果与空间预览".into()),
+                category: storage_core::workbench::CommandCategory::Action,
+                keywords: vec!["sql".into(), "query".into(), "查询".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:gis".into(),
+                title: "进入 GIS 数据交换".into(),
+                subtitle: Some("矢量预览、导入、导出、转换与迁移".into()),
+                category: storage_core::workbench::CommandCategory::Gis,
+                keywords: vec!["gis".into(), "shapefile".into(), "导入".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:remote".into(),
+                title: "打开远程终端 / FTP".into(),
+                subtitle: Some("SSH 终端与 SFTP/FTP 批量传输".into()),
+                category: storage_core::workbench::CommandCategory::Remote,
+                keywords: vec!["ssh".into(), "ftp".into(), "远程".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "nav:netdiag".into(),
+                title: "打开网络诊断".into(),
+                subtitle: Some("TCP / DNS / TLS / HTTP 连通性排查".into()),
+                category: storage_core::workbench::CommandCategory::Remote,
+                keywords: vec!["netdiag".into(), "tcp".into(), "网络".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:task-center".into(),
+                title: "打开统一后台任务中心 (A3)".into(),
+                subtitle: Some("查看任务进度、脱敏日志、产物与取消操作".into()),
+                category: storage_core::workbench::CommandCategory::Tool,
+                keywords: vec!["task".into(), "任务".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "action:pin-snapshot".into(),
+                title: "固定当前查询结果为快照 (B1)".into(),
+                subtitle: Some("用于按主键对比差异与列画像".into()),
+                category: storage_core::workbench::CommandCategory::Action,
+                keywords: vec!["pin".into(), "snapshot".into(), "diff".into(), "固定".into(), "快照".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: if self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).is_none() {
+                    Some("当前标签尚无查询结果".into())
+                } else {
+                    None
+                },
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:analytics".into(),
+                title: "打开数据分析与快照对比 (B1-B5)".into(),
+                subtitle: Some("主键差异对比、参数化 SQL 提取与 GIS 交换方案预检".into()),
+                category: storage_core::workbench::CommandCategory::Tool,
+                keywords: vec!["diff".into(), "param".into(), "profile".into(), "对比".into(), "参数".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:spatial-gov".into(),
+                title: "打开 GIS 空间数据治理 (C1-C5)".into(),
+                subtitle: Some("空间质检、地图范围生成 PostGIS SQL 草稿、模板校验".into()),
+                category: storage_core::workbench::CommandCategory::Gis,
+                keywords: vec!["qa".into(), "repair".into(), "postgis".into(), "质检".into(), "空间治理".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:ops-intel".into(),
+                title: "打开智能化与运维诊断中心 (D1-D5)".into(),
+                subtitle: Some("执行计划草稿、权限识别、离线诊断、工作流失效与脱敏导出".into()),
+                category: storage_core::workbench::CommandCategory::Remote,
+                keywords: vec!["monitor".into(), "explain".into(), "ai".into(), "ops".into(), "监控".into(), "诊断".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:backup".into(),
+                title: "逻辑备份与 SQL 恢复".into(),
+                subtitle: None,
+                category: storage_core::workbench::CommandCategory::Tool,
+                keywords: vec!["backup".into(), "备份".into()],
+                shortcut: None,
+                requires_connection: true,
+                disabled_reason: if self.active_conn_id.is_none() { Some("请先选择一个数据库连接".into()) } else { None },
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:toggle-theme".into(),
+                title: if self.dark_mode { "切换浅色主题".into() } else { "切换深色护眼主题".into() },
+                subtitle: None,
+                category: storage_core::workbench::CommandCategory::Action,
+                keywords: vec!["theme".into(), "主题".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+        ];
+        // A1: Dynamically include saved connections, loaded tables, and favorite queries
+        for conn in &self.connections {
+            native_cmds.push(storage_core::workbench::CommandDescriptor {
+                id: format!("conn:{}", conn.id),
+                title: format!("连接：{}", conn.name),
+                subtitle: Some(format!("{:?} · {}:{}", conn.engine, conn.host.as_deref().unwrap_or(""), conn.port.unwrap_or(0))),
+                category: storage_core::workbench::CommandCategory::Connection,
+                keywords: vec![conn.name.clone(), format!("{:?}", conn.engine)],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            });
+        }
+        for tbl in self.tables.iter().take(120) {
+            let fq = if tbl.schema.is_empty() { tbl.name.clone() } else { format!("{}.{}", tbl.schema, tbl.name) };
+            native_cmds.push(storage_core::workbench::CommandDescriptor {
+                id: format!("tbl:{fq}"),
+                title: format!("查表：{fq}"),
+                subtitle: Some("在当前连接中预览前 100 行".into()),
+                category: storage_core::workbench::CommandCategory::Object,
+                keywords: vec![tbl.name.clone(), tbl.schema.clone()],
+                shortcut: None,
+                requires_connection: true,
+                disabled_reason: None,
+                dangerous: false,
+            });
+        }
+        for fav in self.history.favorites.iter().take(30) {
+            native_cmds.push(storage_core::workbench::CommandDescriptor {
+                id: format!("fav:{}", fav.id),
+                title: format!("★ 收藏：{}", fav.name),
+                subtitle: Some(fav.sql.chars().take(60).collect()),
+                category: storage_core::workbench::CommandCategory::History,
+                keywords: vec![fav.name.clone()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            });
+        }
+        if let Some(cmd_id) = self.cmd_palette.show(ctx, &native_cmds) {
+            if let Some(cid) = cmd_id.strip_prefix("conn:") {
+                self.active_conn_id = Some(cid.to_string());
+                self.push_toast(ToastKind::Info, format!("已切换连接：{cid}"));
+            } else if let Some(fq) = cmd_id.strip_prefix("tbl:") {
+                self.workspace = WorkspaceMode::SqlEditor;
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = format!("SELECT * FROM {fq} LIMIT 100;");
+                }
+            } else if let Some(fid) = cmd_id.strip_prefix("fav:") {
+                if let Some(fav) = self.history.favorites.iter().find(|f| f.id == fid).cloned() {
+                    self.workspace = WorkspaceMode::SqlEditor;
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                        tab.sql = fav.sql;
+                    }
+                }
+            } else {
+                match cmd_id.as_str() {
+                    "nav:sql" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::SqlEditor; }
+                    "nav:gis" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::GisExchange; }
+                    "nav:remote" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::RemoteOps; }
+                    "nav:netdiag" => { if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } self.workspace = WorkspaceMode::NetDiag; }
+                    "tool:task-center" => self.task_center.open = true,
+                    "action:pin-snapshot" => {
+                        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                            if let Some(ref qr) = tab.result {
+                                self.analytics_win.pin_from_query(
+                                    format!("{} ({})", tab.title, Utc::now().format("%H:%M:%S")),
+                                    &qr.columns,
+                                    &qr.rows,
+                                    qr.preview.is_some(),
+                                );
+                                self.analytics_win.open = true;
+                                self.push_toast(ToastKind::Success, "已固定当前查询结果为快照 (B1)");
+                            }
+                        }
+                    }
+                    "tool:analytics" => self.analytics_win.open = true,
+                    "tool:spatial-gov" => {
+                        // Feed real rows from active query result into NativeSpatialGovState
+                        if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) {
+                            let geom_col = qr.columns.iter().find(|c| {
+                                let l = c.to_lowercase();
+                                l.contains("geom") || l.contains("wkt") || l.contains("shape")
+                            });
+                            let mut feats = Vec::new();
+                            for (row_idx, row) in qr.rows.iter().take(5000).enumerate() {
+                                let mut props = BTreeMap::new();
+                                for col in &qr.columns {
+                                    if geom_col.map(|g| g.as_str()) != Some(col.as_str()) {
+                                        props.insert(col.clone(), row.get(col).cloned().unwrap_or(Value::Null));
+                                    }
+                                }
+                                let wkt = geom_col.and_then(|gc| row.get(gc)).and_then(|v| v.as_str().map(String::from));
+                                feats.push(storage_core::spatial_governance::QaFeatureInput {
+                                    result_id: "active-query".into(),
+                                    source_row_index: row_idx,
+                                    geometry_wkt: wkt,
+                                    srid: Some(4326),
+                                    properties: props,
+                                });
+                            }
+                            self.spatial_gov_win.features = feats;
+                        }
+                        self.spatial_gov_win.open = true;
+                    }
+                    "tool:ops-intel" => self.ops_intel_win.open = true,
+                    "tool:backup" => self.drawer = RightDrawer::Backup,
+                    "tool:toggle-theme" => {
+                        self.dark_mode = !self.dark_mode;
+                        apply_theme(ctx, self.dark_mode);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        }
+        // A3: Handle real task cancellation from NativeTaskCenterState (only when open)
+        if self.task_center.open {
+            if let Some(cancel_id) = self.task_center.show(ctx) {
+                if let Some(ah) = self.running_query_aborts.remove(&cancel_id) {
+                    ah.abort();
+                }
+                for task in &mut self.task_center.tasks {
+                    if task.id == cancel_id {
+                        task.status = storage_core::workbench::TaskStatus::Cancelled;
+                        task.detail = Some("已由用户取消".into());
+                        task.updated_at = Utc::now();
+                    }
+                }
+                self.push_toast(ToastKind::Warning, format!("已取消后台任务：{cancel_id}"));
+            }
+        }
+        // Phase 2-4 Native Windows (B1-B5, C1-C5, D1-D5) — zero per-frame work when closed
+        if self.analytics_win.open {
+            if let Some(draft) = self.analytics_win.show(ctx) {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = draft;
+                }
+            }
+        }
+        if self.spatial_gov_win.open {
+            let (gov_draft, gov_locate) = self.spatial_gov_win.show(ctx);
+            if let Some(draft) = gov_draft {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = draft;
+                }
+            }
+            if let Some(row_idx) = gov_locate {
+                self.push_toast(ToastKind::Info, format!("空间质检反向定位：源结果第 {} 行", row_idx + 1));
+            }
+        }
+        if self.ops_intel_win.open {
+            let active_sql_owned = self.tabs.get(self.active_tab_idx).map(|t| t.sql.clone()).unwrap_or_default();
+            if let Some(draft) = self.ops_intel_win.show(ctx, self.active_conn_id.as_deref(), &active_sql_owned) {
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = draft;
+                }
+            }
         }
 
         let dark = self.dark_mode;

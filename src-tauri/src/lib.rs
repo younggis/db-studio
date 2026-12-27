@@ -96,12 +96,39 @@ pub fn run() {
             // Fail fast: an application whose backend is missing would show
             // an empty workbench and every call would reject, which is far
             // harder to diagnose than a startup error.
-            let config_dir = app.path().app_config_dir()?;
+            // Unify Web (Tauri) and Rust native (`app-native`) persistent storage under
+            // `LocalStore::default_dir()` (%APPDATA%/db-studio-next) so connections,
+            // AI model settings, basemaps, history, BI charts, automations, audit logs,
+            // and remote hosts are shared across both editions.
+            // Any files that existed only in the legacy Tauri app_config_dir are copied
+            // non-destructively (never overwriting existing files in the shared directory).
+            let shared_config_dir = storage_core::LocalStore::default_dir();
+            let _ = std::fs::create_dir_all(&shared_config_dir);
+            if let Ok(legacy_config_dir) = app.path().app_config_dir() {
+                if legacy_config_dir != shared_config_dir && legacy_config_dir.is_dir() {
+                    for name in [
+                        "connections.json",
+                        "ai-settings.json",
+                        "basemaps.json",
+                        "query-history.json",
+                        "bi-charts.json",
+                        "automations.json",
+                        "audit-log.json",
+                        "remote_hosts.json",
+                    ] {
+                        let src = legacy_config_dir.join(name);
+                        let dst = shared_config_dir.join(name);
+                        if src.is_file() && !dst.exists() {
+                            let _ = std::fs::copy(&src, &dst);
+                        }
+                    }
+                }
+            }
             let gdal = resource_dir.join("gdal");
             if gdal.is_dir() {
                 unsafe { std::env::set_var("DBSTUDIO_TAURI_GDAL_ROOT", gdal); }
             }
-            app.manage(native_ipc::NativeState::new(config_dir));
+            app.manage(native_ipc::NativeState::new(shared_config_dir));
             app.manage(print_commands::MapPrintManager::new());
             app.manage(remote_commands::RemoteState::new());
             app.manage(netdiag_commands::NetDiagState::new());

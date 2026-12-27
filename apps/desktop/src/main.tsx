@@ -22,6 +22,7 @@ import "./safe-select.css";
 import "./product-skin.css";
 import "./window-menu.css";
 import "./legacy-lite.css";
+import "./phase1/phase1.css";
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConfigProvider } from "antd";
