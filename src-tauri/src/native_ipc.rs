@@ -943,7 +943,28 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 }
                 all_tables
             };
-            ok_json(serde_json::to_value(tables).map_err(|e| e.to_string())?)
+            let mapped: Vec<Value> = tables
+                .into_iter()
+                .map(|t| {
+                    let norm_type = match t.table_type.to_lowercase().as_str() {
+                        "view" | "materialized view" | "system view" => "view",
+                        "collection" => "collection",
+                        _ => "table",
+                    };
+                    json!({
+                        "schema": t.schema,
+                        "name": t.name,
+                        "type": norm_type,
+                        "tableType": t.table_type,
+                        "estimatedRows": t.estimated_rows,
+                        "geometryColumns": t.geometry_columns,
+                        "distribution": t.distribution,
+                        "timeSeriesKind": t.time_series_kind,
+                        "stableName": t.stable_name,
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(mapped))
         }
         "database:columns" => {
             let id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
@@ -1172,7 +1193,25 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             let list = db_core::objects::list_objects(&profile, schema, db_core::objects::DbObjectKind::Function)
                 .await
                 .map_err(|e| e.to_string())?;
-            ok_json(serde_json::to_value(list).map_err(|e| e.to_string())?)
+            let mapped: Vec<Value> = list
+                .into_iter()
+                .map(|item| {
+                    let (fn_name, sig) = if let Some(idx) = item.name.find('(') {
+                        let base = item.name[..idx].trim().to_string();
+                        let args_part = item.name[idx + 1..].trim_end_matches(')').trim().to_string();
+                        (base, args_part)
+                    } else {
+                        (item.name.clone(), String::new())
+                    };
+                    json!({
+                        "schema": item.schema,
+                        "name": fn_name,
+                        "signature": sig,
+                        "returnType": "",
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(mapped))
         }
         "database:foreign-keys" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
