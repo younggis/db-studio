@@ -3,6 +3,7 @@
 // mirrors the observable shape so the source App can be type-checked/port.
 import { createStore } from "zustand/vanilla";
 import { useStore } from "zustand";
+import { requestDomBatch } from "./dom-watch";
 
 export type WorkspacePage = "query" | "mongo" | "gis" | "remote" | "netdiag";
 
@@ -41,7 +42,13 @@ export const workspaceStore = createStore<WorkspaceState>((set) => ({
   netdiagPrefill: null,
   setPage: (page) => {
     closeSpatialHarnessOverlay();
+    if (typeof document !== "undefined" && page !== "mongo") {
+      document.body.classList.remove("mongo-page-active");
+    }
     set({ page });
+    if (typeof window !== "undefined") {
+      requestDomBatch();
+    }
   },
   setSql: (sql) => set({ sql }),
   setSqlPath: (sqlPath) => set({ sqlPath }),
