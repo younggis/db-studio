@@ -34,6 +34,7 @@ mod theme;
 mod vector_search;
 #[allow(dead_code)]
 mod workbench_p1;
+mod workbench_p2_p4;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -477,6 +478,9 @@ struct DbStudioNextApp {
     focus_table_filter: bool,
     cmd_palette: workbench_p1::NativeCommandPaletteState,
     task_center: workbench_p1::NativeTaskCenterState,
+    analytics_win: workbench_p2_p4::NativeAnalyticsState,
+    spatial_gov_win: workbench_p2_p4::NativeSpatialGovState,
+    ops_intel_win: workbench_p2_p4::NativeOpsIntelState,
     tables: Vec<TableInfo>,
     tables_loading: bool,
     tables_error: Option<String>,
@@ -1274,6 +1278,9 @@ impl DbStudioNextApp {
             focus_table_filter: false,
             cmd_palette: workbench_p1::NativeCommandPaletteState::default(),
             task_center: workbench_p1::NativeTaskCenterState::default(),
+            analytics_win: workbench_p2_p4::NativeAnalyticsState::default(),
+            spatial_gov_win: workbench_p2_p4::NativeSpatialGovState::default(),
+            ops_intel_win: workbench_p2_p4::NativeOpsIntelState::default(),
             tables: Vec::new(),
             tables_loading: false,
             tables_error: None,
@@ -20949,7 +20956,7 @@ impl eframe::App for DbStudioNextApp {
         if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::K)) {
             self.cmd_palette.open = !self.cmd_palette.open;
         }
-        let native_cmds = vec![
+        let mut native_cmds = vec![
             storage_core::workbench::CommandDescriptor {
                 id: "nav:sql".into(),
                 title: "切换到 SQL 查询工作台".into(),
@@ -20996,10 +21003,58 @@ impl eframe::App for DbStudioNextApp {
             },
             storage_core::workbench::CommandDescriptor {
                 id: "tool:task-center".into(),
-                title: "打开统一后台任务中心".into(),
+                title: "打开统一后台任务中心 (A3)".into(),
                 subtitle: Some("查看任务进度、脱敏日志、产物与取消操作".into()),
                 category: storage_core::workbench::CommandCategory::Tool,
                 keywords: vec!["task".into(), "任务".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "action:pin-snapshot".into(),
+                title: "固定当前查询结果为快照 (B1)".into(),
+                subtitle: Some("用于按主键对比差异与列画像".into()),
+                category: storage_core::workbench::CommandCategory::Action,
+                keywords: vec!["pin".into(), "snapshot".into(), "diff".into(), "固定".into(), "快照".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: if self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()).is_none() {
+                    Some("当前标签尚无查询结果".into())
+                } else {
+                    None
+                },
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:analytics".into(),
+                title: "打开数据分析与快照对比 (B1-B5)".into(),
+                subtitle: Some("主键差异对比、参数化 SQL 提取与 GIS 交换方案预检".into()),
+                category: storage_core::workbench::CommandCategory::Tool,
+                keywords: vec!["diff".into(), "param".into(), "profile".into(), "对比".into(), "参数".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:spatial-gov".into(),
+                title: "打开 GIS 空间数据治理 (C1-C5)".into(),
+                subtitle: Some("空间质检、地图范围生成 PostGIS SQL 草稿、模板校验".into()),
+                category: storage_core::workbench::CommandCategory::Gis,
+                keywords: vec!["qa".into(), "repair".into(), "postgis".into(), "质检".into(), "空间治理".into()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            },
+            storage_core::workbench::CommandDescriptor {
+                id: "tool:ops-intel".into(),
+                title: "打开智能化与运维诊断中心 (D1-D5)".into(),
+                subtitle: Some("执行计划草稿、权限识别、离线诊断、工作流失效与脱敏导出".into()),
+                category: storage_core::workbench::CommandCategory::Remote,
+                keywords: vec!["monitor".into(), "explain".into(), "ai".into(), "ops".into(), "监控".into(), "诊断".into()],
                 shortcut: None,
                 requires_connection: false,
                 disabled_reason: None,
@@ -21028,22 +21083,158 @@ impl eframe::App for DbStudioNextApp {
                 dangerous: false,
             },
         ];
+        // A1: Dynamically include saved connections, loaded tables, and favorite queries
+        for conn in &self.connections {
+            native_cmds.push(storage_core::workbench::CommandDescriptor {
+                id: format!("conn:{}", conn.id),
+                title: format!("连接：{}", conn.name),
+                subtitle: Some(format!("{:?} · {}:{}", conn.engine, conn.host.as_deref().unwrap_or(""), conn.port.unwrap_or(0))),
+                category: storage_core::workbench::CommandCategory::Connection,
+                keywords: vec![conn.name.clone(), format!("{:?}", conn.engine)],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            });
+        }
+        for tbl in self.tables.iter().take(120) {
+            let fq = if tbl.schema.is_empty() { tbl.name.clone() } else { format!("{}.{}", tbl.schema, tbl.name) };
+            native_cmds.push(storage_core::workbench::CommandDescriptor {
+                id: format!("tbl:{fq}"),
+                title: format!("查表：{fq}"),
+                subtitle: Some("在当前连接中预览前 100 行".into()),
+                category: storage_core::workbench::CommandCategory::Object,
+                keywords: vec![tbl.name.clone(), tbl.schema.clone()],
+                shortcut: None,
+                requires_connection: true,
+                disabled_reason: None,
+                dangerous: false,
+            });
+        }
+        for fav in self.history.favorites.iter().take(30) {
+            native_cmds.push(storage_core::workbench::CommandDescriptor {
+                id: format!("fav:{}", fav.id),
+                title: format!("★ 收藏：{}", fav.name),
+                subtitle: Some(fav.sql.chars().take(60).collect()),
+                category: storage_core::workbench::CommandCategory::History,
+                keywords: vec![fav.name.clone()],
+                shortcut: None,
+                requires_connection: false,
+                disabled_reason: None,
+                dangerous: false,
+            });
+        }
         if let Some(cmd_id) = self.cmd_palette.show(ctx, &native_cmds) {
-            match cmd_id.as_str() {
-                "nav:sql" => self.workspace = WorkspaceMode::SqlEditor,
-                "nav:gis" => self.workspace = WorkspaceMode::GisExchange,
-                "nav:remote" => self.workspace = WorkspaceMode::RemoteOps,
-                "nav:netdiag" => self.workspace = WorkspaceMode::NetDiag,
-                "tool:task-center" => self.task_center.open = true,
-                "tool:backup" => self.drawer = RightDrawer::Backup,
-                "tool:toggle-theme" => {
-                    self.dark_mode = !self.dark_mode;
-                    apply_theme(ctx, self.dark_mode);
+            if let Some(cid) = cmd_id.strip_prefix("conn:") {
+                self.active_conn_id = Some(cid.to_string());
+                self.push_toast(ToastKind::Info, format!("已切换连接：{cid}"));
+            } else if let Some(fq) = cmd_id.strip_prefix("tbl:") {
+                self.workspace = WorkspaceMode::SqlEditor;
+                if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                    tab.sql = format!("SELECT * FROM {fq} LIMIT 100;");
                 }
-                _ => {}
+            } else if let Some(fid) = cmd_id.strip_prefix("fav:") {
+                if let Some(fav) = self.history.favorites.iter().find(|f| f.id == fid).cloned() {
+                    self.workspace = WorkspaceMode::SqlEditor;
+                    if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                        tab.sql = fav.sql;
+                    }
+                }
+            } else {
+                match cmd_id.as_str() {
+                    "nav:sql" => self.workspace = WorkspaceMode::SqlEditor,
+                    "nav:gis" => self.workspace = WorkspaceMode::GisExchange,
+                    "nav:remote" => self.workspace = WorkspaceMode::RemoteOps,
+                    "nav:netdiag" => self.workspace = WorkspaceMode::NetDiag,
+                    "tool:task-center" => self.task_center.open = true,
+                    "action:pin-snapshot" => {
+                        if let Some(tab) = self.tabs.get(self.active_tab_idx) {
+                            if let Some(ref qr) = tab.result {
+                                self.analytics_win.pin_from_query(
+                                    format!("{} ({})", tab.title, Utc::now().format("%H:%M:%S")),
+                                    &qr.columns,
+                                    &qr.rows,
+                                    qr.preview.is_some(),
+                                );
+                                self.analytics_win.open = true;
+                                self.push_toast(ToastKind::Success, "已固定当前查询结果为快照 (B1)");
+                            }
+                        }
+                    }
+                    "tool:analytics" => self.analytics_win.open = true,
+                    "tool:spatial-gov" => {
+                        // Feed real rows from active query result into NativeSpatialGovState
+                        if let Some(qr) = self.tabs.get(self.active_tab_idx).and_then(|t| t.result.as_ref()) {
+                            let geom_col = qr.columns.iter().find(|c| {
+                                let l = c.to_lowercase();
+                                l.contains("geom") || l.contains("wkt") || l.contains("shape")
+                            });
+                            let mut feats = Vec::new();
+                            for (row_idx, row) in qr.rows.iter().take(5000).enumerate() {
+                                let mut props = BTreeMap::new();
+                                for col in &qr.columns {
+                                    if geom_col.map(|g| g.as_str()) != Some(col.as_str()) {
+                                        props.insert(col.clone(), row.get(col).cloned().unwrap_or(Value::Null));
+                                    }
+                                }
+                                let wkt = geom_col.and_then(|gc| row.get(gc)).and_then(|v| v.as_str().map(String::from));
+                                feats.push(storage_core::spatial_governance::QaFeatureInput {
+                                    result_id: "active-query".into(),
+                                    source_row_index: row_idx,
+                                    geometry_wkt: wkt,
+                                    srid: Some(4326),
+                                    properties: props,
+                                });
+                            }
+                            self.spatial_gov_win.features = feats;
+                        }
+                        self.spatial_gov_win.open = true;
+                    }
+                    "tool:ops-intel" => self.ops_intel_win.open = true,
+                    "tool:backup" => self.drawer = RightDrawer::Backup,
+                    "tool:toggle-theme" => {
+                        self.dark_mode = !self.dark_mode;
+                        apply_theme(ctx, self.dark_mode);
+                    }
+                    _ => {}
+                }
             }
         }
-        let _ = self.task_center.show(ctx);
+        // A3: Handle real task cancellation from NativeTaskCenterState
+        if let Some(cancel_id) = self.task_center.show(ctx) {
+            if let Some(ah) = self.running_query_aborts.remove(&cancel_id) {
+                ah.abort();
+            }
+            for task in &mut self.task_center.tasks {
+                if task.id == cancel_id {
+                    task.status = storage_core::workbench::TaskStatus::Cancelled;
+                    task.detail = Some("已由用户取消".into());
+                    task.updated_at = Utc::now();
+                }
+            }
+            self.push_toast(ToastKind::Warning, format!("已取消后台任务：{cancel_id}"));
+        }
+        // Phase 2-4 Native Windows (B1-B5, C1-C5, D1-D5)
+        if let Some(draft) = self.analytics_win.show(ctx) {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                tab.sql = draft;
+            }
+        }
+        let (gov_draft, gov_locate) = self.spatial_gov_win.show(ctx);
+        if let Some(draft) = gov_draft {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                tab.sql = draft;
+            }
+        }
+        if let Some(row_idx) = gov_locate {
+            self.push_toast(ToastKind::Info, format!("空间质检反向定位：源结果第 {} 行", row_idx + 1));
+        }
+        let active_sql_owned = self.tabs.get(self.active_tab_idx).map(|t| t.sql.clone()).unwrap_or_default();
+        if let Some(draft) = self.ops_intel_win.show(ctx, self.active_conn_id.as_deref(), &active_sql_owned) {
+            if let Some(tab) = self.tabs.get_mut(self.active_tab_idx) {
+                tab.sql = draft;
+            }
+        }
 
         let dark = self.dark_mode;
         let header_bg = if dark { Color32::from_rgb(0x1E, 0x24, 0x22) } else { Color32::from_rgb(0xF4, 0xF6, 0xF2) };

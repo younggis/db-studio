@@ -676,6 +676,16 @@ function SpatialResultPanel({
     setMeasurementFinished(false);
     setToolMode("select");
   }, [result, column]);
+  useEffect(() => {
+    const onLocateFeature = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceRowIndex?: number }>).detail;
+      if (typeof detail?.sourceRowIndex !== "number") return;
+      const hit = features.find((f) => f.rowIndex === detail.sourceRowIndex);
+      if (hit) setSelected(hit);
+    };
+    window.addEventListener("db-studio:locate-spatial-feature", onLocateFeature);
+    return () => window.removeEventListener("db-studio:locate-spatial-feature", onLocateFeature);
+  }, [features]);
 
   const categories = useMemo(() => {
     if (renderer !== "categorized" || !styleField) return [];
@@ -1429,6 +1439,30 @@ function SpatialResultPanel({
           <Button size="small" icon={<Download size={12} />} disabled={features.length === 0} onClick={() => void exportGeoJson()}>导出 GeoJSON</Button>
           <Button size="small" icon={<Printer size={12} />} disabled={features.length === 0} onClick={() => void launchMapPrint()}>高清出图</Button>
           <Button size="small" icon={<Sparkles size={12} />} disabled={features.length === 0} onClick={sendToGisAgent}>发送到 GIS AI 助手</Button>
+          <Button
+            size="small"
+            disabled={features.length === 0}
+            onClick={() => {
+              const resultId = `spatial-${Date.now()}`;
+              const payloadFeatures = features.map((f) => ({
+                resultId,
+                sourceRowIndex: f.rowIndex,
+                properties: f.properties,
+                geometry: f.geometry.type === "GeometryCollection" ? null : {
+                  type: f.geometry.type,
+                  coordinates: f.geometry.coordinates,
+                },
+                srid: f.srid ?? null,
+              }));
+              const b = boundsOf(features);
+              const bbox: [number, number, number, number] | null = b ? [b.minX, b.minY, b.maxX, b.maxY] : null;
+              window.dispatchEvent(new CustomEvent("db-studio:open-spatial-governance", {
+                detail: { features: payloadFeatures, bbox },
+              }));
+            }}
+          >
+            空间治理 (C1-C5)
+          </Button>
           {canSaveLayer && <Button size="small" disabled={!result || !onSaveLayer} onClick={saveAsLayer}>保存为命名图层…</Button>}
           {geometryTruncated && <Tag color="warning">部分超大几何已被源端截断</Tag>}
           {renderer === "heatmap" && heatPoints.length === 0 && <Tag color="warning">热力图需要点几何</Tag>}

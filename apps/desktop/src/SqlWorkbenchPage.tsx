@@ -80,8 +80,16 @@ import { getWorkbenchPageState, subscribeWorkbenchPage } from "./dom-watch";
 import { selectShowSql, useWorkbenchPage } from "./dom-watch-react";
 import { buildExplainSql, buildKillSessionSql, buildListSessionsSql, extractSessionId, parseExplainResult } from "./workbench-parity";
 import { enforceInactiveTabResultBudget } from "./tab-result-budget";
-import { formatValuesAsInClause, parseSqlErrorLocation, sanitizeErrorForCopy } from "./phase1/high-freq-actions";
+import { formatFilterScopeBadge, formatValuesAsInClause, parseSqlErrorLocation, recordRecentObject, sanitizeErrorForCopy } from "./phase1/high-freq-actions";
 import { taskCenterStore } from "./phase1/task-center";
+import {
+  getActiveProjectId,
+  loadWorkspaceSession,
+  popClosedTab,
+  pushClosedTab,
+  saveWorkspaceSession,
+  type PersistedTabDraft,
+} from "./phase1/workspace-session";
 
 const RESULT_PAGINATION = { pageSize: 100, showSizeChanger: false, size: "small" as const };
 const INSPECTOR_COLUMNS = [
@@ -138,8 +146,32 @@ let persistedQueryTabs: QueryTab[] | null = null;
 let persistedActiveQueryId = "q1";
 let persistedNextQueryId = 2;
 
-function loadStoredQueryTabs(): { tabs: QueryTab[]; activeId: string; nextId: number } | null {
+function loadStoredQueryTabs(): { tabs: QueryTab[]; activeId: string; nextId: number; closedTabs: PersistedTabDraft[] } | null {
   try {
+    const projectId = getActiveProjectId();
+    const recovered = loadWorkspaceSession(projectId);
+    if (recovered.autoRecoverDisabled) return null;
+    if (recovered.snapshot && recovered.snapshot.tabs.length > 0) {
+      const tabs: QueryTab[] = recovered.snapshot.tabs.map((item) => ({
+        id: item.id,
+        title: item.title,
+        filePath: item.filePath,
+        dirty: item.dirty,
+        sql: item.sql,
+        connectionId: item.connectionId,
+        schema: item.schema,
+        busy: false,
+        columns: [],
+      }));
+      const activeId = tabs.some((t) => t.id === recovered.snapshot!.activeTabId)
+        ? recovered.snapshot.activeTabId
+        : tabs[0]!.id;
+      const maxNum = tabs.reduce((max, tab) => {
+        const m = /^q(\d+)$/.exec(tab.id);
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, tabs.length);
+      return { tabs, activeId, nextId: maxNum + 1, closedTabs: recovered.snapshot.closedTabs };
+    }
     const raw = localStorage.getItem(SQL_TABS_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { tabs?: Array<Partial<QueryTab>>; activeId?: string };
@@ -160,7 +192,7 @@ function loadStoredQueryTabs(): { tabs: QueryTab[]; activeId: string; nextId: nu
       const m = /^q(\d+)$/.exec(tab.id);
       return m ? Math.max(max, Number(m[1])) : max;
     }, tabs.length);
-    return { tabs, activeId, nextId: maxNum + 1 };
+    return { tabs, activeId, nextId: maxNum + 1, closedTabs: [] };
   } catch {
     return null;
   }
@@ -235,7 +267,7 @@ export default function SqlWorkbenchPage() {
   // Multiple query windows: only the active window's state is surfaced below.
   const initialTabState = useMemo(() => {
     if (persistedQueryTabs) {
-      return { tabs: persistedQueryTabs, activeId: persistedActiveQueryId, nextId: persistedNextQueryId };
+      return { tabs: persistedQueryTabs, activeId: persistedActiveQueryId, nextId: persistedNextQueryId, closedTabs: [] as PersistedTabDraft[] };
     }
     return loadStoredQueryTabs() ?? {
       tabs: [{
@@ -244,12 +276,15 @@ export default function SqlWorkbenchPage() {
       }],
       activeId: "q1",
       nextId: 2,
+      closedTabs: [] as PersistedTabDraft[],
     };
   }, []);
   const [queryTabs, setQueryTabs] = useState<QueryTab[]>(() => initialTabState.tabs);
+  const [closedTabs, setClosedTabs] = useState<PersistedTabDraft[]>(() => initialTabState.closedTabs);
   const [activeQueryId, setActiveQueryId] = useState(() => initialTabState.activeId);
   const nextQueryId = useRef(initialTabState.nextId);
   const [resultFilter, setResultFilter] = useState("");
+  const [locatedRowIndex, setLocatedRowIndex] = useState<number | null>(null);
   const [inspectingCell, setInspectingCell] = useState<{
     column: string;
     rowIndex: number;
@@ -262,8 +297,9 @@ export default function SqlWorkbenchPage() {
     persistedNextQueryId = nextQueryId.current;
     const timer = window.setTimeout(() => {
       try {
-        const snapshot = {
-          activeId: activeQueryId,
+        saveWorkspaceSession({
+          projectId: getActiveProjectId(),
+          activeTabId: activeQueryId,
           tabs: queryTabs.slice(0, 20).map((tab) => ({
             id: tab.id,
             title: tab.title,
@@ -271,14 +307,64 @@ export default function SqlWorkbenchPage() {
             dirty: tab.dirty,
             sql: tab.sql.length <= 200_000 ? tab.sql : tab.sql.slice(0, 200_000),
             connectionId: tab.connectionId,
+            databaseName: tab.databaseScope?.name,
             schema: tab.schema,
           })),
-        };
-        localStorage.setItem(SQL_TABS_STORAGE_KEY, JSON.stringify(snapshot));
+          closedTabs,
+        });
       } catch { /* ignore storage quota errors */ }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [queryTabs, activeQueryId]);
+  }, [queryTabs, activeQueryId, closedTabs]);
+  useEffect(() => {
+    const onInsertDraft = (event: Event) => {
+      const draft = (event as CustomEvent<string>).detail;
+      if (typeof draft !== "string" || !draft.trim()) return;
+      setQueryTabs((prev) => prev.map((t) => (t.id === activeQueryId ? { ...t, sql: draft, dirty: true } : t)));
+    };
+    const onLocateRow = (event: Event) => {
+      const detail = (event as CustomEvent<{ sourceRowIndex?: number }>).detail;
+      if (typeof detail?.sourceRowIndex === "number") {
+        setLocatedRowIndex(detail.sourceRowIndex);
+        message.info(`已定位到源结果第 ${detail.sourceRowIndex + 1} 行`);
+      }
+    };
+    const onReopenClosed = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "t") {
+        event.preventDefault();
+        setClosedTabs((prev) => {
+          const { tab, remaining } = popClosedTab(prev);
+          if (tab) {
+            setQueryTabs((tabs) => [
+              ...tabs,
+              {
+                id: tab.id,
+                title: tab.title,
+                filePath: tab.filePath,
+                dirty: tab.dirty,
+                sql: tab.sql,
+                connectionId: tab.connectionId,
+                schema: tab.schema,
+                busy: false,
+                columns: [],
+              },
+            ]);
+            setActiveQueryId(tab.id);
+            message.success(`已恢复已关闭标签：${tab.title}`);
+          }
+          return remaining;
+        });
+      }
+    };
+    window.addEventListener("db-studio:insert-sql-draft", onInsertDraft);
+    window.addEventListener("db-studio:locate-result-row", onLocateRow);
+    window.addEventListener("keydown", onReopenClosed);
+    return () => {
+      window.removeEventListener("db-studio:insert-sql-draft", onInsertDraft);
+      window.removeEventListener("db-studio:locate-result-row", onLocateRow);
+      window.removeEventListener("keydown", onReopenClosed);
+    };
+  }, [activeQueryId]);
   const cancellationRequests = useRef(new Set<string>());
   const activeQuery = queryTabs.find((tab) => tab.id === activeQueryId) ?? queryTabs[0];
   const sql = activeQuery?.sql ?? "";
@@ -569,6 +655,20 @@ export default function SqlWorkbenchPage() {
     if (index < 0) return;
     const closingTab = queryTabs[index];
     if (closingTab?.operationId && closingTab.canCancel) cancelQuery(id);
+    if (closingTab) {
+      setClosedTabs((prev) =>
+        pushClosedTab(prev, {
+          id: closingTab.id,
+          title: closingTab.title,
+          filePath: closingTab.filePath,
+          dirty: closingTab.dirty,
+          sql: closingTab.sql,
+          connectionId: closingTab.connectionId,
+          databaseName: closingTab.databaseScope?.name,
+          schema: closingTab.schema,
+        }),
+      );
+    }
     let next = queryTabs.filter((tab) => tab.id !== id);
     if (next.length === 0) {
       const current = queryTabs.find((tab) => tab.id === activeQueryId);
@@ -1054,15 +1154,39 @@ export default function SqlWorkbenchPage() {
     let command: string | undefined;
     try {
       if (exportResult) {
-        const saved = await window.dbStudio.database.exportQuery(connectionId, sqlText, [], operationId);
-        finish({});
-        if (saved) {
-          outcome = "success";
-          rowCount = saved.rowCount;
-          command = "EXPORT";
-          message.success(`已导出 ${saved.rowCount} 行至 ${saved.path}`);
-        } else {
-          return;
+        const taskId = taskCenterStore.getState().startTask({
+          kind: "query-export",
+          title: `查询导出 (${activeQuery?.title ?? "SQL"})`,
+          detail: sqlText.trim().slice(0, 120),
+          isWriteTask: false,
+          onCancel: async () => {
+            cancellationRequests.current.add(operationId);
+            await window.dbStudio.database.cancelQuery?.(operationId).catch(() => undefined);
+          },
+        });
+        try {
+          const saved = await window.dbStudio.database.exportQuery(connectionId, sqlText, [], operationId);
+          finish({});
+          if (saved) {
+            outcome = "success";
+            rowCount = saved.rowCount;
+            command = "EXPORT";
+            taskCenterStore.getState().completeTask(
+              taskId,
+              `已导出 ${saved.rowCount} 行`,
+              [{ label: "导出文件", path: saved.path }],
+            );
+            message.success(`已导出 ${saved.rowCount} 行至 ${saved.path}`);
+          } else {
+            taskCenterStore.getState().cancelTask(taskId);
+            return;
+          }
+        } catch (exportErr) {
+          const msg = exportErr instanceof Error ? exportErr.message : String(exportErr);
+          if (!cancellationRequests.current.has(operationId)) {
+            taskCenterStore.getState().failTask(taskId, msg);
+          }
+          throw exportErr;
         }
       } else {
         const statements = collection ? [sqlText] : splitSqlStatements(sqlText);
@@ -2019,6 +2143,13 @@ export default function SqlWorkbenchPage() {
         {
           key: "preview", label: "查询前 100 条",
           onClick: () => {
+            recordRecentObject({
+              connectionId: connection.id,
+              connectionName: connection.name,
+              schema: tableSchema,
+              name: table.name,
+              objectType: table.type === "view" ? "view" : "table",
+            });
             const sqlText = buildTablePreviewSql(connection.engine, tableSchema, table.name);
             const queryId = openQuery({ title: table.name, sql: sqlText, schema: tableSchema });
             void runQuery(sqlText, queryId);
@@ -3232,6 +3363,39 @@ export default function SqlWorkbenchPage() {
                     INSERT
                   </button>
                 )}
+                <button
+                  type="button"
+                  className="ant-btn ant-btn-sm"
+                  title="固定当前查询结果为快照，用于 B1 主键对比、B2 数据画像或 B4 本地关联"
+                  onClick={() => {
+                    const snapId = `snap-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+                    const label = `${activeQuery?.title ?? "查询"} (${new Date().toLocaleTimeString("zh-CN", { hour12: false })})`;
+                    window.dispatchEvent(new CustomEvent("db-studio:pin-result-snapshot", {
+                      detail: {
+                        resultId: snapId,
+                        label,
+                        connectionId,
+                        sourceSql: activeQuery?.executedSql ?? sql,
+                        capturedAt: Date.now(),
+                        columns: result.columns,
+                        rows: result.rows,
+                        truncated: Boolean(result.preview),
+                        totalRowCount: result.rowCount,
+                      },
+                    }));
+                    message.success(`已固定结果快照「${label}」（${result.rows.length} 行）`);
+                  }}
+                >
+                  固定快照
+                </button>
+                <button
+                  type="button"
+                  className="ant-btn ant-btn-sm"
+                  title="打开数据分析抽屉（快照对比 / 数据画像 / 参数化 SQL / 本地关联）"
+                  onClick={() => window.dispatchEvent(new CustomEvent("db-studio:open-result-analysis"))}
+                >
+                  对比/画像
+                </button>
                 <input
                   type="search"
                   className="wb-result-filter-input"
@@ -3242,7 +3406,12 @@ export default function SqlWorkbenchPage() {
                 />
                 {resultFilter.trim() && (
                   <span className="wb-result-filter-count">
-                    匹配 {filteredRows.length.toLocaleString()} / {rows.length.toLocaleString()} 行
+                    {formatFilterScopeBadge({
+                      matchedRows: filteredRows.length,
+                      loadedRows: rows.length,
+                      totalRows: result.rowCount,
+                      truncated: Boolean(result.preview),
+                    })}
                   </span>
                 )}
               </div>
@@ -3264,7 +3433,78 @@ export default function SqlWorkbenchPage() {
             {result?.preview && <div className="wb-results-head" role="status">
               {result.preview.hasMore ? "还有更多记录，未统计总数。" : `已省略 ${result.preview.omittedRows} 行。`}已省略 {result.preview.omittedCells} 个大字段。复制和网格导出仅包含预览，完整数据请使用查询导出。
             </div>}
-            {error && <div className="wb-error">{error}</div>}
+            {profileId && connections.length > 0 && !activeConnection && (
+              <div className="wb-results-head" role="alert">
+                当前标签关联的连接已不存在或已删除，已保留 SQL 草稿且不会自动执行，请在上方重新选择连接。
+              </div>
+            )}
+            {locatedRowIndex !== null && (
+              <div className="wb-results-head" role="status">
+                空间联动定位：当前高亮源结果第 {locatedRowIndex + 1} 行
+                <button type="button" className="ant-btn ant-btn-sm" style={{ marginLeft: 8 }} onClick={() => setLocatedRowIndex(null)}>清除定位</button>
+              </div>
+            )}
+            {error && (() => {
+              const errLoc = parseSqlErrorLocation(error, sql);
+              return (
+                <div className="wb-error" style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                  <span style={{ flex: 1, minWidth: 200 }}>{error}</span>
+                  {errLoc && (
+                    <button
+                      type="button"
+                      className="ant-btn ant-btn-sm"
+                      onClick={() => {
+                        const editor = sqlRef.current;
+                        if (editor) {
+                          const lines = sql.split("\n");
+                          let offset = 0;
+                          for (let i = 0; i < Math.min(errLoc.line - 1, lines.length); i++) {
+                            offset += lines[i]!.length + 1;
+                          }
+                          offset += Math.max(0, errLoc.column - 1);
+                          editor.focus();
+                          editor.setSelectionRange(offset, offset);
+                        }
+                        message.info(`已定位至第 ${errLoc.line} 行第 ${errLoc.column} 列`);
+                      }}
+                    >
+                      定位第 {errLoc.line} 行
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="ant-btn ant-btn-sm"
+                    onClick={() => {
+                      void copyTextWithFallback(sanitizeErrorForCopy(error)).then(() => message.success("已复制脱敏错误详情"));
+                    }}
+                  >
+                    复制脱敏详情
+                  </button>
+                  <button
+                    type="button"
+                    className="ant-btn ant-btn-sm"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent("db-studio:open-context-ai", {
+                        detail: { entrypoint: "sql-error", engine: activeConnection?.engine, sql, errorMessage: error },
+                      }));
+                    }}
+                  >
+                    AI 解释错误
+                  </button>
+                  <button
+                    type="button"
+                    className="ant-btn ant-btn-sm"
+                    onClick={() => {
+                      window.dispatchEvent(new CustomEvent("db-studio:open-ops-intel", {
+                        detail: { tab: "remote-bind", errorMessage: error },
+                      }));
+                    }}
+                  >
+                    关联诊断
+                  </button>
+                </div>
+              );
+            })()}
             {graphOpen && result?.graph ? (
               <GraphView graph={result.graph} onExpandNode={handleExpandGraphNode} />
             ) : (

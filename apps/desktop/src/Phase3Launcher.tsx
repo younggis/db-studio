@@ -15,6 +15,8 @@ import type { PinnedResultSnapshot } from "./phase2/result-diff";
 import SpatialGovernanceDrawer from "./phase3/SpatialGovernanceDrawer";
 import type { SpatialFeatureRecord } from "./phase3/spatial-sync";
 import OpsIntelDrawer from "./phase4/OpsIntelDrawer";
+import type { ContextAiInput } from "./phase4/contextual-ai";
+import { getActiveProjectId } from "./phase1/workspace-session";
 import { loadCommandPaletteConfig, matchesConfiguredShortcut, type CommandItem } from "./phase1/command-palette";
 import { loadRecentObjects } from "./phase1/high-freq-actions";
 import { taskCenterStore } from "./phase1/task-center";
@@ -120,7 +122,11 @@ export default function Phase3Launcher() {
   const [pinnedSnapshots, setPinnedSnapshots] = useState<PinnedResultSnapshot[]>([]);
   const [spatialGovOpen, setSpatialGovOpen] = useState(false);
   const [spatialGovFeatures, setSpatialGovFeatures] = useState<SpatialFeatureRecord[]>([]);
+  const [spatialGovBbox, setSpatialGovBbox] = useState<[number, number, number, number] | null>(null);
   const [opsIntelOpen, setOpsIntelOpen] = useState(false);
+  const [opsIntelTab, setOpsIntelTab] = useState<string | undefined>(undefined);
+  const [opsAiContext, setOpsAiContext] = useState<Partial<ContextAiInput> | null>(null);
+  const [opsFailureError, setOpsFailureError] = useState<string | null>(null);
   const [paletteShortcut, setPaletteShortcut] = useState(() => loadCommandPaletteConfig().shortcut);
 
   useEffect(() => {
@@ -132,11 +138,29 @@ export default function Phase3Launcher() {
     const onOpenTaskCenter = () => taskCenterStore.getState().setDrawerOpen(true);
     const onOpenAnalysis = () => setAnalysisDrawerOpen(true);
     const onOpenSpatialGov = (event: Event) => {
-      const detail = (event as CustomEvent<SpatialFeatureRecord[] | undefined>).detail;
-      if (Array.isArray(detail)) setSpatialGovFeatures(detail);
+      const detail = (event as CustomEvent<
+        SpatialFeatureRecord[] | { features?: SpatialFeatureRecord[]; bbox?: [number, number, number, number] | null } | undefined
+      >).detail;
+      if (Array.isArray(detail)) {
+        setSpatialGovFeatures(detail);
+      } else if (detail && typeof detail === "object") {
+        if (Array.isArray(detail.features)) setSpatialGovFeatures(detail.features);
+        if (detail.bbox !== undefined) setSpatialGovBbox(detail.bbox);
+      }
       setSpatialGovOpen(true);
     };
-    const onOpenOpsIntel = () => setOpsIntelOpen(true);
+    const onOpenOpsIntel = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: string; errorMessage?: string } | undefined>).detail;
+      if (detail?.tab) setOpsIntelTab(detail.tab);
+      if (detail?.errorMessage !== undefined) setOpsFailureError(detail.errorMessage);
+      setOpsIntelOpen(true);
+    };
+    const onOpenContextAi = (event: Event) => {
+      const detail = (event as CustomEvent<Partial<ContextAiInput> | undefined>).detail;
+      setOpsAiContext(detail ?? null);
+      setOpsIntelTab("context-ai");
+      setOpsIntelOpen(true);
+    };
     const onPinSnapshot = (event: Event) => {
       const snap = (event as CustomEvent<PinnedResultSnapshot>).detail;
       if (snap && snap.resultId) {
@@ -155,6 +179,7 @@ export default function Phase3Launcher() {
     window.addEventListener("db-studio:open-result-analysis", onOpenAnalysis);
     window.addEventListener("db-studio:open-spatial-governance", onOpenSpatialGov);
     window.addEventListener("db-studio:open-ops-intel", onOpenOpsIntel);
+    window.addEventListener("db-studio:open-context-ai", onOpenContextAi);
     window.addEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
     window.addEventListener("keydown", onKeyDown);
     return () => {
@@ -164,6 +189,7 @@ export default function Phase3Launcher() {
       window.removeEventListener("db-studio:open-result-analysis", onOpenAnalysis);
       window.removeEventListener("db-studio:open-spatial-governance", onOpenSpatialGov);
       window.removeEventListener("db-studio:open-ops-intel", onOpenOpsIntel);
+      window.removeEventListener("db-studio:open-context-ai", onOpenContextAi);
       window.removeEventListener("db-studio:pin-result-snapshot", onPinSnapshot);
       window.removeEventListener("keydown", onKeyDown);
     };
@@ -576,6 +602,8 @@ export default function Phase3Launcher() {
         open={analysisDrawerOpen}
         onClose={() => setAnalysisDrawerOpen(false)}
         snapshots={pinnedSnapshots}
+        connectionId={activeId}
+        engine={selected?.engine}
         activeSql={useWorkspaceStore.getState().sql}
         onInsertSqlDraft={(draft) => {
           useWorkspaceStore.getState().setSql(draft);
@@ -586,18 +614,27 @@ export default function Phase3Launcher() {
         open={spatialGovOpen}
         onClose={() => setSpatialGovOpen(false)}
         features={spatialGovFeatures}
+        initialBbox={spatialGovBbox}
+        onLocateFeature={(resultId, sourceRowIndex) => {
+          window.dispatchEvent(new CustomEvent("db-studio:locate-result-row", { detail: { resultId, sourceRowIndex } }));
+          window.dispatchEvent(new CustomEvent("db-studio:locate-spatial-feature", { detail: { resultId, sourceRowIndex } }));
+        }}
         onInsertSqlDraft={(draft) => {
           useWorkspaceStore.getState().setSql(draft);
           window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
         }}
       />
       <OpsIntelDrawer
+        key={`${getActiveProjectId()}:${activeId ?? "none"}`}
         open={opsIntelOpen}
         onClose={() => setOpsIntelOpen(false)}
         connectionId={activeId}
         connectionName={selected?.name}
         engine={selected?.engine}
         activeSql={useWorkspaceStore.getState().sql}
+        initialTab={opsIntelTab}
+        initialAiContext={opsAiContext}
+        initialFailureError={opsFailureError}
         onInsertSqlDraft={(draft) => {
           useWorkspaceStore.getState().setSql(draft);
           window.dispatchEvent(new CustomEvent("db-studio:insert-sql-draft", { detail: draft }));
