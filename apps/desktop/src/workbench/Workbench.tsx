@@ -2,7 +2,7 @@
 // Every page must use these components + the wb-* tokens from workbench-theme.css
 // so sizing, borders, typography and states stay identical across the product.
 import { memo, useCallback, type Key, type MouseEventHandler, type ReactNode, type Ref } from "react";
-import { ConfigProvider, Table, Tabs, Tree } from "antd";
+import { ConfigProvider, Spin, Table, Tabs, Tree } from "antd";
 import { ChevronRight } from "lucide-react";
 import type { TableProps } from "antd/es/table";
 import type { DataNode } from "antd/es/tree";
@@ -114,7 +114,12 @@ export function WbTreeSidebar({
         {searchSuffix}
       </div>
       <div ref={hostRef} className={`wb-tree-host ${hostClassName ?? ""}`.trim()}>
-        {loading ? <div className="wb-tree-loading">加载中…</div> : (
+        {loading ? (
+          <div className="wb-tree-loading" style={{ display: "flex", alignItems: "center", justifyContent: "center", gap: 8, padding: "24px 12px", color: "var(--wb-text-muted, #64748b)", fontSize: 12 }}>
+            <Spin size="small" />
+            <span>正在加载对象…</span>
+          </div>
+        ) : (
           <ConfigProvider theme={{ components: { Tree: { titleHeight: 28 } } }}>
             <Tree
               blockNode

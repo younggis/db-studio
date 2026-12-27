@@ -851,6 +851,11 @@ export default function SqlWorkbenchPage() {
       if (!connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
       lastSelectedCard.current = id;
       hasSeenSelectedCard.current = true;
+      setSchemaMetadata(undefined);
+      setTableMetadata(undefined);
+      setFunctionMetadata(undefined);
+      setCatalog(undefined);
+      setDatabaseSchemas({});
       setQueryTabs((tabs) => tabs.map((tab) =>
         tab.id === activeQueryId && tab.connectionId !== id
           ? { ...tab, connectionId: id, databaseScope: undefined, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined }
@@ -3174,7 +3179,8 @@ export default function SqlWorkbenchPage() {
           data={treeData}
           activeDatabaseKey={databaseKey}
           onExpandDatabase={handleTreeExpandDatabase}
-          loading={false}
+          loading={schemasLoading}
+          error={schemasError ? "加载对象列表失败，请检查连接状态" : undefined}
           truncated={tableMetadata?.id === connectionId && tableMetadata.schema === schema
             ? tableMetadata.truncated
             : false}
