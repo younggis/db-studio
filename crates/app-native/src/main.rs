@@ -8464,11 +8464,11 @@ impl DbStudioNextApp {
                                             .interact(click_rect, ui.id().with(("res_header", &qr.columns, c_idx)), egui::Sense::click_and_drag())
                                             .on_hover_text(format!("{col}（单击选整列，拖动或 Ctrl/Shift 多选列，拖动右边缘调列宽）"));
                                         let ptr_in_header = ui.rect_contains_pointer(click_rect);
-                                        if hresp.drag_started() && !hover_handle && !filtered_indices.is_empty() {
+                                        if hresp.drag_started() && !hover_handle && !ctrl_down && !shift_down && !filtered_indices.is_empty() {
                                             ui.memory_mut(|m| m.stop_text_input());
                                             sel_state = Some(((0, c_idx), (filtered_indices.len() - 1, c_idx)));
                                             extra_sel.clear();
-                                        } else if primary_down && ptr_in_header && !hover_handle && ui.input(|i| i.pointer.is_moving()) && !filtered_indices.is_empty() {
+                                        } else if primary_down && !ctrl_down && !shift_down && ptr_in_header && !hover_handle && ui.input(|i| i.pointer.is_moving()) && !filtered_indices.is_empty() {
                                             if let Some(((ar, ac), _)) = sel_state {
                                                 if ar == 0 {
                                                     sel_state = Some(((0, ac), (filtered_indices.len() - 1, c_idx)));
@@ -8709,7 +8709,7 @@ impl DbStudioNextApp {
                                             if let Some(summary) = &vector_summary {
                                                 cell_hit.clone().on_hover_text(format!("{summary}\n双击查看全文，右键复制完整向量"));
                                             }
-                                            if cell_hit.drag_started() {
+                                            if cell_hit.drag_started() && !ctrl_down && !shift_down {
                                                 ui.memory_mut(|m| m.stop_text_input());
                                                 extra_sel.clear();
                                                 sel_state = Some(((vis_idx, c_idx), (vis_idx, c_idx)));
