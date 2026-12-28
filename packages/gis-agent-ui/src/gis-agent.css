@@ -2642,3 +2642,243 @@
   border-color: var(--ga-brand);
   background: var(--ga-brand-soft);
 }
+
+/* ChatGPT-style live thinking process, progress & completion card */
+.sh-thinking-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  font-size: 12px;
+}
+.sh-thinking-card.is-running {
+  background: rgba(37, 99, 235, 0.06);
+  border-color: rgba(37, 99, 235, 0.28);
+}
+.sh-thinking-card.is-waiting {
+  background: rgba(245, 158, 11, 0.08);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.sh-thinking-card.is-failed {
+  background: rgba(239, 68, 68, 0.07);
+  border-color: rgba(239, 68, 68, 0.32);
+}
+.sh-thinking-card.is-completed {
+  background: rgba(16, 185, 129, 0.07);
+  border-color: rgba(16, 185, 129, 0.32);
+}
+.sh-thinking-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.sh-thinking-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.sh-thinking-indicator {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.sh-thinking-indicator.is-running {
+  border: 2px solid rgba(37, 99, 235, 0.25);
+  border-top-color: var(--ga-brand, #2563eb);
+  border-radius: 999px;
+  animation: sh-spin 0.85s linear infinite;
+}
+.sh-thinking-indicator.is-completed {
+  color: #10b981;
+}
+.sh-thinking-indicator.is-failed {
+  color: #ef4444;
+}
+.sh-thinking-indicator.is-waiting,
+.sh-thinking-indicator.is-aborted {
+  color: #f59e0b;
+}
+.sh-thinking-title {
+  color: var(--ga-text);
+  font-size: 12px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.sh-thinking-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.sh-thinking-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.sh-thinking-badge.is-running {
+  color: var(--ga-brand, #2563eb);
+  border-color: rgba(37, 99, 235, 0.3);
+}
+.sh-thinking-badge.is-completed {
+  color: #059669;
+  border-color: rgba(16, 185, 129, 0.35);
+}
+.sh-thinking-badge.is-failed {
+  color: #dc2626;
+  border-color: rgba(239, 68, 68, 0.35);
+}
+.sh-thinking-badge.is-waiting,
+.sh-thinking-badge.is-aborted {
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+.sh-thinking-stop-btn {
+  cursor: pointer;
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(239, 68, 68, 0.55);
+  background: transparent;
+  color: #dc2626;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.sh-thinking-stop-btn:hover {
+  background: rgba(239, 68, 68, 0.1);
+}
+.sh-thinking-toggle-btn {
+  cursor: pointer;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--ga-text-3);
+  font-size: 10.5px;
+}
+.sh-thinking-toggle-btn:hover {
+  color: var(--ga-text);
+}
+.sh-thinking-progress-track {
+  position: relative;
+  width: 100%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.25);
+  overflow: hidden;
+}
+.sh-thinking-progress-bar {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--ga-brand, #2563eb);
+  transition: width 0.22s ease;
+}
+.sh-thinking-progress-bar.is-indeterminate {
+  position: absolute;
+  width: 34%;
+  animation: sh-indeterminate 1.25s ease-in-out infinite;
+}
+.sh-thinking-trace {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--ga-border);
+  background: var(--ga-surface);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.sh-thinking-stage {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--ga-text);
+}
+.sh-thinking-stage.is-pending {
+  color: var(--ga-text-3);
+}
+.sh-thinking-stage.is-done .sh-thinking-stage-icon {
+  color: #10b981;
+}
+.sh-thinking-stage.is-active .sh-thinking-stage-icon {
+  color: var(--ga-brand, #2563eb);
+}
+.sh-thinking-stage.is-warn .sh-thinking-stage-icon {
+  color: #f59e0b;
+}
+.sh-thinking-stage.is-error .sh-thinking-stage-icon {
+  color: #ef4444;
+}
+.sh-thinking-stage-icon {
+  flex: none;
+  width: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.sh-thinking-note {
+  margin-top: 3px;
+  color: var(--ga-text-2);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.sh-thinking-logs {
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--ga-border);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-family: var(--ga-mono);
+  font-size: 10px;
+  line-height: 1.45;
+  color: var(--ga-text-3);
+}
+.sh-thinking-log-line {
+  overflow-wrap: anywhere;
+}
+.sh-thinking-log-line.is-warn {
+  color: #d97706;
+}
+.sh-thinking-log-line.is-error {
+  color: #dc2626;
+}
+.sh-thinking-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11.5px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.sh-thinking-summary.is-error {
+  color: #dc2626;
+}
+.sh-thinking-summary.is-done {
+  color: var(--ga-text);
+}
+@keyframes sh-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+@keyframes sh-indeterminate {
+  0% {
+    left: -34%;
+  }
+  100% {
+    left: 100%;
+  }
+}

@@ -972,6 +972,10 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
   const batchWaiterRef = useRef<{ runId: string; resolve: (outcome: { ok: boolean; detail: string }) => void } | null>(null);
   const sessionRef = useRef<string | undefined>(undefined);
   const runRef = useRef<string | undefined>(undefined);
+  const runStartedAtRef = useRef<number | null>(null);
+  const runLogStartRef = useRef<number>(0);
+  const [runElapsedMs, setRunElapsedMs] = useState<number>(0);
+  const [thinkingOpen, setThinkingOpen] = useState<boolean>(true);
   const canConnectDatabase = Boolean(transport.listDatabaseConnections && transport.authorizeConnection);
 
   const refreshTemplates = () => {
@@ -1617,6 +1621,10 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
     }
     if (state.running || busy) return;
     setLastSubmittedPrompt(prompt);
+    runStartedAtRef.current = Date.now();
+    runLogStartRef.current = state.logs.length;
+    setRunElapsedMs(0);
+    setThinkingOpen(true);
     setBusy(true);
     try {
       let sessionId = sessionRef.current;
@@ -1813,6 +1821,25 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
   const locked = activeInputs.length === 0 && temps.length === 0 && authorizedConnectionCount === 0;
   const running = state.running;
   const totalLogCount = state.logs.length;
+  // Live elapsed timer while planning or running (stops immediately on terminal state)
+  useEffect(() => {
+    if (running || busy) {
+      if (runStartedAtRef.current === null) {
+        runStartedAtRef.current = Date.now();
+      }
+      const timer = window.setInterval(() => {
+        if (runStartedAtRef.current !== null) {
+          setRunElapsedMs(Date.now() - runStartedAtRef.current);
+        }
+      }, 120);
+      return () => window.clearInterval(timer);
+    }
+    if (runStartedAtRef.current !== null) {
+      setRunElapsedMs(Date.now() - runStartedAtRef.current);
+      runStartedAtRef.current = null;
+    }
+    return undefined;
+  }, [running, busy]);
   // Rust 原生在时间线顶部展示“规划说明”。Web 的 tool-calling 引擎把模型
   // 的规划 narration 作为首条 agent info 日志发出，这里复用同一内容。
   const planNote = state.logs.find((line) =>
@@ -1822,6 +1849,67 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
     && !line.text.startsWith("步骤完成")
     && !line.text.startsWith("自动核验")
   )?.text.trim().slice(0, 500) ?? "";
+
+  const totalSteps = state.plan.length;
+  const completedSteps = state.plan.filter((step) => step.status === "completed").length;
+  const failedStep = state.plan.find((step) => step.status === "failed");
+  const activeStepIndex = state.plan.findIndex((step) => step.status === "running");
+  const activeStep = activeStepIndex >= 0 ? state.plan[activeStepIndex] : undefined;
+  const hasWaitingApproval = state.pendingCheckpoints.length > 0 || state.plan.some((step) => step.status === "waiting_approval");
+  const isPlanningPhase = (running || busy) && totalSteps === 0 && !hasWaitingApproval;
+  const isTaskFailed = !running && !busy && (Boolean(state.error) || Boolean(failedStep));
+  const isTaskAborted = !running && !busy && !isTaskFailed && state.plan.some((step) => step.status === "skipped");
+  const isTaskCompleted = !running && !busy && !isTaskFailed && !isTaskAborted && !hasWaitingApproval && (totalSteps > 0 || Boolean(lastSubmittedPrompt));
+  const showThinkingCard = running || busy || totalSteps > 0 || Boolean(state.error) || Boolean(lastSubmittedPrompt);
+  const displayElapsedMs = runElapsedMs > 0
+    ? runElapsedMs
+    : state.plan.reduce((acc, step) => acc + (step.durationMs ?? 0), 0);
+  const elapsedLabel = displayElapsedMs > 0 && displayElapsedMs < 1000
+    ? `${(displayElapsedMs / 1000).toFixed(2)}s`
+    : `${(displayElapsedMs / 1000).toFixed(1)}s`;
+  const thinkingTone = isPlanningPhase || (running && !hasWaitingApproval)
+    ? "running"
+    : hasWaitingApproval
+      ? "waiting"
+      : isTaskFailed
+        ? "failed"
+        : isTaskAborted
+          ? "aborted"
+          : "completed";
+  const thinkingTitle = isPlanningPhase
+    ? "正在思考与规划执行方案…"
+    : hasWaitingApproval
+      ? "等待人工确认后继续执行"
+      : running
+        ? activeStep
+          ? `正在执行第 ${activeStepIndex + 1}/${Math.max(1, totalSteps)} 步：${activeStep.title}`
+          : `正在推进任务（已完成 ${completedSteps}/${Math.max(1, totalSteps)} 步）…`
+        : isTaskFailed
+          ? "任务执行失败"
+          : isTaskAborted
+            ? "任务已中止"
+            : totalSteps > 0
+              ? `任务已完成（${completedSteps}/${totalSteps} 步 · ${outputHandles.length} 个临时图层）`
+              : "任务已响应";
+  const thinkingBadge = isPlanningPhase
+    ? `思考中 · ${elapsedLabel}`
+    : hasWaitingApproval
+      ? `等待确认 · ${elapsedLabel}`
+      : running
+        ? `执行中 · ${elapsedLabel}`
+        : isTaskFailed
+          ? `失败 · ${elapsedLabel}`
+          : isTaskAborted
+            ? `已中止 · ${elapsedLabel}`
+            : `已完成 · ${elapsedLabel}`;
+  const thinkingProgressPct = totalSteps > 0
+    ? Math.min(100, Math.max(8, Math.round(((completedSteps + (activeStep?.percent ? activeStep.percent / 100 : 0.25)) / totalSteps) * 100)))
+    : 0;
+  const recentThinkingLogs = useMemo(() => {
+    const slice = state.logs.slice(Math.min(runLogStartRef.current, state.logs.length));
+    const list = slice.length > 0 ? slice : state.logs;
+    return list.slice(-6);
+  }, [state.logs]);
 
   return (
     <div
@@ -2467,6 +2555,138 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
                 <strong style={{ marginRight: 6 }}>当前指令：</strong>
                 <span>{lastSubmittedPrompt}</span>
               </div>
+            ) : null}
+
+            {showThinkingCard ? (
+              <section className={`sh-thinking-card is-${thinkingTone}`} aria-label="任务思考与执行状态">
+                <div className="sh-thinking-header">
+                  <div className="sh-thinking-title-wrap">
+                    <span className={`sh-thinking-indicator is-${thinkingTone}`} aria-hidden="true">
+                      {thinkingTone === "running"
+                        ? ""
+                        : thinkingTone === "failed"
+                          ? "✕"
+                          : thinkingTone === "waiting"
+                            ? "⏸"
+                            : thinkingTone === "aborted"
+                              ? "■"
+                              : "✓"}
+                    </span>
+                    <strong className="sh-thinking-title">{thinkingTitle}</strong>
+                  </div>
+                  <div className="sh-thinking-actions">
+                    <span className={`sh-thinking-badge is-${thinkingTone}`}>{thinkingBadge}</span>
+                    {running ? (
+                      <button
+                        type="button"
+                        className="sh-thinking-stop-btn"
+                        onClick={() => void abortRun()}
+                      >
+                        停止
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="sh-thinking-toggle-btn"
+                      onClick={() => setThinkingOpen((prev) => !prev)}
+                      aria-expanded={thinkingOpen}
+                    >
+                      {thinkingOpen ? "收起思考 ▴" : "展开思考 ▾"}
+                    </button>
+                  </div>
+                </div>
+
+                {running || busy ? (
+                  <div className="sh-thinking-progress-track" role="progressbar" aria-valuenow={totalSteps > 0 ? thinkingProgressPct : undefined}>
+                    <div
+                      className={`sh-thinking-progress-bar${isPlanningPhase || totalSteps === 0 ? " is-indeterminate" : ""}`}
+                      style={isPlanningPhase || totalSteps === 0 ? undefined : { width: `${thinkingProgressPct}%` }}
+                    />
+                  </div>
+                ) : null}
+
+                {thinkingOpen ? (
+                  <div className="sh-thinking-trace">
+                    <div className="sh-thinking-stage is-done">
+                      <span className="sh-thinking-stage-icon">✓</span>
+                      <span>1. 理解指令与工作集上下文（当前挂载 {activeInputs.length} 个图层）</span>
+                    </div>
+                    <div className={`sh-thinking-stage ${isPlanningPhase ? "is-active" : isTaskFailed && totalSteps === 0 ? "is-error" : "is-done"}`}>
+                      <span className="sh-thinking-stage-icon">
+                        {isPlanningPhase ? "⟳" : isTaskFailed && totalSteps === 0 ? "✕" : "✓"}
+                      </span>
+                      <span>
+                        {isPlanningPhase
+                          ? "2. 正在分析空间指纹并规划执行方案…"
+                          : isTaskFailed && totalSteps === 0
+                            ? "2. 规划阶段失败或未通过校验"
+                            : totalSteps > 0
+                              ? `2. 已生成执行计划（共 ${totalSteps} 步）`
+                              : "2. 直接问答响应（未触发空间算子）"}
+                      </span>
+                    </div>
+                    {totalSteps > 0 ? (
+                      <div className={`sh-thinking-stage ${hasWaitingApproval ? "is-warn" : running ? "is-active" : failedStep ? "is-error" : isTaskAborted ? "is-warn" : "is-done"}`}>
+                        <span className="sh-thinking-stage-icon">
+                          {hasWaitingApproval ? "⏸" : running ? "⟳" : failedStep ? "✕" : isTaskAborted ? "■" : "✓"}
+                        </span>
+                        <span>
+                          {hasWaitingApproval
+                            ? `3. 等待人工审批确认（已完成 ${completedSteps}/${totalSteps} 步）`
+                            : running
+                              ? `3. 正在执行工具：${activeStep?.title ?? "准备下一步"}（已完成 ${completedSteps}/${totalSteps} 步）`
+                              : failedStep
+                                ? `3. 工具执行中断（已完成 ${completedSteps}/${totalSteps} 步）`
+                                : isTaskAborted
+                                  ? `3. 已中止执行（已完成 ${completedSteps}/${totalSteps} 步）`
+                                  : `3. 全部工具与空间护栏校验已完成（${completedSteps}/${totalSteps} 步）`}
+                        </span>
+                      </div>
+                    ) : null}
+                    <div className={`sh-thinking-stage ${isTaskCompleted ? "is-done" : isTaskFailed ? "is-error" : "is-pending"}`}>
+                      <span className="sh-thinking-stage-icon">
+                        {isTaskCompleted ? "✓" : isTaskFailed ? "✕" : "○"}
+                      </span>
+                      <span>
+                        {isTaskCompleted
+                          ? `4. 结果已汇总（产出 ${outputHandles.length} 个临时图层，总耗时 ${elapsedLabel}）`
+                          : isTaskFailed
+                            ? "4. 任务未完成，请查看下方错误详情后重试"
+                            : "4. 等待全部步骤结束后汇总最终结果与图层产出"}
+                      </span>
+                    </div>
+
+                    {planNote ? (
+                      <div className="sh-thinking-note">规划思路：{planNote}</div>
+                    ) : null}
+
+                    {recentThinkingLogs.length > 0 ? (
+                      <div className="sh-thinking-logs">
+                        {recentThinkingLogs.map((entry) => (
+                          <div key={entry.id} className={`sh-thinking-log-line is-${entry.level}`}>
+                            [{entry.source.toUpperCase()}] {entry.text}
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
+
+                {isTaskFailed ? (
+                  <div className="sh-thinking-summary is-error">
+                    失败原因：{state.error ?? failedStep?.summary ?? "执行过程中出现错误，请查看实时日志控制台。"}
+                  </div>
+                ) : isTaskCompleted && state.plan.some((s) => Boolean(s.summary)) ? (
+                  <div className="sh-thinking-summary is-done">
+                    {state.plan
+                      .filter((s) => Boolean(s.summary))
+                      .slice(0, 4)
+                      .map((s) => (
+                        <div key={s.stepId}>• {s.title}：{s.summary}</div>
+                      ))}
+                  </div>
+                ) : null}
+              </section>
             ) : null}
 
             <section className={`gis-agent-plan-wrap${collapsedSections.timeline ? " is-collapsed" : ""}`} aria-label="流程时间线">

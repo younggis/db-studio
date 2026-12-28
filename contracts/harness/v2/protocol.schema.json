@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "enums": {
+    "Completeness": [
+      "full",
+      "sample",
+      "partial",
+      "unknown"
+    ],
+    "Effect": [
+      "read",
+      "stagedWrite",
+      "externalWrite"
+    ],
+    "ErrorCode": [
+      "PROTOCOL_UNSUPPORTED",
+      "TOOL_UNAVAILABLE",
+      "PORT_MISSING",
+      "TYPE_MISMATCH",
+      "PLAN_LIMIT",
+      "SCOPE_DENIED",
+      "PERMISSION_DENIED",
+      "INPUT_CHANGED",
+      "STALE_REVISION",
+      "CHECKPOINT_STALE",
+      "BUDGET_EXCEEDED",
+      "INCOMPLETE_INPUT",
+      "VERIFY_FAILED",
+      "EFFECT_UNKNOWN",
+      "INVALID_PARAMS",
+      "DUPLICATE_STEP",
+      "CYCLE_DETECTED",
+      "DANGLING_REF",
+      "INVALID_TRANSITION",
+      "COMMAND_CONFLICT",
+      "NOT_FOUND",
+      "INTERNAL_ERROR"
+    ],
+    "EventType": [
+      "runPrepared",
+      "stepStarted",
+      "progress",
+      "approvalRequested",
+      "artifactCommitted",
+      "verificationCompleted",
+      "runStateChanged"
+    ],
+    "Permission": [
+      "workspace.read",
+      "workspace.stage",
+      "export.write",
+      "db.read",
+      "db.write",
+      "network.egress",
+      "process.execute",
+      "browser.control"
+    ],
+    "ResourceKind": [
+      "file",
+      "directory",
+      "table",
+      "queryResult",
+      "vector",
+      "raster",
+      "connection",
+      "document",
+      "image",
+      "map",
+      "report",
+      "archive",
+      "issueSet",
+      "verification"
+    ],
+    "RetryPolicy": [
+      "never",
+      "idempotentOnly",
+      "manualReview"
+    ],
+    "Risk": [
+      "L1",
+      "L2",
+      "L3"
+    ],
+    "RunStatus": [
+      "prepared",
+      "running",
+      "awaitingApproval",
+      "paused",
+      "interrupted",
+      "failed",
+      "cancelled",
+      "succeeded"
+    ],
+    "StepStatus": [
+      "pending",
+      "running",
+      "awaitingApproval",
+      "succeeded",
+      "failed",
+      "skipped",
+      "cancelled",
+      "interrupted"
+    ],
+    "TaskMode": [
+      "spatial",
+      "general",
+      "hybrid"
+    ],
+    "ToolAvailability": [
+      "registered",
+      "available",
+      "eligible"
+    ],
+    "ToolKind": [
+      "query",
+      "data",
+      "orchestration"
+    ]
+  },
+  "protocolVersion": 2,
+  "title": "SpatialHarnessProtocolV2"
+}

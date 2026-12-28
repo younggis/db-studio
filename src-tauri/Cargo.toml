@@ -1,6 +1,6 @@
 [package]
 name = "db-studio-desktop"
-version = "0.1.64"
+version = "0.1.68"
 description = "DB Studio desktop shell: Tauri host for the workbench renderer"
 authors = ["DB Studio contributors"]
 license = "MIT"
@@ -24,6 +24,8 @@ map-export = { path = "../crates/map-export" }
 netdiag = { path = "../crates/netdiag" }
 ai-core = { path = "../crates/ai-core" }
 gis-agent = { path = "../crates/gis-agent" }
+harness-core = { path = "../crates/harness-core" }
+harness-runtime = { path = "../crates/harness-runtime" }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
 # Used for the WebView2 runtime self-check before the shell starts.

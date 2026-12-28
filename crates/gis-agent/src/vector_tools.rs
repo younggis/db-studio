@@ -839,6 +839,15 @@ pub fn run_difference(session: &mut AgentSession, step: &PlanStep) -> Result<(St
     let (_, lp) = load_preview(&left.path)?;
     let (_, rp) = load_preview(&right.path)?;
     let left_label = left.label.clone();
+
+    // Prefer true GEOS/OGR geometric difference (A \ B) so e.g. buffered_polygon - original_polygon
+    // produces an exact ring polygon instead of dropping intersecting features.
+    if let Ok(features) = compute_ogr_difference(&lp.geometries, &lp.rows, &rp.geometries) {
+        let (out_id, count) = write_geojson_temp(session, step, format!("{left_label} · 差集"), features)?;
+        return Ok((format!("几何差集（擦除）完成 → {out_id}（产出 {count} 要素）"), Vec::new()));
+    }
+
+    // Fallback when GDAL/GEOS is unavailable in the runtime environment.
     let mut features = Vec::new();
     for (idx, g) in lp.geometries.into_iter().enumerate() {
         if !rp.geometries.iter().any(|rg| geom_intersects_exact(&g, rg)) {
@@ -847,7 +856,239 @@ pub fn run_difference(session: &mut AgentSession, step: &PlanStep) -> Result<(St
         }
     }
     let (out_id, count) = write_geojson_temp(session, step, format!("{left_label} · 差集"), features)?;
-    Ok((format!("差集分析完成（精确几何相交判定）→ {out_id}（保留 {count} 要素）"), Vec::new()))
+    Ok((
+        format!("差集分析完成（降级为要素级相交剔除）→ {out_id}（保留 {count} 要素）"),
+        vec!["当前环境未加载 GDAL/GEOS 几何引擎，已降级为要素级相交剔除而非几何挖空。".into()],
+    ))
+}
+
+fn compute_ogr_difference(
+    left_geoms: &[Value],
+    left_rows: &[Map<String, Value>],
+    right_geoms: &[Value],
+) -> Result<Vec<Value>, String> {
+    use gis_core::gdal_ffi::{gdal, OGRGeometryH as H};
+    use std::ffi::{c_char, c_int, CStr, CString};
+
+    let lib = gdal(None).map_err(|e| e.to_string())?;
+    unsafe {
+        let dll = libloading::Library::new(&lib.dll_path).map_err(|e| e.to_string())?;
+        type Binary = unsafe extern "C" fn(H, H) -> H;
+        let create = dll
+            .get::<unsafe extern "C" fn(*const c_char) -> H>(b"OGR_G_CreateGeometryFromJson")
+            .map_err(|e| e.to_string())?;
+        let valid = dll
+            .get::<unsafe extern "C" fn(H) -> c_int>(b"OGR_G_IsValid")
+            .map_err(|e| e.to_string())?;
+        let make_valid = dll
+            .get::<unsafe extern "C" fn(H) -> H>(b"OGR_G_MakeValid")
+            .ok();
+        let union = dll.get::<Binary>(b"OGR_G_Union").map_err(|e| e.to_string())?;
+        let difference = dll
+            .get::<Binary>(b"OGR_G_Difference")
+            .map_err(|e| e.to_string())?;
+
+        let parse_valid = |v: &Value| -> Result<H, String> {
+            let json_str = CString::new(v.to_string()).map_err(|e| e.to_string())?;
+            let raw = create(json_str.as_ptr());
+            if raw.is_null() {
+                return Err("OGR 几何解析失败".into());
+            }
+            if valid(raw) != 1 {
+                if let Some(ref mv) = make_valid {
+                    let fixed = mv(raw);
+                    if !fixed.is_null() {
+                        (lib.OGR_G_DestroyGeometry)(raw);
+                        return Ok(fixed);
+                    }
+                }
+            }
+            Ok(raw)
+        };
+
+        let mut masks: Vec<H> = Vec::with_capacity(right_geoms.len());
+        for rg in right_geoms {
+            if let Ok(h) = parse_valid(rg) {
+                if (lib.OGR_G_IsEmpty)(h) == 0 {
+                    masks.push(h);
+                } else {
+                    (lib.OGR_G_DestroyGeometry)(h);
+                }
+            }
+        }
+        if masks.is_empty() {
+            let mut out = Vec::with_capacity(left_geoms.len());
+            for (idx, g) in left_geoms.iter().enumerate() {
+                let props = left_rows.get(idx).cloned().unwrap_or_default();
+                out.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
+            }
+            return Ok(out);
+        }
+
+        // Balanced union of all erase geometries into a single mask geometry
+        while masks.len() > 1 {
+            let mut next = Vec::with_capacity(masks.len().div_ceil(2));
+            let mut iter = masks.into_iter();
+            while let Some(x) = iter.next() {
+                match iter.next() {
+                    Some(y) => {
+                        let u = union(x, y);
+                        (lib.OGR_G_DestroyGeometry)(x);
+                        (lib.OGR_G_DestroyGeometry)(y);
+                        if u.is_null() {
+                            for rem in iter {
+                                (lib.OGR_G_DestroyGeometry)(rem);
+                            }
+                            for rem in next {
+                                (lib.OGR_G_DestroyGeometry)(rem);
+                            }
+                            return Err("合并擦除掩膜几何失败".into());
+                        }
+                        next.push(u);
+                    }
+                    None => next.push(x),
+                }
+            }
+            masks = next;
+        }
+        let erase_mask = masks.remove(0);
+
+        let mut features = Vec::new();
+        for (idx, lg) in left_geoms.iter().enumerate() {
+            let g = match parse_valid(lg) {
+                Ok(h) => h,
+                Err(_) => continue,
+            };
+            let diff = difference(g, erase_mask);
+            (lib.OGR_G_DestroyGeometry)(g);
+            if diff.is_null() {
+                continue;
+            }
+            if (lib.OGR_G_IsEmpty)(diff) == 0 {
+                let p = (lib.OGR_G_ExportToJson)(diff);
+                if !p.is_null() {
+                    let parsed: Result<Value, _> = serde_json::from_slice(CStr::from_ptr(p).to_bytes());
+                    (lib.VSIFree)(p.cast());
+                    if let Ok(geom_val) = parsed {
+                        let props = left_rows.get(idx).cloned().unwrap_or_default();
+                        features.push(json!({ "type": "Feature", "properties": props, "geometry": geom_val }));
+                    }
+                }
+            }
+            (lib.OGR_G_DestroyGeometry)(diff);
+        }
+        (lib.OGR_G_DestroyGeometry)(erase_mask);
+        Ok(features)
+    }
+}
+
+fn compute_ogr_intersection(
+    left_geoms: &[Value],
+    left_rows: &[Map<String, Value>],
+    right_geoms: &[Value],
+) -> Result<Vec<Value>, String> {
+    use gis_core::gdal_ffi::{gdal, OGRGeometryH as H};
+    use std::ffi::{c_char, c_int, CStr, CString};
+
+    let lib = gdal(None).map_err(|e| e.to_string())?;
+    unsafe {
+        let dll = libloading::Library::new(&lib.dll_path).map_err(|e| e.to_string())?;
+        type Binary = unsafe extern "C" fn(H, H) -> H;
+        let create = dll
+            .get::<unsafe extern "C" fn(*const c_char) -> H>(b"OGR_G_CreateGeometryFromJson")
+            .map_err(|e| e.to_string())?;
+        let valid = dll
+            .get::<unsafe extern "C" fn(H) -> c_int>(b"OGR_G_IsValid")
+            .map_err(|e| e.to_string())?;
+        let make_valid = dll
+            .get::<unsafe extern "C" fn(H) -> H>(b"OGR_G_MakeValid")
+            .ok();
+        let union = dll.get::<Binary>(b"OGR_G_Union").map_err(|e| e.to_string())?;
+        let intersection = dll
+            .get::<Binary>(b"OGR_G_Intersection")
+            .map_err(|e| e.to_string())?;
+
+        let parse_valid = |v: &Value| -> Result<H, String> {
+            let json_str = CString::new(v.to_string()).map_err(|e| e.to_string())?;
+            let raw = create(json_str.as_ptr());
+            if raw.is_null() {
+                return Err("OGR 几何解析失败".into());
+            }
+            if valid(raw) != 1 {
+                if let Some(ref mv) = make_valid {
+                    let fixed = mv(raw);
+                    if !fixed.is_null() {
+                        (lib.OGR_G_DestroyGeometry)(raw);
+                        return Ok(fixed);
+                    }
+                }
+            }
+            Ok(raw)
+        };
+
+        let mut masks: Vec<H> = Vec::with_capacity(right_geoms.len());
+        for rg in right_geoms {
+            if let Ok(h) = parse_valid(rg) {
+                if (lib.OGR_G_IsEmpty)(h) == 0 {
+                    masks.push(h);
+                } else {
+                    (lib.OGR_G_DestroyGeometry)(h);
+                }
+            }
+        }
+        if masks.is_empty() {
+            return Ok(Vec::new());
+        }
+        while masks.len() > 1 {
+            let mut next = Vec::with_capacity(masks.len().div_ceil(2));
+            let mut iter = masks.into_iter();
+            while let Some(x) = iter.next() {
+                match iter.next() {
+                    Some(y) => {
+                        let u = union(x, y);
+                        (lib.OGR_G_DestroyGeometry)(x);
+                        (lib.OGR_G_DestroyGeometry)(y);
+                        if u.is_null() {
+                            for rem in iter { (lib.OGR_G_DestroyGeometry)(rem); }
+                            for rem in next { (lib.OGR_G_DestroyGeometry)(rem); }
+                            return Err("合并叠加掩膜几何失败".into());
+                        }
+                        next.push(u);
+                    }
+                    None => next.push(x),
+                }
+            }
+            masks = next;
+        }
+        let right_mask = masks.remove(0);
+
+        let mut features = Vec::new();
+        for (idx, lg) in left_geoms.iter().enumerate() {
+            let g = match parse_valid(lg) {
+                Ok(h) => h,
+                Err(_) => continue,
+            };
+            let inter = intersection(g, right_mask);
+            (lib.OGR_G_DestroyGeometry)(g);
+            if inter.is_null() {
+                continue;
+            }
+            if (lib.OGR_G_IsEmpty)(inter) == 0 {
+                let p = (lib.OGR_G_ExportToJson)(inter);
+                if !p.is_null() {
+                    let parsed: Result<Value, _> = serde_json::from_slice(CStr::from_ptr(p).to_bytes());
+                    (lib.VSIFree)(p.cast());
+                    if let Ok(geom_val) = parsed {
+                        let props = left_rows.get(idx).cloned().unwrap_or_default();
+                        features.push(json!({ "type": "Feature", "properties": props, "geometry": geom_val }));
+                    }
+                }
+            }
+            (lib.OGR_G_DestroyGeometry)(inter);
+        }
+        (lib.OGR_G_DestroyGeometry)(right_mask);
+        Ok(features)
+    }
 }
 
 pub fn run_union(session: &mut AgentSession, step: &PlanStep) -> Result<(String, Vec<String>), String> {
@@ -859,6 +1100,21 @@ pub fn run_union(session: &mut AgentSession, step: &PlanStep) -> Result<(String,
     )?;
     let (_, lp) = load_preview(&left.path)?;
     let (_, rp) = load_preview(&right.path)?;
+
+    // True geometric union: (A ∩ B) ∪ (A \ B) ∪ (B \ A) via GDAL/GEOS.
+    if let (Ok(inter), Ok(a_only), Ok(b_only)) = (
+        compute_ogr_intersection(&lp.geometries, &lp.rows, &rp.geometries),
+        compute_ogr_difference(&lp.geometries, &lp.rows, &rp.geometries),
+        compute_ogr_difference(&rp.geometries, &rp.rows, &lp.geometries),
+    ) {
+        let mut features = Vec::with_capacity(inter.len() + a_only.len() + b_only.len());
+        features.extend(inter);
+        features.extend(a_only);
+        features.extend(b_only);
+        let (out_id, count) = write_geojson_temp(session, step, "联合图层".into(), features)?;
+        return Ok((format!("几何联合叠加完成 → {out_id}（共 {count} 要素）"), Vec::new()));
+    }
+
     let mut features = Vec::new();
     for (idx, g) in lp.geometries.into_iter().enumerate() {
         let props = lp.rows.get(idx).cloned().unwrap_or_default();
@@ -869,7 +1125,10 @@ pub fn run_union(session: &mut AgentSession, step: &PlanStep) -> Result<(String,
         features.push(json!({ "type": "Feature", "properties": props, "geometry": g }));
     }
     let (out_id, count) = write_geojson_temp(session, step, "联合图层".into(), features)?;
-    Ok((format!("联合分析完成 → {out_id}（共 {count} 要素）"), Vec::new()))
+    Ok((
+        format!("联合分析完成（降级为图层合并）→ {out_id}（共 {count} 要素）"),
+        vec!["当前环境未加载 GDAL/GEOS 几何引擎，已降级为要素合并。".into()],
+    ))
 }
 
 pub fn run_sym_difference(session: &mut AgentSession, step: &PlanStep) -> Result<(String, Vec<String>), String> {
@@ -881,6 +1140,19 @@ pub fn run_sym_difference(session: &mut AgentSession, step: &PlanStep) -> Result
     )?;
     let (_, lp) = load_preview(&left.path)?;
     let (_, rp) = load_preview(&right.path)?;
+
+    // True geometric symmetric difference: (A \ B) ∪ (B \ A) via GDAL/GEOS.
+    if let (Ok(a_only), Ok(b_only)) = (
+        compute_ogr_difference(&lp.geometries, &lp.rows, &rp.geometries),
+        compute_ogr_difference(&rp.geometries, &rp.rows, &lp.geometries),
+    ) {
+        let mut features = Vec::with_capacity(a_only.len() + b_only.len());
+        features.extend(a_only);
+        features.extend(b_only);
+        let (out_id, count) = write_geojson_temp(session, step, "对称差图层".into(), features)?;
+        return Ok((format!("几何对称差完成 → {out_id}（产出 {count} 要素）"), Vec::new()));
+    }
+
     let mut features = Vec::new();
     for (idx, g) in lp.geometries.iter().enumerate() {
         if !rp.geometries.iter().any(|rg| geom_intersects_exact(g, rg)) {
@@ -893,7 +1165,10 @@ pub fn run_sym_difference(session: &mut AgentSession, step: &PlanStep) -> Result
         }
     }
     let (out_id, count) = write_geojson_temp(session, step, "对称差图层".into(), features)?;
-    Ok((format!("对称差分析完成（精确几何相交判定）→ {out_id}（{count} 要素）"), Vec::new()))
+    Ok((
+        format!("对称差分析完成（降级为要素级剔除）→ {out_id}（{count} 要素）"),
+        vec!["当前环境未加载 GDAL/GEOS 几何引擎，已降级为要素级相交剔除。".into()],
+    ))
 }
 
 pub fn run_spatial_join(session: &mut AgentSession, step: &PlanStep) -> Result<(String, Vec<String>), String> {

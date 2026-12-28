@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::native_gis_agent::NativeGisAgentManager;
+use crate::native_harness::NativeHarnessV2Manager;
 use ai_core::{
     chat_completion, classify_sql_risk, retrieve_relevant_tables, test_chat_connection,
     test_embedding_connection, test_rerank_connection, ChatMessage, EmbeddingProbeConfig,
@@ -38,6 +39,7 @@ pub type NativeReply = Result<InvokeResponseBody, String>;
 pub struct NativeState {
     pub store: Arc<LocalStore>,
     pub gis_agent: NativeGisAgentManager,
+    pub harness_v2: NativeHarnessV2Manager,
     active_queries: Mutex<HashMap<String, tokio::task::AbortHandle>>,
     cached_results: Mutex<HashMap<String, Arc<QueryResult>>>,
     schema_indexes: Mutex<HashMap<String, Vec<SchemaDoc>>>,
@@ -46,11 +48,18 @@ pub struct NativeState {
 
 impl NativeState {
     pub fn new(config_dir: PathBuf) -> Self {
+        let harness_v2_dir = config_dir.join("harness-v2");
         let store = LocalStore::open(config_dir)
             .unwrap_or_else(|_| LocalStore::open(LocalStore::default_dir()).expect("open local store"));
+        let harness_v2 = NativeHarnessV2Manager::open(&harness_v2_dir)
+            .unwrap_or_else(|_| {
+                NativeHarnessV2Manager::open(&LocalStore::default_dir().join("harness-v2"))
+                    .expect("open harness v2")
+            });
         Self {
             store: Arc::new(store),
             gis_agent: NativeGisAgentManager::new(),
+            harness_v2,
             active_queries: Mutex::new(HashMap::new()),
             cached_results: Mutex::new(HashMap::new()),
             schema_indexes: Mutex::new(HashMap::new()),
@@ -244,6 +253,15 @@ fn supported_channels() -> Vec<&'static str> {
         "gis-agent:template:get",
         "gis-agent:template:delete",
         "gis-agent:template:run",
+        "harness:v2:capabilities",
+        "harness:v2:search",
+        "harness:v2:describe",
+        "harness:v2:bind",
+        "harness:v2:prepare",
+        "harness:v2:command",
+        "harness:v2:snapshot",
+        "harness:v2:events",
+        "harness:v2:artifact",
     ]
 }
 
@@ -1880,6 +1898,7 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             let opts = args.first().ok_or("缺少模板运行参数")?;
             ok_json(state.gis_agent.run_template(opts)?)
         }
+        ch if ch.starts_with("harness:v2:") => ok_json(state.harness_v2.handle(ch, args)?),
 
         // ---------------- MongoDB Workbench ----------------
         "ai:cancel" => ok_json(json!(true)),

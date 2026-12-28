@@ -2107,4 +2107,267 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn rule_planner_difference_ring_does_not_misfire_buffer() {
+        let mut session = AgentSession::new();
+        session.handles.insert(
+            "L1".into(),
+            LayerHandle {
+                id: "L1".into(),
+                label: "中华人民共和国.geojson".into(),
+                path: "china.geojson".into(),
+                is_temp: false,
+                geometry_type: Some("MultiPolygon".into()),
+                feature_count: Some(1),
+                crs: Some("EPSG:4326".into()),
+            },
+        );
+        session.handles.insert(
+            "T1".into(),
+            LayerHandle {
+                id: "T1".into(),
+                label: "中华人民共和国.geojson · 100000m 缓冲（圆端头）".into(),
+                path: "T1.gpkg".into(),
+                is_temp: true,
+                geometry_type: Some("Polygon".into()),
+                feature_count: Some(1),
+                crs: Some("EPSG:4326".into()),
+            },
+        );
+
+        session
+            .start_plan("将缓冲后的面减去原始的图层，得到环状，不是缓冲500米", "L1")
+            .unwrap();
+        assert_eq!(session.plan.len(), 1, "plan={:?}", session.plan);
+        assert_eq!(session.plan[0].tool_name, "gis_difference");
+        assert_eq!(
+            session.plan[0].args.get("sourceHandle").and_then(|v| v.as_str()),
+            Some("T1")
+        );
+        assert_eq!(
+            session.plan[0].args.get("maskHandle").and_then(|v| v.as_str()),
+            Some("L1")
+        );
+
+        session
+            .start_plan("将缓冲后的面减去原始的面得到一个环状", "L1")
+            .unwrap();
+        assert_eq!(session.plan.len(), 1);
+        assert_eq!(session.plan[0].tool_name, "gis_difference");
+
+        session
+            .start_plan("将多面拆分成多个独立的面", "L1")
+            .unwrap();
+        assert_eq!(session.plan.len(), 1);
+        assert_eq!(session.plan[0].tool_name, "gis_multipart_to_singlepart");
+
+        session
+            .start_plan("将多面拆分成多个独立的面，然后去除面积小于10平方公里的", "L1")
+            .unwrap();
+        assert_eq!(session.plan.len(), 2, "plan={:?}", session.plan);
+        assert_eq!(session.plan[0].tool_name, "gis_multipart_to_singlepart");
+        assert_eq!(session.plan[1].tool_name, "gis_spatial_sql");
+        assert!(
+            session.plan[1]
+                .args
+                .get("sql")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .contains("10000000"),
+            "sql={:?}",
+            session.plan[1].args.get("sql")
+        );
+
+        session.start_plan("计算 T1 和 L1 的对称差", "L1").unwrap();
+        assert_eq!(session.plan[0].tool_name, "gis_sym_difference");
+
+        session.start_plan("计算 T1 和 L1 的交集", "L1").unwrap();
+        assert_eq!(session.plan[0].tool_name, "gis_intersect");
+
+        session.start_plan("融合 L1 要素", "L1").unwrap();
+        assert_eq!(session.plan[0].tool_name, "gis_dissolve");
+    }
+
+    #[test]
+    fn real_geometry_difference_sym_diff_and_union_produce_rings_and_cuts() {
+        if gis_core::gdal_ffi::gdal(None).is_err() {
+            // Skip only if GDAL DLL is absent in this environment.
+            return;
+        }
+        let mut session = AgentSession::new();
+        let dir = PathBuf::from(&session.temp_dir);
+        let outer_path = dir.join("outer.geojson");
+        let inner_path = dir.join("inner.geojson");
+        let shifted_path = dir.join("shifted.geojson");
+
+        // Outer: [0,0]..[4,4], Inner: [1,1]..[3,3], Shifted: [2,0]..[6,4]
+        std::fs::write(
+            &outer_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":1},"geometry":{"type":"Polygon","coordinates":[[[0,0],[4,0],[4,4],[0,4],[0,0]]]}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &inner_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":2},"geometry":{"type":"Polygon","coordinates":[[[1,1],[3,1],[3,3],[1,3],[1,1]]]}}]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            &shifted_path,
+            r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"id":3},"geometry":{"type":"Polygon","coordinates":[[[2,0],[6,0],[6,4],[2,4],[2,0]]]}}]}"#,
+        )
+        .unwrap();
+
+        let h_outer = session.register_file(outer_path.display().to_string(), "outer.geojson");
+        let h_inner = session.register_file(inner_path.display().to_string(), "inner.geojson");
+        let h_shift = session.register_file(shifted_path.display().to_string(), "shifted.geojson");
+
+        // 1) Difference: outer - inner MUST produce a ring polygon (1 outer ring + 1 inner hole = 2 rings!)
+        let step_diff = PlanStep {
+            step_id: "s-diff".into(),
+            title: "ring".into(),
+            tool_name: "gis_difference".into(),
+            risk: RiskLevel::L2,
+            status: PlanStepStatus::Pending,
+            args: AgentSession::map_args(vec![
+                ("sourceHandle", json!(h_outer.id)),
+                ("maskHandle", json!(h_inner.id)),
+            ]),
+            input_handles: vec![h_outer.id.clone(), h_inner.id.clone()],
+            output_handle: Some("T_ring".into()),
+            depends_on: Vec::new(),
+            duration_ms: None,
+            summary: None,
+            warnings: Vec::new(),
+            percent: None,
+        };
+        let (summary, warnings) = vector_tools::run_difference(&mut session, &step_diff).expect("run_difference");
+        assert!(warnings.is_empty(), "should not fall back: {warnings:?}");
+        assert!(summary.contains("产出 1 要素"), "summary={summary}");
+        let ring_handle = session.handles.get("T_ring").expect("T_ring handle");
+        let ring_json: Value = serde_json::from_str(&std::fs::read_to_string(&ring_handle.path).unwrap()).unwrap();
+        let rings = ring_json["features"][0]["geometry"]["coordinates"].as_array().unwrap();
+        assert_eq!(rings.len(), 2, "outer minus inner MUST have 2 rings (outer + hole), got: {ring_json}");
+
+        // 2) Sym difference: outer ⊕ shifted MUST produce 2 cut pieces (not 0!)
+        let step_sym = PlanStep {
+            step_id: "s-sym".into(),
+            title: "sym".into(),
+            tool_name: "gis_sym_difference".into(),
+            risk: RiskLevel::L2,
+            status: PlanStepStatus::Pending,
+            args: AgentSession::map_args(vec![
+                ("leftHandle", json!(h_outer.id)),
+                ("rightHandle", json!(h_shift.id)),
+            ]),
+            input_handles: vec![h_outer.id.clone(), h_shift.id.clone()],
+            output_handle: Some("T_sym".into()),
+            depends_on: Vec::new(),
+            duration_ms: None,
+            summary: None,
+            warnings: Vec::new(),
+            percent: None,
+        };
+        let (_, sym_warnings) = vector_tools::run_sym_difference(&mut session, &step_sym).expect("run_sym_difference");
+        assert!(sym_warnings.is_empty(), "sym_diff should use GEOS: {sym_warnings:?}");
+        let sym_handle = session.handles.get("T_sym").expect("T_sym handle");
+        let sym_json: Value = serde_json::from_str(&std::fs::read_to_string(&sym_handle.path).unwrap()).unwrap();
+        assert_eq!(sym_json["features"].as_array().unwrap().len(), 2, "sym_diff should produce 2 non-overlapping pieces");
+
+        // 3) Union: outer ∪ shifted MUST produce 3 non-overlapping geometric regions (A∩B, A\B, B\A)
+        let step_union = PlanStep {
+            step_id: "s-union".into(),
+            title: "union".into(),
+            tool_name: "gis_union".into(),
+            risk: RiskLevel::L2,
+            status: PlanStepStatus::Pending,
+            args: AgentSession::map_args(vec![
+                ("leftHandle", json!(h_outer.id)),
+                ("rightHandle", json!(h_shift.id)),
+            ]),
+            input_handles: vec![h_outer.id.clone(), h_shift.id.clone()],
+            output_handle: Some("T_union".into()),
+            depends_on: Vec::new(),
+            duration_ms: None,
+            summary: None,
+            warnings: Vec::new(),
+            percent: None,
+        };
+        let (_, union_warnings) = vector_tools::run_union(&mut session, &step_union).expect("run_union");
+        assert!(union_warnings.is_empty(), "union should use GEOS: {union_warnings:?}");
+        let union_handle = session.handles.get("T_union").expect("T_union handle");
+        let union_json: Value = serde_json::from_str(&std::fs::read_to_string(&union_handle.path).unwrap()).unwrap();
+        assert_eq!(union_json["features"].as_array().unwrap().len(), 3, "union should produce 3 regions (overlap + 2 remainders)");
+    }
+
+    #[test]
+    fn real_dujiangyan_tab_area_filter_500_sqm() {
+        let tab_path = std::path::Path::new(r"F:\tmp\都江堰\t_gis_building_dujiangyan.tab");
+        if !tab_path.exists() || gis_core::gdal_ffi::gdal(None).is_err() {
+            return;
+        }
+        let mut session = AgentSession::new();
+        let h = session.register_file(tab_path.display().to_string(), "t_gis_building_dujiangyan.tab");
+        assert_eq!(h.feature_count, Some(40479));
+        session
+            .start_plan("只保留面积大于500平的楼宇，得到一个新图层", &h.id)
+            .unwrap();
+        assert_eq!(session.plan.len(), 1, "plan={:?}", session.plan);
+        assert_eq!(session.plan[0].tool_name, "gis_spatial_sql");
+        let step = session.plan[0].clone();
+        let (summary, warnings) =
+            vector_tools::run_spatial_sql(&mut session, &step, Some(&h)).expect("run_spatial_sql on TAB");
+        eprintln!("DUJIANGYAN RESULT: {summary} | warnings={warnings:?}");
+        let out_id = step.output_handle.unwrap();
+        let out_h = session.handles.get(&out_id).expect("temp output layer");
+        let kept = out_h.feature_count.unwrap_or(0);
+        assert!(kept > 0 && kept < 40479, "expected subset of buildings > 500m², got kept={kept}");
+    }
+
+    #[test]
+    fn model_plan_normalizes_variant_depends_on_and_executes_both_steps() {
+        let mut session = AgentSession::new();
+        let dir = PathBuf::from(&session.temp_dir);
+        let poly_path = dir.join("buildings.geojson");
+        // Two buildings in Dujiangyan area (~103.56, 30.95): one ~100m², one ~2500m²
+        std::fs::write(
+            &poly_path,
+            r#"{"type":"FeatureCollection","features":[
+                {"type":"Feature","properties":{"name":"small"},"geometry":{"type":"Polygon","coordinates":[[[103.5600,30.9500],[103.5601,30.9500],[103.5601,30.9501],[103.5600,30.9501],[103.5600,30.9500]]]}},
+                {"type":"Feature","properties":{"name":"large"},"geometry":{"type":"Polygon","coordinates":[[[103.5610,30.9500],[103.5616,30.9500],[103.5616,30.9505],[103.5610,30.9505],[103.5610,30.9500]]]}}
+            ]}"#,
+        )
+        .unwrap();
+        let h = session.register_file(poly_path.display().to_string(), "buildings.geojson");
+        // Simulate LLM emitting non-canonical dependsOn ("step_1") like qwen3.6-flash did
+        let steps = parse_model_plan_json(&format!(
+            r#"{{"steps":[
+                {{"title":"计算面积","toolName":"gis_calc_geometry","args":{{"sourceHandle":"{}"}},"outputHandle":"T1"}},
+                {{"title":"过滤面积大于500","toolName":"gis_attribute_filter","args":{{"sourceHandle":"T1","where":"area_m2 > 500"}},"dependsOn":["step_1"],"outputHandle":"T2"}}
+            ]}}"#,
+            h.id
+        ))
+        .unwrap();
+        session.begin_run("只保留面积大于500平的楼宇").unwrap();
+        session.apply_model_plan(steps).unwrap();
+        assert_eq!(session.plan[1].depends_on, vec!["step-1"]);
+        session.process_plan(true);
+        assert_eq!(session.plan[0].status, PlanStepStatus::Completed, "step 1: {:?}", session.plan[0]);
+        assert_eq!(session.plan[1].status, PlanStepStatus::Completed, "step 2: {:?}", session.plan[1]);
+        // Auto-CRS log must appear instead of scary CRS_METRIC_ON_4326 guard warning
+        assert!(
+            session.logs.iter().any(|l| l.contains("[AUTO-CRS]")),
+            "expected [AUTO-CRS] log, got {:?}",
+            session.logs
+        );
+        assert!(
+            !session.logs.iter().any(|l| l.contains("[CRS_METRIC_ON_4326]")),
+            "must not emit alarming CRS_METRIC_ON_4326 guard warning, got {:?}",
+            session.logs
+        );
+        if gis_core::gdal_ffi::gdal(None).is_ok() {
+            let t2 = session.handles.get("T2").expect("T2 filtered output");
+            assert_eq!(t2.feature_count, Some(1), "only the >500m² building should remain");
+        }
+    }
 }

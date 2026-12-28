@@ -384,6 +384,14 @@ pub fn sidecar_command(app_dir: &std::path::Path) -> Command {
                 // runtime next to the sidecar, and the PATH lookup is only the
                 // fallback for a development checkout or a modern machine.
                 let mut command = Command::new(bundled_node(app_dir));
+                // Give the Node sidecar a generous V8 heap ceiling (4 GiB on 64-bit)
+                // so large GIS datasets / GeoJSON previews never crash V8 with NameDictionary OOM.
+                let has_heap_flag = std::env::var("NODE_OPTIONS")
+                    .map(|v| v.contains("max-old-space-size"))
+                    .unwrap_or(false);
+                if !has_heap_flag {
+                    command.arg("--max-old-space-size=4096");
+                }
                 command.arg(entry);
                 command.current_dir(app_dir);
                 command

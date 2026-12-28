@@ -72,8 +72,13 @@ impl AgentSession {
         let mut working = last_input.clone();
         let mut working_is_target = false;
 
-        // 2) Attribute filter (e.g. 筛选主干道)
-        if has_any(&["筛选", "筛", "过滤", "主干道", "快速路", "支路"]) {
+        // 2) Attribute filter (e.g. 筛选主干道) — do not misfire on geometric area filtering ("去除面积小于..." / "只保留面积大于500平")
+        let is_area_filter_intent = extract_area_m2(trimmed).is_some()
+            && has_any(&[
+                "面积", "大于", "小于", "超过", "低于", "不小于", "不大于", "以上", "以下",
+                "保留", "筛选", "过滤", "去除", "删除", "去掉", "剔除", "提取",
+            ]);
+        if !is_area_filter_intent && has_any(&["筛选", "筛", "过滤", "主干道", "快速路", "支路"]) {
             if let Some(src) = working.clone() {
                 let expr = if prompt_lower.contains("主干道") {
                     "road_class = '主干道'".to_string()
@@ -96,6 +101,69 @@ impl AgentSession {
                 self.add_plan_step(
                     "按属性条件筛选要素",
                     "gis_attribute_filter",
+                    RiskLevel::L2,
+                    args,
+                    vec![src],
+                    Some(out.clone()),
+                    dep,
+                );
+                working = Some(out.clone());
+                working_is_target = true;
+            }
+        }
+
+        // 2.5) Multipart to singlepart (e.g. 将多面拆分成多个独立的面)
+        if has_any(&["拆分成", "多面拆分", "单部件", "多部件转单部件", "炸开", "multipart", "singlepart"]) {
+            if let Some(src) = working.clone() {
+                let out = self.reserve_temp_id();
+                let args = Self::map_args(vec![("sourceHandle", json!(src))]);
+                let dep = self
+                    .plan
+                    .last()
+                    .map(|s| vec![s.step_id.clone()])
+                    .unwrap_or_default();
+                self.add_plan_step(
+                    "多部件要素拆分为独立单部件",
+                    "gis_multipart_to_singlepart",
+                    RiskLevel::L2,
+                    args,
+                    vec![src],
+                    Some(out.clone()),
+                    dep,
+                );
+                working = Some(out.clone());
+                working_is_target = true;
+            }
+        }
+
+        // 2.6) Geometric area threshold filter (e.g. 去除面积小于10平方公里的 / 只保留面积大于500平的楼宇)
+        if is_area_filter_intent {
+            if let (Some(src), Some(area_m2)) = (working.clone(), extract_area_m2(trimmed)) {
+                let keep_ge = has_any(&[
+                    "去除面积小于", "删除面积小于", "去掉面积小于", "剔除面积小于", "过滤面积小于",
+                    "大于", "超过", "不小于", "以上", ">=", ">",
+                ]);
+                let op = if keep_ge { ">=" } else { "<=" };
+                let out = self.reserve_temp_id();
+                let sql = format!("SELECT * FROM {src} WHERE ST_Area(geometry, 1) {op} {area_m2:.2}");
+                let area_label = if area_m2 >= 1_000_000.0 {
+                    format!("{:.2} km²", area_m2 / 1_000_000.0)
+                } else {
+                    format!("{area_m2:.0} m²")
+                };
+                let args = Self::map_args(vec![
+                    ("sourceHandle", json!(src)),
+                    ("sql", json!(sql)),
+                    ("outputLabel", json!(format!("面积筛选 ({op} {area_label})"))),
+                ]);
+                let dep = self
+                    .plan
+                    .last()
+                    .map(|s| vec![s.step_id.clone()])
+                    .unwrap_or_default();
+                self.add_plan_step(
+                    &format!("按面积阈值筛选要素（{op} {area_label}）"),
+                    "gis_spatial_sql",
                     RiskLevel::L2,
                     args,
                     vec![src],
@@ -135,8 +203,18 @@ impl AgentSession {
             }
         }
 
-        // 4) Buffer
-        if has_any(&["缓冲", "buffer"]) {
+        // 4) Buffer — avoid false triggers when user refers to an existing buffered layer
+        //    (e.g. "将缓冲后的面减去原始图层") or explicitly negates buffering ("不是缓冲500米").
+        let is_difference_intent = has_any(&[
+            "减去", "减掉", "扣除", "差集", "擦除", "挖空", "环状", "环形", "difference", "erase",
+        ]);
+        let negates_buffer = has_any(&["不是缓冲", "不要缓冲", "别缓冲", "并非缓冲", "不需要缓冲"]);
+        let refers_existing_buffer = has_any(&["缓冲后的", "缓冲面", "缓冲区减", "缓冲图层"]);
+        let has_explicit_distance = extract_distance_meters(trimmed).is_some();
+        let wants_new_buffer = has_any(&["缓冲", "buffer"])
+            && !negates_buffer
+            && (!is_difference_intent || (has_explicit_distance && !refers_existing_buffer));
+        if wants_new_buffer {
             if let Some(src) = working.clone() {
                 let meters = extract_distance_meters(trimmed).unwrap_or(500.0);
                 let out = self.reserve_temp_id();
@@ -159,6 +237,141 @@ impl AgentSession {
                     dep,
                 );
                 working = Some(out.clone());
+                working_is_target = true;
+            }
+        }
+
+        // 4.5) Difference / Erase / Ring (e.g. 将缓冲后的面减去原始的面得到环状)
+        if is_difference_intent {
+            let (left_h, right_h) = if refs.len() >= 2 {
+                (Some(refs[0].clone()), Some(refs[1].clone()))
+            } else if working_is_target {
+                // Newly generated working layer minus original primary layer
+                (working.clone(), Some(primary.clone()))
+            } else {
+                // Pick the latest temp layer (preferring a buffered layer) minus the primary original layer
+                let mut temps: Vec<&LayerHandle> =
+                    self.handles.values().filter(|h| h.is_temp).collect();
+                temps.sort_by_key(|h| {
+                    h.id.trim_start_matches('T')
+                        .parse::<usize>()
+                        .unwrap_or(0)
+                });
+                let picked_temp = if has_any(&["缓冲", "buffer"]) {
+                    temps
+                        .iter()
+                        .rev()
+                        .find(|h| h.label.contains("缓冲") || h.label.to_lowercase().contains("buffer"))
+                        .or_else(|| temps.last())
+                        .map(|h| h.id.clone())
+                } else {
+                    temps.last().map(|h| h.id.clone())
+                };
+                let orig = self
+                    .handles
+                    .values()
+                    .find(|h| !h.is_temp)
+                    .map(|h| h.id.clone())
+                    .or_else(|| Some(primary.clone()));
+                match (picked_temp, orig) {
+                    (Some(t), Some(o)) if t != o => (Some(t), Some(o)),
+                    _ => {
+                        let other = self
+                            .handles
+                            .keys()
+                            .find(|k| k.as_str() != primary.as_str())
+                            .cloned();
+                        (Some(primary.clone()), other)
+                    }
+                }
+            };
+            if let (Some(left), Some(right)) = (left_h, right_h) {
+                if left != right {
+                    let out = self.reserve_temp_id();
+                    let args = Self::map_args(vec![
+                        ("sourceHandle", json!(left)),
+                        ("maskHandle", json!(right)),
+                    ]);
+                    let dep = self
+                        .plan
+                        .last()
+                        .map(|s| vec![s.step_id.clone()])
+                        .unwrap_or_default();
+                    self.add_plan_step(
+                        &format!("图层差集擦除（{left} 减去 {right}）"),
+                        "gis_difference",
+                        RiskLevel::L2,
+                        args,
+                        vec![left, right],
+                        Some(out.clone()),
+                        dep,
+                    );
+                    working = Some(out.clone());
+                    working_is_target = true;
+                }
+            }
+        }
+
+        // 4.6) Symmetric difference / Intersect / Union / Dissolve / Reproject
+        if has_any(&["对称差", "异或", "sym_difference"]) {
+            let (l, r) = if refs.len() >= 2 {
+                (Some(refs[0].clone()), Some(refs[1].clone()))
+            } else {
+                let other = self.handles.keys().find(|k| k.as_str() != primary.as_str()).cloned();
+                (working.clone(), other)
+            };
+            if let (Some(left), Some(right)) = (l, r) {
+                if left != right {
+                    let out = self.reserve_temp_id();
+                    let args = Self::map_args(vec![("leftHandle", json!(left)), ("rightHandle", json!(right))]);
+                    let dep = self.plan.last().map(|s| vec![s.step_id.clone()]).unwrap_or_default();
+                    self.add_plan_step(&format!("计算对称差（{left} ⊕ {right}）"), "gis_sym_difference", RiskLevel::L2, args, vec![left, right], Some(out.clone()), dep);
+                    working = Some(out);
+                    working_is_target = true;
+                }
+            }
+        } else if has_any(&["交集", "相交", "求交", "intersect"]) {
+            let (l, r) = if refs.len() >= 2 {
+                (Some(refs[0].clone()), Some(refs[1].clone()))
+            } else {
+                let other = self.handles.keys().find(|k| k.as_str() != primary.as_str()).cloned();
+                (working.clone(), other)
+            };
+            if let (Some(left), Some(right)) = (l, r) {
+                if left != right {
+                    let out = self.reserve_temp_id();
+                    let args = Self::map_args(vec![("leftHandle", json!(left)), ("rightHandle", json!(right))]);
+                    let dep = self.plan.last().map(|s| vec![s.step_id.clone()]).unwrap_or_default();
+                    self.add_plan_step(&format!("求图层交集（{left} ∩ {right}）"), "gis_intersect", RiskLevel::L2, args, vec![left, right], Some(out.clone()), dep);
+                    working = Some(out);
+                    working_is_target = true;
+                }
+            }
+        } else if has_any(&["联合", "并集", "union"]) {
+            let (l, r) = if refs.len() >= 2 {
+                (Some(refs[0].clone()), Some(refs[1].clone()))
+            } else {
+                let other = self.handles.keys().find(|k| k.as_str() != primary.as_str()).cloned();
+                (working.clone(), other)
+            };
+            if let (Some(left), Some(right)) = (l, r) {
+                if left != right {
+                    let out = self.reserve_temp_id();
+                    let args = Self::map_args(vec![("leftHandle", json!(left)), ("rightHandle", json!(right))]);
+                    let dep = self.plan.last().map(|s| vec![s.step_id.clone()]).unwrap_or_default();
+                    self.add_plan_step(&format!("图层联合叠加（{left} ∪ {right}）"), "gis_union", RiskLevel::L2, args, vec![left, right], Some(out.clone()), dep);
+                    working = Some(out);
+                    working_is_target = true;
+                }
+            }
+        }
+        if has_any(&["融合", "dissolve"]) {
+            if let Some(src) = working.clone() {
+                let out = self.reserve_temp_id();
+                let args = Self::map_args(vec![("sourceHandle", json!(src))]);
+                let dep = self.plan.last().map(|s| vec![s.step_id.clone()]).unwrap_or_default();
+                self.add_plan_step("融合图层要素", "gis_dissolve", RiskLevel::L2, args, vec![src], Some(out.clone()), dep);
+                working = Some(out);
                 working_is_target = true;
             }
         }
@@ -206,8 +419,8 @@ impl AgentSession {
             }
         }
 
-        // 6) Geometry statistics / calculation
-        if has_any(&["统计", "总长度", "长度", "面积", "汇总", "计算"]) {
+        // 6) Geometry statistics / calculation (skip if prompt only asked for area threshold filtering)
+        if !is_area_filter_intent && has_any(&["统计", "总长度", "长度", "面积", "汇总", "计算"]) {
             if let Some(src) = working.clone() {
                 let args = Self::map_args(vec![("sourceHandle", json!(src))]);
                 let dep = self
@@ -650,14 +863,66 @@ impl AgentSession {
             } else {
                 raw.title.trim().to_string()
             };
-            let depends_on = if raw.depends_on.is_empty() && n > 1 {
-                steps
-                    .last()
-                    .map(|s| vec![s.step_id.clone()])
-                    .unwrap_or_default()
-            } else {
-                raw.depends_on
-            };
+            let mut depends_on: Vec<String> = Vec::new();
+            for raw_dep in &raw.depends_on {
+                let d = raw_dep.trim();
+                if d.is_empty() {
+                    continue;
+                }
+                let dl = d.to_lowercase();
+                // 1. Exact step_id match ("step-1")
+                if let Some(found) = steps.iter().find(|s| s.step_id.eq_ignore_ascii_case(d)) {
+                    if !depends_on.contains(&found.step_id) {
+                        depends_on.push(found.step_id.clone());
+                    }
+                    continue;
+                }
+                // 2. Numeric / variant step reference ("1", "step1", "step_1", "s1")
+                let digits: String = dl
+                    .trim_start_matches("step")
+                    .trim_start_matches(['-', '_', 's'])
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect();
+                if let Ok(idx1) = digits.parse::<usize>() {
+                    if idx1 >= 1 && idx1 <= steps.len() {
+                        let sid = steps[idx1 - 1].step_id.clone();
+                        if !depends_on.contains(&sid) {
+                            depends_on.push(sid);
+                        }
+                        continue;
+                    }
+                }
+                // 3. Output handle alias or remapped handle ("T1"), or tool_name / title match
+                let remapped = mapped_outputs.get(d).map(String::as_str).unwrap_or(d);
+                if let Some(found) = steps.iter().rev().find(|s| {
+                    s.output_handle.as_deref() == Some(remapped)
+                        || s.output_handle.as_deref() == Some(d)
+                        || s.tool_name.eq_ignore_ascii_case(d)
+                        || s.title == d
+                }) {
+                    if !depends_on.contains(&found.step_id) {
+                        depends_on.push(found.step_id.clone());
+                    }
+                }
+            }
+            // Also ensure any earlier step producing one of our input_handles is recorded as a dependency.
+            for ih in &input_handles {
+                if let Some(prod) = steps
+                    .iter()
+                    .rev()
+                    .find(|s| s.output_handle.as_deref() == Some(ih.as_str()))
+                {
+                    if !depends_on.contains(&prod.step_id) {
+                        depends_on.push(prod.step_id.clone());
+                    }
+                }
+            }
+            if depends_on.is_empty() && n > 1 {
+                if let Some(last) = steps.last() {
+                    depends_on.push(last.step_id.clone());
+                }
+            }
             steps.push(PlanStep {
                 step_id: format!("step-{n}"),
                 title,
@@ -748,6 +1013,54 @@ impl AgentSession {
         }
         None
     }
+}
+
+/// Extract an area threshold in square meters from prompts like
+/// "去除面积小于10平方公里的", "保留面积大于 500 平方米", "面积小于2.5公顷".
+fn extract_area_m2(prompt: &str) -> Option<f64> {
+    let lower = prompt.to_lowercase();
+    let chars: Vec<(usize, char)> = lower.char_indices().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].1.is_ascii_digit() {
+            let start = chars[i].0;
+            let mut j = i + 1;
+            let mut dot = false;
+            while j < chars.len() && (chars[j].1.is_ascii_digit() || (chars[j].1 == '.' && !dot)) {
+                if chars[j].1 == '.' {
+                    dot = true;
+                }
+                j += 1;
+            }
+            let end = if j < chars.len() { chars[j].0 } else { lower.len() };
+            if let Ok(val) = lower[start..end].parse::<f64>() {
+                let tail = lower[end..].trim_start();
+                if tail.starts_with("平方公里") || tail.starts_with("平方千米") || tail.starts_with("km2") || tail.starts_with("km²") {
+                    return Some(val * 1_000_000.0);
+                }
+                if tail.starts_with("公顷") || tail.starts_with("ha") {
+                    return Some(val * 10_000.0);
+                }
+                if tail.starts_with("亩") {
+                    return Some(val * 666.6667);
+                }
+                if tail.starts_with("平方米")
+                    || tail.starts_with("平米")
+                    || tail.starts_with("平方")
+                    || tail.starts_with("平")
+                    || tail.starts_with("㎡")
+                    || tail.starts_with("m2")
+                    || tail.starts_with("m²")
+                {
+                    return Some(val);
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    None
 }
 
 #[cfg(test)]

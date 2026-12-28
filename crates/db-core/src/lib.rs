@@ -25,6 +25,7 @@ pub mod er_model;
 pub mod explain;
 pub mod export;
 pub mod graph;
+pub mod harness_read;
 pub mod mongodb;
 pub mod monitor;
 pub mod neo4j;

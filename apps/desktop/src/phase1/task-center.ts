@@ -18,11 +18,14 @@ export type TaskKind =
   | "gis-migrate"
   | "file-transfer"
   | "backup-restore"
-  | "spatial-analysis";
+  | "spatial-analysis"
+  | "harness-run";
 
 export type TaskStatus =
   | "queued"
   | "running"
+  | "waiting"
+  | "paused"
   | "succeeded"
   | "failed"
   | "cancelled"
@@ -31,6 +34,7 @@ export type TaskStatus =
 export interface TaskArtifact {
   label: string;
   path: string;
+  resourceRef?: string;
 }
 
 export interface TaskLogEntry {
@@ -54,6 +58,7 @@ export interface BackgroundTask {
   updatedAt: number;
   finishedAt?: number;
   error?: string;
+  runRef?: string;
 }
 
 export interface StartTaskInput {
@@ -82,11 +87,14 @@ export const TASK_KIND_LABELS: Record<TaskKind, string> = {
   "file-transfer": "文件传输",
   "backup-restore": "备份与恢复",
   "spatial-analysis": "空间分析",
+  "harness-run": "Harness 任务",
 };
 
 export const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   queued: "排队中",
   running: "运行中",
+  waiting: "待审批",
+  paused: "已暂停",
   succeeded: "已完成",
   failed: "失败",
   cancelled: "已取消",

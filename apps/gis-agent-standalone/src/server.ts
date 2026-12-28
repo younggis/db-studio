@@ -1,4 +1,5 @@
 import { rustTasks } from "./rust-tasks.js";
+import { createHarnessV2Handler } from "./harness-v2.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomUUID } from "node:crypto";
@@ -251,6 +252,11 @@ export async function createStandaloneGisAgentServer(
     ["127.0.0.1", "localhost", "::1"].includes(host));
   const taskHandler = jobsEnabled && (options.env ?? process.env).GIS_AGENT_WEB_EXECUTION === "1"
     ? rustTasks(binary!, baseDir, () => resolveModelClient()) : undefined;
+  const harnessV2Handler = createHarnessV2Handler({
+    dataDirectory: baseDir,
+    env: options.env ?? process.env,
+    localOnly: ["127.0.0.1", "localhost", "::1"].includes(host),
+  });
   let pendingJobs: Promise<unknown> | undefined;
   async function listRustJobs() {
     const { stdout } = await promisify(execFile)(binary!, ["jobs", "--json"], {
@@ -435,6 +441,11 @@ export async function createStandaloneGisAgentServer(
       if (pathname === "/api/runtime" && method === "GET") {
         sendJson(res, 200, { ...plugin.runtimeInfo(), rustJobsEnabled: jobsEnabled, rustExecution: !!taskHandler });
         return;
+      }
+
+      if (pathname === "/api/harness/v2" || pathname.startsWith("/api/harness/v2/")) {
+        const handled = await harnessV2Handler(req, res, pathname, url.searchParams);
+        if (handled) return;
       }
 
       if (pathname === "/api/rust/tasks" || pathname.startsWith("/api/rust/tasks/")) {

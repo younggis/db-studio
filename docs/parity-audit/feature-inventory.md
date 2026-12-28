@@ -381,3 +381,14 @@
 | D3 | 四 | 上下文 AI | `[web+rust]` | `apps/desktop/src/phase4/contextual-ai.ts` + `OpsIntelDrawer.tsx`（4 处入口、发送前脱敏预览、默认剥离完整业务数据、本地离线诊断降级、生成 SQL 仅进草稿） | `crates/storage-core/src/ops_intel.rs` (`local_sql_diagnostics`) | **已交付**（双端单测通过） |
 | D4 | 四 | 可复用工作流 | `[web+rust]` | `apps/desktop/src/phase4/reusable-workflow.ts`（上游变更自动失效下游并清除审批、重跑前复核风险与目标、失败保留已完成步骤且禁止重复写入） | `crates/storage-core/src/ops_intel.rs` (`invalidate_downstream_steps` / `check_step_runnable`) | **已交付**（双端单测通过） |
 | D5 | 四 | 团队配置包 v2 | `[web+rust]` | `apps/desktop/src/phase4/team-config-v2.ts` + `OpsIntelDrawer.tsx`（选择性共享布局/参数化模板/交换方案/质检规则、严格剥离凭据/草稿/原始结果/本机路径、导入前冲突预览与策略合并） | `crates/storage-core/src/ops_intel.rs` (`sanitize_team_export_text`) | **已交付**（双端单测通过） |
+
+
+## Spatial Harness V2 通用任务与空间工具扩展交付（2026-12-28）
+
+| 编号 | 阶段 | 功能点 | 归属 | `web` 版实现 | `rust` 版实现 | 状态 / 验收说明 |
+| :--- | :---: | :--- | :---: | :--- | :--- | :--- |
+| SH-V2-01 | P0 | V1 63 工具基线锁定与 V2 协议内核（`harness-core` + 协议代码生成） | `[shared]` | `contracts/harness/v2/` + `packages/gis-agent-ui/src/harness/protocol.generated.ts` + `catalog-v1.test.ts` | `crates/harness-core` + `crates/gis-agent/tests/catalog_v1.rs` | **已验收**（`--check` 零漂移，V1 63 工具全部保持） |
+| SH-V2-02 | P0/P1a | 受控工作区、SQLite 持久化、并发审批、离线台账质检链路（CSV -> HTML + ZIP） | `[shared]` + `[web+rust]` | `packages/gis-agent-ui/src/harness/{HarnessPanel,state,transport}` + `src-tauri/src/native_harness.rs` + `apps/gis-agent-standalone/src/harness-v2.ts` | `crates/harness-runtime` + `crates/app-native/src/harness_panel.rs` + `crates/spatial-harness-standalone/src/v2.rs` | **已验收**（含 Windows 联接点拦截、4 线程并发审批、50,001 行末行全量质检、独立 Web E2E） |
+| SH-V2-03 | P1b | 全量 GIS 适配、受控文件系统、本地表格/Excel、只读数据库流式端口 | `[shared]` + `[web+rust]` | 共享 `harness-runtime` + 任务中心 `harness-run` / `waiting` / `paused` | `crates/db-core/src/harness_read.rs` + `crates/harness-runtime/src/tools/{gis,fs,table,db}` | **已验收**（Plan §7.2 `oneToMany`、真实差集、XLSX 回读、SQLite 只读流式取消；远端真库另记外部边界） |
+| SH-V2-04 | P2 | 空间治理（捕捉/悬挂/对比/变化检测/编码修复）、批处理、Word/SVG 图表交付 | `[shared]` + `[web+rust]` | 共享 `harness-runtime` 产物与下载接口 | `crates/harness-runtime/src/{batch.rs,tools/{gis_governance,word,chart}.rs}` | **已验收**（原件 SHA-256 不变，`.docx` 占位符门控与回读验证） |
+| SH-V2-05 | P3/P4 | 62 项通用 Harness 扩展与 60 项 GIS 候选工具全集（含路网/空间统计/栅格/瓦片/图集） | `[shared]` + `[web+rust]` | 共享协议与能力协商（`web_*`/`browser_*`/`exec_*` 默认门控关闭） | `crates/harness-runtime/src/tools/{general_ext,gis_pool,gis_pool_advanced}.rs` | **已验收**（152 项 V2 工具零重复注册；Dijkstra/DBSCAN/Moran's I/NDVI/Viewshed/Atlas/PDF/PPTX 实测通过） |

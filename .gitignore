@@ -46,6 +46,7 @@ apps/tauri-sidecar/dist/bundle/
 # Desktop renderer build output (the Tauri package embeds src-tauri/frontend-dist).
 apps/desktop/dist/
 # Packaged Tauri output (installers and portable archives).
+release/
 release-tauri/
 release-gis-agent/
 release-native/

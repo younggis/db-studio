@@ -401,6 +401,18 @@
         return subscribe("db-studio:gis-agent-event", listener);
       },
     },
+    harnessV2: {
+      capabilities: function () { return forward("harness:v2:capabilities", []); },
+      search: function (req) { return forward("harness:v2:search", [req || {}]); },
+      describe: function (name, toolVersion) { return forward("harness:v2:describe", [{ name: name, toolVersion: toolVersion }]); },
+      bind: function (path, kind) { return forward("harness:v2:bind", [{ path: path, kind: kind || "file" }]); },
+      prepare: function (draft, bindings, catalogRevision) { return forward("harness:v2:prepare", [{ draft: draft, bindings: bindings || {}, catalogRevision: catalogRevision }]); },
+      command: function (envelope) { return forward("harness:v2:command", [envelope]); },
+      snapshot: function (runId) { return forward("harness:v2:snapshot", [runId]); },
+      events: function (runId, afterSeq) { return forward("harness:v2:events", [runId, afterSeq || 0]); },
+      artifact: function (runId, resourceId) { return forward("harness:v2:artifact", [runId, resourceId]); },
+      onEvent: function (listener) { return subscribe("db-studio:harness-v2-event", listener); },
+    },
     files: {
       ...namespace({
         rememberPath: "files:remember-path",

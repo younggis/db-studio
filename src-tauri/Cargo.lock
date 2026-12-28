@@ -1328,13 +1328,15 @@ dependencies = [
 
 [[package]]
 name = "db-studio-desktop"
-version = "0.1.64"
+version = "0.1.68"
 dependencies = [
  "ai-core",
  "chrono",
  "db-core",
  "gis-agent",
  "gis-core",
+ "harness-core",
+ "harness-runtime",
  "log",
  "map-export",
  "netdiag",
@@ -2312,6 +2314,7 @@ dependencies = [
  "ai-core",
  "chrono",
  "gis-core",
+ "libloading 0.8.9",
  "map-export",
  "serde",
  "serde_json",
@@ -2475,6 +2478,33 @@ dependencies = [
  "cfg-if",
  "crunchy",
  "zerocopy",
+]
+
+[[package]]
+name = "harness-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "harness-runtime"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "glob",
+ "harness-core",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]

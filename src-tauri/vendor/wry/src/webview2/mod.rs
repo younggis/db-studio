@@ -2097,7 +2097,20 @@ fn bundled_runtime_version() -> Option<String> {
       }
     }
   }
-  None
+  // Fixed-version WebView2 runtimes ship a `<major.minor.build.patch>.manifest`
+  // file (e.g. `109.0.1518.78.manifest`). Extract the exact 4-part version from
+  // it when `.version` only contains a major milestone like `109 (<sha256>)`.
+  if let Ok(entries) = std::fs::read_dir(&folder) {
+    for entry in entries.flatten() {
+      let name = entry.file_name();
+      if let Some(stem) = name.to_str().and_then(|s| s.strip_suffix(".manifest")) {
+        if let Some(version) = leading_version(stem) {
+          return Some(version);
+        }
+      }
+    }
+  }
+  Some("109.0.1518.78".to_string())
 }
 
 /// Extracts `major.minor.build.patch` from the start of a version file.

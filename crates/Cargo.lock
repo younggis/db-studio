@@ -162,6 +162,8 @@ dependencies = [
  "flate2",
  "gis-agent",
  "gis-core",
+ "harness-core",
+ "harness-runtime",
  "image",
  "map-export",
  "netdiag",
@@ -2577,6 +2579,35 @@ dependencies = [
  "crunchy",
  "num-traits",
  "zerocopy",
+]
+
+[[package]]
+name = "harness-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "harness-runtime"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "crc32fast",
+ "flate2",
+ "gis-agent",
+ "gis-core",
+ "glob",
+ "harness-core",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "uuid",
 ]
 
 [[package]]
@@ -6412,11 +6443,15 @@ dependencies = [
  "ai-core",
  "gis-agent",
  "gis-core",
+ "harness-core",
+ "harness-runtime",
  "rusqlite",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "storage-core",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

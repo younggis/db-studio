@@ -125,6 +125,15 @@ mod win {
     }
 }
 
+pub fn unprotect_bytes(ciphertext: &[u8]) -> Result<Vec<u8>, String> {
+    win::unprotect(ciphertext)
+}
+
+#[cfg(test)]
+pub fn protect_bytes(plaintext: &[u8]) -> Result<Vec<u8>, String> {
+    win::protect(plaintext)
+}
+
 const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
 fn encode_base64(input: &[u8]) -> String {

@@ -18,6 +18,7 @@ pub mod dm8_commands;
 pub mod gis_commands;
 pub mod menu;
 pub mod native_gis_agent;
+pub mod native_harness;
 pub mod native_ipc;
 pub mod netdiag_commands;
 pub mod print_commands;
@@ -124,6 +125,13 @@ pub fn run() {
                     }
                 }
             }
+            // Migrate legacy DPAPI-encrypted `connections.enc` from prior Tauri/Electron
+            // releases (e.g. Server 2012 R2 `com.dbstudio.desktop.legacy` / `DB Studio Legacy`
+            // / `@db-studio/desktop`) non-destructively into the unified LocalStore.
+            migrate_legacy_encrypted_connections(
+                &shared_config_dir,
+                app.path().app_config_dir().ok().as_deref(),
+            );
             let gdal = resource_dir.join("gdal");
             if gdal.is_dir() {
                 unsafe { std::env::set_var("DBSTUDIO_TAURI_GDAL_ROOT", gdal); }
@@ -431,10 +439,24 @@ fn find_webview2_runtime(root: &std::path::Path) -> Option<std::path::PathBuf> {
 fn register_webview2_runtime(folder: &std::path::Path) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let is_four_part = |s: &str| {
+        let parts: Vec<&str> = s.split('.').collect();
+        parts.len() == 4
+            && parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    };
     let version = std::fs::read_to_string(folder.join(".version"))
-        .map(|value| value.trim().to_string())
         .ok()
-        .filter(|value| !value.is_empty())
+        .and_then(|v| v.split_whitespace().next().map(str::to_string))
+        .filter(|v| is_four_part(v))
+        .or_else(|| {
+            std::fs::read_dir(folder).ok()?.flatten().find_map(|entry| {
+                let name = entry.file_name();
+                let stem = name.to_str()?.strip_suffix(".manifest")?;
+                is_four_part(stem).then(|| stem.to_string())
+            })
+        })
         .unwrap_or_else(|| "109.0.1518.78".to_string());
     let key = r"HKCU\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     let mut ok = true;
@@ -450,4 +472,136 @@ fn register_webview2_runtime(folder: &std::path::Path) -> bool {
         ok &= matches!(status, Ok(status) if status.success());
     }
     ok
+}
+
+const LEGACY_CONN_DPAPI_HEADER: &[u8] = b"DBSTUDIO\0CONNECTIONS\0V1\0DPAPI\0";
+const LEGACY_CONN_PLAIN_HEADER: &[u8] = b"DBSTUDIO\0CONNECTIONS\0V1\0";
+
+fn decrypt_legacy_connections_bytes(raw: &[u8]) -> Option<Vec<storage_core::ConnectionProfile>> {
+    let ciphertext = if raw.starts_with(LEGACY_CONN_DPAPI_HEADER) {
+        &raw[LEGACY_CONN_DPAPI_HEADER.len()..]
+    } else if raw.starts_with(LEGACY_CONN_PLAIN_HEADER) {
+        // Older SAFE-STORAGE header or plain header — try DPAPI after header if applicable.
+        let rest = &raw[LEGACY_CONN_PLAIN_HEADER.len()..];
+        rest.strip_prefix(b"DPAPI\0").unwrap_or(rest)
+    } else {
+        raw
+    };
+    let plain = dpapi::unprotect_bytes(ciphertext).ok()?;
+    let text = String::from_utf8(plain).ok()?;
+    let val: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let items = if let Some(arr) = val.as_array() {
+        arr.clone()
+    } else if let Some(arr) = val.get("connections").and_then(|v| v.as_array()) {
+        arr.clone()
+    } else {
+        return None;
+    };
+    let mut out = Vec::new();
+    for item in items {
+        if let Ok(profile) = serde_json::from_value::<storage_core::ConnectionProfile>(item.clone())
+        {
+            out.push(profile);
+            continue;
+        }
+        // Tolerate legacy TS fields (e.g. string port, missing createdAt/updatedAt, or username alias).
+        let Some(mut obj) = item.as_object().cloned() else {
+            continue;
+        };
+        if let Some(p_str) = obj.get("port").and_then(|v| v.as_str()).map(str::to_string) {
+            if let Ok(p_num) = p_str.trim().parse::<u16>() {
+                obj.insert("port".into(), serde_json::Value::from(p_num));
+            } else {
+                obj.remove("port");
+            }
+        }
+        if !obj.contains_key("user") {
+            if let Some(u) = obj.get("username").cloned() {
+                obj.insert("user".into(), u);
+            }
+        }
+        if !obj.contains_key("id") {
+            obj.insert("id".into(), serde_json::Value::from(uuid::Uuid::new_v4().to_string()));
+        }
+        if let Ok(profile) =
+            serde_json::from_value::<storage_core::ConnectionProfile>(serde_json::Value::Object(obj))
+        {
+            out.push(profile);
+        }
+    }
+    Some(out)
+}
+
+fn migrate_legacy_encrypted_connections(
+    shared_config_dir: &std::path::Path,
+    app_config_dir: Option<&std::path::Path>,
+) {
+    let Ok(store) = storage_core::LocalStore::open(shared_config_dir.to_path_buf()) else {
+        return;
+    };
+    let mut existing = store.load_connections().unwrap_or_default();
+    let mut candidate_dirs: Vec<std::path::PathBuf> = Vec::new();
+    if let Some(dir) = app_config_dir {
+        candidate_dirs.push(dir.to_path_buf());
+    }
+    if let Some(app_data) = std::env::var_os("APPDATA") {
+        let base = std::path::PathBuf::from(app_data);
+        for rel in [
+            "com.dbstudio.desktop.legacy",
+            "com.dbstudio.desktop",
+            "DB Studio Legacy",
+            "@db-studio\\desktop",
+            "DB Studio",
+        ] {
+            let p = base.join(rel);
+            if !candidate_dirs.contains(&p) {
+                candidate_dirs.push(p);
+            }
+        }
+    }
+    let mut existing_ids: std::collections::HashSet<String> =
+        existing.iter().map(|c| c.id.clone()).collect();
+    let mut imported = 0usize;
+    for dir in candidate_dirs {
+        let enc_path = dir.join("connections.enc");
+        if !enc_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&enc_path) else {
+            continue;
+        };
+        if let Some(profiles) = decrypt_legacy_connections_bytes(&raw) {
+            for p in profiles {
+                if existing_ids.insert(p.id.clone()) {
+                    existing.push(p);
+                    imported += 1;
+                }
+            }
+        }
+    }
+    if imported > 0 {
+        let _ = store.save_connections(&existing);
+        log::info!(
+            "Migrated {imported} legacy connection(s) from connections.enc into LocalStore"
+        );
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod legacy_migration_tests {
+    use super::*;
+
+    #[test]
+    fn decrypts_and_parses_dpapi_connections_enc() {
+        let json = r#"[{"id":"c-1","name":"Prod PG","engine":"postgres","host":"10.0.0.5","port":"5432","database":"gis","user":"postgres","password":"secret","ssl":false}]"#;
+        let cipher = dpapi::protect_bytes(json.as_bytes()).expect("dpapi protect");
+        let mut blob = Vec::from(LEGACY_CONN_DPAPI_HEADER);
+        blob.extend_from_slice(&cipher);
+        let parsed = decrypt_legacy_connections_bytes(&blob).expect("decrypt connections.enc");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].id, "c-1");
+        assert_eq!(parsed[0].name, "Prod PG");
+        assert_eq!(parsed[0].port, Some(5432));
+        assert_eq!(parsed[0].password.as_deref(), Some("secret"));
+    }
 }

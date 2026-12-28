@@ -105,6 +105,7 @@
     "test:integration:oracle-table-listing": "pnpm --filter @db-studio/database build && node tests/integration/oracle-table-listing-smoke.mjs",
     "test:integration:all": "node tests/integration/run-all.mjs",
     "build:tauri-assets:legacy": "node scripts/build-tauri-assets.mjs --legacy",
+    "release": "node scripts/release.mjs",
     "package:test": "pnpm --filter @db-studio/desktop run tauri:build:app",
     "package:modern": "node scripts/package-tauri.mjs --channel modern",
     "package:legacy": "node scripts/package-tauri.mjs --channel legacy",

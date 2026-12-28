@@ -214,11 +214,32 @@ impl AgentSession {
             let preflight_decisions =
                 harness::evaluate_preflight_guardrails(&step.tool_name, &input_manifests);
             let mut disjoint_block: Option<String> = None;
+            let mut needs_metric_autocrs = false;
+            let mut needs_mismatch_autocrs = false;
+            let self_handles_metric_crs = matches!(
+                step.tool_name.as_str(),
+                "gis_buffer" | "gis_calc_geometry"
+            );
             for decision in preflight_decisions {
-                self.log(
-                    "guard",
-                    format!("[{}] {}", decision.rule_code, decision.message),
-                );
+                if decision.rule_code == "CRS_METRIC_ON_4326" {
+                    needs_metric_autocrs = true;
+                    if self_handles_metric_crs {
+                        self.log(
+                            "auto-crs",
+                            format!(
+                                "检测到输入图层为地理坐标系，{} 已自动启用当地米制投影/椭球精确算法，无需手动转换坐标系。",
+                                step.tool_name
+                            ),
+                        );
+                    }
+                } else if decision.rule_code == "CRS_MISMATCH" {
+                    needs_mismatch_autocrs = true;
+                } else {
+                    self.log(
+                        "guard",
+                        format!("[{}] {}", decision.rule_code, decision.message),
+                    );
+                }
                 if decision.rule_code == "BBOX_DISJOINT" && disjoint_block.is_none() {
                     let fix = decision
                         .suggested_fix
@@ -275,8 +296,21 @@ impl AgentSession {
                 s.status = PlanStepStatus::Running;
                 s.percent = Some(10.0);
             }
+            // Smart Auto-CRS Middleware:
+            // Transparently reproject geographic inputs to optimal local UTM for metric/planar tools,
+            // or align mismatched CRSs for two-layer overlays, then restore original handles & CRS.
+            let autocrs_restore = if (needs_metric_autocrs && !self_handles_metric_crs)
+                || needs_mismatch_autocrs
+            {
+                self.prepare_auto_crs_inputs(&step, needs_metric_autocrs && !self_handles_metric_crs)
+            } else {
+                None
+            };
             let started = Instant::now();
             let result = self.execute_plan_tool(&step, host.database);
+            if let Some(restore) = autocrs_restore {
+                self.finish_auto_crs(restore, &step, result.is_ok());
+            }
             let dur = started.elapsed().as_millis() as u64;
             match result {
                 Ok((summary, warnings)) => {
@@ -1510,4 +1544,252 @@ impl AgentSession {
             }
         }
     }
+
+    /// Smart Auto-CRS Middleware (pre-step):
+    /// - If `to_metric` is true: transparently projects geographic input handles to optimal local UTM
+    ///   in scratch `.gpkg` files so metric/planar tools execute with accurate meter units.
+    /// - Otherwise (CRS mismatch on multi-layer overlay): aligns secondary handles to the primary handle's CRS.
+    fn prepare_auto_crs_inputs(&mut self, step: &PlanStep, to_metric: bool) -> Option<AutoCrsRestore> {
+        let mut handle_ids: Vec<String> = Vec::new();
+        for id in &step.input_handles {
+            if !handle_ids.contains(id) {
+                handle_ids.push(id.clone());
+            }
+        }
+        for key in [
+            "sourceHandle",
+            "targetHandle",
+            "maskHandle",
+            "leftHandle",
+            "rightHandle",
+            "inputHandle",
+            "eraseHandle",
+            "overlayHandle",
+        ] {
+            if let Some(id) = step.args.get(key).and_then(|v| v.as_str()) {
+                if !handle_ids.iter().any(|x| x == id) {
+                    handle_ids.push(id.to_string());
+                }
+            }
+        }
+        let primary_id = handle_ids.first()?.clone();
+        let primary_handle = self.handles.get(&primary_id)?.clone();
+        if primary_handle.path.starts_with("db://") {
+            return None;
+        }
+        let primary_crs = primary_handle
+            .crs
+            .clone()
+            .unwrap_or_else(|| "EPSG:4326".into());
+
+        let target_crs = if to_metric {
+            let bbox = self
+                .harness
+                .manifests
+                .get(&primary_id)
+                .and_then(|m| m.bbox)
+                .or_else(|| {
+                    gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                        path: primary_handle.path.clone(),
+                        open_options: Vec::new(),
+                        gdal_bin: None,
+                        env: BTreeMap::new(),
+                    })
+                    .ok()
+                    .and_then(|info| {
+                        info.layers
+                            .first()
+                            .and_then(|l| l.extent.as_ref().map(|e| [e.min_x, e.min_y, e.max_x, e.max_y]))
+                    })
+                });
+            choose_auto_metric_epsg(bbox)
+        } else {
+            primary_crs.clone()
+        };
+
+        let mut originals: Vec<(String, String, Option<String>)> = Vec::new();
+        let mut scratch_files: Vec<PathBuf> = Vec::new();
+        let mut reprojected_ids: Vec<String> = Vec::new();
+
+        for hid in &handle_ids {
+            let Some(h) = self.handles.get(hid).cloned() else {
+                continue;
+            };
+            if h.path.starts_with("db://") || !std::path::Path::new(&h.path).exists() {
+                continue;
+            }
+            let cur_crs = h.crs.as_deref().unwrap_or("EPSG:4326");
+            if cur_crs.eq_ignore_ascii_case(&target_crs) {
+                continue;
+            }
+            let scratch = PathBuf::from(&self.temp_dir).join(format!(
+                "_autocrs_in_{}_{}.gpkg",
+                hid,
+                Uuid::new_v4().simple()
+            ));
+            let res = gis_core::gdal_ffi::gdal_vector_translate(
+                &gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                    input_path: h.path.clone(),
+                    output_path: scratch.display().to_string(),
+                    args: vec![
+                        "-f".into(),
+                        "GPKG".into(),
+                        "-t_srs".into(),
+                        target_crs.clone(),
+                    ],
+                    open_options: Vec::new(),
+                    gdal_bin: None,
+                    env: BTreeMap::new(),
+                },
+            );
+            if res.is_ok() && scratch.exists() {
+                originals.push((hid.clone(), h.path.clone(), h.crs.clone()));
+                scratch_files.push(scratch.clone());
+                reprojected_ids.push(hid.clone());
+                if let Some(entry) = self.handles.get_mut(hid) {
+                    entry.path = scratch.display().to_string();
+                    entry.crs = Some(target_crs.clone());
+                }
+            }
+        }
+
+        if originals.is_empty() {
+            return None;
+        }
+        if to_metric {
+            self.log(
+                "auto-crs",
+                format!(
+                    "检测到 {} 为地理坐标系（{}），已在后台自动投影至 {}（米制）进行精确运算。",
+                    reprojected_ids.join(", "),
+                    primary_crs,
+                    target_crs
+                ),
+            );
+        } else {
+            self.log(
+                "auto-crs",
+                format!(
+                    "检测到图层坐标系不一致，已在后台自动将 {} 对齐至 {}。",
+                    reprojected_ids.join(", "),
+                    target_crs
+                ),
+            );
+        }
+        Some(AutoCrsRestore {
+            originals,
+            scratch_files,
+            restore_output_crs: if to_metric { Some(primary_crs) } else { None },
+            metric_crs: target_crs,
+        })
+    }
+
+    /// Smart Auto-CRS Middleware (post-step):
+    /// Restores all original input handles, cleans up scratch files, and projects any
+    /// newly created metric output layer back to the original geographic CRS so it overlays seamlessly.
+    fn finish_auto_crs(&mut self, restore: AutoCrsRestore, step: &PlanStep, succeeded: bool) {
+        for (hid, orig_path, orig_crs) in restore.originals {
+            if let Some(entry) = self.handles.get_mut(&hid) {
+                entry.path = orig_path;
+                entry.crs = orig_crs;
+            }
+        }
+        for scratch in restore.scratch_files {
+            let _ = std::fs::remove_file(scratch);
+        }
+        if !succeeded {
+            return;
+        }
+        let Some(target_crs) = restore.restore_output_crs else {
+            return;
+        };
+        let Some(out_id) = step.output_handle.as_deref() else {
+            return;
+        };
+        let Some(out_handle) = self.handles.get(out_id).cloned() else {
+            return;
+        };
+        if out_handle.path.starts_with("db://") || !std::path::Path::new(&out_handle.path).exists() {
+            return;
+        }
+        if out_handle
+            .crs
+            .as_deref()
+            .is_some_and(|c| c.eq_ignore_ascii_case(&target_crs))
+        {
+            return;
+        }
+        let ext = std::path::Path::new(&out_handle.path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("gpkg");
+        let driver = if ext.eq_ignore_ascii_case("geojson") {
+            "GeoJSON"
+        } else {
+            "GPKG"
+        };
+        let reprojected_out = PathBuf::from(&self.temp_dir).join(format!(
+            "_autocrs_out_{}_{}.{}",
+            out_id,
+            Uuid::new_v4().simple(),
+            ext
+        ));
+        let res = gis_core::gdal_ffi::gdal_vector_translate(
+            &gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                input_path: out_handle.path.clone(),
+                output_path: reprojected_out.display().to_string(),
+                args: vec![
+                    "-f".into(),
+                    driver.into(),
+                    "-s_srs".into(),
+                    restore.metric_crs.clone(),
+                    "-t_srs".into(),
+                    target_crs.clone(),
+                ],
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: BTreeMap::new(),
+            },
+        );
+        if res.is_ok() && reprojected_out.exists() {
+            let _ = std::fs::remove_file(&out_handle.path);
+            let final_path = if std::fs::rename(&reprojected_out, &out_handle.path).is_ok() {
+                out_handle.path.clone()
+            } else {
+                reprojected_out.display().to_string()
+            };
+            if let Some(entry) = self.handles.get_mut(out_id) {
+                entry.path = final_path;
+                entry.crs = Some(target_crs.clone());
+            }
+            self.log(
+                "auto-crs",
+                format!("结果图层 {} 已自动从 {} 还原至 {}。", out_id, restore.metric_crs, target_crs),
+            );
+        } else {
+            let _ = std::fs::remove_file(&reprojected_out);
+        }
+    }
+}
+
+struct AutoCrsRestore {
+    originals: Vec<(String, String, Option<String>)>,
+    scratch_files: Vec<PathBuf>,
+    restore_output_crs: Option<String>,
+    metric_crs: String,
+}
+
+/// Choose an optimal metric projection EPSG code from a WGS84 bounding box.
+/// Uses the local UTM zone (EPSG:32601..32660 / 32701..32760) for minimal scale distortion.
+fn choose_auto_metric_epsg(bbox: Option<[f64; 4]>) -> String {
+    if let Some([min_x, min_y, max_x, max_y]) = bbox {
+        if min_x.is_finite() && max_x.is_finite() && min_y.is_finite() && max_y.is_finite() {
+            let lon = ((min_x + max_x) * 0.5).clamp(-180.0, 180.0);
+            let lat = ((min_y + max_y) * 0.5).clamp(-84.0, 84.0);
+            let zone = (((lon + 180.0) / 6.0).floor() as i32 + 1).clamp(1, 60);
+            let epsg = if lat >= 0.0 { 32600 + zone } else { 32700 + zone };
+            return format!("EPSG:{epsg}");
+        }
+    }
+    "EPSG:3857".into()
 }

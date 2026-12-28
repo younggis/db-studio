@@ -1,0 +1,75 @@
+{
+  "protocolVersion": 2,
+  "mode": "general",
+  "slots": {
+    "stations": {
+      "kind": "file"
+    }
+  },
+  "steps": [
+    {
+      "id": "read",
+      "tool": "table_read",
+      "toolVersion": 1,
+      "inputs": {
+        "source": [{ "slot": "stations" }]
+      },
+      "params": {
+        "format": "csv",
+        "encoding": "utf-8",
+        "textColumns": ["station_id"]
+      }
+    },
+    {
+      "id": "profile",
+      "tool": "table_profile",
+      "toolVersion": 1,
+      "inputs": {
+        "table": [{ "stepId": "read", "port": "table" }]
+      },
+      "params": {
+        "fields": ["station_id", "city"]
+      }
+    },
+    {
+      "id": "check",
+      "tool": "verify_assert",
+      "toolVersion": 1,
+      "inputs": {
+        "profile": [{ "stepId": "profile", "port": "profile" }]
+      },
+      "params": {
+        "checks": [
+          { "metric": "rowCount", "op": "eq", "value": 3, "severity": "error" },
+          { "metric": "missing", "field": "city", "op": "eq", "value": 0, "severity": "warning" }
+        ]
+      }
+    },
+    {
+      "id": "report",
+      "tool": "doc_create_html",
+      "toolVersion": 1,
+      "inputs": {
+        "profile": [{ "stepId": "profile", "port": "profile" }],
+        "checks": [{ "stepId": "check", "port": "verification" }]
+      },
+      "params": {
+        "title": "站点台账质检"
+      }
+    },
+    {
+      "id": "deliver",
+      "tool": "artifact_package",
+      "toolVersion": 1,
+      "inputs": {
+        "items": [
+          { "stepId": "report", "port": "report" },
+          { "stepId": "check", "port": "verification" }
+        ]
+      },
+      "params": {
+        "format": "zip"
+      }
+    }
+  ]
+}

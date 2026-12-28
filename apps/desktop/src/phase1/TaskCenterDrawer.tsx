@@ -14,6 +14,8 @@ import { copyTextWithFallback } from "../crash-guard";
 const STATUS_TAG_COLOR: Record<TaskStatus, string> = {
   queued: "default",
   running: "processing",
+  waiting: "gold",
+  paused: "default",
   succeeded: "success",
   failed: "error",
   cancelled: "warning",

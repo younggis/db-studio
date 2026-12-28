@@ -1,6 +1,7 @@
 //! Standalone Spatial Harness. No desktop runtime, database credentials or Node required.
 mod config;
 mod runtime;
+mod v2;
 use gis_agent::{
     host::{check_gdal, ExecutionHost, ModelHost, PlanningHost},
     tool_registry, AgentSession, PipelineTemplate, PlanStepStatus, RiskLevel,
@@ -95,6 +96,7 @@ async fn dispatch(args: &[String], json_mode: bool) -> Reply {
                 .map_err(|_| "模型连接测试失败，请检查地址、模型名称与凭证")?;
             Ok((0, json!({"status":"connected","model":settings.model})))
         }
+        ["v2", rest @ ..] => v2::dispatch(rest, json_mode),
         ["run", rest @ ..] => run(rest, json_mode, false).await,
         ["prepare", rest @ ..] => run(rest, json_mode, true).await,
         ["jobs" | "status" | "preview" | "forget" | "resume" | "pause" | "cancel", ..] => {

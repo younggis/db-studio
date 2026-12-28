@@ -86,7 +86,7 @@ impl ChatModelDraft {
             max_output_tokens: 2048,
             timeout_ms: 60_000,
             streaming: true,
-            enabled: false,
+            enabled: true,
         }
     }
 }
@@ -298,10 +298,13 @@ pub fn render_ai_settings_modal(
                             ui.set_width(card_inner_w);
                             ui.horizontal(|ui| {
                                 ui.colored_label(accent, RichText::new(format!("CHAT {:02}", idx + 1)).strong().monospace());
-                                antd_switch(ui, &mut m.enabled, "可用于助手", dark);
+                                let en_lbl = if m.enabled { "已启用" } else { "已停用（点击启用）" };
+                                antd_switch(ui, &mut m.enabled, en_lbl, dark);
                                 let is_def = state.default_chat_id == m.id;
                                 if is_def {
-                                    let _ = antd_button(ui, "默认模型", Some(Icon::Sparkles), BtnKind::Default, dark);
+                                    if antd_button(ui, "默认模型", Some(Icon::Sparkles), BtnKind::Default, dark).clicked() && !m.enabled {
+                                        m.enabled = true;
+                                    }
                                 } else if m.enabled
                                     && antd_button(ui, "设为默认", None, BtnKind::Ghost, dark).clicked()
                                 {

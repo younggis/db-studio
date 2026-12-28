@@ -1,5 +1,7 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { createReadStream, createWriteStream } from "node:fs";
+import { readFile, stat, unlink, writeFile } from "node:fs/promises";
 import path from "node:path";
+import readline from "node:readline";
 import type { GisToolDescriptor } from "./contracts.js";
 import { createTempVectorOutput } from "./common.js";
 import { buildSpatialManifest } from "../harness.js";
@@ -262,52 +264,80 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
             warnings: [],
           };
         }
-        const stagingJson = ctx.guard.resolveTempPath(`micro_in_${Date.now()}.geojson`);
-        await ctx.gdal.executeOgr2Ogr(["-f", "GeoJSON", stagingJson, handle.resolvedPath], { signal: ctx.signal });
-        const raw = JSON.parse(await readFile(stagingJson, "utf8")) as {
-          type?: string;
-          crs?: unknown;
-          features?: Array<{ type?: string; properties?: Record<string, unknown>; geometry?: unknown }>;
-        };
-        const sourceFeatures = Array.isArray(raw.features) ? raw.features : [];
-        const keptFeatures: Array<Record<string, unknown>> = [];
-        for (const feat of sourceFeatures) {
-          const props = { ...(feat.properties ?? {}) };
-          const metrics = computeGeoJsonMetrics(feat.geometry);
-          const res = evaluateMicroOpFeature(spec, props, metrics);
-          if (res.keep) {
-            props[spec.outputField] = res.value;
-            keptFeatures.push({ type: "Feature", properties: props, geometry: feat.geometry ?? null });
-          }
-        }
-        const { handle: outHandle } = await createTempVectorOutput(
-          ctx,
-          "gis_micro_op",
-          ".geojson",
-          async (outputPath) => {
-            await writeFile(
-              outputPath,
-              JSON.stringify({
-                type: "FeatureCollection",
-                ...(raw.crs ? { crs: raw.crs } : {}),
-                features: keptFeatures,
-              }),
-              "utf8",
-            );
-            return ctx.gdal.inspect(outputPath);
-          },
-        );
-        return {
-          summary: `微算子「${spec.name}」执行完成（字段 ${spec.outputField}）→ ${outHandle.handleId}（保留 ${keptFeatures.length}/${sourceFeatures.length} 要素）`,
-          outputHandle: outHandle.handleId,
-          data: {
+        // Stream feature-by-feature via GeoJSONSeq (NDJSON) directly into a streamed GeoJSON output
+        // so large layers (40k–1M+ features) use constant O(1) V8 memory and never trigger V8 OOM.
+        const stagingSeq = ctx.guard.resolveTempPath(`micro_in_${Date.now()}.geojsonl`);
+        await ctx.gdal.executeOgr2Ogr(["-f", "GeoJSONSeq", stagingSeq, handle.resolvedPath], { signal: ctx.signal });
+        let totalCount = 0;
+        let keptCount = 0;
+        try {
+          const { handle: outHandle } = await createTempVectorOutput(
+            ctx,
+            "gis_micro_op",
+            ".geojson",
+            async (outputPath) => {
+              const outStream = createWriteStream(outputPath, { encoding: "utf8" });
+              const writeChunk = async (chunk: string) => {
+                if (!outStream.write(chunk)) {
+                  await new Promise<void>((resolve) => outStream.once("drain", resolve));
+                }
+              };
+              const rl = readline.createInterface({
+                input: createReadStream(stagingSeq, { encoding: "utf8" }),
+                crlfDelay: Infinity,
+              });
+              try {
+                await writeChunk('{"type":"FeatureCollection","features":[');
+                for await (const rawLine of rl) {
+                  const cleaned = rawLine.replace(/^\u001e/, "").trim();
+                  if (!cleaned) continue;
+                  totalCount += 1;
+                  let feat: { type?: string; properties?: Record<string, unknown>; geometry?: unknown };
+                  try {
+                    feat = JSON.parse(cleaned) as {
+                      type?: string;
+                      properties?: Record<string, unknown>;
+                      geometry?: unknown;
+                    };
+                  } catch {
+                    continue;
+                  }
+                  const props = { ...(feat.properties ?? {}) };
+                  const metrics = computeGeoJsonMetrics(feat.geometry);
+                  const res = evaluateMicroOpFeature(spec, props, metrics);
+                  if (res.keep) {
+                    props[spec.outputField] = res.value;
+                    const prefix = keptCount === 0 ? "" : ",";
+                    keptCount += 1;
+                    await writeChunk(
+                      `${prefix}${JSON.stringify({ type: "Feature", properties: props, geometry: feat.geometry ?? null })}`,
+                    );
+                  }
+                }
+                await writeChunk("]}");
+              } finally {
+                rl.close();
+                await new Promise<void>((resolve, reject) => {
+                  outStream.end((err?: Error | null) => (err ? reject(err) : resolve()));
+                });
+              }
+              return ctx.gdal.inspect(outputPath);
+            },
+          );
+          return {
+            summary: `微算子「${spec.name}」执行完成（字段 ${spec.outputField}）→ ${outHandle.handleId}（保留 ${keptCount}/${totalCount} 要素）`,
             outputHandle: outHandle.handleId,
-            keptCount: keptFeatures.length,
-            totalCount: sourceFeatures.length,
-            outputField: spec.outputField,
-          },
-          warnings: [],
-        };
+            data: {
+              outputHandle: outHandle.handleId,
+              keptCount,
+              totalCount,
+              outputField: spec.outputField,
+            },
+            warnings: [],
+          };
+        } finally {
+          await unlink(stagingSeq).catch(() => undefined);
+        }
       },
     },
     {
@@ -371,18 +401,32 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
           outputPath,
         });
         const renderLayers: RenderableGeoJsonLayer[] = [];
+        const MAX_WEB_RENDER_FEATURES = 10_000;
+        const MAX_WEB_RENDER_BYTES = 24 * 1024 * 1024;
         for (const h of handles) {
           if (!h.resolvedPath) continue;
+          let tempJson: string | undefined;
           try {
             let jsonPath = h.resolvedPath;
-            if (!jsonPath.toLowerCase().endsWith(".geojson") && !jsonPath.toLowerCase().endsWith(".json")) {
-              jsonPath = ctx.guard.resolveTempPath(`render_${h.handleId}_${Date.now()}.geojson`);
-              await ctx.gdal.executeOgr2Ogr(["-f", "GeoJSON", jsonPath, h.resolvedPath], { signal: ctx.signal });
+            const info = await stat(h.resolvedPath).catch(() => null);
+            const tooLargeDirect = (info?.size ?? 0) > MAX_WEB_RENDER_BYTES;
+            if (tooLargeDirect || (!jsonPath.toLowerCase().endsWith(".geojson") && !jsonPath.toLowerCase().endsWith(".json"))) {
+              tempJson = ctx.guard.resolveTempPath(`render_${h.handleId}_${Date.now()}.geojson`);
+              jsonPath = tempJson;
+              await ctx.gdal.executeOgr2Ogr(
+                ["-f", "GeoJSON", "-limit", String(MAX_WEB_RENDER_FEATURES), jsonPath, h.resolvedPath],
+                { signal: ctx.signal },
+              );
             }
-            const parsed = JSON.parse(await readFile(jsonPath, "utf8")) as { features?: RenderableGeoJsonLayer["features"] };
-            renderLayers.push({ handleId: h.handleId, features: Array.isArray(parsed.features) ? parsed.features : [] });
+            const outStat = await stat(jsonPath).catch(() => null);
+            if ((outStat?.size ?? 0) <= MAX_WEB_RENDER_BYTES) {
+              const parsed = JSON.parse(await readFile(jsonPath, "utf8")) as { features?: RenderableGeoJsonLayer["features"] };
+              renderLayers.push({ handleId: h.handleId, features: Array.isArray(parsed.features) ? parsed.features : [] });
+            }
           } catch {
             // Keep rendering remaining layers even if one layer cannot be converted
+          } finally {
+            if (tempJson) await unlink(tempJson).catch(() => undefined);
           }
         }
         const pngBuf = renderThematicMapPng(spec, renderLayers);
@@ -439,18 +483,32 @@ export function appendSpatialHarnessTools(tools: GisToolDescriptor[]): void {
           outputPath,
         });
         const renderLayers: RenderableGeoJsonLayer[] = [];
+        const MAX_WEB_EXPORT_FEATURES = 10_000;
+        const MAX_WEB_EXPORT_BYTES = 24 * 1024 * 1024;
         for (const h of handles) {
           if (!h.resolvedPath) continue;
+          let tempJson: string | undefined;
           try {
             let jsonPath = h.resolvedPath;
-            if (!jsonPath.toLowerCase().endsWith(".geojson") && !jsonPath.toLowerCase().endsWith(".json")) {
-              jsonPath = ctx.guard.resolveTempPath(`export_${h.handleId}_${Date.now()}.geojson`);
-              await ctx.gdal.executeOgr2Ogr(["-f", "GeoJSON", jsonPath, h.resolvedPath], { signal: ctx.signal });
+            const info = await stat(h.resolvedPath).catch(() => null);
+            const tooLargeDirect = (info?.size ?? 0) > MAX_WEB_EXPORT_BYTES;
+            if (tooLargeDirect || (!jsonPath.toLowerCase().endsWith(".geojson") && !jsonPath.toLowerCase().endsWith(".json"))) {
+              tempJson = ctx.guard.resolveTempPath(`export_${h.handleId}_${Date.now()}.geojson`);
+              jsonPath = tempJson;
+              await ctx.gdal.executeOgr2Ogr(
+                ["-f", "GeoJSON", "-limit", String(MAX_WEB_EXPORT_FEATURES), jsonPath, h.resolvedPath],
+                { signal: ctx.signal },
+              );
             }
-            const parsed = JSON.parse(await readFile(jsonPath, "utf8")) as { features?: RenderableGeoJsonLayer["features"] };
-            renderLayers.push({ handleId: h.handleId, features: Array.isArray(parsed.features) ? parsed.features : [] });
+            const outStat = await stat(jsonPath).catch(() => null);
+            if ((outStat?.size ?? 0) <= MAX_WEB_EXPORT_BYTES) {
+              const parsed = JSON.parse(await readFile(jsonPath, "utf8")) as { features?: RenderableGeoJsonLayer["features"] };
+              renderLayers.push({ handleId: h.handleId, features: Array.isArray(parsed.features) ? parsed.features : [] });
+            }
           } catch {
             // Keep exporting remaining layers
+          } finally {
+            if (tempJson) await unlink(tempJson).catch(() => undefined);
           }
         }
         const specPath = `${outputPath}.printjob.json`;

@@ -9,6 +9,8 @@ members = [
     "db-core",
     "ai-core",
     "gis-agent",
+    "harness-core",
+    "harness-runtime",
     "spatial-harness-standalone",
     "netdiag",
     "app-native",

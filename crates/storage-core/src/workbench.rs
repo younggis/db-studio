@@ -367,6 +367,7 @@ pub enum TaskKind {
     FileTransfer,
     BackupRestore,
     SpatialAnalysis,
+    HarnessRun,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -374,6 +375,8 @@ pub enum TaskKind {
 pub enum TaskStatus {
     Queued,
     Running,
+    Waiting,
+    Paused,
     Succeeded,
     Failed,
     Cancelled,
@@ -384,6 +387,8 @@ pub enum TaskStatus {
 pub struct TaskArtifact {
     pub label: String,
     pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_ref: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +415,8 @@ pub struct BackgroundTaskRecord {
     pub updated_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_ref: Option<String>,
 }
 
 pub struct TaskCenterStore {
@@ -741,6 +748,7 @@ mod tests {
             updated_at: now,
             finished_at: None,
             error: None,
+            run_ref: None,
         };
         store.save(&[task]).unwrap();
         let recovered = store.load_with_restart_recovery();
