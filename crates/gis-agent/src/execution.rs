@@ -1634,6 +1634,8 @@ impl AgentSession {
                     args: vec![
                         "-f".into(),
                         "GPKG".into(),
+                        "-nlt".into(),
+                        "PROMOTE_TO_MULTI".into(),
                         "-t_srs".into(),
                         target_crs.clone(),
                     ],
@@ -1741,6 +1743,8 @@ impl AgentSession {
                 args: vec![
                     "-f".into(),
                     driver.into(),
+                    "-nlt".into(),
+                    "PROMOTE_TO_MULTI".into(),
                     "-s_srs".into(),
                     restore.metric_crs.clone(),
                     "-t_srs".into(),

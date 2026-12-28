@@ -646,13 +646,14 @@ impl PlanningRequest {
         };
         let harness_tool_examples = r#"
 
-Spatial Harness 新工具参数样例（请严格使用这些键名）：
-- gis_split_lines: {"sourceHandle":"L1","segmentLengthMeters":1000}  仅用于投影（米制）坐标系，地理坐标系先 gis_reproject
+Spatial Harness 智能自动投影与新工具参数样例（请严格使用这些键名）：
+- 【重要】Spatial Harness 已内置 Smart Auto-CRS 自动投影中间件：对地理坐标系（EPSG:4326）执行 gis_split_lines / gis_buffer / gis_calc_geometry / gis_simplify / gis_points_along_lines / gis_create_grid 等米制工具时，后台会自动投影至最优当地 UTM 完成精确计算并自动还原坐标系，**无需手动插入 gis_reproject 或 gis_convert**（除非用户明确要求转换坐标系或导出文件）。
+- gis_split_lines: {"sourceHandle":"L1","segmentLengthMeters":1000}  直接对输入图层调用，后台自动处理米制投影
 - gis_spatial_sql: {"sourceHandle":"L1","sql":"SELECT * FROM L1 WHERE score > 50"}  SQL 用句柄 ID 引用图层
 - gis_micro_op: {"sourceHandle":"L1","spec":{"name":"评分","outputField":"score2","baseValue":0,"rules":[{"kind":"threshold_bonus","field":"score","op":"gt","threshold":50,"delta":100}]}}
 - gis_map_auto_style: {"sourceHandle":"L1","fieldName":"score","ramp":"suitability"}
 - gis_map_render_preview / gis_map_export_highres: {"sourceHandles":["L1"],"title":"专题图","dpi":300,"format":"png"}
-- gis_buffer 平端头（线端点不额外外扩，仅左右两侧 buffer）: {"sourceHandle":"T2","distanceMeters":50,"capStyle":"flat"}
+- gis_buffer 平端头（线端点不额外外扩，仅左右两侧 buffer）: {"sourceHandle":"T1","distanceMeters":50,"capStyle":"flat"}
 "#;
         let system = format!("{system}{harness_tool_examples}");
         let system = format!("{system}\n\n输出要求补充：JSON 顶层必须填写 planNote 字段（1-3 句中文，简要说明为什么这样排序/选参，不要展开逐步内部推理）。");

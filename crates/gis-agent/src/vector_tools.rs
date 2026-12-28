@@ -178,7 +178,14 @@ pub fn run_reproject(
     gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
         input_path: h.path.clone(),
         output_path: out_path.display().to_string(),
-        args: vec!["-f".into(), "GPKG".into(), "-t_srs".into(), target_crs.clone()],
+        args: vec![
+            "-f".into(),
+            "GPKG".into(),
+            "-nlt".into(),
+            "PROMOTE_TO_MULTI".into(),
+            "-t_srs".into(),
+            target_crs.clone(),
+        ],
         open_options: Vec::new(),
         gdal_bin: None,
         env: BTreeMap::new(),
@@ -1439,6 +1446,18 @@ fn split_lines_by_length(
     ))
 }
 
+fn extract_line_coord_lists(g: &Value) -> Vec<&Vec<Value>> {
+    let gtype = g.get("type").and_then(|v| v.as_str()).unwrap_or("");
+    let Some(coords) = g.get("coordinates").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    if gtype == "MultiLineString" {
+        coords.iter().filter_map(|line| line.as_array()).collect()
+    } else {
+        vec![coords]
+    }
+}
+
 pub fn run_split_lines(session: &mut AgentSession, step: &PlanStep, input: Option<&LayerHandle>) -> Result<(String, Vec<String>), String> {
     let h = ensure_input(input)?;
     if let Some(segment_length) = step.args.get("segmentLengthMeters").and_then(|v| v.as_f64()) {
@@ -1448,7 +1467,7 @@ pub fn run_split_lines(session: &mut AgentSession, step: &PlanStep, input: Optio
     let mut features = Vec::new();
     for (idx, g) in prev.geometries.into_iter().enumerate() {
         let props = prev.rows.get(idx).cloned().unwrap_or_default();
-        if let Some(coords) = g.get("coordinates").and_then(|v| v.as_array()) {
+        for coords in extract_line_coord_lists(&g) {
             for win in coords.windows(2) {
                 if win[0].is_array() && win[1].is_array() {
                     features.push(json!({
@@ -1471,7 +1490,7 @@ pub fn run_points_along_lines(session: &mut AgentSession, step: &PlanStep, input
     let mut features = Vec::new();
     for (idx, g) in prev.geometries.into_iter().enumerate() {
         let props = prev.rows.get(idx).cloned().unwrap_or_default();
-        if let Some(coords) = g.get("coordinates").and_then(|v| v.as_array()) {
+        for coords in extract_line_coord_lists(&g) {
             for win in coords.windows(2) {
                 if let (Some(a), Some(b)) = (win[0].as_array(), win[1].as_array()) {
                     if let (Some(x0), Some(y0), Some(x1), Some(y1)) = (a.first().and_then(|v| v.as_f64()), a.get(1).and_then(|v| v.as_f64()), b.first().and_then(|v| v.as_f64()), b.get(1).and_then(|v| v.as_f64())) {

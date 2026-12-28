@@ -1402,6 +1402,11 @@ pub fn gdal_vector_translate(req: &GdalVectorTranslateRequest) -> Result<()> {
     let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
     apply_runtime_env(lib, &req.env);
 
+    if let Some(parent) = std::path::Path::new(&req.output_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     let c_in = CString::new(req.input_path.as_str())
         .map_err(|_| GisCoreError::InvalidArgument("Input path contains NUL".into()))?;
     let c_out = CString::new(req.output_path.as_str())
@@ -1488,15 +1493,20 @@ pub fn gdal_vector_translate(req: &GdalVectorTranslateRequest) -> Result<()> {
             opts,
             &mut usage_err,
         );
+        // Capture last GDAL error BEFORE freeing options / closing src_ds (which may clear it).
+        let err_msg = if out_ds.is_null() {
+            cstr_to_string((lib.CPLGetLastErrorMsg)())
+        } else {
+            String::new()
+        };
         (lib.GDALVectorTranslateOptionsFree)(opts);
         (lib.GDALClose)(src_ds);
 
         if out_ds.is_null() {
-            let err = cstr_to_string((lib.CPLGetLastErrorMsg)());
-            return Err(GisCoreError::GdalError(if err.is_empty() {
+            return Err(GisCoreError::GdalError(if err_msg.is_empty() {
                 format!("GDALVectorTranslate failed (usage_error={usage_err})")
             } else {
-                err
+                err_msg
             }));
         }
         (lib.GDALClose)(out_ds);
@@ -1563,6 +1573,11 @@ pub fn gdal_raster_reclassify(req: &RasterReclassifyRequest) -> Result<RasterRec
     let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
     apply_runtime_env(lib, &req.env);
 
+    if let Some(parent) = std::path::Path::new(&req.output_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     let c_in = CString::new(req.input_path.as_str())
         .map_err(|_| GisCoreError::InvalidArgument("Input path contains NUL".into()))?;
     let c_out = CString::new(req.output_path.as_str())
@@ -1905,6 +1920,11 @@ pub fn gdal_china_crs_direct_shift(req: &ChinaCrsDirectShiftRequest) -> Result<u
     let _guard = GDAL_CONFIG_LOCK.lock().unwrap();
     apply_runtime_env(lib, &req.env);
 
+    if let Some(parent) = std::path::Path::new(&req.output_path).parent() {
+        if !parent.as_os_str().is_empty() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+    }
     let c_in = CString::new(req.input_path.as_str())
         .map_err(|_| GisCoreError::InvalidArgument("Input path contains NUL".into()))?;
     let c_out = CString::new(req.output_path.as_str())
