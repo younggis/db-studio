@@ -253,17 +253,28 @@ pub fn run_whitebox_search(step: &PlanStep) -> Result<(String, Vec<String>), Str
         .unwrap_or(15)
         .clamp(1, 40) as usize;
 
-    let mut cmd = create_hidden_command(&bin);
-    if keyword.is_empty() {
-        cmd.arg("--listtools");
-    } else {
-        cmd.arg(format!("--listtools={keyword}"));
-    }
-    let out = cmd
+    let out = create_hidden_command(&bin)
+        .arg("--listtools")
         .output()
         .map_err(|e| format!("调用 whitebox_tools --listtools 失败：{e}"))?;
     let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let tools = parse_listtools_output(&stdout);
+    let all_tools = parse_listtools_output(&stdout);
+    let kw_terms: Vec<String> = keyword
+        .split_whitespace()
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let tools: Vec<WhiteboxToolInfo> = if kw_terms.is_empty() {
+        all_tools
+    } else {
+        all_tools
+            .into_iter()
+            .filter(|t| {
+                let hay = format!("{} {}", t.name, t.description).to_ascii_lowercase();
+                kw_terms.iter().all(|term| hay.contains(term))
+            })
+            .collect()
+    };
     if tools.is_empty() {
         return Ok((
             format!(
@@ -543,5 +554,40 @@ Slope: Calculates a slope raster from an input DEM.
         assert!(!args.iter().any(|a| a.contains("System32")), "must ignore attacker output path");
         assert!(args.iter().any(|a| a == "--flat_increment=0.001"));
         assert!(args.iter().any(|a| a == "--fill_pits"));
+    }
+
+    #[test]
+    fn real_bundled_whitebox_search_and_toolparameters_work() {
+        let Some(bin) = find_whitebox_binary() else {
+            return;
+        };
+        assert!(bin.is_file(), "discovered binary must exist: {}", bin.display());
+        let step_search = PlanStep {
+            step_id: "s1".into(),
+            title: "检索填洼算子".into(),
+            tool_name: "gis_whitebox_search".into(),
+            risk: crate::RiskLevel::L1,
+            status: crate::PlanStepStatus::Pending,
+            args: serde_json::from_value(json!({"keyword": "breach", "limit": 10})).unwrap(),
+            input_handles: Vec::new(),
+            output_handle: None,
+            depends_on: Vec::new(),
+            duration_ms: None,
+            summary: None,
+            warnings: Vec::new(),
+            percent: None,
+            iteration: 0,
+            thought: None,
+            recovered: false,
+        };
+        let (summary, _) = run_whitebox_search(&step_search).expect("search breach");
+        assert!(summary.contains("BreachDepressions"), "summary={summary}");
+
+        let step_params = PlanStep {
+            args: serde_json::from_value(json!({"toolName": "BreachDepressions"})).unwrap(),
+            ..step_search
+        };
+        let (param_summary, _) = run_whitebox_search(&step_params).expect("toolparameters");
+        assert!(param_summary.contains("--dem"), "param_summary={param_summary}");
     }
 }

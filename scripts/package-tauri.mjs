@@ -99,6 +99,7 @@ if (channel === "legacy") {
 
 const nsisBundleDir = path.join(root, "src-tauri", "target", "release", "bundle", "nsis");
 if (!portableOnly) {
+  run(process.execPath, [path.join(root, "scripts", "ensure-whitebox.mjs")], root);
   // Clear prior NSIS outputs so modern/legacy never pick up a stale installer from the other channel.
   fs.rmSync(nsisBundleDir, { recursive: true, force: true });
   // The Tauri build copies `apps/tauri-sidecar/dist/bundle` into this staging
@@ -132,7 +133,7 @@ if (!portableOnly) {
 }
 
 const files = ["db-studio-desktop.exe"];
-const directories = ["gdal", "sidecar"];
+const directories = ["gdal", "whitebox", "sidecar"];
 if (channel === "legacy") directories.push("webview2-runtime");
 for (const name of files) {
   requireFile(path.join(release, name), `Run the ${channel} build first.`);

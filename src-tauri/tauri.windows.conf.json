@@ -1,7 +1,8 @@
 {
   "bundle": {
     "resources": {
-      "../apps/desktop/resources/gdal": "gdal"
+      "../apps/desktop/resources/gdal": "gdal",
+      "../apps/desktop/resources/whitebox": "whitebox"
     }
   }
 }

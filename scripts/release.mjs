@@ -158,7 +158,12 @@ function buildWebChannel(channel, outDir) {
   summarizeDir(outDir);
 }
 
+function ensureWhiteboxStaged() {
+  runCmd(process.execPath, [path.join(root, "scripts", "ensure-whitebox.mjs")]);
+}
+
 function buildRustTest() {
+  ensureWhiteboxStaged();
   runCmd("cargo", ["build", "--manifest-path", path.join(root, "crates", "Cargo.toml"), "-p", "app-native"]);
   const outDir = TARGETS["rust-test"].outDir;
   resetDir(outDir);
@@ -185,6 +190,7 @@ function buildRustTest() {
 }
 
 function buildRustRelease() {
+  ensureWhiteboxStaged();
   const version = readAppVersion();
   runCmd("cargo", ["build", "--release", "--manifest-path", path.join(root, "crates", "Cargo.toml"), "-p", "app-native"]);
   const srcExe = path.join(root, "crates", "target", "release", "db-studio-next.exe");
@@ -235,11 +241,12 @@ function buildRustRelease() {
 }
 
 function buildHarnessStandalone() {
-  runPnpm(["run", "package:gis-agent"]);
-  const srcDir = path.join(root, "release-gis-agent");
   const outDir = TARGETS["harness-standalone"].outDir;
   resetDir(outDir);
-  copyDirContents(srcDir, outDir);
+  const pnpmCmd = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+  runCmd(pnpmCmd, ["run", "package:gis-agent"], {
+    env: { GIS_AGENT_RELEASE_DIR: outDir },
+  });
   summarizeDir(outDir);
 }
 

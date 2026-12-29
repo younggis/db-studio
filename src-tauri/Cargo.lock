@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "db-studio-desktop"
-version = "0.1.68"
+version = "0.1.69"
 dependencies = [
  "ai-core",
  "chrono",

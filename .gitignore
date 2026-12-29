@@ -53,4 +53,5 @@ release-native/
 apps/gis-agent-standalone/dist/
 
 apps/tauri-sidecar/dist/bundle-legacy/
+apps/desktop/resources/whitebox/
 .acl-recovery/

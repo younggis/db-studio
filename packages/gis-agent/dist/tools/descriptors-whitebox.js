@@ -166,13 +166,19 @@ export function appendWhiteboxTools(tools) {
             }
             const keyword = (optionalString(args, "keyword") ?? optionalString(args, "query") ?? "").trim();
             const limit = Math.min(40, Math.max(1, Math.round(optionalNumber(args, "limit") ?? 15)));
-            const cliArg = keyword ? `--listtools=${keyword}` : "--listtools";
-            const { stdout } = await execFileAsync(bin, [cliArg], {
+            const { stdout } = await execFileAsync(bin, ["--listtools"], {
                 windowsHide: true,
                 timeout: 30_000,
                 maxBuffer: 4 * 1024 * 1024,
             });
-            const matches = parseListTools(stdout);
+            const allTools = parseListTools(stdout);
+            const terms = keyword.toLowerCase().split(/\s+/).filter(Boolean);
+            const matches = terms.length === 0
+                ? allTools
+                : allTools.filter((t) => {
+                    const hay = `${t.name} ${t.description}`.toLowerCase();
+                    return terms.every((term) => hay.includes(term));
+                });
             if (matches.length === 0) {
                 return {
                     summary: `未找到匹配关键词「${keyword}」的 WhiteboxTools 算子（可尝试英文关键词如 slope / watershed / breach / flow / lidar / curvature）。`,
