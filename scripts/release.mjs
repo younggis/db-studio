@@ -102,8 +102,21 @@ function sha256File(file) {
   return createHash("sha256").update(fs.readFileSync(file)).digest("hex").toUpperCase();
 }
 
+function ensureMediumIntegrity(dir) {
+  if (process.platform !== "win32" || !dir || !fs.existsSync(dir)) return;
+  try {
+    spawnSync("icacls", [dir, "/setintegritylevel", "(OI)(CI)Medium", "/T", "/C", "/Q"], {
+      stdio: "ignore",
+    });
+  } catch {
+    // Best-effort: ignored if running inside a restricted sandbox.
+  }
+}
+
 function summarizeDir(dir) {
   if (!dir || !fs.existsSync(dir)) return;
+  ensureMediumIntegrity(releaseRoot);
+  ensureMediumIntegrity(dir);
   console.log(`\n[交付产物] ${dir}`);
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, entry.name);
@@ -153,6 +166,21 @@ function buildRustTest() {
   if (fs.existsSync(exe)) {
     fs.copyFileSync(exe, path.join(outDir, "db-studio-next.exe"));
   }
+  const gdalCandidates = [
+    path.join(root, "apps", "desktop", "resources", "gdal"),
+    path.join(root, "src-tauri", "gdal"),
+  ];
+  const gdalSrc = gdalCandidates.find((p) => fs.existsSync(p));
+  if (gdalSrc) {
+    fs.cpSync(gdalSrc, path.join(outDir, "gdal"), { recursive: true, force: true });
+  }
+  const wbSrc = [
+    path.join(root, "apps", "desktop", "resources", "whitebox"),
+    path.join(root, "src-tauri", "whitebox"),
+  ].find((p) => fs.existsSync(p));
+  if (wbSrc) {
+    fs.cpSync(wbSrc, path.join(outDir, "whitebox"), { recursive: true, force: true });
+  }
   summarizeDir(outDir);
 }
 
@@ -172,12 +200,22 @@ function buildRustRelease() {
   fs.copyFileSync(srcExe, path.join(bundleDir, "db-studio-next.exe"));
   // Stage bundled GDAL runtime next to db-studio-next.exe when present
   const gdalCandidates = [
+    path.join(root, "apps", "desktop", "resources", "gdal"),
     path.join(root, "src-tauri", "gdal"),
     path.join(root, "src-tauri", "target", "release", "gdal"),
   ];
   const gdalSrc = gdalCandidates.find((p) => fs.existsSync(p));
   if (gdalSrc) {
     fs.cpSync(gdalSrc, path.join(bundleDir, "gdal"), { recursive: true, force: true });
+  } else {
+    console.warn("[warn] 未找到内置 GDAL 运行时目录，Spatial Harness 将依赖系统 PATH 中的 GDAL。");
+  }
+  const wbSrc = [
+    path.join(root, "apps", "desktop", "resources", "whitebox"),
+    path.join(root, "src-tauri", "whitebox"),
+  ].find((p) => fs.existsSync(p));
+  if (wbSrc) {
+    fs.cpSync(wbSrc, path.join(bundleDir, "whitebox"), { recursive: true, force: true });
   }
   fs.writeFileSync(
     path.join(bundleDir, "README.txt"),

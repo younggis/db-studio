@@ -20,6 +20,7 @@ mod harness_panel;
 mod icons;
 mod map_editor;
 mod map_view;
+mod markdown_ui;
 mod netdiag_workspace;
 mod print_layout;
 mod remote_terminal;
@@ -299,6 +300,12 @@ enum BgEvent {
     GisEditWriteBackDone(Result<db_core::spatial_edit::WriteBackLayerDiffResult, String>),
     GisMigrateDatabasesLoaded { conn_id: String, databases: Result<Vec<String>, String> },
     GisAgentModelPlanDone { prompt: String, run_id: String, result: Result<gis_agent::ModelPlanDraft, String> },
+    GisAgentReactModelTurnDone {
+        run_id: String,
+        iteration: usize,
+        result: Result<ai_core::AgentTurnResponse, String>,
+        unsupported_tools: bool,
+    },
     AgentPreviewLoaded {
         seq: u64,
         layers: Vec<MapLayer>,
@@ -307,6 +314,10 @@ enum BgEvent {
         loaded_key: String,
     },
     AgentStepDone {
+        session: Box<AgentSession>,
+        handle_key: String,
+    },
+    AgentReactStepDone {
         session: Box<AgentSession>,
         handle_key: String,
     },
@@ -2333,6 +2344,95 @@ impl DbStudioNextApp {
                         && (!self.agent_session.running || paused_at_checkpoint)
                     {
                         self.refresh_agent_preview();
+                    }
+                }
+                BgEvent::AgentReactStepDone { session, handle_key } => {
+                    self.agent_step_running = false;
+                    if session.run_id != self.agent_session.run_id || !self.agent_session.running {
+                        continue;
+                    }
+                    let mut prev_keys: Vec<String> = self
+                        .agent_session
+                        .handles
+                        .values()
+                        .map(|h| format!("{}:{}", h.id, h.path))
+                        .collect();
+                    prev_keys.sort();
+                    let prev_handle_key = prev_keys.join("|");
+                    let preserved_preview_logs: Vec<String> = self
+                        .agent_session
+                        .logs
+                        .iter()
+                        .filter(|l| l.contains("[PREVIEW]"))
+                        .cloned()
+                        .collect();
+                    self.agent_session = *session;
+                    for pl in preserved_preview_logs {
+                        if !self.agent_session.logs.contains(&pl) {
+                            self.agent_session.logs.push(pl);
+                        }
+                    }
+                    save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+                    if handle_key != prev_handle_key {
+                        self.refresh_agent_preview();
+                    }
+                    if self.agent_session.running && self.agent_session.react.active {
+                        self.advance_gis_agent_react();
+                    } else if !self.agent_session.running {
+                        if let Some(started) = self.agent_run_started_at.take() {
+                            self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                    }
+                }
+                BgEvent::GisAgentReactModelTurnDone { run_id, iteration: _, result, unsupported_tools } => {
+                    self.agent_model_planning = false;
+                    if !self.agent_session.running
+                        || !self.agent_session.react.active
+                        || self.agent_session.run_id.as_ref() != Some(&run_id)
+                    {
+                        // Run was stopped while the model call was in flight.
+                    } else if unsupported_tools {
+                        self.agent_session.switch_react_to_json_fallback(&run_id);
+                        self.advance_gis_agent_react();
+                    } else {
+                        match result {
+                            Ok(response) => {
+                                match self.agent_session.accept_react_model_turn(&run_id, response) {
+                                    Ok(()) => {
+                                        save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+                                        if self.agent_session.running {
+                                            self.advance_gis_agent_react();
+                                        } else {
+                                            if let Some(started) = self.agent_run_started_at.take() {
+                                                self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                                            }
+                                            self.agent_last_error = None;
+                                            self.refresh_agent_preview();
+                                        }
+                                        self.agent_timeline_open = true;
+                                        self.agent_console_open = true;
+                                    }
+                                    Err(e) => {
+                                        self.agent_session.running = false;
+                                        if let Some(started) = self.agent_run_started_at.take() {
+                                            self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                                        }
+                                        self.agent_last_error = Some(format!("模型推理结果无效：{e}"));
+                                        self.agent_session.logs.push(format!("[ERROR] 模型推理结果无效：{e}"));
+                                        self.push_toast(ToastKind::Warning, format!("模型推理结果无效：{e}"));
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                self.agent_session.running = false;
+                                if let Some(started) = self.agent_run_started_at.take() {
+                                    self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                                }
+                                self.agent_last_error = Some(format!("模型调用失败：{e}"));
+                                self.agent_session.logs.push(format!("[ERROR] 模型调用失败：{e}"));
+                                self.push_toast(ToastKind::Warning, format!("模型调用失败：{e}"));
+                            }
+                        }
                     }
                 }
                 BgEvent::GisAgentModelPlanDone { prompt, run_id, result } => {
@@ -16831,6 +16931,143 @@ impl DbStudioNextApp {
         });
     }
 
+    fn advance_gis_agent_react(&mut self) {
+        if self.agent_step_running
+            || self.agent_model_planning
+            || !self.agent_session.running
+            || !self.agent_session.react.active
+        {
+            return;
+        }
+        let poll = self
+            .agent_session
+            .poll_react(gis_agent::host::ExecutionHost::files(self.agent_auto_approve, false));
+        match poll {
+            gis_agent::react_loop::ReactPoll::NeedModelTurn {
+                run_id,
+                iteration,
+                messages,
+                tools,
+                json_fallback_mode: _,
+            } => {
+                match ModelHost::embedded(&self.ai_settings, None) {
+                    Ok(Some(host)) => {
+                        self.agent_model_planning = true;
+                        let tx = self.tx.clone();
+                        self.rt.spawn(async move {
+                            match host.react_turn(&messages, &tools).await {
+                                Ok(resp) => {
+                                    let _ = tx.send(BgEvent::GisAgentReactModelTurnDone {
+                                        run_id,
+                                        iteration,
+                                        result: Ok(resp),
+                                        unsupported_tools: false,
+                                    });
+                                }
+                                Err(ai_core::AiError::UnsupportedTools(msg)) => {
+                                    let _ = tx.send(BgEvent::GisAgentReactModelTurnDone {
+                                        run_id,
+                                        iteration,
+                                        result: Err(msg),
+                                        unsupported_tools: true,
+                                    });
+                                }
+                                Err(err) => {
+                                    let _ = tx.send(BgEvent::GisAgentReactModelTurnDone {
+                                        run_id,
+                                        iteration,
+                                        result: Err(err.to_string()),
+                                        unsupported_tools: false,
+                                    });
+                                }
+                            }
+                        });
+                    }
+                    Ok(None) => {
+                        self.agent_session.running = false;
+                        if let Some(started) = self.agent_run_started_at.take() {
+                            self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                        self.agent_last_error = Some("未检测到可用 AI 对话模型，ReAct 循环已停止。".into());
+                    }
+                    Err(e) => {
+                        self.agent_session.running = false;
+                        if let Some(started) = self.agent_run_started_at.take() {
+                            self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                        }
+                        self.agent_last_error = Some(e);
+                    }
+                }
+            }
+            gis_agent::react_loop::ReactPoll::NeedToolStep {
+                run_id: _,
+                step_index,
+            } => {
+                self.agent_step_running = true;
+                let auto = self.agent_auto_approve;
+                let auth = self.gis_auth_authorized_db.clone();
+                let needs_database = self
+                    .agent_session
+                    .plan
+                    .get(step_index)
+                    .map(|step| gis_agent::host::requires_database(&step.tool_name))
+                    .unwrap_or(false);
+                let connection = auth.as_ref().filter(|_| needs_database).and_then(|(id, _, _)| {
+                    self.connections.iter().find(|profile| &profile.id == id).cloned()
+                });
+                let mut session = self.agent_session.clone();
+                let tx = self.tx.clone();
+                std::thread::spawn(move || {
+                    let executor = |tool: &str,
+                                    args: &serde_json::Map<String, Value>,
+                                    session: &AgentSession|
+                     -> Result<gis_agent::DbToolResult, String> {
+                        execute_gis_db_tool(tool, args, session, connection.as_slice(), auth.as_ref())
+                    };
+                    session.execute_react_step(
+                        step_index,
+                        gis_agent::host::ExecutionHost {
+                            policy: gis_agent::host::ApprovalPolicy::from_flags(auto, false),
+                            database: Some(&executor),
+                        },
+                    );
+                    let mut keys: Vec<String> = session
+                        .handles
+                        .values()
+                        .map(|h| format!("{}:{}", h.id, h.path))
+                        .collect();
+                    keys.sort();
+                    let handle_key = keys.join("|");
+                    let _ = tx.send(BgEvent::AgentReactStepDone {
+                        session: Box::new(session),
+                        handle_key,
+                    });
+                });
+            }
+            gis_agent::react_loop::ReactPoll::WaitingApproval => {
+                save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+                self.refresh_agent_preview();
+            }
+            gis_agent::react_loop::ReactPoll::Completed { .. } => {
+                if let Some(started) = self.agent_run_started_at.take() {
+                    self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                }
+                self.agent_last_error = None;
+                save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+                self.refresh_agent_preview();
+            }
+            gis_agent::react_loop::ReactPoll::Exhausted { reason } => {
+                if let Some(started) = self.agent_run_started_at.take() {
+                    self.agent_run_elapsed_ms = Some(started.elapsed().as_millis() as u64);
+                }
+                self.agent_last_error = Some(reason);
+                save_agent_state(&self.store, self.agent_auto_approve, &self.agent_session);
+                self.refresh_agent_preview();
+            }
+            gis_agent::react_loop::ReactPoll::NotReact => {}
+        }
+    }
+
     fn render_gis_agent_body(&mut self, ui: &mut egui::Ui) {
         let dark = self.dark_mode;
         let accent = if dark { BRAND_SKY_DARK } else { BRAND_SKY };
@@ -18048,7 +18285,11 @@ impl DbStudioNextApp {
                             ui.horizontal(|ui| {
                                 ui.add(egui::TextEdit::singleline(&mut self.agent_steer_text).desired_width((dw - 110.0).max(120.0)).hint_text("运行中纠偏指令（如：先只抽样 1000 条测试入库）"));
                                 if ui.small_button("纠偏").on_hover_text("向运行中的任务发送纠偏指令").clicked() {
-                                    self.agent_session.steer(&self.agent_steer_text);
+                                    if self.agent_session.react.active {
+                                        self.agent_session.steer_react(&self.agent_steer_text);
+                                    } else {
+                                        self.agent_session.steer(&self.agent_steer_text);
+                                    }
                                     self.agent_steer_text.clear();
                                 }
                             });
@@ -18137,7 +18378,7 @@ impl DbStudioNextApp {
                         .count();
                     let failed_step = plan_snapshot
                         .iter()
-                        .find(|s| s.status == PlanStepStatus::Failed);
+                        .find(|s| s.status == PlanStepStatus::Failed && !s.recovered);
                     let active_step = plan_snapshot
                         .iter()
                         .enumerate()
@@ -18146,7 +18387,12 @@ impl DbStudioNextApp {
                         || plan_snapshot
                             .iter()
                             .any(|s| s.status == PlanStepStatus::WaitingApproval);
-                    let is_failed = self.agent_last_error.is_some() || failed_step.is_some();
+                    let react_active = self.agent_session.react.active;
+                    let react_errs = self.agent_session.react.consecutive_errors;
+                    let react_iter = self.agent_session.react.iteration;
+                    let is_failed = self.agent_last_error.is_some()
+                        || self.agent_session.react.exhausted_reason.is_some()
+                        || (!react_active && failed_step.is_some());
                     let is_aborted = !running
                         && !self.agent_model_planning
                         && !is_failed
@@ -18175,10 +18421,22 @@ impl DbStudioNextApp {
 
                     let (status_title, status_badge, status_color, card_tint, card_border) =
                         if self.agent_model_planning {
+                            let think_title = if react_active && react_errs > 0 {
+                                format!("正在根据报错自动调整方案（第 {} 次自愈）…", react_errs)
+                            } else if react_active && react_iter > 0 {
+                                format!("正在检验上一步结果并推理下一步（第 {} 轮）…", react_iter + 1)
+                            } else {
+                                "正在思考与规划执行方案…".to_string()
+                            };
+                            let think_badge = if react_active && react_errs > 0 {
+                                format!("自愈中 · {elapsed_text}")
+                            } else {
+                                format!("思考中 · {elapsed_text}")
+                            };
                             (
-                                "正在思考与规划执行方案…".to_string(),
-                                format!("思考中 · {elapsed_text}"),
-                                accent,
+                                think_title,
+                                think_badge,
+                                if react_active && react_errs > 0 { BRAND_WARN } else { accent },
                                 if dark { Color32::from_rgb(0x16, 0x22, 0x33) } else { Color32::from_rgb(0xF3, 0xF8, 0xFF) },
                                 if dark { Color32::from_rgb(0x28, 0x4B, 0x7A) } else { Color32::from_rgb(0xBF, 0xDB, 0xFE) },
                             )
@@ -18460,14 +18718,29 @@ impl DbStudioNextApp {
                                         .wrap(),
                                 );
                             } else if is_completed {
-                                let summaries: Vec<String> = plan_snapshot
-                                    .iter()
-                                    .filter_map(|s| s.summary.as_ref().map(|m| format!("• {}：{}", s.title, m)))
-                                    .collect();
-                                if !summaries.is_empty() {
+                                if let Some(final_ans) = self.agent_session.react.final_answer.as_deref().filter(|s| !s.trim().is_empty()) {
                                     ui.add_space(6.0);
-                                    for line in summaries.iter().take(4) {
-                                        ui.add(egui::Label::new(RichText::new(line).size(11.0).color(fg)).wrap());
+                                    markdown_ui::render_markdown(
+                                        ui,
+                                        final_ans,
+                                        dark,
+                                        accent,
+                                        fg,
+                                        muted,
+                                        border_col,
+                                        subtle_bg,
+                                    );
+                                } else {
+                                    let summaries: Vec<String> = plan_snapshot
+                                        .iter()
+                                        .filter(|s| s.status == PlanStepStatus::Completed)
+                                        .filter_map(|s| s.summary.as_ref().map(|m| format!("• {}：{}", s.title, m)))
+                                        .collect();
+                                    if !summaries.is_empty() {
+                                        ui.add_space(6.0);
+                                        for line in summaries.iter().take(4) {
+                                            ui.add(egui::Label::new(RichText::new(line).size(11.0).color(fg)).wrap());
+                                        }
                                     }
                                 }
                                 if self.agent_used_local_rules {
@@ -18583,10 +18856,29 @@ impl DbStudioNextApp {
                                                 ui.label(RichText::new(&step.title).strong().size(11.5).color(fg));
                                                 ui.colored_label(risk_col, RichText::new(risk_lbl).size(10.0));
                                                 ui.colored_label(status_col, RichText::new(step.status.label()).size(10.0));
+                                                if step.recovered {
+                                                    egui::Frame::new()
+                                                        .fill(if dark { Color32::from_rgb(0x2B, 0x24, 0x16) } else { Color32::from_rgb(0xFF, 0xFB, 0xEB) })
+                                                        .stroke(Stroke::new(1.0_f32, BRAND_WARN))
+                                                        .corner_radius(CornerRadius::same(6))
+                                                        .inner_margin(Margin::symmetric(5, 1))
+                                                        .show(ui, |ui| {
+                                                            ui.label(RichText::new("已自动换方案").size(9.5).color(BRAND_WARN));
+                                                        });
+                                                }
                                                 if let Some(ms) = step.duration_ms {
                                                     ui.label(RichText::new(format!("{:.2}s", ms as f64 / 1000.0)).size(10.0).color(muted));
                                                 }
                                             });
+                                            if let Some(thought) = step.thought.as_deref().filter(|t| !t.trim().is_empty()) {
+                                                let brief: String = thought.trim().chars().take(240).collect();
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(format!("思考：{brief}")).size(10.0).color(muted),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            }
                                             let inputs = step.input_handles.join(" + ");
                                             let flow = if let Some(out) = &step.output_handle {
                                                 format!("{}{}──{}──▶ {out}", inputs, if inputs.is_empty() { "" } else { " " }, step.tool_name.trim_start_matches("gis_"))
@@ -19126,34 +19418,26 @@ impl DbStudioNextApp {
                     let host = ModelHost::embedded(&self.ai_settings, None);
                     if let Err(e) = host {
                         self.push_toast(ToastKind::Warning, e);
-                    } else if let Ok(Some(host)) = host {
+                    } else if let Ok(Some(_host)) = host {
                         if self.agent_model_planning {
-                            self.push_toast(ToastKind::Info, "模型正在规划上一条指令，请稍候再试。");
+                            self.push_toast(ToastKind::Info, "模型正在推理上一轮步骤，请稍候再试。");
                         } else {
-                        match self.agent_session.begin_run(&cmd) {
-                            Ok(()) => {
-                                self.agent_prompt.clear();
-                                self.agent_run_started_at = Some(std::time::Instant::now());
-                                self.agent_run_elapsed_ms = None;
-                                self.agent_last_error = None;
-                                self.agent_used_local_rules = false;
-                                self.agent_thinking_open = true;
-                                self.agent_run_log_start = self.agent_session.logs.len();
-                                self.agent_session.logs.push("[AGENT] 正在请求已配置模型生成受控执行计划…".into());
-                                self.agent_model_planning = true;
-                                self.agent_timeline_open = true;
-                                self.agent_console_open = true;
-                                let request = self.agent_session.planning_request(&cmd);
-                                let run_id = self.agent_session.run_id.clone().unwrap_or_default();
-                                let tx = self.tx.clone();
-                                let prompt_c = cmd.clone();
-                                self.rt.spawn(async move {
-                                    let result = host.plan(request).await;
-                                    let _ = tx.send(BgEvent::GisAgentModelPlanDone { prompt: prompt_c, run_id, result });
-                                });
+                            let log_start = self.agent_session.logs.len();
+                            match self.agent_session.begin_react_run(&cmd) {
+                                Ok(()) => {
+                                    self.agent_prompt.clear();
+                                    self.agent_run_started_at = Some(std::time::Instant::now());
+                                    self.agent_run_elapsed_ms = None;
+                                    self.agent_last_error = None;
+                                    self.agent_used_local_rules = false;
+                                    self.agent_thinking_open = true;
+                                    self.agent_run_log_start = log_start;
+                                    self.agent_timeline_open = true;
+                                    self.agent_console_open = true;
+                                    self.advance_gis_agent_react();
+                                }
+                                Err(e) => self.push_toast(ToastKind::Warning, e),
                             }
-                            Err(e) => self.push_toast(ToastKind::Warning, e),
-                        }
                         }
                     } else {
                         let log_start = self.agent_session.logs.len();
@@ -19179,7 +19463,11 @@ impl DbStudioNextApp {
         if let Some((ref cp_id, ok)) = resolve_cp {
             match self.agent_session.resolve_checkpoint_by_id(&approval_run, cp_id, ok) {
                 Ok(()) => {
-                    self.step_gis_agent_plan();
+                    if self.agent_session.react.active {
+                        self.advance_gis_agent_react();
+                    } else {
+                        self.step_gis_agent_plan();
+                    }
                     preview_dirty = true;
                 }
                 Err(e) => self.push_toast(ToastKind::Warning, e),
@@ -21806,15 +22094,19 @@ impl eframe::App for DbStudioNextApp {
         if !self.agent_model_planning
             && !self.agent_step_running
             && self.agent_session.running
-            && !self.agent_session.plan.is_empty()
             && !self
                 .agent_session
                 .checkpoints
                 .iter()
                 .any(|c| c.approved.is_none())
         {
-            self.step_gis_agent_plan();
-            ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            if self.agent_session.react.active {
+                self.advance_gis_agent_react();
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            } else if !self.agent_session.plan.is_empty() {
+                self.step_gis_agent_plan();
+                ctx.request_repaint_after(std::time::Duration::from_millis(120));
+            }
         }
         if self.last_auto_tick.elapsed() >= std::time::Duration::from_secs(30) {
             self.last_auto_tick = Instant::now();

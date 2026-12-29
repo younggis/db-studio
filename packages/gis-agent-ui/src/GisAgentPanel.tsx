@@ -16,6 +16,7 @@ import type {
   GisTemplateSummary,
 } from "./transport";
 import GisAgentMapPreview, { type GisAgentMapLayer } from "./GisAgentMapPreview";
+import MarkdownView from "./MarkdownView";
 import {
   PausedOnErrorCard,
   PipelineLineageBar,
@@ -845,7 +846,11 @@ function PlanTimeline({ plan }: { plan: GisAgentUiState["plan"] }) {
               <span className="gis-agent-step-title">{step.title}</span>
               <Tag color={riskColors[step.risk] ?? "default"}>{step.risk}</Tag>
               <Tag color={status.color}>{status.label}</Tag>
+              {step.recovered ? <Tag color="warning">已自动换方案</Tag> : null}
             </div>
+            {step.thought ? (
+              <div className="gis-agent-step-args">思考：{step.thought.slice(0, 240)}</div>
+            ) : null}
             <div className="gis-agent-step-meta">
               <code>{step.toolName}</code>
               <span>{arrow}</span>
@@ -1852,7 +1857,7 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
 
   const totalSteps = state.plan.length;
   const completedSteps = state.plan.filter((step) => step.status === "completed").length;
-  const failedStep = state.plan.find((step) => step.status === "failed");
+  const failedStep = state.plan.find((step) => step.status === "failed" && !step.recovered);
   const activeStepIndex = state.plan.findIndex((step) => step.status === "running");
   const activeStep = activeStepIndex >= 0 ? state.plan[activeStepIndex] : undefined;
   const hasWaitingApproval = state.pendingCheckpoints.length > 0 || state.plan.some((step) => step.status === "waiting_approval");
@@ -2676,14 +2681,18 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
                   <div className="sh-thinking-summary is-error">
                     失败原因：{state.error ?? failedStep?.summary ?? "执行过程中出现错误，请查看实时日志控制台。"}
                   </div>
-                ) : isTaskCompleted && state.plan.some((s) => Boolean(s.summary)) ? (
+                ) : isTaskCompleted && (state.finalAnswer || state.plan.some((s) => Boolean(s.summary))) ? (
                   <div className="sh-thinking-summary is-done">
-                    {state.plan
-                      .filter((s) => Boolean(s.summary))
-                      .slice(0, 4)
-                      .map((s) => (
-                        <div key={s.stepId}>• {s.title}：{s.summary}</div>
-                      ))}
+                    {state.finalAnswer ? (
+                      <MarkdownView content={state.finalAnswer} />
+                    ) : (
+                      state.plan
+                        .filter((s) => Boolean(s.summary))
+                        .slice(0, 4)
+                        .map((s) => (
+                          <div key={s.stepId}>• {s.title}：{s.summary}</div>
+                        ))
+                    )}
                   </div>
                 ) : null}
               </section>
@@ -2783,7 +2792,7 @@ export default function GisAgentPanel({ active = true, initialOpen = false, tran
                 <span className="gis-agent-section-label">流水线模板</span>
                 <span className="gis-agent-section-count">{templates.length} 个</span>
               </div>
-              {!running && state.runId && state.plan.length > 0 && state.plan.every((step) => step.status === "completed") ? (
+              {!running && state.runId && state.plan.length > 0 && state.plan.some((step) => step.status === "completed") && state.plan.every((step) => step.status === "completed" || step.recovered) ? (
                 <div className="gis-agent-template-save">
                   <Input
                     size="small"

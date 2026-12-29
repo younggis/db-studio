@@ -141,6 +141,8 @@ export interface PlanStepSummary {
     dependsOn?: string[];
     durationMs?: number;
     summary?: string;
+    recovered?: boolean;
+    thought?: string;
 }
 export interface EditableFieldSpec {
     key: string;
@@ -248,6 +250,7 @@ export type AgentRunEvent = {
     runId: string;
     finalOutputs: DatasetHandle[];
     durationMs: number;
+    finalAnswer?: string;
     timestamp: string;
 } | {
     type: "run_aborted";

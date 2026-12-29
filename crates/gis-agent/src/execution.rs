@@ -67,6 +67,35 @@ impl AgentSession {
         self.process_plan_step_with_db(auto_approve_all, None)
     }
 
+    pub(crate) fn record_harness_turn_public(&mut self, status: &str, summary: String) {
+        self.record_harness_turn(status, summary);
+    }
+
+    pub(crate) fn execute_plan_tool_public(
+        &mut self,
+        step: &PlanStep,
+        db_executor: Option<DbToolExecutor<'_>>,
+    ) -> Result<(String, Vec<String>), String> {
+        self.execute_plan_tool(step, db_executor)
+    }
+
+    pub(crate) fn prepare_auto_crs_inputs_public(
+        &mut self,
+        step: &PlanStep,
+        to_metric: bool,
+    ) -> Option<AutoCrsRestore> {
+        self.prepare_auto_crs_inputs(step, to_metric)
+    }
+
+    pub(crate) fn finish_auto_crs_public(
+        &mut self,
+        restore: AutoCrsRestore,
+        step: &PlanStep,
+        succeeded: bool,
+    ) {
+        self.finish_auto_crs(restore, step, succeeded);
+    }
+
     /// Records one Spatial Harness turn-memory entry for the current run.
     /// `record_turn("completed", ..)` clears the active FailureFrame; a
     /// `paused_on_error` entry keeps it for the next turn to resume from.
@@ -703,10 +732,14 @@ impl AgentSession {
                                 } else {
                                     32700 + zone
                                 };
+                                let _ = std::fs::create_dir_all(&self.temp_dir);
                                 let utm_in = PathBuf::from(&self.temp_dir)
                                     .join(format!("{out_id}_utm_in.gpkg"));
                                 let utm_buf = PathBuf::from(&self.temp_dir)
                                     .join(format!("{out_id}_utm_buf.gpkg"));
+                                let _ = std::fs::remove_file(&utm_in);
+                                let _ = std::fs::remove_file(&utm_buf);
+                                let _ = std::fs::remove_file(&out_path);
                                 let reproject_in = gis_core::gdal_ffi::gdal_vector_translate(
                                     &gis_core::gdal_ffi::GdalVectorTranslateRequest {
                                         input_path: h.path.clone(),
@@ -714,6 +747,8 @@ impl AgentSession {
                                         args: vec![
                                             "-f".into(),
                                             "GPKG".into(),
+                                            "-nlt".into(),
+                                            "PROMOTE_TO_MULTI".into(),
                                             "-t_srs".into(),
                                             format!("EPSG:{utm_epsg}"),
                                         ],
@@ -750,6 +785,8 @@ impl AgentSession {
                                                     args: vec![
                                                         "-f".into(),
                                                         "GPKG".into(),
+                                                        "-nlt".into(),
+                                                        "PROMOTE_TO_MULTI".into(),
                                                         "-t_srs".into(),
                                                         "EPSG:4326".into(),
                                                     ],
@@ -1522,6 +1559,8 @@ impl AgentSession {
             "gis_minimum_bounding_box" => {
                 vector_tools::run_minimum_bounding_box(self, step, input_handle.as_ref())
             }
+            "gis_whitebox_search" => whitebox::run_whitebox_search(step),
+            "gis_whitebox_run" => whitebox::run_whitebox_tool(self, step),
             tool if requires_database(tool) => {
                 let executor = db_executor.ok_or(
                     "该写入/导出工具需要已授权的空间数据库执行器；请先通过「关联数据库」完成授权并挂载连接。",
@@ -1607,6 +1646,7 @@ impl AgentSession {
             primary_crs.clone()
         };
 
+        let _ = std::fs::create_dir_all(&self.temp_dir);
         let mut originals: Vec<(String, String, Option<String>)> = Vec::new();
         let mut scratch_files: Vec<PathBuf> = Vec::new();
         let mut reprojected_ids: Vec<String> = Vec::new();
@@ -1644,13 +1684,27 @@ impl AgentSession {
                     env: BTreeMap::new(),
                 },
             );
-            if res.is_ok() && scratch.exists() {
-                originals.push((hid.clone(), h.path.clone(), h.crs.clone()));
-                scratch_files.push(scratch.clone());
-                reprojected_ids.push(hid.clone());
-                if let Some(entry) = self.handles.get_mut(hid) {
-                    entry.path = scratch.display().to_string();
-                    entry.crs = Some(target_crs.clone());
+            match res {
+                Ok(()) if scratch.exists() => {
+                    originals.push((hid.clone(), h.path.clone(), h.crs.clone()));
+                    scratch_files.push(scratch.clone());
+                    reprojected_ids.push(hid.clone());
+                    if let Some(entry) = self.handles.get_mut(hid) {
+                        entry.path = scratch.display().to_string();
+                        entry.crs = Some(target_crs.clone());
+                    }
+                }
+                Ok(()) => {
+                    self.log(
+                        "auto-crs",
+                        format!("自动投影 {hid} 至 {target_crs} 未生成临时文件（{}）。", scratch.display()),
+                    );
+                }
+                Err(e) => {
+                    self.log(
+                        "auto-crs",
+                        format!("自动投影 {hid} 至 {target_crs} 失败：{e}"),
+                    );
                 }
             }
         }
@@ -1763,8 +1817,31 @@ impl AgentSession {
                 reprojected_out.display().to_string()
             };
             if let Some(entry) = self.handles.get_mut(out_id) {
-                entry.path = final_path;
+                entry.path = final_path.clone();
                 entry.crs = Some(target_crs.clone());
+            }
+            // Refresh harness manifest bbox & CRS so downstream steps (e.g. gis_buffer) see restored lon/lat extent.
+            if let Ok(info) = gis_core::gdal_ffi::gdal_inspect(&gis_core::gdal_ffi::GdalInspectRequest {
+                path: final_path,
+                open_options: Vec::new(),
+                gdal_bin: None,
+                env: BTreeMap::new(),
+            }) {
+                if let Some(handle_now) = self.handles.get(out_id).cloned() {
+                    let bbox = info
+                        .layers
+                        .first()
+                        .and_then(|l| l.extent.as_ref())
+                        .map(|e| [e.min_x, e.min_y, e.max_x, e.max_y]);
+                    let existing_fields = self
+                        .harness
+                        .manifests
+                        .get(out_id)
+                        .map(|m| m.fields.clone())
+                        .unwrap_or_default();
+                    let refreshed = harness::build_spatial_manifest(&handle_now, bbox, existing_fields);
+                    self.harness.upsert_manifest(refreshed);
+                }
             }
             self.log(
                 "auto-crs",
@@ -1776,7 +1853,7 @@ impl AgentSession {
     }
 }
 
-struct AutoCrsRestore {
+pub(crate) struct AutoCrsRestore {
     originals: Vec<(String, String, Option<String>)>,
     scratch_files: Vec<PathBuf>,
     restore_output_crs: Option<String>,

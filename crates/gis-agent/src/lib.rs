@@ -27,8 +27,11 @@ pub use registry::*;
 pub use planning::PlanningRequest;
 pub mod cartography;
 pub mod harness;
+pub mod react_loop;
+pub mod tool_schemas;
 pub mod micro_op;
 pub mod spatial_sql;
+pub mod whitebox;
 mod raster_tools;
 mod vector_tools;
 
@@ -117,6 +120,12 @@ pub struct PlanStep {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub percent: Option<f32>,
+    #[serde(default)]
+    pub iteration: usize,
+    #[serde(default)]
+    pub thought: Option<String>,
+    #[serde(default)]
+    pub recovered: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -277,6 +286,9 @@ pub struct AgentSession {
     /// Concise planning rationale from the latest model plan (shown in timeline).
     #[serde(default)]
     pub last_plan_note: String,
+    /// Active closed-loop ReAct runtime state (reason -> act -> observe -> self-correct).
+    #[serde(default)]
+    pub react: react_loop::ReactState,
 }
 
 /// Result returned by an injected database-tool executor (K18).
@@ -430,6 +442,9 @@ impl AgentSession {
             summary: None,
             warnings: Vec::new(),
             percent: None,
+            iteration: 0,
+            thought: None,
+            recovered: false,
         });
     }
 
@@ -1124,13 +1139,15 @@ mod tests {
     #[test]
     fn registers_all_54_gis_agent_tools() {
         let tools = all_tool_descriptors();
-        assert_eq!(tools.len(), 63);
+        assert_eq!(tools.len(), 65);
         assert!(tools.iter().any(|t| t.name == "gis_inspect"));
         assert!(tools.iter().any(|t| t.name == "gis_convert" && t.risk == RiskLevel::L3));
         assert!(tools.iter().any(|t| t.name == "gis_raster_reclassify"));
         assert!(tools.iter().any(|t| t.name == "gis_spatial_sql"));
         assert!(tools.iter().any(|t| t.name == "gis_micro_op"));
         assert!(tools.iter().any(|t| t.name == "gis_map_export_highres" && t.risk == RiskLevel::L3));
+        assert!(tools.iter().any(|t| t.name == "gis_whitebox_search" && t.risk == RiskLevel::L1));
+        assert!(tools.iter().any(|t| t.name == "gis_whitebox_run" && t.risk == RiskLevel::L2));
     }
 
     #[test]
@@ -1993,7 +2010,7 @@ mod tests {
         let _ = run_tool(&mut session, "gis_xy_to_points", AgentSession::map_args(vec![("xField", json!("lon")), ("yField", json!("lat"))]), vec![h1.id.clone()], Some("T_pts"));
         let _ = run_tool(&mut session, "gis_create_grid", AgentSession::map_args(vec![("rows", json!(2)), ("cols", json!(3))]), vec![h1.id.clone()], Some("T_grid"));
 
-        assert_eq!(implemented_tool_descriptors().len(), 63);
+        assert_eq!(implemented_tool_descriptors().len(), 65);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2240,6 +2257,9 @@ mod tests {
             summary: None,
             warnings: Vec::new(),
             percent: None,
+            iteration: 0,
+            thought: None,
+            recovered: false,
         };
         let (summary, warnings) = vector_tools::run_difference(&mut session, &step_diff).expect("run_difference");
         assert!(warnings.is_empty(), "should not fall back: {warnings:?}");
@@ -2267,6 +2287,9 @@ mod tests {
             summary: None,
             warnings: Vec::new(),
             percent: None,
+            iteration: 0,
+            thought: None,
+            recovered: false,
         };
         let (_, sym_warnings) = vector_tools::run_sym_difference(&mut session, &step_sym).expect("run_sym_difference");
         assert!(sym_warnings.is_empty(), "sym_diff should use GEOS: {sym_warnings:?}");
@@ -2292,6 +2315,9 @@ mod tests {
             summary: None,
             warnings: Vec::new(),
             percent: None,
+            iteration: 0,
+            thought: None,
+            recovered: false,
         };
         let (_, union_warnings) = vector_tools::run_union(&mut session, &step_union).expect("run_union");
         assert!(union_warnings.is_empty(), "union should use GEOS: {union_warnings:?}");
@@ -2322,6 +2348,37 @@ mod tests {
         let out_h = session.handles.get(&out_id).expect("temp output layer");
         let kept = out_h.feature_count.unwrap_or(0);
         assert!(kept > 0 && kept < 40479, "expected subset of buildings > 500m², got kept={kept}");
+    }
+
+    #[test]
+    fn real_dujiangyan_road_tab_split_1km_and_flat_buffers() {
+        let tab_path = std::path::Path::new(r"F:\tmp\都江堰\t_gis_road_dujiangyan.tab");
+        if !tab_path.exists() || gis_core::gdal_ffi::gdal(None).is_err() {
+            return;
+        }
+        let mut session = AgentSession::new();
+        let h = session.register_file(tab_path.display().to_string(), "t_gis_road_dujiangyan.tab");
+        eprintln!("REGISTERED ROAD: id={} crs={:?} count={:?} geom={:?}", h.id, h.crs, h.feature_count, h.geometry_type);
+        let steps = parse_model_plan_json(&format!(
+            r#"{{"steps":[
+                {{"title":"按1公里分段","toolName":"gis_split_lines","args":{{"sourceHandle":"{}","segmentLengthMeters":1000}},"outputHandle":"T1"}},
+                {{"title":"平端头10米缓冲","toolName":"gis_buffer","args":{{"sourceHandle":"T1","distanceMeters":10,"endCapStyle":"flat"}},"outputHandle":"T2"}}
+            ]}}"#,
+            h.id
+        ))
+        .unwrap();
+        session.begin_run("道路按1公里分段并平端头10米缓冲").unwrap();
+        session.apply_model_plan(steps).unwrap();
+        session.process_plan(true);
+        eprintln!("ROAD LOGS: {:#?}", session.logs);
+        eprintln!("ROAD PLAN: {:#?}", session.plan);
+        assert_eq!(session.plan[0].status, PlanStepStatus::Completed, "split step failed: {:?}", session.plan[0]);
+        assert_eq!(session.plan[1].status, PlanStepStatus::Completed, "buffer step failed: {:?}", session.plan[1]);
+        assert!(
+            session.plan[1].warnings.is_empty(),
+            "gis_buffer should use exact UTM metric reprojection with zero fallback warnings, got: {:?}",
+            session.plan[1].warnings
+        );
     }
 
     #[test]

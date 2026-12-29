@@ -56,6 +56,8 @@ interface RunState {
         signature: string;
         issueCount: number;
     }>;
+    failedCallFingerprints: Set<string>;
+    consecutiveErrors: number;
     pauseRequested: boolean;
     pauseCheckpointId?: string;
     activeStepId?: string;

@@ -130,6 +130,9 @@ impl AgentSession {
                 summary: None,
                 warnings: Vec::new(),
                 percent: None,
+                iteration: 0,
+                thought: None,
+                recovered: false,
             });
         }
         self.log("agent", format!("运行流水线模板：{}", tpl.name));

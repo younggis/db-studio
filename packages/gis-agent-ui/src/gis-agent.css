@@ -2882,3 +2882,71 @@
     left: 100%;
   }
 }
+
+
+/* Lightweight Markdown rendering for Spatial Harness final answer */
+.sh-md-view {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ga-text);
+}
+.sh-md-h {
+  font-weight: 600;
+  color: var(--ga-text);
+  margin-top: 4px;
+}
+.sh-md-h1 { font-size: 14px; }
+.sh-md-h2 { font-size: 13px; }
+.sh-md-h3, .sh-md-h4 { font-size: 12px; }
+.sh-md-p { margin: 0; }
+.sh-md-hr {
+  border: none;
+  border-top: 1px solid var(--ga-border);
+  margin: 4px 0;
+}
+.sh-md-ul, .sh-md-ol {
+  margin: 0;
+  padding-left: 18px;
+}
+.sh-md-ul li, .sh-md-ol li {
+  margin: 2px 0;
+}
+.sh-md-quote {
+  margin: 2px 0;
+  padding: 5px 9px;
+  border-left: 3px solid #3b82f6;
+  border-radius: 4px;
+  background: var(--ga-subtle);
+  color: var(--ga-text-2);
+  font-size: 11.5px;
+}
+.sh-md-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+.sh-md-table-wrap {
+  overflow-x: auto;
+  margin: 3px 0;
+}
+.sh-md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.sh-md-table th,
+.sh-md-table td {
+  padding: 4px 8px;
+  border: 1px solid var(--ga-border);
+  text-align: left;
+}
+.sh-md-table th {
+  background: var(--ga-subtle);
+  font-weight: 600;
+}

@@ -19,6 +19,7 @@ fn gdal_inspect_layer(path: &str) -> Result<gis_core::gdal_ffi::NativeInspectRes
 
 fn temp_output(session: &AgentSession, step: &PlanStep, ext: &str) -> Result<(String, PathBuf), String> {
     let out_id = step.output_handle.clone().ok_or("缺少输出句柄")?;
+    let _ = std::fs::create_dir_all(&session.temp_dir);
     let out_path = PathBuf::from(&session.temp_dir).join(format!("{out_id}.{ext}"));
     Ok((out_id, out_path))
 }
@@ -175,6 +176,7 @@ pub fn run_reproject(
         .trim()
         .to_string();
     let (out_id, out_path) = temp_output(session, step, "gpkg")?;
+    let _ = std::fs::remove_file(&out_path);
     gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
         input_path: h.path.clone(),
         output_path: out_path.display().to_string(),
@@ -218,6 +220,7 @@ pub fn run_define_projection(
         .trim()
         .to_string();
     let (out_id, out_path) = temp_output(session, step, "gpkg")?;
+    let _ = std::fs::remove_file(&out_path);
     gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
         input_path: h.path.clone(),
         output_path: out_path.display().to_string(),
@@ -245,6 +248,7 @@ pub fn run_multipart_to_singlepart(
 ) -> Result<(String, Vec<String>), String> {
     let h = ensure_input(input)?;
     let (out_id, out_path) = temp_output(session, step, "gpkg")?;
+    let _ = std::fs::remove_file(&out_path);
     gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
         input_path: h.path.clone(),
         output_path: out_path.display().to_string(),
@@ -320,6 +324,7 @@ pub fn run_dissolve(
         format!("SELECT ST_Union(geometry) AS geom FROM \"{lyr}\"")
     };
     let (out_id, out_path) = temp_output(session, step, "gpkg")?;
+    let _ = std::fs::remove_file(&out_path);
     gis_core::gdal_ffi::gdal_vector_translate(&gis_core::gdal_ffi::GdalVectorTranslateRequest {
         input_path: h.path.clone(),
         output_path: out_path.display().to_string(),

@@ -59,6 +59,7 @@ export interface GisAgentUiState {
   turnHistory: Array<{ turnId: string; summary: string; activeHandles: string[] }>;
   error?: string;
   lastMessage?: string;
+  finalAnswer?: string;
 }
 
 export function createInitialGisAgentState(): GisAgentUiState {
@@ -95,6 +96,7 @@ export function reduceGisAgentEvent(state: GisAgentUiState, event: AgentRunEvent
         running: true,
         error: undefined,
         lastMessage: undefined,
+        finalAnswer: undefined,
         plan: [],
         logs: [],
         logSequence: 0,
@@ -192,6 +194,7 @@ export function reduceGisAgentEvent(state: GisAgentUiState, event: AgentRunEvent
         finalOutputs: event.finalOutputs,
         pendingCheckpoints: [],
         lastMessage: `运行完成（${event.finalOutputs.length} 个临时产出）`,
+        ...(event.finalAnswer ? { finalAnswer: event.finalAnswer } : {}),
       };
     case "run_aborted":
       return {

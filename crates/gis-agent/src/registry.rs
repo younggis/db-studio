@@ -406,6 +406,20 @@ pub fn tool_registry() -> &'static [GisToolDescriptor] {
             description:
                 "基于 PrintJobSpec 导出带底图、图例、比例尺与指北针的高清专题图（PNG/PDF/SVG）",
         },
+        GisToolDescriptor {
+            name: "gis_whitebox_search",
+            category: Raster,
+            risk: L1,
+            description:
+                "按需检索 WhiteboxTools 440+ 专业算子（水文/地形/LiDAR/遥感）并查询参数定义",
+        },
+        GisToolDescriptor {
+            name: "gis_whitebox_run",
+            category: Raster,
+            risk: L2,
+            description:
+                "在工作集沙箱内受控执行 WhiteboxTools 算子（自动解析图层句柄并产出 T* 临时图层）",
+        },
     ]
 }
 
@@ -443,6 +457,7 @@ pub fn tool_produces_output(tool: &str) -> bool {
             | "gis_multipart_to_singlepart"
             | "gis_raster_reclassify"
             | "gis_raster_terrain"
+            | "gis_whitebox_run"
             | "gis_raster_contour"
             | "gis_vector_to_raster"
             | "gis_raster_resample"

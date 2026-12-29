@@ -25,6 +25,7 @@ impl AgentSession {
             steering_history: Vec::new(),
             harness: harness::SpatialHarnessState::default(),
             last_plan_note: String::new(),
+            react: react_loop::ReactState::default(),
         }
     }
 
@@ -222,6 +223,7 @@ impl AgentSession {
             return Err("请输入 GIS 指令。".into());
         }
         self.last_plan_note.clear();
+        self.react = react_loop::ReactState::default();
         self.plan.clear();
         self.checkpoints.clear();
         self.approved_steps.clear();
@@ -258,6 +260,8 @@ impl AgentSession {
         self.running = false;
         self.paused = false;
         self.pause_requested = false;
+        self.react.active = false;
+        self.react.pending_calls.clear();
         self.checkpoints.clear();
         self.approved_steps.clear();
         for step in &mut self.plan {

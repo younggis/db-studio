@@ -14,6 +14,8 @@ pub enum AiError {
     Http(#[from] reqwest::Error),
     #[error("Configuration error: {0}")]
     Config(String),
+    #[error("Model does not support native tool calling: {0}")]
+    UnsupportedTools(String),
     #[error("API error ({status}): {body}")]
     Api { status: u16, body: String },
 }
@@ -145,6 +147,223 @@ pub async fn chat_completion(
         .unwrap_or("")
         .to_string();
     Ok(content)
+}
+
+fn default_function_type() -> String {
+    "function".to_string()
+}
+
+/// OpenAI-compatible function tool schema definition.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolFunctionDef {
+    pub name: String,
+    pub description: String,
+    pub parameters: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolCallFunction {
+    pub name: String,
+    pub arguments: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ToolCall {
+    pub id: String,
+    #[serde(rename = "type", default = "default_function_type")]
+    pub call_type: String,
+    pub function: ToolCallFunction,
+}
+
+/// Multi-turn ReAct conversation message supporting system/user/assistant/tool roles
+/// plus optional `reasoning_content` (DeepSeek R1/V3/V4, Qwen3) and `tool_calls`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentChatMessage {
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<ToolCall>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call_id: Option<String>,
+}
+
+impl AgentChatMessage {
+    pub fn system(content: impl Into<String>) -> Self {
+        Self {
+            role: "system".into(),
+            content: Some(content.into()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            role: "user".into(),
+            content: Some(content.into()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: None,
+        }
+    }
+
+    pub fn assistant(
+        content: Option<String>,
+        reasoning_content: Option<String>,
+        tool_calls: Vec<ToolCall>,
+    ) -> Self {
+        Self {
+            role: "assistant".into(),
+            content,
+            reasoning_content,
+            tool_calls: if tool_calls.is_empty() {
+                None
+            } else {
+                Some(tool_calls)
+            },
+            tool_call_id: None,
+        }
+    }
+
+    pub fn tool_result(tool_call_id: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            role: "tool".into(),
+            content: Some(content.into()),
+            reasoning_content: None,
+            tool_calls: None,
+            tool_call_id: Some(tool_call_id.into()),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct AgentTurnResponse {
+    pub content: String,
+    pub reasoning_content: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+}
+
+fn looks_like_unsupported_tools(status: u16, body: &str) -> bool {
+    if status != 400 && status != 422 && status != 501 {
+        return false;
+    }
+    let lower = body.to_ascii_lowercase();
+    (lower.contains("tool") || lower.contains("function"))
+        && (lower.contains("not support")
+            || lower.contains("unsupported")
+            || lower.contains("does not support")
+            || lower.contains("not allowed")
+            || lower.contains("unrecognized request argument"))
+}
+
+/// Calls an OpenAI-compatible `/chat/completions` endpoint with native `tools` support
+/// and parses `tool_calls` plus optional `reasoning_content` (DeepSeek / Qwen3).
+pub async fn chat_completion_with_tools(
+    settings: &AiModelSettings,
+    messages: &[AgentChatMessage],
+    tools: &[ToolFunctionDef],
+) -> Result<AgentTurnResponse> {
+    if settings.api_key.trim().is_empty() {
+        return Err(AiError::Config("API Key is not configured.".into()));
+    }
+    let base = settings.base_url.trim_end_matches('/');
+    let url = format!("{base}/chat/completions");
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(settings.timeout_ms.max(15_000)))
+        .build()?;
+
+    let mut payload = serde_json::json!({
+        "model": settings.model,
+        "messages": messages,
+        "temperature": settings.temperature,
+        "max_tokens": settings.max_output_tokens.max(1024),
+    });
+    if !tools.is_empty() {
+        let wrapped: Vec<serde_json::Value> = tools
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "type": "function",
+                    "function": {
+                        "name": t.name,
+                        "description": t.description,
+                        "parameters": t.parameters,
+                    }
+                })
+            })
+            .collect();
+        payload["tools"] = serde_json::Value::Array(wrapped);
+        payload["tool_choice"] = serde_json::json!("auto");
+    }
+
+    let resp = client
+        .post(&url)
+        .bearer_auth(settings.api_key.trim())
+        .json(&payload)
+        .send()
+        .await?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        if !tools.is_empty() && looks_like_unsupported_tools(status.as_u16(), &body) {
+            return Err(AiError::UnsupportedTools(body));
+        }
+        return Err(AiError::Api {
+            status: status.as_u16(),
+            body,
+        });
+    }
+
+    let json: serde_json::Value = resp.json().await?;
+    let msg = &json["choices"][0]["message"];
+    let content = msg["content"].as_str().unwrap_or("").to_string();
+    let reasoning_content = msg["reasoning_content"]
+        .as_str()
+        .or_else(|| msg["reasoning"].as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let mut tool_calls = Vec::new();
+    if let Some(arr) = msg["tool_calls"].as_array() {
+        for (idx, tc) in arr.iter().enumerate() {
+            let name = tc["function"]["name"].as_str().unwrap_or("").trim();
+            if name.is_empty() {
+                continue;
+            }
+            let id = tc["id"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or_else(|| format!("call_{}", idx + 1));
+            let arguments = match &tc["function"]["arguments"] {
+                serde_json::Value::String(s) => s.clone(),
+                other if !other.is_null() => other.to_string(),
+                _ => "{}".to_string(),
+            };
+            tool_calls.push(ToolCall {
+                id,
+                call_type: "function".into(),
+                function: ToolCallFunction {
+                    name: name.to_string(),
+                    arguments,
+                },
+            });
+        }
+    }
+
+    Ok(AgentTurnResponse {
+        content,
+        reasoning_content,
+        tool_calls,
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -398,5 +617,105 @@ mod tests {
         let hits = retrieve_relevant_tables(&docs, "query roads geometry", 2);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].table, "roads");
+    }
+
+    #[tokio::test]
+    async fn chat_completion_with_tools_parses_tool_calls_and_reasoning() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut settings = AiModelSettings::default();
+        settings.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        settings.model = "deepseek-reasoner".into();
+        settings.api_key = "test-key".into();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let n: usize = head
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|s| s.strip_prefix("content-length: "))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut input = vec![0; n];
+            reader.read_exact(&mut input).unwrap();
+            let req: serde_json::Value = serde_json::from_slice(&input).unwrap();
+            assert_eq!(req["tool_choice"], "auto");
+            assert_eq!(req["tools"][0]["function"]["name"], "gis_inspect");
+            let body = r#"{"choices":[{"message":{"role":"assistant","reasoning_content":"先检查图层字段再决定过滤条件","content":"正在检查图层","tool_calls":[{"id":"call_1","type":"function","function":{"name":"gis_inspect","arguments":"{\"sourceHandle\":\"L1\"}"}}]}}]}"#;
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let msgs = vec![AgentChatMessage::user("检查图层 L1")];
+        let tools = vec![ToolFunctionDef {
+            name: "gis_inspect".into(),
+            description: "Inspect layer".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"sourceHandle":{"type":"string"}}}),
+        }];
+        let resp = chat_completion_with_tools(&settings, &msgs, &tools)
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.reasoning_content.as_deref(),
+            Some("先检查图层字段再决定过滤条件")
+        );
+        assert_eq!(resp.tool_calls.len(), 1);
+        assert_eq!(resp.tool_calls[0].function.name, "gis_inspect");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn chat_completion_with_tools_detects_unsupported_tools() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut settings = AiModelSettings::default();
+        settings.base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        settings.model = "legacy-model".into();
+        settings.api_key = "test-key".into();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(socket);
+            let mut head = String::new();
+            while !head.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut head).unwrap() > 0);
+            }
+            let n: usize = head
+                .to_ascii_lowercase()
+                .lines()
+                .find_map(|s| s.strip_prefix("content-length: "))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            let mut input = vec![0; n];
+            reader.read_exact(&mut input).unwrap();
+            let body = r#"{"error":{"message":"This model does not support tools"}}"#;
+            write!(
+                reader.get_mut(),
+                "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        });
+        let msgs = vec![AgentChatMessage::user("hi")];
+        let tools = vec![ToolFunctionDef {
+            name: "gis_inspect".into(),
+            description: "Inspect".into(),
+            parameters: serde_json::json!({"type":"object"}),
+        }];
+        let err = chat_completion_with_tools(&settings, &msgs, &tools)
+            .await
+            .unwrap_err();
+        assert!(matches!(err, AiError::UnsupportedTools(_)), "got {err:?}");
+        server.join().unwrap();
     }
 }

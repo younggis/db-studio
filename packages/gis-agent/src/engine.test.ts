@@ -182,7 +182,9 @@ describe("controlled GIS tool registry", () => {
     ]) {
       expect(names).toContain(required);
     }
-    expect(names).toHaveLength(63);
+    expect(names).toHaveLength(65);
+    expect(names).toContain("gis_whitebox_search");
+    expect(names).toContain("gis_whitebox_run");
     for (const forbidden of ["shell", "exec", "fs_read", "fs_write", "bash", "terminal"]) {
       expect(names).not.toContain(forbidden);
     }

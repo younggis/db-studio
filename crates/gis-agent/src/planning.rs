@@ -938,6 +938,9 @@ impl AgentSession {
                 summary: None,
                 warnings: Vec::new(),
                 percent: None,
+                iteration: 0,
+                thought: None,
+                recovered: false,
             });
         }
         if steps.is_empty() {

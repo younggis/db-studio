@@ -132,6 +132,8 @@ interface RunState {
   logs: AgentToolLog[];
   createdHandles: DatasetHandle[];
   geometryIssueCache: Map<string, { signature: string; issueCount: number }>;
+  failedCallFingerprints: Set<string>;
+  consecutiveErrors: number;
   pauseRequested: boolean;
   pauseCheckpointId?: string;
   activeStepId?: string;
@@ -299,6 +301,8 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
       logs: [],
       createdHandles: [],
       geometryIssueCache: new Map(),
+      failedCallFingerprints: new Set(),
+      consecutiveErrors: 0,
       pauseRequested: false,
       done,
       resolveDone,
@@ -360,6 +364,8 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
       logs: [],
       createdHandles: [],
       geometryIssueCache: new Map(),
+      failedCallFingerprints: new Set(),
+      consecutiveErrors: 0,
       pauseRequested: false,
       template: { template, mapping, stepIndex: 0 },
       done,
@@ -535,10 +541,10 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
         run.status = "completed";
         const turnSummary = (result.content ?? "").trim() || `完成 ${run.plan.length} 个步骤`;
         const createdIds = run.createdHandles.map((h) => h.handleId);
-        // A run that ended after a failed step is a Paused-on-Error turn: keep the
+        // A run that ended after an unrecovered failed step is a Paused-on-Error turn: keep the
         // FailureFrame so the next turn's prompt can resume from the preserved
         // handles instead of silently clearing the failure context.
-        const hadFailedStep = run.plan.some((s) => s.status === "failed");
+        const hadFailedStep = run.plan.some((s) => s.status === "failed" && !s.recovered);
         run.input.harnessMemory?.recordTurn({
           turnId: run.runId,
           userPrompt: run.input.userPrompt,
@@ -564,6 +570,7 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
           runId: run.runId,
           finalOutputs: run.createdHandles,
           durationMs: Date.now() - run.startedAt,
+          ...((result.content ?? "").trim() ? { finalAnswer: (result.content ?? "").trim() } : {}),
         });
         return;
       }
@@ -624,6 +631,31 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
       const message = `工具 '${toolName}' 不在受控 GIS 工具白名单内。`;
       this.log(run, "error", "guard", message);
       run.messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: message }) });
+      return undefined;
+    }
+    const callFingerprint = `${toolName}:${JSON.stringify(
+      Object.keys(args).sort().reduce<Record<string, unknown>>((acc, k) => {
+        acc[k] = args[k];
+        return acc;
+      }, {}),
+    )}`;
+    if (run.failedCallFingerprints.has(callFingerprint)) {
+      run.consecutiveErrors += 1;
+      const dupMsg = `[DUPLICATE_FAILED_CALL] 禁止以完全相同的参数重复调用已失败的工具 ${toolName}，请更换字段、参数、坐标系或替代工具。`;
+      this.log(run, "warn", "guard", dupMsg);
+      run.messages.push({
+        role: "tool",
+        tool_call_id: call.id,
+        content: JSON.stringify({
+          ok: false,
+          errorCode: "DUPLICATE_FAILED_CALL",
+          error: dupMsg,
+          recoveryHint: "请先用 gis_inspect / gis_preview 核对真实字段与样例值，或更换工具与参数后重试。",
+        }),
+      });
+      if (run.consecutiveErrors >= 4) {
+        throw new Error("连续自愈失败达到上限（4 次），已触发熔断并保留所有有效中间图层。");
+      }
       return undefined;
     }
     const stepId = `step-${++run.stepCounter}`;
@@ -1009,12 +1041,37 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
               event: { type: "paused_on_error", frame },
             });
             this.log(run, "warn", "guard", `Post-flight 校验未通过，已记录断点 FailureFrame：${frame.errorMessage}`, stepId);
-            // A post-flight failure is a failed step: mark it so the turn is
-            // recorded as paused_on_error instead of being cleared as completed.
+            // A post-flight failure is a failed step: mark it and feed structured error back to the model
+            // so the ReAct loop can self-correct instead of treating an empty/broken output as success.
             step.status = "failed";
             step.summary = `${outcome.summary}（Post-flight 校验未通过：${frame.errorMessage}）`;
             warnings.push(`Post-flight 校验未通过：${frame.errorMessage}`);
+            run.failedCallFingerprints.add(callFingerprint);
+            run.consecutiveErrors += 1;
             this.emitEvent({ type: "plan_updated", runId: run.runId, steps: run.plan });
+            run.messages.push({
+              role: "tool",
+              tool_call_id: call.id,
+              content: JSON.stringify({
+                ok: false,
+                errorCode: "POSTFLIGHT_VERIFY_FAILED",
+                error: frame.errorMessage,
+                summary: outcome.summary,
+                recoveryHint: "产出要素为空或未通过空间校验。请检查筛选字段/条件、先执行 gis_calc_geometry 或检查坐标系后更换方案重试。",
+              }),
+            });
+            if (run.consecutiveErrors >= 4) {
+              throw new Error("连续自愈失败达到上限（4 次），已触发熔断并保留所有有效中间图层。");
+            }
+            return step;
+          }
+        }
+      }
+      if (step.status === "completed") {
+        run.consecutiveErrors = 0;
+        for (const prev of run.plan) {
+          if (prev.status === "failed" && !prev.recovered) {
+            prev.recovered = true;
           }
         }
       }
@@ -1093,11 +1150,16 @@ export class BuiltinTsAgentEngine implements GisAgentEngine {
         });
       }
       this.log(run, "error", "agent", `工具 ${toolName} 执行失败：${message}`, stepId);
+      run.failedCallFingerprints.add(callFingerprint);
+      run.consecutiveErrors += 1;
       run.messages.push({
         role: "tool",
         tool_call_id: call.id,
         content: serializeToolError(error, message),
       });
+      if (run.consecutiveErrors >= 4) {
+        throw new Error(`连续自愈失败达到上限（4 次），最后错误：${message}`);
+      }
       return step;
     } finally {
       run.activeStepId = undefined;

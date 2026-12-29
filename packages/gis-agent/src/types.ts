@@ -144,6 +144,8 @@ export interface PlanStepSummary {
   dependsOn?: string[];
   durationMs?: number;
   summary?: string;
+  recovered?: boolean;
+  thought?: string;
 }
 
 export interface EditableFieldSpec {
@@ -226,7 +228,7 @@ export type AgentRunEvent =
     text: string;
     timestamp: string;
   }
-  | { type: "run_completed"; runId: string; finalOutputs: DatasetHandle[]; durationMs: number; timestamp: string }
+  | { type: "run_completed"; runId: string; finalOutputs: DatasetHandle[]; durationMs: number; finalAnswer?: string; timestamp: string }
   | { type: "run_aborted"; runId: string; reason: string; timestamp: string }
   | { type: "run_failed"; runId: string; error: string; recoverable: boolean; timestamp: string }
   | { type: "harness_event"; runId: string; event: import("./harness.js").HarnessEvent; timestamp: string };

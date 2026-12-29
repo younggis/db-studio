@@ -627,7 +627,159 @@ impl NativeGisAgentManager {
         let Some(host) = ModelHost::embedded(settings, requested)? else {
             return self.start_run(opts);
         };
-        self.plan_with_host(opts, &host, host.id.clone()).await
+        self.run_react_with_host(opts, &host, host.id.clone()).await
+    }
+
+    async fn run_react_with_host(
+        &self,
+        opts: &Value,
+        host: &ModelHost,
+        model_id: Option<String>,
+    ) -> Result<Value, String> {
+        let sid = opts["sessionId"].as_str().ok_or("缺少 sessionId")?;
+        let prompt = opts["prompt"]
+            .as_str()
+            .filter(|s| !s.trim().is_empty())
+            .ok_or("缺少 prompt")?;
+        let auto = opts
+            .get("autoApproveAllSteps")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let now = Utc::now().to_rfc3339();
+        let (run_id, temp, context_summary, preflight_blocked) = {
+            let slot = self.slot(sid)?;
+            let mut guard = slot.lock().map_err(|e| e.to_string())?;
+            let session = guard.as_mut().ok_or("会话已关闭")?;
+            let agent = &mut session.agent;
+            if agent.running {
+                return Err("当前运行尚未结束，请先完成审批或中止运行".into());
+            }
+            if agent.handles.is_empty() {
+                return Err("请先添加可执行的输入图层".into());
+            }
+            let context_summary = agent.harness.build_prompt_context();
+            let refs: Vec<_> = agent.harness.manifests.values().collect();
+            let preflight_blocked = evaluate_preflight_guardrails("gis_inspect", &refs)
+                .iter()
+                .any(|d| matches!(d.action, GuardrailAction::BlockWithHint));
+            agent.begin_react_run(prompt)?;
+            let run_id = agent.run_id.clone().ok_or("未生成运行 ID")?;
+            let temp = opts
+                .get("autoApproveTempSteps")
+                .and_then(Value::as_bool)
+                .unwrap_or(session.auto_approve_temp_steps);
+            (run_id, temp, context_summary, preflight_blocked)
+        };
+
+        // Drive ReAct closed-loop without holding the session lock across LLM HTTP I/O.
+        loop {
+            let poll = {
+                let slot = self.slot(sid)?;
+                let mut guard = slot.lock().map_err(|e| e.to_string())?;
+                let session = guard.as_mut().ok_or("会话已关闭")?;
+                session
+                    .agent
+                    .poll_react(gis_agent::host::ExecutionHost::files(auto, temp))
+            };
+            match poll {
+                gis_agent::react_loop::ReactPoll::NeedModelTurn {
+                    run_id: turn_run_id,
+                    messages,
+                    tools,
+                    ..
+                } => {
+                    let turn_res = host.react_turn(&messages, &tools).await;
+                    let slot = self.slot(sid)?;
+                    let mut guard = slot.lock().map_err(|e| e.to_string())?;
+                    let session = guard.as_mut().ok_or("会话已关闭")?;
+                    match turn_res {
+                        Ok(resp) => {
+                            if let Err(e) = session
+                                .agent
+                                .accept_react_model_turn(&turn_run_id, resp)
+                            {
+                                session.agent.abort_run(&e);
+                                return Err(e);
+                            }
+                        }
+                        Err(ai_core::AiError::UnsupportedTools(_)) => {
+                            if !session.agent.switch_react_to_json_fallback(&turn_run_id) {
+                                let msg = "模型不支持工具调用且降级模式已启用，停止运行。".to_string();
+                                session.agent.abort_run(&msg);
+                                return Err(msg);
+                            }
+                        }
+                        Err(err) => {
+                            let msg = err.to_string();
+                            session.agent.abort_run(&msg);
+                            return Err(msg);
+                        }
+                    }
+                }
+                gis_agent::react_loop::ReactPoll::NeedToolStep { step_index, .. } => {
+                    let slot = self.slot(sid)?;
+                    let mut guard = slot.lock().map_err(|e| e.to_string())?;
+                    let session = guard.as_mut().ok_or("会话已关闭")?;
+                    session.agent.execute_react_step(
+                        step_index,
+                        gis_agent::host::ExecutionHost::files(auto, temp),
+                    );
+                }
+                gis_agent::react_loop::ReactPoll::WaitingApproval
+                | gis_agent::react_loop::ReactPoll::Completed { .. }
+                | gis_agent::react_loop::ReactPoll::Exhausted { .. }
+                | gis_agent::react_loop::ReactPoll::NotReact => break,
+            }
+        }
+
+        let slot = self.slot(sid)?;
+        let guard = slot.lock().map_err(|e| e.to_string())?;
+        let session = guard.as_ref().ok_or("会话已关闭")?;
+        let agent = &session.agent;
+        let status = run_status(agent);
+        let all_tools = all_tool_descriptors();
+        let l3_count = all_tools.iter().filter(|t| t.risk == RiskLevel::L3).count();
+        let event = json!({
+            "id": Uuid::new_v4().to_string(),
+            "type": "run_started", "runId": run_id, "sessionId": sid,
+            "planner": "react", "planNote": agent.last_plan_note,
+            "timestamp": now,
+            "backend": "rust",
+            "prompt": prompt,
+            "toolCount": all_tools.len(),
+            "l3ToolCount": l3_count,
+            "contextPreview": context_summary.chars().take(600).collect::<String>(),
+            "preflightBlocked": preflight_blocked,
+            "planSteps": agent.plan,
+            "agentLogs": agent.logs,
+            "finalAnswer": agent.react.final_answer,
+            "planError": agent.react.exhausted_reason.as_deref().or_else(|| {
+                agent
+                    .plan
+                    .iter()
+                    .find(|s| s.status == PlanStepStatus::Failed && !s.recovered)
+                    .and_then(|s| s.summary.as_deref())
+            }),
+        });
+        let checkpoints = pending(agent);
+        let run = RunState {
+            run_id: run_id.clone(),
+            session_id: sid.to_owned(),
+            prompt: prompt.to_owned(),
+            model_id,
+            auto_approve_temp_steps: temp,
+            status: status.to_owned(),
+            events: vec![event],
+            checkpoints,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let out = serde_json::to_value(&run).map_err(|e| e.to_string())?;
+        self.runs
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(run_id, run);
+        Ok(out)
     }
 
     async fn plan_with_host(
@@ -881,7 +1033,13 @@ impl NativeGisAgentManager {
             let previous = agent.checkpoints.first().map(|cp|cp.id.clone());
             match event_type {
                 "run_paused" => agent.request_pause(),
-                "run_steered" => agent.steer(note.unwrap_or("")),
+                "run_steered" => {
+                    if agent.react.active {
+                        agent.steer_react(note.unwrap_or(""));
+                    } else {
+                        agent.steer(note.unwrap_or(""));
+                    }
+                }
                 "run_aborted" => agent.abort_run(note.unwrap_or("aborted")),
                 _ => return Err("不支持的运行操作".into()),
             }
@@ -957,13 +1115,18 @@ impl NativeGisAgentManager {
                     .filter_map(|s| agent.handles.get(s.output_handle.as_ref()?))
                     .map(public_temp)
                     .collect();
-                push(
-                    json!({"type":"run_completed","finalOutputs":outputs,"durationMs":agent.plan.iter().filter_map(|s|s.duration_ms).sum::<u64>()}),
-                );
+                push(json!({
+                    "type": "run_completed",
+                    "finalOutputs": outputs,
+                    "durationMs": agent.plan.iter().filter_map(|s| s.duration_ms).sum::<u64>(),
+                    "finalAnswer": agent.react.final_answer,
+                }));
             }
             "aborted" => push(json!({"type":"run_aborted","reason":"运行已中止"})),
             "error" => push(json!({"type":"run_failed","recoverable":true,
-                "error":agent.plan.iter().find(|s|s.status==PlanStepStatus::Failed).and_then(|s|s.summary.as_deref()).unwrap_or("执行失败")})),
+                "error":agent.react.exhausted_reason.as_deref()
+                    .or_else(|| agent.plan.iter().find(|s|s.status==PlanStepStatus::Failed && !s.recovered).and_then(|s|s.summary.as_deref()))
+                    .unwrap_or("执行失败")})),
             _ => {}
         }
         Ok(events)
@@ -1125,6 +1288,12 @@ fn run_status(agent: &AgentSession) -> &'static str {
         .any(|s| s.status == PlanStepStatus::Aborted)
     {
         "aborted"
+    } else if agent.react.active {
+        if agent.react.exhausted_reason.is_some() {
+            "error"
+        } else {
+            "completed"
+        }
     } else if agent.plan_all_completed() {
         "completed"
     } else {

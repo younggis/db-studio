@@ -137,6 +137,20 @@ impl ModelHost {
     }
 }
 
+impl ModelHost {
+    /// Executes one ReAct reasoning turn using OpenAI-compatible Tool Calling
+    /// (or plain chat completion when `tools` is empty in JSON ReAct fallback mode).
+    pub async fn react_turn(
+        &self,
+        messages: &[ai_core::AgentChatMessage],
+        tools: &[ai_core::ToolFunctionDef],
+    ) -> Result<ai_core::AgentTurnResponse, ai_core::AiError> {
+        let mut settings = self.settings.clone();
+        settings.timeout_ms = settings.timeout_ms.max(180_000);
+        ai_core::chat_completion_with_tools(&settings, messages, tools).await
+    }
+}
+
 impl PlanningHost for ModelHost {
     async fn plan(&self, request: PlanningRequest) -> Result<ModelPlanDraft, String> {
         request.request(&self.settings).await
