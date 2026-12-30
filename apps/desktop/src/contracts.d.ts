@@ -188,7 +188,7 @@ export interface DbStudioApi {
     databases(id: string): Promise<string[]>;
     openScope(id: string, database: string): Promise<string>;
     schemas(id: string): Promise<string[]>;
-    tables(id: string, schema?: string, options?: { limit?: number }): Promise<TableInfo[]>;
+    tables(id: string, schema?: string, options?: { limit?: number; search?: string }): Promise<TableInfo[]>;
     functions(id: string, schema?: string): Promise<DatabaseFunctionInfo[]>;
     columns(id: string, table: string, schema?: string): Promise<ColumnInfo[]>;
     foreignKeys(id: string, table: string, schema?: string): Promise<TableForeignKeyInfo[]>;

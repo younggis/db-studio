@@ -36,6 +36,7 @@ export declare class PostgresAdapter implements DatabaseAdapter {
     listSchemas(): Promise<string[]>;
     listTables(schema?: string, options?: {
         limit?: number;
+        search?: string;
     }): Promise<TableInfo[]>;
     listTablePartitions(table: string, schema?: string): Promise<TableInfo[]>;
     findTable(table: string, schema?: string): Promise<TableInfo | undefined>;

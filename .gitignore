@@ -24,6 +24,7 @@ apps/desktop/build/
 
 # Rust build output. The Tauri target directory is large and regenerable.
 src-tauri/target/
+src-tauri/target-legacy/
 src-tauri/gen/
 crates/target/
 packages/gis/native/*.node

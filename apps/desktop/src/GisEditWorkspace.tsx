@@ -91,6 +91,7 @@ import {
   type GisEditorState,
 } from "./gis-edit-state";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import RemoteTableSelect from "./RemoteTableSelect";
 
 export interface EditConnectionChoice {
   id: string;
@@ -1925,12 +1926,13 @@ export default function GisEditWorkspace({ connections }: GisEditWorkspaceProps)
         )}
         <div className="gx-field">
           <label>数据表</label>
-          <Select
+          <RemoteTableSelect
+            connectionId={dbTableScope.effectiveConnectionId}
+            tables={dbTables}
+            valueMode="qualified"
             value={dbSelectedTable || undefined}
             onChange={setDbSelectedTable}
-            options={dbTables.map((t) => ({ value: `${t.schema}.${t.name}`, label: `${t.schema}.${t.name}` }))}
-            showSearch
-            placeholder="选择包含空间几何列的表"
+            placeholder="选择或输入表名搜索"
           />
         </div>
         <div className="gx-field">

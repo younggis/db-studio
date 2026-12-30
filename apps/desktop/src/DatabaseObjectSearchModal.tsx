@@ -106,9 +106,11 @@ export default function DatabaseObjectSearchModal({
   const scopedSchemas = useMemo(() => scope === ALL_SCHEMAS ? allSchemas : allSchemas.includes(scope) ? [scope] : [], [allSchemas, scope]);
   const schemasKey = scopedSchemas.join("\0");
   const [objects, setObjects] = useState<ObjectSearchResult>();
+  const [remoteTables, setRemoteTables] = useState<TableInfo[]>([]);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<unknown>();
   const requestRef = useRef<AbortController | undefined>(undefined);
+  const remoteRequestRef = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     if (!open) return;
@@ -140,8 +142,43 @@ export default function DatabaseObjectSearchModal({
     return () => controller.abort();
   }, [open, connectionId, schemasKey, schemasLoading, schemasError]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const matches = useMemo(() => scoreObjects(objects?.tables ?? [], search), [objects?.tables, search]);
   const term = search.trim();
+
+  // Always run fast server-side keyword search when term >= 2 chars, even if
+  // the initial 10,000-row listing is still loading or fell just short of the cap.
+  useEffect(() => {
+    remoteRequestRef.current?.abort();
+    if (!open || term.length < 2 || !connectionId || !scopedSchemas.length) {
+      if (!term) setRemoteTables([]);
+      return;
+    }
+    const controller = new AbortController();
+    remoteRequestRef.current = controller;
+    const timer = window.setTimeout(() => {
+      fetchTablesInParallel(
+        scopedSchemas,
+        (schema) => window.dbStudio.database.tables(connectionId, schema, { limit: 200, search: term }),
+        4,
+        controller.signal,
+      ).then((result) => {
+        if (!controller.signal.aborted) setRemoteTables(result.tables);
+      }).catch(() => undefined);
+    }, 250);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [open, term, connectionId, schemasKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const mergedTables = useMemo(() => {
+    const base = objects?.tables ?? [];
+    if (!remoteTables.length) return base;
+    const seen = new Set(base.map((t) => `${t.schema}.${t.name}`));
+    const extras = remoteTables.filter((t) => !seen.has(`${t.schema}.${t.name}`));
+    return extras.length ? [...base, ...extras] : base;
+  }, [objects?.tables, remoteTables]);
+
+  const matches = useMemo(() => scoreObjects(mergedTables, search), [mergedTables, search]);
   const allFailed = !!objects?.failedSchemas.length && (objects?.tables.length ?? 0) === 0;
 
   return (

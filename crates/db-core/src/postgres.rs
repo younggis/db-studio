@@ -175,7 +175,12 @@ pub(crate) async fn connect_pg(profile: &ConnectionProfile) -> Result<Client> {
     let dbname = profile.database.as_deref().unwrap_or("postgres");
 
     let mut cfg = tokio_postgres::Config::new();
-    cfg.host(host).port(port).user(user).password(password).dbname(dbname);
+    cfg.host(host)
+        .port(port)
+        .user(user)
+        .password(password)
+        .dbname(dbname)
+        .connect_timeout(std::time::Duration::from_secs(15));
     if profile.tls_mode != TlsMode::Disable {
         cfg.ssl_mode(tokio_postgres::config::SslMode::Require);
     }
@@ -214,9 +219,9 @@ pub async fn list_schemas(profile: &ConnectionProfile) -> Result<Vec<String>> {
     let client = connect_pg(profile).await?;
     let rows = client
         .query(
-            "SELECT schema_name FROM information_schema.schemata \
-             WHERE schema_name NOT LIKE 'pg_%' AND schema_name <> 'information_schema' \
-             ORDER BY schema_name",
+            "SELECT nspname FROM pg_catalog.pg_namespace \
+             WHERE nspname NOT LIKE 'pg_%' AND nspname <> 'information_schema' \
+             ORDER BY nspname",
             &[],
         )
         .await?;
@@ -284,11 +289,88 @@ pub async fn list_tables(
     limit: usize,
 ) -> Result<Vec<TableInfo>> {
     let client = connect_pg(profile).await?;
+    // Use pg_catalog instead of information_schema.tables so huge schemas
+    // (10,000+ tables/partitions) return in milliseconds rather than stalling
+    // on per-row privilege expansion.
     let rows = client
         .query(
-            "SELECT table_name, table_type FROM information_schema.tables \
-             WHERE table_schema = $1 ORDER BY table_type, table_name LIMIT $2",
+            "SELECT c.relname AS table_name, \
+                    CASE WHEN c.relkind IN ('v', 'm') THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type \
+             FROM pg_catalog.pg_class AS c \
+             JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+               AND NOT pg_catalog.pg_is_other_temp_schema(n.oid) \
+             ORDER BY c.relkind IN ('v', 'm'), c.relname \
+             LIMIT $2",
             &[&schema, &(limit as i64)],
+        )
+        .await?;
+    let mut policies = if profile.engine == storage_core::DatabaseEngine::Greenplum {
+        greenplum_policies(&client, schema).await
+    } else {
+        Default::default()
+    };
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let ttype: String = r.get(1);
+            TableInfo {
+                schema: schema.to_string(),
+                name: r.get(0),
+                table_type: if ttype.contains("VIEW") {
+                    "view".into()
+                } else {
+                    "table".into()
+                },
+                estimated_rows: None,
+                geometry_columns: Vec::new(),
+                distribution: policies.remove(r.get::<_, &str>(0)),
+                time_series_kind: None,
+                stable_name: None,
+            }
+        })
+        .collect())
+}
+
+/// Searches tables/views in a schema directly inside PostgreSQL using
+/// case-insensitive `ILIKE` on `pg_catalog.pg_class`, ranking exact matches
+/// first, then prefix matches, then substring matches.
+pub async fn search_tables(
+    profile: &ConnectionProfile,
+    schema: &str,
+    keyword: &str,
+    limit: usize,
+) -> Result<Vec<TableInfo>> {
+    let trimmed = keyword.trim();
+    if trimmed.is_empty() {
+        return list_tables(profile, schema, limit).await;
+    }
+    let escaped = trimmed
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    let contains_pattern = format!("%{escaped}%");
+    let prefix_pattern = format!("{escaped}%");
+    let client = connect_pg(profile).await?;
+    let rows = client
+        .query(
+            "SELECT c.relname AS table_name, \
+                    CASE WHEN c.relkind IN ('v', 'm') THEN 'VIEW' ELSE 'BASE TABLE' END AS table_type \
+             FROM pg_catalog.pg_class AS c \
+             JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace \
+             WHERE n.nspname = $1 \
+               AND c.relkind IN ('r', 'p', 'v', 'm', 'f') \
+               AND NOT pg_catalog.pg_is_other_temp_schema(n.oid) \
+               AND c.relname ILIKE $2 ESCAPE '\\' \
+             ORDER BY \
+               CASE \
+                 WHEN lower(c.relname) = lower($3) THEN 0 \
+                 WHEN c.relname ILIKE $4 ESCAPE '\\' THEN 1 \
+                 ELSE 2 \
+               END, \
+               c.relname \
+             LIMIT $5",
+            &[&schema, &contains_pattern, &trimmed, &prefix_pattern, &(limit.max(1) as i64)],
         )
         .await?;
     let mut policies = if profile.engine == storage_core::DatabaseEngine::Greenplum {

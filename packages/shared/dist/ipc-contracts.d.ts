@@ -371,7 +371,8 @@ export declare const ipcArgSchemas: {
     readonly "database:query:export-geojson-temp": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodArray<z.ZodUnknown>>, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodString>], null>;
     readonly "database:query:cancel": z.ZodTuple<[z.ZodString], null>;
     readonly "database:tables": z.ZodTuple<[z.ZodString, z.ZodOptional<z.ZodString>, z.ZodOptional<z.ZodObject<{
-        limit: z.ZodNumber;
+        limit: z.ZodOptional<z.ZodNumber>;
+        search: z.ZodOptional<z.ZodString>;
     }, z.core.$strip>>], null>;
     readonly "database:functions": z.ZodTuple<[z.ZodString, z.ZodOptional<z.ZodString>], null>;
     readonly "database:columns": z.ZodTuple<[z.ZodString, z.ZodString, z.ZodOptional<z.ZodString>], null>;

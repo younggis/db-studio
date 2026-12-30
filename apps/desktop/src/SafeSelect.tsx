@@ -27,6 +27,7 @@ export interface SafeSelectProps {
   mode?: "multiple" | "tags";
   allowClear?: boolean | { clearIcon?: ReactNode };
   showSearch?: boolean | Record<string, unknown>;
+  onSearch?: (value: string) => void;
   filterOption?: boolean | ((input: string, option?: SafeSelectOption) => boolean);
   optionFilterProp?: string;
   placeholder?: ReactNode;
@@ -126,6 +127,7 @@ export function SafeSelect({
   mode,
   allowClear,
   showSearch,
+  onSearch,
   filterOption,
   placeholder,
   notFoundContent = "无数据",
@@ -164,13 +166,25 @@ export function SafeSelect({
   const filteredOptions = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return flatOptions;
-    return flatOptions.filter((opt) => {
+    const matched = flatOptions.filter((opt) => {
       if (typeof filterOption === "function") return filterOption(search, opt);
       if (filterOption === false) return true;
       const text = optionText(opt).toLowerCase();
       const val = opt.value !== undefined ? String(opt.value).toLowerCase() : "";
       return text.includes(query) || val.includes(query);
     });
+    // Rank exact matches first (matching either full label or bare table name
+    // after `schema.`), then prefix matches, then substring matches.
+    const rank = (opt: SafeSelectOption) => {
+      const text = optionText(opt).toLowerCase();
+      const dot = text.lastIndexOf(".");
+      const bare = dot >= 0 ? text.slice(dot + 1) : text;
+      const val = opt.value !== undefined ? String(opt.value).toLowerCase() : "";
+      if (bare === query || text === query || val === query) return 0;
+      if (bare.startsWith(query) || text.startsWith(query) || val.startsWith(query)) return 1;
+      return 2;
+    };
+    return [...matched].sort((a, b) => rank(a) - rank(b));
   }, [flatOptions, search, filterOption]);
 
   useLayoutEffect(() => {
@@ -185,12 +199,14 @@ export function SafeSelect({
       if (!rootRef.current?.contains(event.target as Node)) {
         setOpen(false);
         setSearch("");
+        onSearch?.("");
       }
     };
     const handleKey = (event: globalThis.KeyboardEvent) => {
       if (event.key === "Escape") {
         setOpen(false);
         setSearch("");
+        onSearch?.("");
         triggerRef.current?.focus();
       }
     };
@@ -219,6 +235,7 @@ export function SafeSelect({
     onChange?.(opt.value, opt);
     setOpen(false);
     setSearch("");
+    onSearch?.("");
     triggerRef.current?.focus();
   }
 
@@ -356,8 +373,10 @@ export function SafeSelect({
                 value={search}
                 placeholder="搜索..."
                 onChange={(e) => {
-                  setSearch(e.target.value);
+                  const next = e.target.value;
+                  setSearch(next);
                   setActiveIndex(0);
+                  onSearch?.(next);
                 }}
               />
             </div>

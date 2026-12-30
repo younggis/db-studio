@@ -6,6 +6,7 @@ import { Database } from "lucide-react";
 import { diagnoseSpatialIndex, type SpatialIndexDiagnostic } from "@db-studio/core/spatial-index-diagnostic";
 import type { ColumnInfo, DatabaseEngine, TableInfo } from "@db-studio/shared";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import RemoteTableSelect from "./RemoteTableSelect";
 
 const { Text } = Typography;
 
@@ -78,13 +79,17 @@ export default function SpatialIndexPanel({ open, onClose, connectionId, engine,
           <Select value={schema} onChange={setSchema} options={schemas.map((item) => ({ value: item, label: item }))} style={{ width: "100%" }} />
         </label>
         <Space.Compact style={{ width: "100%" }}>
-          <Select
+          <RemoteTableSelect
+            connectionId={connectionId}
+            schema={schema}
+            tables={tables}
+            tablesOnly={false}
             value={table}
             onChange={setTable}
-            placeholder="选择要诊断的表"
+            placeholder="选择或输入表名搜索"
             loading={busy}
             style={{ width: "100%" }}
-            options={tables.map((item) => ({ value: item.name, label: `${item.schema}.${item.name}` }))}
+            showTruncatedHint={false}
           />
           <Button type="primary" loading={busy} disabled={!table || !engine} onClick={() => void diagnose()}>诊断</Button>
         </Space.Compact>

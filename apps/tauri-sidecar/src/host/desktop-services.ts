@@ -2346,7 +2346,27 @@ function registerHandlers() {
             return [connection.database];
         return catalogFor(connection).listSchemas();
     });
-    ipcMain.handle("database:tables", async (_event, id, schema, options) => catalogFor(await connectionFor(id)).listTables(schema, options));
+    ipcMain.handle("database:tables", async (_event, id, schema, options) => {
+        const connection = await connectionFor(id);
+        const catalog = catalogFor(connection);
+        const search = typeof options?.search === "string" ? options.search.trim() : "";
+        if (!search) {
+            return catalog.listTables(schema, options);
+        }
+        if (connection.engine === "postgres") {
+            return catalog.listTables(schema, options);
+        }
+        // Fallback for engines whose adapter does not yet push `search` to SQL:
+        // fetch unbounded once, filter case-insensitively, then honor `limit`.
+        const all = await catalog.listTables(schema, { limit: 0 });
+        const needle = search.toLowerCase();
+        const matched = all.filter((item) =>
+            `${item.schema}.${item.name}`.toLowerCase().includes(needle)
+            || String(item.comment ?? "").toLowerCase().includes(needle),
+        );
+        const limit = typeof options?.limit === "number" && options.limit > 0 ? options.limit : matched.length;
+        return matched.slice(0, limit);
+    });
     ipcMain.handle("database:functions", async (_event, id, schema) => catalogFor(await connectionFor(id)).listFunctions(schema));
     ipcMain.handle("database:transfer-table", async (_event, sourceId, payload) => {
         const isRecord = (value) => Boolean(value && typeof value === "object" && !Array.isArray(value)

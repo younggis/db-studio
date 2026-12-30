@@ -111,6 +111,25 @@ function withMsvcLinker(env) {
   };
 }
 
+function withSccache(env) {
+  if (env.RUSTC_WRAPPER) return env;
+  const sccacheName = process.platform === "win32" ? "sccache.exe" : "sccache";
+  const pathEntries = getPathValue(env).split(path.delimiter).filter(Boolean);
+  const found = pathEntries.some((dir) => fs.existsSync(path.join(dir, sccacheName)));
+  return found ? { ...env, RUSTC_WRAPPER: "sccache" } : env;
+}
+
+/**
+ * Resolves the Cargo release output directory for a crate root, honoring
+ * `CARGO_TARGET_DIR` so `src-tauri` and `crates` can share one build cache.
+ */
+export function resolveCargoReleaseDir(manifestDir, env = process.env) {
+  const targetDir = env.CARGO_TARGET_DIR?.trim()
+    ? path.resolve(env.CARGO_TARGET_DIR.trim())
+    : path.join(manifestDir, "target");
+  return path.join(targetDir, "release");
+}
+
 export function withRustToolchain(env = process.env) {
   let resolved = { ...env };
   const nodeDir = path.dirname(process.execPath);
@@ -130,5 +149,5 @@ export function withRustToolchain(env = process.env) {
   if (prepend.length > 0) {
     resolved = setPathValue(resolved, [...prepend, ...currentEntries].join(path.delimiter));
   }
-  return withMsvcLinker(resolved);
+  return withSccache(withMsvcLinker(resolved));
 }

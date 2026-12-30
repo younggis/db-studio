@@ -11,18 +11,17 @@
         "installMode": "currentUser",
         "installerIcon": "./icons/icon.ico",
         "installerHooks": "./nsis-upgrade.nsh",
-        "compression": "lzma"
+        "compression": "zlib"
       },
       "webviewInstallMode": {
         "type": "skip"
       }
     },
     "resources": {
-      "../apps/tauri-sidecar/dist/bundle": "sidecar",
       "webview2-runtime": "webview2-runtime"
     }
   },
   "build": {
-    "beforeBuildCommand": "pnpm run build:tauri-assets:legacy"
+    "beforeBuildCommand": "pnpm run build:tauri-assets"
   }
 }

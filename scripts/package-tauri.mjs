@@ -14,7 +14,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { withRustToolchain } from "./lib/process-env.mjs";
+import { resolveCargoReleaseDir, withRustToolchain } from "./lib/process-env.mjs";
 import { pruneWebview2Runtime } from "./prune-webview2-runtime.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -36,7 +36,17 @@ const configs = {
   modern: "src-tauri/tauri.modern.conf.json",
   legacy: "src-tauri/tauri.legacy.conf.json",
 };
-const release = path.join(root, "src-tauri", "target", "release");
+// Keep `legacy` (Windows Server 2012 R2) in its own Cargo target dir because
+// it adds `--cfg getrandom_backend="windows_legacy"` to RUSTFLAGS. Sharing
+// `src-tauri/target` with `modern` invalidates all 400+ crate fingerprints on
+// every channel switch and forces a full 6-10 minute rebuild.
+const channelTargetDir = process.env.CARGO_TARGET_DIR?.trim()
+  ? path.resolve(process.env.CARGO_TARGET_DIR.trim())
+  : channel === "legacy"
+    ? path.join(root, "src-tauri", "target-legacy")
+    : undefined;
+const cargoEnv = channelTargetDir ? { CARGO_TARGET_DIR: channelTargetDir } : {};
+const release = resolveCargoReleaseDir(path.join(root, "src-tauri"), { ...process.env, ...cargoEnv });
 const output = path.join(root, "release-tauri", channel);
 const tauriConfigPath = path.join(root, "src-tauri", "tauri.conf.json");
 const cargoTomlPath = path.join(root, "src-tauri", "Cargo.toml");
@@ -90,14 +100,10 @@ if (channel === "legacy") {
     path.join(root, "src-tauri", "webview2-runtime", "msedgewebview2.exe"),
     "Fetch the fixed WebView2 runtime first: pnpm --filter @db-studio/desktop run tauri:webview2",
   );
-  requireFile(
-    path.join(root, "src-tauri", "node-runtime", "node.exe"),
-    "Fetch the Node 18 runtime first: pnpm --filter @db-studio/desktop run tauri:node",
-  );
   pruneWebview2Runtime(path.join(root, "src-tauri", "webview2-runtime"));
 }
 
-const nsisBundleDir = path.join(root, "src-tauri", "target", "release", "bundle", "nsis");
+const nsisBundleDir = path.join(release, "bundle", "nsis");
 if (!portableOnly) {
   run(process.execPath, [path.join(root, "scripts", "ensure-whitebox.mjs")], root);
   // Clear prior NSIS outputs so modern/legacy never pick up a stale installer from the other channel.
@@ -115,25 +121,17 @@ if (!portableOnly) {
   const rustFlags = channel === "legacy"
     ? [process.env.RUSTFLAGS, legacyFlags].filter(Boolean).join(" ")
     : process.env.RUSTFLAGS;
-  run(process.execPath, [pnpm, "exec", "tauri", "build", "--config", configs[channel]], root,
-    rustFlags ? { RUSTFLAGS: rustFlags } : {});
+  run(process.execPath, [pnpm, "exec", "tauri", "build", "--config", configs[channel]], root, {
+    ...cargoEnv,
+    ...(rustFlags ? { RUSTFLAGS: rustFlags } : {}),
+  });
   if (channel === "legacy") {
     run(process.execPath, [path.join(root, "scripts", "check-win2012-compat.mjs"), path.join(release, "db-studio-desktop.exe")]);
-  }
-  const stagedSidecar = path.join(release, "sidecar");
-  if (channel === "modern") {
-    if (fs.existsSync(path.join(stagedSidecar, "node.exe"))
-      || fs.existsSync(path.join(stagedSidecar, "node_modules", "better-sqlite3"))) {
-      throw new Error("Modern sidecar staging contains legacy runtime files.");
-    }
-  } else if (!fs.existsSync(path.join(stagedSidecar, "node.exe"))
-    || !fs.existsSync(path.join(stagedSidecar, "node_modules", "better-sqlite3"))) {
-    throw new Error("Legacy sidecar staging is missing the bundled Node 18 runtime.");
   }
 }
 
 const files = ["db-studio-desktop.exe"];
-const directories = ["gdal", "whitebox", "sidecar"];
+const directories = ["gdal", "whitebox"];
 if (channel === "legacy") directories.push("webview2-runtime");
 for (const name of files) {
   requireFile(path.join(release, name), `Run the ${channel} build first.`);
@@ -169,9 +167,9 @@ if (withPortable) {
       "",
       "Run db-studio-desktop.exe from this directory.",
       channel === "legacy"
-        ? "WebView2 109 and Node 18 are included; nothing has to be installed."
+        ? "WebView2 109 is included (pure Rust backend); nothing has to be installed."
         : "A WebView2 runtime must already be installed (Windows 10/11 ship one).",
-      "Keep the folder structure intact: the application resolves sidecar/, gdal/",
+      "Keep the folder structure intact: the application resolves gdal/, whitebox/",
       "and webview2-runtime/ relative to the executable.",
       "",
     ].join("\r\n"),
@@ -208,7 +206,7 @@ const manifest = {
   channel,
   version,
   webview2: channel === "legacy" ? "109.0.1518.78 (bundled)" : "installed runtime",
-  node: channel === "legacy" ? "18.20.8 (bundled)" : "system node",
+  node: "none (pure Rust backend)",
   installers: artifacts.map(entry),
   ...(portableEntry ? { portable: portableEntry } : {}),
 };

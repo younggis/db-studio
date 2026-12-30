@@ -20,6 +20,12 @@ interface DatabaseObjectTreeProps {
    * The tree shows a hint instead of silently presenting a partial list.
    */
   truncated?: boolean;
+  /**
+   * Optional server-side catalog search invoked when the tree list is truncated
+   * and the user types a filter keyword, so tables sorted past the listing cap
+   * remain discoverable right inside the object browser.
+   */
+  onRemoteSearch?: (keyword: string) => void;
   onSearch: () => void;
   onRefresh: () => void;
   onSelect: (keys: Key[]) => void;
@@ -52,6 +58,7 @@ function DatabaseObjectTree({
   loading,
   error,
   truncated,
+  onRemoteSearch,
   onSearch,
   onRefresh,
   onSelect,
@@ -143,6 +150,18 @@ function DatabaseObjectTree({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Trigger a debounced server-side search whenever the user types >= 2 chars
+  // (or any char on a truncated list) so tables sorted past the listing cap
+  // appear immediately even while the initial catalog fetch is still running.
+  useEffect(() => {
+    const keyword = deferredFilter.trim();
+    if (!onRemoteSearch || !keyword || (!truncated && keyword.length < 2)) return;
+    const timer = window.setTimeout(() => {
+      onRemoteSearch(keyword);
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [deferredFilter, truncated, onRemoteSearch]);
+
   // Refresh re-fetches top-level schemas/tables/functions via `onRefresh`, and
   // must also drop lazily-loaded per-table Fields/Foreign Keys/Indexes caches
   // so they reload from the database instead of showing stale data.
@@ -164,6 +183,12 @@ function DatabaseObjectTree({
   const treeData = useMemo(() => {
     const term = deferredFilter.trim().toLowerCase();
     if (!term) return rawTreeData;
+    const rankLabel = (label: string) => {
+      if (label === term) return 0;
+      if (label.startsWith(term)) return 1;
+      if (label.includes(term)) return 2;
+      return 3;
+    };
     const filterNodes = (nodes: DataNode[]): DataNode[] => {
       const out: DataNode[] = [];
       for (let i = 0; i < nodes.length; i += 1) {
@@ -173,6 +198,13 @@ function DatabaseObjectTree({
         if (label.includes(term) || (children && children.length > 0)) {
           out.push(children !== node.children ? { ...node, children } : node);
         }
+      }
+      if (out.length > 1) {
+        out.sort((a, b) => {
+          const la = typeof a.title === "string" ? a.title.toLowerCase() : "";
+          const lb = typeof b.title === "string" ? b.title.toLowerCase() : "";
+          return rankLabel(la) - rankLabel(lb);
+        });
       }
       return out;
     };
@@ -414,7 +446,7 @@ function DatabaseObjectTree({
       }}
       footer={truncated ? (
         <div className="tree-truncated-hint" role="status">
-          对象过多，仅显示前 {OBJECT_BROWSER_TABLE_LIMIT} 项；请使用搜索或按 Schema 浏览。
+          对象过多，默认仅显示前 {OBJECT_BROWSER_TABLE_LIMIT} 项；输入关键词可检索全部表，或使用 ⌘P 全局搜索。
         </div>
       ) : undefined}
     />

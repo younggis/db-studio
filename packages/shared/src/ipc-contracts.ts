@@ -212,7 +212,7 @@ export const ipcArgSchemas = {
   "database:query:export": z.tuple([identifier, boundedText, parameters, z.string().min(1).max(128)]),
   "database:query:export-geojson-temp": z.tuple([identifier, boundedText, parameters, optionalIdentifier, z.string().min(1).max(128).optional()]),
   "database:query:cancel": z.tuple([z.string().min(1).max(128)]),
-  "database:tables": z.tuple([identifier, optionalIdentifier, z.object({ limit: z.number().int().min(0).max(10_000) }).optional()]),
+  "database:tables": z.tuple([identifier, optionalIdentifier, z.object({ limit: z.number().int().min(0).max(10_000).optional(), search: z.string().max(256).optional() }).optional()]),
   "database:functions": z.tuple([identifier, optionalIdentifier]),
   "database:columns": z.tuple([identifier, identifier, optionalIdentifier]),
   "database:foreign-keys": z.tuple([identifier, identifier, optionalIdentifier]),

@@ -70,6 +70,7 @@ export interface DatabaseAdapter {
     listSchemas(): Promise<string[]>;
     listTables(schema?: string, options?: {
         limit?: number;
+        search?: string;
     }): Promise<TableInfo[]>;
     /**
      * Exact single-object lookup, unaffected by the `listTables` ceiling.

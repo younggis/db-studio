@@ -4,6 +4,7 @@ import { Alert, Button, Checkbox, Drawer, Input, Radio, Select, Space, Table, Ty
 import { Columns3, Play, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type { DatabaseEngine } from "@db-studio/shared";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import RemoteTableSelect from "./RemoteTableSelect";
 
 const { Text } = Typography;
 
@@ -67,13 +68,16 @@ export default function TableDesignerPanel({ open, onClose, activeId, initialSch
     return () => { cancelled = true; };
   }, [connectionId]);
 
+  const [tablesTruncated, setTablesTruncated] = useState(false);
+
   useEffect(() => {
     if (!connectionId || !schema) return;
     let cancelled = false;
     window.dbStudio.database.tables(connectionId, schema, { limit: PICKER_TABLE_LIMIT }).then((items) => {
       if (cancelled) return;
+      setTablesTruncated(items.length >= PICKER_TABLE_LIMIT);
       setTables(items.filter((item) => item.type === "table").map((item) => item.name));
-    }).catch(() => { if (!cancelled) setTables([]); });
+    }).catch(() => { if (!cancelled) { setTables([]); setTablesTruncated(false); } });
     return () => { cancelled = true; };
   }, [connectionId, schema]);
 
@@ -173,8 +177,8 @@ export default function TableDesignerPanel({ open, onClose, activeId, initialSch
             <Radio.Button value="alter">修改表</Radio.Button>
           </Radio.Group>
           {mode === "alter" ? (
-            <Select disabled={busy} value={tableName || undefined} onChange={setTableName}
-              options={tables.map((item) => ({ value: item, label: item }))} placeholder="选择已有表" showSearch />
+            <RemoteTableSelect connectionId={connectionId} schema={schema} tables={tables} truncated={tablesTruncated}
+              disabled={busy} value={tableName || undefined} onChange={setTableName} placeholder="选择或输入已有表" />
           ) : (
             <Input value={tableName} onChange={(event) => setTableName(event.target.value)} placeholder="新表名" />
           )}

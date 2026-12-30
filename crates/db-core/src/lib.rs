@@ -570,6 +570,45 @@ pub async fn list_tables(
     }
 }
 
+/// Searches tables/views in a schema by keyword (case-insensitive).
+/// PostgreSQL-family engines push `ILIKE` down to SQL so tables sorted past
+/// the default 10,000-row listing cap remain discoverable; other engines fall
+/// back to a bounded catalog fetch followed by case-insensitive filtering.
+pub async fn search_tables(
+    profile: &ConnectionProfile,
+    schema: &str,
+    keyword: &str,
+    limit: usize,
+) -> Result<Vec<TableInfo>> {
+    let trimmed = keyword.trim();
+    if trimmed.is_empty() {
+        return list_tables(profile, schema, limit).await;
+    }
+    match profile.engine {
+        DatabaseEngine::Postgres
+        | DatabaseEngine::Kingbase
+        | DatabaseEngine::Opengauss
+        | DatabaseEngine::Greenplum => {
+            let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
+            postgres::search_tables(&_tunnel.effective_profile, schema, trimmed, limit).await
+        }
+        _ => {
+            let all = list_tables(profile, schema, 100_000).await?;
+            let needle = trimmed.to_ascii_lowercase();
+            Ok(all
+                .into_iter()
+                .filter(|t| {
+                    t.name.to_ascii_lowercase().contains(&needle)
+                        || format!("{}.{}", t.schema, t.name)
+                            .to_ascii_lowercase()
+                            .contains(&needle)
+                })
+                .take(limit.max(1))
+                .collect())
+        }
+    }
+}
+
 /// Lists columns of a table.
 pub async fn list_columns(
     profile: &ConnectionProfile,

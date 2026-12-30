@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { withRustToolchain } from "./lib/process-env.mjs";
+import { resolveCargoReleaseDir, withRustToolchain } from "./lib/process-env.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const pnpm = process.env.npm_execpath;
@@ -25,8 +25,10 @@ run(process.execPath, [pnpm, "run", "build:tauri-assets"]);
 console.log("tauri app: release build");
 run("cargo", ["build", "--release", "--manifest-path", path.join("src-tauri", "Cargo.toml")]);
 
+const releaseDir = resolveCargoReleaseDir(path.join(root, "src-tauri"));
+
 // Remove any legacy staged Node sidecar directory — backend is now 100% pure Rust.
-const legacySidecar = path.join(root, "src-tauri", "target", "release", "sidecar");
+const legacySidecar = path.join(releaseDir, "sidecar");
 if (fs.existsSync(legacySidecar)) {
   fs.rmSync(legacySidecar, { recursive: true, force: true });
   console.log(`tauri app: removed legacy sidecar dir ${legacySidecar}`);
@@ -35,7 +37,7 @@ if (fs.existsSync(legacySidecar)) {
 // Keep the packaged GDAL runtime in sync for unpackaged runs/tests; a full
 // `tauri build` copies the same resources through tauri.windows.conf.json.
 const gdalFrom = path.join(root, "apps", "desktop", "resources", "gdal");
-const gdalTo = path.join(root, "src-tauri", "target", "release", "gdal");
+const gdalTo = path.join(releaseDir, "gdal");
 fs.rmSync(gdalTo, { recursive: true, force: true });
 fs.cpSync(gdalFrom, gdalTo, { recursive: true, dereference: true });
 console.log(`tauri app: gdal runtime staged at ${gdalTo}`);

@@ -445,10 +445,22 @@ export class PostgresAdapter implements DatabaseAdapter {
     return result.rows.map((row) => row.name);
   }
 
-  async listTables(schema = "public", options: { limit?: number } = {}): Promise<TableInfo[]> {
+  async listTables(schema = "public", options: { limit?: number; search?: string } = {}): Promise<TableInfo[]> {
     // Keep the catalog query bounded: schemas with heavily partitioned tables
     // can expose thousands of BASE TABLE rows and stall the object browser.
+    // When `search` is provided, filter inside PostgreSQL so tables sorted
+    // past the default listing ceiling (e.g. `t_*` on a 10k+ schema) remain
+    // directly searchable in the object browser, search modal, and GIS pickers.
     const limit = normalizeTableListLimit(options.limit);
+    const rawSearch = options.search?.trim() ?? "";
+    const hasSearch = rawSearch.length > 0;
+    const escapedSearch = rawSearch.replace(/[\\%_]/g, "\\$&");
+    const params: unknown[] = [schema, limit || null];
+    let searchClause = "";
+    if (hasSearch) {
+      params.push(`%${escapedSearch}%`);
+      searchClause = ` AND c.relname ILIKE $3 ESCAPE '\\'`;
+    }
     const result = await this.pool.query<{
       schema: string;
       name: string;
@@ -465,7 +477,7 @@ export class PostgresAdapter implements DatabaseAdapter {
          FROM pg_catalog.pg_namespace AS n
          JOIN pg_catalog.pg_class AS c ON c.relnamespace = n.oid
          WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v')
-           AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)
+           AND NOT pg_catalog.pg_is_other_temp_schema(n.oid)${searchClause}
            AND CASE WHEN NOT EXISTS (
              SELECT 1 FROM pg_catalog.pg_inherits AS inh WHERE inh.inhrelid = c.oid
            ) THEN (
@@ -482,7 +494,7 @@ export class PostgresAdapter implements DatabaseAdapter {
          GROUP BY inh.inhparent
        ) AS part ON part.inhparent = visible.oid
        ORDER BY visible.relname`,
-      [schema, limit || null],
+      params,
     );
     return result.rows.map((row) => ({
       schema: row.schema,

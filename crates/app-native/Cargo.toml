@@ -10,10 +10,16 @@ license = "MIT"
 name = "db-studio-next"
 path = "src/main.rs"
 
+[features]
+default = []
+# Enable embedded DuckDB engine (compiles libduckdb-sys C++ sources; pass
+# `--features duckdb-bundled` for full release builds that include DuckDB).
+duckdb-bundled = ["db-core/duckdb-bundled"]
+
 [dependencies]
 ai-core = { path = "../ai-core" }
 chrono = { version = "0.4", features = ["serde"] }
-db-core = { path = "../db-core" }
+db-core = { path = "../db-core", default-features = false }
 eframe = { version = "0.31", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 egui = "0.31"
 egui_extras = { version = "0.31", features = ["default"] }

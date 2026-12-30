@@ -256,6 +256,7 @@ enum BgEvent {
     MongoDocActionDone { ok: bool, message: String },
     SchemasLoaded { conn_id: String, schemas: Result<Vec<String>, String> },
     TablesLoaded { conn_id: String, tables: Result<Vec<TableInfo>, String> },
+    TablesSearchMerged { conn_id: String, tables: Vec<TableInfo> },
     ColumnsLoaded { table: String, columns: Result<Vec<ColumnInfo>, String> },
     GisExportColumnsLoaded { table: String, columns: Result<Vec<ColumnInfo>, String> },
     ConnectionTested { msg: String, ok: bool },
@@ -1896,6 +1897,20 @@ impl DbStudioNextApp {
                                 self.status_text = format!("读取库表失败：{e}");
                                 self.tables.clear();
                                 self.tables_error = Some(e);
+                            }
+                        }
+                    }
+                }
+                BgEvent::TablesSearchMerged { conn_id, tables } => {
+                    if self.active_conn_id.as_deref() == Some(conn_id.as_str()) && !tables.is_empty() {
+                        let existing: std::collections::HashSet<(String, String)> = self
+                            .tables
+                            .iter()
+                            .map(|t| (t.schema.clone(), t.name.clone()))
+                            .collect();
+                        for t in tables {
+                            if !existing.contains(&(t.schema.clone(), t.name.clone())) {
+                                self.tables.push(t);
                             }
                         }
                     }
@@ -5818,6 +5833,21 @@ impl DbStudioNextApp {
             let kbd_w = 34.0_f32;
             let filter_w = (sidebar_w - kbd_w - 6.0).clamp(100.0, 404.0);
             let filter_resp = antd_search_input(ui, &mut self.table_filter, "过滤对象 / Schema...", None, filter_w, dark);
+            if filter_resp.changed() {
+                let kw = self.table_filter.trim().to_string();
+                if kw.len() >= 2 {
+                    if let Some(profile) = self.effective_profile() {
+                        let tx = self.tx.clone();
+                        let conn_id = profile.id.clone();
+                        let schema = self.current_schema();
+                        self.rt.spawn(async move {
+                            if let Ok(found) = db_core::search_tables(&profile, &schema, &kw, 200).await {
+                                let _ = tx.send(BgEvent::TablesSearchMerged { conn_id, tables: found });
+                            }
+                        });
+                    }
+                }
+            }
             if self.focus_table_filter {
                 filter_resp.request_focus();
                 self.focus_table_filter = false;
@@ -5912,20 +5942,45 @@ impl DbStudioNextApp {
         };
 
         let term = self.table_filter.trim().to_ascii_lowercase();
-        let table_indices: Vec<usize> = self
+        let rank_name = |name: &str| -> u8 {
+            if term.is_empty() {
+                return 0;
+            }
+            let lower = name.to_ascii_lowercase();
+            if lower == term {
+                0
+            } else if lower.starts_with(&term) {
+                1
+            } else {
+                2
+            }
+        };
+        let mut table_indices: Vec<usize> = self
             .tables
             .iter()
             .enumerate()
             .filter(|(_, t)| t.table_type != "view" && (term.is_empty() || t.name.to_ascii_lowercase().contains(&term)))
             .map(|(i, _)| i)
             .collect();
-        let view_indices: Vec<usize> = self
+        let mut view_indices: Vec<usize> = self
             .tables
             .iter()
             .enumerate()
             .filter(|(_, t)| t.table_type == "view" && (term.is_empty() || t.name.to_ascii_lowercase().contains(&term)))
             .map(|(i, _)| i)
             .collect();
+        if !term.is_empty() {
+            table_indices.sort_by(|&a, &b| {
+                rank_name(&self.tables[a].name)
+                    .cmp(&rank_name(&self.tables[b].name))
+                    .then_with(|| self.tables[a].name.cmp(&self.tables[b].name))
+            });
+            view_indices.sort_by(|&a, &b| {
+                rank_name(&self.tables[a].name)
+                    .cmp(&rank_name(&self.tables[b].name))
+                    .then_with(|| self.tables[a].name.cmp(&self.tables[b].name))
+            });
+        }
 
         enum TreeAction {
             ClickTable(String),

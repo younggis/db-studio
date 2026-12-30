@@ -851,13 +851,14 @@ export default function SqlWorkbenchPage() {
       if (!connections.some((item) => item.id === id && item.engine !== "mongodb")) return;
       lastSelectedCard.current = id;
       hasSeenSelectedCard.current = true;
+      if (profileId === id && !databaseScope) return;
       setSchemaMetadata(undefined);
       setTableMetadata(undefined);
       setFunctionMetadata(undefined);
       setCatalog(undefined);
       setDatabaseSchemas({});
       setQueryTabs((tabs) => tabs.map((tab) =>
-        tab.id === activeQueryId && tab.connectionId !== id
+        tab.id === activeQueryId && (tab.connectionId !== id || tab.databaseScope)
           ? { ...tab, connectionId: id, databaseScope: undefined, schema: "", inspected: undefined, columns: [], result: undefined, error: undefined }
           : tab));
     };
@@ -903,7 +904,7 @@ export default function SqlWorkbenchPage() {
       unsubscribe();
       document.removeEventListener("click", markUserSelection, true);
     };
-  }, [connections, activeQueryId]);
+  }, [connections, activeQueryId, profileId, databaseScope]);
 
   // Navicat-style object tree: only the selected connection's schema/tables.
   // (Connection selection lives in the leftmost compiled connection panel.)
@@ -2815,8 +2816,33 @@ export default function SqlWorkbenchPage() {
 
   // Keep DatabaseObjectTree callback identities stable so typing in the SQL editor
   // never re-renders large Citus/PostGIS object trees.
+  const remoteTreeSearchRef = useRef(0);
+  const runTreeRemoteSearch = useCallback((keyword: string) => {
+    const trimmed = keyword.trim();
+    if (!connectionId || !schema || !trimmed) return;
+    const reqId = ++remoteTreeSearchRef.current;
+    const targetConnId = connectionId;
+    const targetSchema = schema;
+    void window.dbStudio.database.tables(targetConnId, targetSchema, { limit: 200, search: trimmed })
+      .then((found) => {
+        if (remoteTreeSearchRef.current !== reqId || !Array.isArray(found) || !found.length) return;
+        setTableMetadata((prev) => {
+          if (!prev || prev.id !== targetConnId || prev.schema !== targetSchema) return prev;
+          const seen = new Set(prev.items.map((item) => `${item.schema}.${item.name}`));
+          const additions = found.filter((item) => !seen.has(`${item.schema}.${item.name}`));
+          if (!additions.length) return prev;
+          return {
+            ...prev,
+            items: [...prev.items, ...additions],
+          };
+        });
+      })
+      .catch(() => undefined);
+  }, [connectionId, schema]);
+
   const treeHandlersRef = useRef({
     onExpandDatabase: loadDatabaseSchemas,
+    onRemoteSearch: runTreeRemoteSearch,
     onSearch: () => openObjectSearch(),
     onRefresh: refreshMetadata,
     getContextMenuItems: getTreeNodeMenuItems,
@@ -2849,6 +2875,7 @@ export default function SqlWorkbenchPage() {
   });
   treeHandlersRef.current = {
     onExpandDatabase: loadDatabaseSchemas,
+    onRemoteSearch: runTreeRemoteSearch,
     onSearch: () => openObjectSearch(),
     onRefresh: refreshMetadata,
     getContextMenuItems: getTreeNodeMenuItems,
@@ -2880,6 +2907,7 @@ export default function SqlWorkbenchPage() {
     },
   };
   const handleTreeExpandDatabase = useCallback((key: string) => treeHandlersRef.current.onExpandDatabase(key), []);
+  const handleTreeRemoteSearch = useCallback((keyword: string) => treeHandlersRef.current.onRemoteSearch(keyword), []);
   const handleTreeSearch = useCallback(() => treeHandlersRef.current.onSearch(), []);
   const handleTreeRefresh = useCallback(() => treeHandlersRef.current.onRefresh(), []);
   const handleTreeContextMenuItems = useCallback((node: DataNode) => treeHandlersRef.current.getContextMenuItems(node), []);
@@ -3184,6 +3212,7 @@ export default function SqlWorkbenchPage() {
           truncated={tableMetadata?.id === connectionId && tableMetadata.schema === schema
             ? tableMetadata.truncated
             : false}
+          onRemoteSearch={handleTreeRemoteSearch}
           onSearch={handleTreeSearch}
           onRefresh={handleTreeRefresh}
           getContextMenuItems={handleTreeContextMenuItems}

@@ -266,15 +266,95 @@ fn supported_channels() -> Vec<&'static str> {
 }
 
 fn redact_ai_settings(settings: &AiModelSettings) -> Value {
+    let chat_models: Vec<Value> = if settings.chat_models.is_empty() {
+        vec![json!({
+            "id": settings.default_chat_id.clone().unwrap_or_else(|| "default-chat".to_owned()),
+            "name": if settings.model.trim().is_empty() { "默认模型".to_owned() } else { settings.model.clone() },
+            "baseURL": settings.base_url,
+            "baseUrl": settings.base_url,
+            "model": settings.model,
+            "apiKeySet": !settings.api_key.trim().is_empty(),
+            "temperature": settings.temperature,
+            "maxTokens": settings.max_output_tokens,
+            "maxOutputTokens": settings.max_output_tokens,
+            "timeoutMs": settings.timeout_ms,
+            "stream": true,
+            "streaming": true,
+            "enabled": true,
+        })]
+    } else {
+        settings
+            .chat_models
+            .iter()
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "name": m.name,
+                    "baseURL": m.base_url,
+                    "baseUrl": m.base_url,
+                    "model": m.model,
+                    "apiKeySet": !m.api_key.trim().is_empty(),
+                    "temperature": m.temperature,
+                    "maxTokens": m.max_output_tokens,
+                    "maxOutputTokens": m.max_output_tokens,
+                    "timeoutMs": m.timeout_ms,
+                    "stream": m.streaming,
+                    "streaming": m.streaming,
+                    "enabled": m.enabled,
+                })
+            })
+            .collect()
+    };
+    let default_chat_id = settings.default_chat_id.clone().or_else(|| {
+        chat_models
+            .first()
+            .and_then(|m| m.get("id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    });
+    let any_enabled = settings.chat_models.iter().any(|m| m.enabled) || !settings.api_key.trim().is_empty();
+    let embedding = if settings.emb_enabled || !settings.emb_model.trim().is_empty() {
+        Some(json!({
+            "enabled": settings.emb_enabled,
+            "provider": settings.emb_provider,
+            "baseURL": settings.emb_base_url,
+            "baseUrl": settings.emb_base_url,
+            "model": settings.emb_model,
+            "apiKeySet": !settings.emb_api_key.trim().is_empty(),
+            "dimensions": settings.emb_dimensions,
+            "batchSize": settings.emb_batch_size,
+            "timeoutMs": settings.emb_timeout_ms,
+        }))
+    } else {
+        None
+    };
+    let rerank = if settings.rerank_enabled || !settings.rerank_model.trim().is_empty() {
+        Some(json!({
+            "enabled": settings.rerank_enabled,
+            "provider": settings.rerank_provider,
+            "baseURL": settings.rerank_base_url,
+            "baseUrl": settings.rerank_base_url,
+            "model": settings.rerank_model,
+            "apiKeySet": !settings.rerank_api_key.trim().is_empty(),
+            "timeoutMs": settings.rerank_timeout_ms,
+        }))
+    } else {
+        None
+    };
     json!({
+        "enabled": any_enabled,
+        "baseURL": settings.base_url,
         "baseUrl": settings.base_url,
         "model": settings.model,
         "hasApiKey": !settings.api_key.trim().is_empty(),
         "temperature": settings.temperature,
         "maxOutputTokens": settings.max_output_tokens,
         "timeoutMs": settings.timeout_ms,
-        "chatModels": settings.chat_models,
-        "defaultChatId": settings.default_chat_id,
+        "chatModels": chat_models,
+        "defaultChatModelId": default_chat_id,
+        "defaultChatId": default_chat_id,
+        "embedding": embedding,
+        "rerank": rerank,
         "embEnabled": settings.emb_enabled,
         "embProvider": settings.emb_provider,
         "embModel": settings.emb_model,
@@ -925,11 +1005,23 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(WEB_PREVIEW_MAX_ROWS);
+            let search_kw = args
+                .get(2)
+                .and_then(|v| v.get("search"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
             let profile = state.find_connection(id)?;
-            let tables = if let Some(schema) = schema_arg {
-                db_core::list_tables(&profile, schema, limit)
-                    .await
-                    .map_err(|e| e.to_string())?
+            let mut tables = if let Some(schema) = schema_arg {
+                if let Some(kw) = search_kw {
+                    db_core::search_tables(&profile, schema, kw, limit)
+                        .await
+                        .map_err(|e| e.to_string())?
+                } else {
+                    db_core::list_tables(&profile, schema, limit)
+                        .await
+                        .map_err(|e| e.to_string())?
+                }
             } else {
                 // No schema specified (e.g. GIS Exchange table picker): aggregate across user schemas.
                 let user_schemas: Vec<String> = db_core::list_schemas(&profile)
@@ -955,12 +1047,36 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                         break;
                     }
                     let remaining = limit - all_tables.len();
-                    if let Ok(mut part) = db_core::list_tables(&profile, &sc, remaining).await {
+                    let fetched = if let Some(kw) = search_kw {
+                        db_core::search_tables(&profile, &sc, kw, remaining).await
+                    } else {
+                        db_core::list_tables(&profile, &sc, remaining).await
+                    };
+                    if let Ok(mut part) = fetched {
                         all_tables.append(&mut part);
                     }
                 }
                 all_tables
             };
+            if let Some(kw) = search_kw {
+                let needle = kw.to_ascii_lowercase();
+                tables.sort_by(|a, b| {
+                    let rank = |name: &str| {
+                        let lower = name.to_ascii_lowercase();
+                        if lower == needle {
+                            0u8
+                        } else if lower.starts_with(&needle) {
+                            1u8
+                        } else {
+                            2u8
+                        }
+                    };
+                    rank(&a.name)
+                        .cmp(&rank(&b.name))
+                        .then_with(|| a.name.cmp(&b.name))
+                        .then_with(|| a.schema.cmp(&b.schema))
+                });
+            }
             let mapped: Vec<Value> = tables
                 .into_iter()
                 .map(|t| {
@@ -1117,8 +1233,168 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         "ai:settings:save" => {
             let input = args.first().cloned().unwrap_or(Value::Null);
             let mut settings = state.store.load_ai_settings().unwrap_or_default();
-            if let Some(v) = input.get("baseUrl").and_then(Value::as_str) {
-                settings.base_url = v.to_owned();
+            let old_chat_keys: std::collections::HashMap<String, String> = settings
+                .chat_models
+                .iter()
+                .map(|m| (m.id.clone(), m.api_key.clone()))
+                .collect();
+            let get_url = |obj: &Value| {
+                obj.get("baseURL")
+                    .or_else(|| obj.get("baseUrl"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+            };
+            if let Some(arr) = input.get("chatModels").and_then(Value::as_array) {
+                let mut parsed = Vec::with_capacity(arr.len());
+                for item in arr {
+                    let id = item
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| Uuid::new_v4().to_string());
+                    let model = item
+                        .get("model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .unwrap_or_default()
+                        .to_owned();
+                    let name = item
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| model.clone());
+                    let base_url = get_url(item).unwrap_or_else(|| settings.base_url.clone());
+                    let incoming_key = item
+                        .get("apiKey")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned);
+                    let api_key = incoming_key
+                        .or_else(|| old_chat_keys.get(&id).cloned())
+                        .unwrap_or_default();
+                    let temperature = item
+                        .get("temperature")
+                        .and_then(Value::as_f64)
+                        .map(|v| v as f32)
+                        .unwrap_or(settings.temperature);
+                    let max_output_tokens = item
+                        .get("maxTokens")
+                        .or_else(|| item.get("maxOutputTokens"))
+                        .and_then(Value::as_u64)
+                        .map(|v| v as u32)
+                        .unwrap_or(settings.max_output_tokens);
+                    let timeout_ms = item
+                        .get("timeoutMs")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(settings.timeout_ms);
+                    let streaming = item
+                        .get("stream")
+                        .or_else(|| item.get("streaming"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let enabled = item.get("enabled").and_then(Value::as_bool).unwrap_or(true);
+                    parsed.push(storage_core::ChatModelConfig {
+                        id,
+                        name,
+                        base_url,
+                        model,
+                        api_key,
+                        temperature,
+                        max_output_tokens,
+                        timeout_ms,
+                        streaming,
+                        enabled,
+                    });
+                }
+                settings.chat_models = parsed;
+            }
+            if let Some(def_id) = input
+                .get("defaultChatModelId")
+                .or_else(|| input.get("defaultChatId"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                settings.default_chat_id = Some(def_id.to_owned());
+            }
+            // Sync primary/default chat model into flat legacy fields used by runners.
+            let primary_chat = settings
+                .default_chat_id
+                .as_deref()
+                .and_then(|id| settings.chat_models.iter().find(|m| m.id == id))
+                .or_else(|| settings.chat_models.iter().find(|m| m.enabled))
+                .or_else(|| settings.chat_models.first())
+                .cloned();
+            if let Some(m) = primary_chat {
+                if !m.base_url.trim().is_empty() {
+                    settings.base_url = m.base_url;
+                }
+                if !m.model.trim().is_empty() {
+                    settings.model = m.model;
+                }
+                if !m.api_key.trim().is_empty() {
+                    settings.api_key = m.api_key;
+                }
+                settings.temperature = m.temperature;
+                settings.max_output_tokens = m.max_output_tokens;
+                settings.timeout_ms = m.timeout_ms;
+            }
+            if let Some(emb) = input.get("embedding").filter(|v| v.is_object()) {
+                if let Some(v) = emb.get("enabled").and_then(Value::as_bool) {
+                    settings.emb_enabled = v;
+                }
+                if let Some(v) = emb.get("provider").and_then(Value::as_str) {
+                    settings.emb_provider = v.trim().to_owned();
+                }
+                if let Some(v) = get_url(emb) {
+                    settings.emb_base_url = v;
+                }
+                if let Some(v) = emb.get("model").and_then(Value::as_str) {
+                    settings.emb_model = v.trim().to_owned();
+                }
+                if let Some(v) = emb.get("apiKey").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    settings.emb_api_key = v.trim().to_owned();
+                }
+                if let Some(v) = emb.get("dimensions").and_then(Value::as_u64) {
+                    settings.emb_dimensions = v as u32;
+                }
+                if let Some(v) = emb.get("batchSize").and_then(Value::as_u64) {
+                    settings.emb_batch_size = v as u32;
+                }
+                if let Some(v) = emb.get("timeoutMs").and_then(Value::as_u64) {
+                    settings.emb_timeout_ms = v;
+                }
+            }
+            if let Some(rr) = input.get("rerank").filter(|v| v.is_object()) {
+                if let Some(v) = rr.get("enabled").and_then(Value::as_bool) {
+                    settings.rerank_enabled = v;
+                }
+                if let Some(v) = rr.get("provider").and_then(Value::as_str) {
+                    settings.rerank_provider = v.trim().to_owned();
+                }
+                if let Some(v) = get_url(rr) {
+                    settings.rerank_base_url = v;
+                }
+                if let Some(v) = rr.get("model").and_then(Value::as_str) {
+                    settings.rerank_model = v.trim().to_owned();
+                }
+                if let Some(v) = rr.get("apiKey").and_then(Value::as_str).filter(|s| !s.trim().is_empty()) {
+                    settings.rerank_api_key = v.trim().to_owned();
+                }
+                if let Some(v) = rr.get("timeoutMs").and_then(Value::as_u64) {
+                    settings.rerank_timeout_ms = v;
+                }
+            }
+            // Also preserve flat top-level overrides for direct callers/tests.
+            if let Some(v) = get_url(&input) {
+                settings.base_url = v;
             }
             if let Some(v) = input.get("model").and_then(Value::as_str) {
                 settings.model = v.to_owned();
@@ -1695,9 +1971,14 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         }
         "gis:export" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
-            let table = args.get(1).and_then(Value::as_str).ok_or("缺少源表名")?;
+            let raw_table = args.get(1).and_then(Value::as_str).ok_or("缺少源表名")?;
             let out_path = args.get(2).and_then(Value::as_str).ok_or("缺少输出路径")?;
-            let schema = args.get(4).and_then(Value::as_str).unwrap_or("public");
+            let opts = args.get(3).cloned().unwrap_or(json!({}));
+            // args[4] is `operationId` (UUID), NOT schema. Split qualified `schema.table` from args[1].
+            let (schema, table) = match raw_table.split_once('.') {
+                Some((s, t)) if !s.trim().is_empty() && !t.trim().is_empty() => (s.trim(), t.trim()),
+                _ => ("public", raw_table.trim()),
+            };
             let profile = state.find_connection(conn_id)?;
             let layer = db_core::spatial_edit::load_spatial_table(&profile, schema, table, None, WEB_PREVIEW_MAX_ROWS)
                 .await
@@ -1707,10 +1988,103 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 .into_iter()
                 .map(|f| json!({ "type": "Feature", "properties": f.properties, "geometry": f.geometry }))
                 .collect();
+            let feature_count = features.len();
             let fc = json!({ "type": "FeatureCollection", "features": features });
-            std::fs::write(out_path, serde_json::to_string(&fc).map_err(|e| e.to_string())?)
+            let tmp_in = std::env::temp_dir().join(format!("db-studio-export-{}.geojson", Uuid::new_v4().simple()));
+            std::fs::write(&tmp_in, serde_json::to_string(&fc).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
-            ok_json(json!({ "ok": true, "outputPath": out_path, "featureCount": features.len() }))
+            let lower_out = out_path.to_ascii_lowercase();
+            let is_geojson = lower_out.ends_with(".geojson") || lower_out.ends_with(".json");
+            let target_layer = opts
+                .get("targetLayerName")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let source_crs = opts
+                .get("sourceCrs")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let target_crs = opts
+                .get("targetCrs")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let target_encoding = opts
+                .get("targetEncoding")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let mut targs = Vec::new();
+            if let Some(nln) = target_layer {
+                targs.push("-nln".to_owned());
+                targs.push(nln.to_owned());
+            }
+            if let Some(crs) = source_crs {
+                targs.push("-s_srs".to_owned());
+                targs.push(crs.to_owned());
+            }
+            if let Some(crs) = target_crs {
+                targs.push("-t_srs".to_owned());
+                targs.push(crs.to_owned());
+            }
+            if let Some(enc) = target_encoding {
+                targs.push("-lco".to_owned());
+                targs.push(format!("ENCODING={enc}"));
+            }
+            if let Some(dsco) = opts.get("datasetCreationOptions").and_then(Value::as_array) {
+                for item in dsco.iter().filter_map(Value::as_str) {
+                    targs.push("-dsco".to_owned());
+                    targs.push(item.to_owned());
+                }
+            }
+            if let Some(lco) = opts.get("layerCreationOptions").and_then(Value::as_array) {
+                for item in lco.iter().filter_map(Value::as_str) {
+                    targs.push("-lco".to_owned());
+                    targs.push(item.to_owned());
+                }
+            }
+            if let Some(mappings) = opts.get("fieldMappings").and_then(Value::as_array) {
+                let included: Vec<&str> = mappings
+                    .iter()
+                    .filter(|m| m.get("include").and_then(Value::as_bool) != Some(false))
+                    .filter_map(|m| m.get("source").and_then(Value::as_str))
+                    .collect();
+                if !included.is_empty() && included.len() < mappings.len() {
+                    targs.push("-select".to_owned());
+                    targs.push(included.join(","));
+                }
+            }
+            let export_result = if is_geojson && targs.is_empty() {
+                if let Some(parent) = std::path::Path::new(out_path).parent() {
+                    if !parent.as_os_str().is_empty() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                }
+                std::fs::copy(&tmp_in, out_path).map(|_| ()).map_err(|e| e.to_string())
+            } else {
+                let req = gis_core::gdal_ffi::GdalVectorTranslateRequest {
+                    input_path: tmp_in.to_string_lossy().into_owned(),
+                    output_path: out_path.to_owned(),
+                    args: targs,
+                    open_options: Vec::new(),
+                    gdal_bin: None,
+                    env: Default::default(),
+                };
+                gis_core::gdal_ffi::gdal_vector_translate(&req).map_err(|e| e.to_string())
+            };
+            let _ = std::fs::remove_file(&tmp_in);
+            export_result?;
+            let layer_name = target_layer.unwrap_or(table);
+            ok_json(json!({
+                "ok": true,
+                "outputPath": out_path,
+                "featureCount": feature_count,
+                "dataset": {
+                    "path": out_path,
+                    "layers": [{ "name": layer_name, "featureCount": feature_count }]
+                }
+            }))
         }
 
         // ---------------- BI Charts ----------------
@@ -2285,21 +2659,19 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
             let kind = args.first().and_then(Value::as_str).unwrap_or("chat");
             let cfg = args.get(1).cloned().unwrap_or(Value::Object(Default::default()));
             let saved = state.store.load_ai_settings().unwrap_or_default();
-            let str_or = |key: &str, fallback: &str| {
-                cfg.get(key)
-                    .and_then(Value::as_str)
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
+            let str_or = |keys: &[&str], fallback: &str| {
+                keys.iter()
+                    .find_map(|k| cfg.get(*k).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()))
                     .map(str::to_owned)
                     .unwrap_or_else(|| fallback.to_owned())
             };
             let msg = match kind {
                 "embedding" => {
                     let probe = EmbeddingProbeConfig {
-                        provider: str_or("provider", &saved.emb_provider),
-                        base_url: str_or("baseUrl", &saved.emb_base_url),
-                        model: str_or("model", &saved.emb_model),
-                        api_key: str_or("apiKey", &saved.emb_api_key),
+                        provider: str_or(&["provider"], &saved.emb_provider),
+                        base_url: str_or(&["baseURL", "baseUrl"], &saved.emb_base_url),
+                        model: str_or(&["model"], &saved.emb_model),
+                        api_key: str_or(&["apiKey"], &saved.emb_api_key),
                         dimensions: cfg
                             .get("dimensions")
                             .and_then(Value::as_u64)
@@ -2314,10 +2686,10 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 }
                 "rerank" => {
                     let probe = RerankProbeConfig {
-                        provider: str_or("provider", &saved.rerank_provider),
-                        base_url: str_or("baseUrl", &saved.rerank_base_url),
-                        model: str_or("model", &saved.rerank_model),
-                        api_key: str_or("apiKey", &saved.rerank_api_key),
+                        provider: str_or(&["provider"], &saved.rerank_provider),
+                        base_url: str_or(&["baseURL", "baseUrl"], &saved.rerank_base_url),
+                        model: str_or(&["model"], &saved.rerank_model),
+                        api_key: str_or(&["apiKey"], &saved.rerank_api_key),
                         timeout_ms: cfg
                             .get("timeoutMs")
                             .and_then(Value::as_u64)
@@ -2326,10 +2698,17 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                     test_rerank_connection(&probe).await.map_err(|e| e.to_string())?
                 }
                 _ => {
+                    let saved_chat_key = cfg
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .and_then(|id| saved.chat_models.iter().find(|m| m.id == id))
+                        .map(|m| m.api_key.as_str())
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or(&saved.api_key);
                     let mut settings = saved.clone();
-                    settings.base_url = str_or("baseUrl", &saved.base_url);
-                    settings.model = str_or("model", &saved.model);
-                    settings.api_key = str_or("apiKey", &saved.api_key);
+                    settings.base_url = str_or(&["baseURL", "baseUrl"], &saved.base_url);
+                    settings.model = str_or(&["model"], &saved.model);
+                    settings.api_key = str_or(&["apiKey"], saved_chat_key);
                     if let Some(t) = cfg.get("timeoutMs").and_then(Value::as_u64) {
                         settings.timeout_ms = t;
                     }

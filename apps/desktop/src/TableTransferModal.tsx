@@ -5,6 +5,7 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, Modal, Select, Space, Spin, Typography, message } from "antd";
 import type { ColumnInfo, TableInfo } from "@db-studio/shared";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import RemoteTableSelect from "./RemoteTableSelect";
 
 const { Text } = Typography;
 
@@ -106,10 +107,15 @@ export default function TableTransferModal({
     open && targetId && effectiveSchema ? JSON.stringify([targetId, effectiveSchema]) : undefined,
     () => window.dbStudio.database.tables(targetId!, effectiveSchema!, { limit: PICKER_TABLE_LIMIT }),
   );
-  const tableOptions = (tablesQuery.data ?? [])
-    .filter((item) => item.type === "table" && (targetId !== sourceConnectionId
-      || item.schema !== sourceTable.schema || item.name !== sourceTable.name))
-    .map((item) => ({ value: `${item.schema}\0${item.name}`, label: item.name }));
+  const [discoveredTables, setDiscoveredTables] = useState<TableInfo[]>([]);
+  const transferTables = [
+    ...(tablesQuery.data ?? []),
+    ...discoveredTables,
+  ].filter((item, index, arr) =>
+    item.type === "table"
+    && (targetId !== sourceConnectionId || item.schema !== sourceTable.schema || item.name !== sourceTable.name)
+    && arr.findIndex((other) => other.schema === item.schema && other.name === item.name) === index);
+  const transferTablesTruncated = (tablesQuery.data ?? []).length >= PICKER_TABLE_LIMIT;
 
   const [targetSchemaName, targetTableName] = tableValue.split("\0");
   const mappingKey = JSON.stringify([sourceConnectionId, sourceTable.schema, sourceTable.name, targetId, tableValue]);
@@ -175,7 +181,7 @@ export default function TableTransferModal({
   }
 
   const canSubmit = !!targetId && !!effectiveSchema && !!tableValue && !busy
-    && tableOptions.some((option) => option.value === tableValue)
+    && transferTables.some((item) => `${item.schema}\0${item.name}` === tableValue)
     && autoMapKey.current === mappingKey
     && sourceColumnsQuery.isSuccess && targetColumnsQuery.isSuccess
     && Object.values(mappings).some(Boolean);
@@ -228,16 +234,23 @@ export default function TableTransferModal({
               </label>
               <label className="field-label" style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                 已有目标表
-                <Select
+                <RemoteTableSelect
+                  connectionId={targetId}
+                  schema={effectiveSchema}
+                  tables={transferTables}
+                  valueMode="null-delimited"
+                  truncated={transferTablesTruncated}
+                  onDiscoveredTables={(found) => setDiscoveredTables((prev) => {
+                    const seen = new Set(prev.map((t) => `${t.schema}\0${t.name}`));
+                    const extras = found.filter((t) => !seen.has(`${t.schema}\0${t.name}`));
+                    return extras.length ? [...prev, ...extras] : prev;
+                  })}
                   aria-label="已有目标表"
                   style={{ width: "100%" }}
                   value={tableValue || undefined}
                   placeholder="选择要追加数据的表"
                   loading={tablesQuery.isLoading}
                   disabled={busy || !effectiveSchema || tablesQuery.isLoading || tablesQuery.isError}
-                  options={tableOptions}
-                  showSearch
-                  optionFilterProp="label"
                   onChange={setTableValue}
                   notFoundContent={tablesQuery.isLoading ? <Spin size="small" /> : tablesQuery.isError ? "读取表清单失败" : "没有可传输的目标表"}
                 />

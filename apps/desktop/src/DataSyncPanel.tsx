@@ -5,6 +5,7 @@ import { Alert, Button, Drawer, Popconfirm, Radio, Select, Space, Table, Tag, Ty
 import { Play, RefreshCw } from "lucide-react";
 import type { DatabaseEngine } from "@db-studio/shared";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import RemoteTableSelect from "./RemoteTableSelect";
 
 const { Text } = Typography;
 
@@ -69,14 +70,18 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
     return () => { cancelled = true; };
   }, [targetId]);
 
+  const [sourceTablesTruncated, setSourceTablesTruncated] = useState(false);
+  const [targetTablesTruncated, setTargetTablesTruncated] = useState(false);
+
   useEffect(() => {
     if (!sourceId || !sourceSchema) return;
     let cancelled = false;
     window.dbStudio.database.tables(sourceId, sourceSchema, { limit: PICKER_TABLE_LIMIT }).then((tables) => {
       if (cancelled) return;
+      setSourceTablesTruncated(tables.length >= PICKER_TABLE_LIMIT);
       setSourceTables(tables.filter((table) => table.type === "table").map((table) => table.name));
       setSourceTable("");
-    }).catch(() => { if (!cancelled) setSourceTables([]); });
+    }).catch(() => { if (!cancelled) { setSourceTables([]); setSourceTablesTruncated(false); } });
     return () => { cancelled = true; };
   }, [sourceId, sourceSchema]);
 
@@ -85,9 +90,10 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
     let cancelled = false;
     window.dbStudio.database.tables(targetId, targetSchema, { limit: PICKER_TABLE_LIMIT }).then((tables) => {
       if (cancelled) return;
+      setTargetTablesTruncated(tables.length >= PICKER_TABLE_LIMIT);
       setTargetTables(tables.filter((table) => table.type === "table").map((table) => table.name));
       setTargetTable("");
-    }).catch(() => { if (!cancelled) setTargetTables([]); });
+    }).catch(() => { if (!cancelled) { setTargetTables([]); setTargetTablesTruncated(false); } });
     return () => { cancelled = true; };
   }, [targetId, targetSchema]);
 
@@ -142,8 +148,8 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
             options={connections.map((item) => ({ value: item.id, label: `${item.name} · ${item.engine}` }))} placeholder="源连接" />
           <Select value={sourceSchema || undefined} onChange={(value) => { setSourceSchema(value); setSourceTable(""); }}
             options={sourceSchemas.map((item) => ({ value: item, label: item }))} placeholder="源 Schema" />
-          <Select value={sourceTable || undefined} onChange={setSourceTable}
-            options={sourceTables.map((item) => ({ value: item, label: item }))} placeholder="源表" showSearch />
+          <RemoteTableSelect connectionId={sourceId} schema={sourceSchema} tables={sourceTables} truncated={sourceTablesTruncated}
+            value={sourceTable || undefined} onChange={setSourceTable} placeholder="源表" />
         </div>
         <div className="dbtools-sync-col">
           <b>目标表</b>
@@ -151,8 +157,8 @@ export default function DataSyncPanel({ open, onClose, activeId }: DataSyncPanel
             options={connections.map((item) => ({ value: item.id, label: `${item.name} · ${item.engine}` }))} placeholder="目标连接" />
           <Select value={targetSchema || undefined} onChange={(value) => { setTargetSchema(value); setTargetTable(""); }}
             options={targetSchemas.map((item) => ({ value: item, label: item }))} placeholder="目标 Schema" />
-          <Select value={targetTable || undefined} onChange={setTargetTable}
-            options={targetTables.map((item) => ({ value: item, label: item }))} placeholder="目标表" showSearch />
+          <RemoteTableSelect connectionId={targetId} schema={targetSchema} tables={targetTables} truncated={targetTablesTruncated}
+            value={targetTable || undefined} onChange={setTargetTable} placeholder="目标表" />
         </div>
       </div>
       <Space style={{ margin: "12px 0" }}>

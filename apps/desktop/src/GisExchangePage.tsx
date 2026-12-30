@@ -21,6 +21,7 @@ import GisPreviewMap from "./GisPreviewMap";
 import GisVectorPreviewPage from "./GisVectorPreviewPage";
 import { WbWorkbench, WbToolbar, WbToolButton, WbStatusBar } from "./workbench/Workbench";
 import { PICKER_TABLE_LIMIT } from "./table-listing-limits";
+import RemoteTableSelect from "./RemoteTableSelect";
 import { selectGis, useWorkbenchPage } from "./dom-watch-react";
 import { detectMapCrsKind, loadActiveBasemapId, loadBasemaps } from "./basemap-store";
 import type { MapPrintLaunchContext, PreviewSampleFeature } from "./map-print-types";
@@ -89,7 +90,15 @@ function diagnoseGisFailure(rawError?: string, report?: GisOperationReport): Gis
       warnings,
     };
   }
-  if (/(connect|timeout|econnrefused|authentication|password|role|permission|database|schema|relation|does not exist|连接|权限)/i.test(hay)) {
+  if (/(不存在|未读取到字段|not found|does not exist|no such table)/i.test(hay)) {
+    return {
+      category: "表或数据源不存在",
+      hint: "请确认所选 Schema 与表名是否正确、是否具备读取权限，或刷新表清单后重新选择。",
+      detail,
+      warnings,
+    };
+  }
+  if (/(connect|timeout|econnrefused|authentication|password|role|permission|database|schema|relation|连接|权限)/i.test(hay)) {
     return {
       category: "数据库连接或权限问题",
       hint: "请检查数据库连接状态、目标 Schema 是否存在以及当前账号是否具备建表/写入/建索引权限。",
@@ -570,10 +579,13 @@ export default function GisExchangePage() {
     return () => { cancelled = true; };
   }, [filePath, info, layerName, sourceRevision, appliedSourceEncoding, appliedZipFilenameEncoding]);
 
+  const [exportTablesTruncated, setExportTablesTruncated] = useState(false);
+
   async function loadExportTables() {
     if (!exportDb.effectiveConnectionId) return;
     try {
       const tables = await window.dbStudio.database.tables(exportDb.effectiveConnectionId, undefined, { limit: PICKER_TABLE_LIMIT });
+      setExportTablesTruncated(Array.isArray(tables) && tables.length >= PICKER_TABLE_LIMIT);
       setExportTables(Array.isArray(tables) ? tables.filter((t) => t.type === "table") : []);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "加载导出表清单失败。");
@@ -602,10 +614,13 @@ export default function GisExchangePage() {
     return () => { cancelled = true; };
   }, [mode, exportDb.effectiveConnectionId, sourceTable]);
 
+  const [migrateTablesTruncated, setMigrateTablesTruncated] = useState(false);
+
   async function loadMigrateTables() {
     if (!migrateSourceDb.effectiveConnectionId) return;
     try {
       const tables = await window.dbStudio.database.tables(migrateSourceDb.effectiveConnectionId, undefined, { limit: PICKER_TABLE_LIMIT });
+      setMigrateTablesTruncated(Array.isArray(tables) && tables.length >= PICKER_TABLE_LIMIT);
       setMigrateSourceTables(Array.isArray(tables) ? tables.filter((t) => t.type === "table") : []);
     } catch (error) {
       message.error(error instanceof Error ? error.message : "加载源库表清单失败。");
@@ -1580,7 +1595,17 @@ export default function GisExchangePage() {
                   />
                 </div>
               )}
-              <div className="gx-field"><label>源表</label><Select value={sourceTable || undefined} onChange={setSourceTable} options={exportTables.map((t) => ({ value: `${t.schema}.${t.name}`, label: `${t.schema}.${t.name}` }))} showSearch /></div>
+              <div className="gx-field"><label>源表</label>
+                <RemoteTableSelect
+                  connectionId={exportDb.effectiveConnectionId}
+                  tables={exportTables}
+                  valueMode="qualified"
+                  truncated={exportTablesTruncated}
+                  value={sourceTable || undefined}
+                  onChange={setSourceTable}
+                  placeholder="选择或输入表名搜索"
+                />
+              </div>
             </div>
             <Button size="small" icon={<RefreshCw size={13} />} onClick={() => void loadExportTables()}>刷新表清单</Button>
           </section>
@@ -1906,7 +1931,11 @@ export default function GisExchangePage() {
                 </div>
               )}
               <div className="gx-field"><label>源表</label>
-                <Select
+                <RemoteTableSelect
+                  connectionId={migrateSourceDb.effectiveConnectionId}
+                  tables={migrateSourceTables}
+                  valueMode="qualified"
+                  truncated={migrateTablesTruncated}
                   value={migrateSourceTable || undefined}
                   onChange={(value) => {
                     setMigrateSourceTable(value);
@@ -1914,9 +1943,7 @@ export default function GisExchangePage() {
                     const tableOnly = value.includes(".") ? value.slice(value.indexOf(".") + 1) : value;
                     setMigrateTargetTable(suggestTable(tableOnly, targetConnInfo));
                   }}
-                  options={migrateSourceTables.map((t) => ({ value: `${t.schema}.${t.name}`, label: `${t.schema}.${t.name}` }))}
-                  showSearch
-                  placeholder="选择要迁移的源表"
+                  placeholder="选择或输入表名搜索"
                 />
               </div>
             </div>

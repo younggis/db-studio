@@ -38,29 +38,19 @@ if (fs.existsSync(frontendDist)) {
   }
 }
 
-const sidecarScript = legacy ? "build:legacy" : "build";
-console.log(`tauri assets: building renderer + ${legacy ? "legacy (Node 18)" : "modern"} sidecar in parallel`);
-await Promise.all([
-  runAsync(process.execPath, [
-    pnpm,
-    "--filter",
-    "@db-studio/desktop",
-    "exec",
-    "vite",
-    "build",
-    "--mode",
-    "tauri",
-    "--outDir",
-    "../../src-tauri/frontend-dist",
-    "--emptyOutDir=false",
-  ]),
-  runAsync(process.execPath, [
-    pnpm,
-    "--filter",
-    "@db-studio/tauri-sidecar",
-    "run",
-    sidecarScript,
-  ]),
+console.log(`tauri assets: building renderer (${legacy ? "legacy" : "modern"}, pure Rust backend — skipping unused Node sidecar)`);
+await runAsync(process.execPath, [
+  pnpm,
+  "--filter",
+  "@db-studio/desktop",
+  "exec",
+  "vite",
+  "build",
+  "--mode",
+  "tauri",
+  "--outDir",
+  "../../src-tauri/frontend-dist",
+  "--emptyOutDir=false",
 ]);
 
 console.log("tauri assets: monaco and renderer support files");
