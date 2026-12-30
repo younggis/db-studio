@@ -115,4 +115,22 @@ describe("browser WKB preview vertex budget", () => {
     expect(isEmptyWkbBrowser(polygonWkb(5))).toBe(false);
     expect(isEmptyWkbBrowser("hello")).toBe(false);
   });
+
+  it("parses SQL Server CLR geography/geometry binary (MS-SSCLRT) hex strings", () => {
+    const parsed = parseWkbBrowser("0xe6100000010ccdcccccccc0c3e403333333333435a40");
+    expect(parsed?.srid).toBe(4326);
+    expect(parsed?.geometry.type).toBe("Point");
+    const coords = parsed?.geometry.coordinates as [number, number];
+    expect(coords[0]).toBeCloseTo(105.05, 5);
+    expect(coords[1]).toBeCloseTo(30.05, 5);
+  });
+
+  it("parses MySQL/MariaDB 4-byte SRID-prefixed WKB hex strings", () => {
+    const mysqlPolygonHex = "0xe6100000010300000001000000050000000000000000405a400000000000003e406666666666465a400000000000003e406666666666465a409a99999999193e400000000000405a409a99999999193e400000000000405a400000000000003e40";
+    const parsed = parseWkbBrowser(mysqlPolygonHex);
+    expect(parsed?.srid).toBe(4326);
+    expect(parsed?.geometry.type).toBe("Polygon");
+    const rings = parsed?.geometry.coordinates as number[][][];
+    expect(rings[0]).toHaveLength(5);
+  });
 });

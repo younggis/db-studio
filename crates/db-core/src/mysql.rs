@@ -228,7 +228,20 @@ pub(crate) fn mysql_val_to_json(v: MyVal) -> Value {
         MyVal::NULL => Value::Null,
         MyVal::Bytes(b) => match String::from_utf8(b) {
             Ok(s) => Value::String(s),
-            Err(e) => Value::String(format!("<BLOB {} bytes>", e.into_bytes().len())),
+            Err(e) => {
+                let raw = e.into_bytes();
+                if raw.len() <= 256 * 1024 {
+                    let mut h = String::with_capacity(2 + raw.len() * 2);
+                    h.push_str("0x");
+                    for byte in &raw {
+                        use std::fmt::Write;
+                        let _ = write!(&mut h, "{byte:02x}");
+                    }
+                    Value::String(h)
+                } else {
+                    Value::String(format!("<BLOB {} bytes>", raw.len()))
+                }
+            }
         },
         MyVal::Int(i) => Value::from(i),
         MyVal::UInt(u) => Value::from(u),

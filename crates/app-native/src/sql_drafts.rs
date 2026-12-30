@@ -1277,11 +1277,171 @@ fn parse_wkb_geom(bytes: &[u8], off: &mut usize) -> Option<Value> {
     }
 }
 
+fn parse_sqlserver_clr_geometry(bytes: &[u8]) -> Option<Value> {
+    if bytes.len() < 6 {
+        return None;
+    }
+    let version = bytes[4];
+    if version != 1 && version != 2 {
+        return None;
+    }
+    let props = bytes[5];
+    let has_z = (props & 0x01) != 0;
+    let has_m = (props & 0x02) != 0;
+    let is_single_point = (props & 0x08) != 0;
+    let is_single_line = (props & 0x10) != 0;
+    let mut off = 6usize;
+
+    let read_f64 = |o: &mut usize| -> Option<f64> {
+        if *o + 8 > bytes.len() {
+            return None;
+        }
+        let v = f64::from_le_bytes(bytes[*o..*o + 8].try_into().ok()?);
+        *o += 8;
+        v.is_finite().then_some(v)
+    };
+    let read_u32 = |o: &mut usize| -> Option<u32> {
+        if *o + 4 > bytes.len() {
+            return None;
+        }
+        let v = u32::from_le_bytes(bytes[*o..*o + 4].try_into().ok()?);
+        *o += 4;
+        Some(v)
+    };
+    let read_i32 = |o: &mut usize| -> Option<i32> {
+        if *o + 4 > bytes.len() {
+            return None;
+        }
+        let v = i32::from_le_bytes(bytes[*o..*o + 4].try_into().ok()?);
+        *o += 4;
+        Some(v)
+    };
+    let orient = |a: f64, b: f64| -> [f64; 2] {
+        if a.abs() <= 90.0 && b.abs() > 90.0 && b.abs() <= 180.0 {
+            [b, a]
+        } else {
+            [a, b]
+        }
+    };
+
+    if is_single_point {
+        let p = orient(read_f64(&mut off)?, read_f64(&mut off)?);
+        return Some(serde_json::json!({ "type": "Point", "coordinates": [p[0], p[1]] }));
+    }
+    if is_single_line {
+        let p1 = orient(read_f64(&mut off)?, read_f64(&mut off)?);
+        let p2 = orient(read_f64(&mut off)?, read_f64(&mut off)?);
+        return Some(serde_json::json!({ "type": "LineString", "coordinates": [[p1[0], p1[1]], [p2[0], p2[1]]] }));
+    }
+
+    let num_points = read_u32(&mut off)? as usize;
+    if num_points == 0 || num_points > 2_000_000 {
+        return None;
+    }
+    let mut points = Vec::with_capacity(num_points);
+    for _ in 0..num_points {
+        points.push(orient(read_f64(&mut off)?, read_f64(&mut off)?));
+    }
+    let skip = (if has_z { num_points * 8 } else { 0 }) + (if has_m { num_points * 8 } else { 0 });
+    off = off.checked_add(skip)?;
+    if off + 4 > bytes.len() {
+        return None;
+    }
+
+    let num_figures = read_u32(&mut off)? as usize;
+    if off + num_figures.saturating_mul(5) + 4 > bytes.len() {
+        return None;
+    }
+    let mut figures = Vec::with_capacity(num_figures);
+    for _ in 0..num_figures {
+        let _attr = bytes[off];
+        off += 1;
+        let pt_off = read_u32(&mut off)? as usize;
+        figures.push(pt_off);
+    }
+
+    let num_shapes = read_u32(&mut off)? as usize;
+    if num_shapes == 0 || off + num_shapes.saturating_mul(9) > bytes.len() {
+        return None;
+    }
+    let mut shapes = Vec::with_capacity(num_shapes);
+    for _ in 0..num_shapes {
+        let _parent = read_i32(&mut off)?;
+        let fig_off = read_i32(&mut off)?;
+        let gtype = bytes[off];
+        off += 1;
+        shapes.push((fig_off, gtype));
+    }
+
+    let slice_fig = |idx: usize| -> Vec<Value> {
+        let start = *figures.get(idx).unwrap_or(&0);
+        let end = figures.get(idx + 1).copied().unwrap_or(num_points).min(num_points);
+        if start >= end {
+            return Vec::new();
+        }
+        points[start..end].iter().map(|p| serde_json::json!([p[0], p[1]])).collect()
+    };
+    let fig_end = |shape_idx: usize| -> usize {
+        for j in (shape_idx + 1)..num_shapes {
+            if shapes[j].0 >= 0 {
+                return shapes[j].0 as usize;
+            }
+        }
+        num_figures
+    };
+
+    let (root_fig, root_type) = shapes[0];
+    match root_type {
+        1 => Some(serde_json::json!({ "type": "Point", "coordinates": [points[0][0], points[0][1]] })),
+        2 if root_fig >= 0 => Some(serde_json::json!({ "type": "LineString", "coordinates": slice_fig(root_fig as usize) })),
+        3 if root_fig >= 0 => {
+            let rings: Vec<Value> = (root_fig as usize..fig_end(0))
+                .map(|f| Value::Array(slice_fig(f)))
+                .filter(|r| r.as_array().is_some_and(|a| a.len() >= 3))
+                .collect();
+            (!rings.is_empty()).then(|| serde_json::json!({ "type": "Polygon", "coordinates": rings }))
+        }
+        4 => Some(serde_json::json!({
+            "type": "MultiPoint",
+            "coordinates": points.iter().map(|p| serde_json::json!([p[0], p[1]])).collect::<Vec<_>>()
+        })),
+        5 => {
+            let lines: Vec<Value> = (0..num_figures)
+                .map(|f| Value::Array(slice_fig(f)))
+                .filter(|l| l.as_array().is_some_and(|a| a.len() >= 2))
+                .collect();
+            (!lines.is_empty()).then(|| serde_json::json!({ "type": "MultiLineString", "coordinates": lines }))
+        }
+        6 => {
+            let mut polys = Vec::new();
+            for s in 1..num_shapes {
+                let (fo, gt) = shapes[s];
+                if gt != 3 || fo < 0 {
+                    continue;
+                }
+                let rings: Vec<Value> = (fo as usize..fig_end(s))
+                    .map(|f| Value::Array(slice_fig(f)))
+                    .filter(|r| r.as_array().is_some_and(|a| a.len() >= 3))
+                    .collect();
+                if !rings.is_empty() {
+                    polys.push(Value::Array(rings));
+                }
+            }
+            (!polys.is_empty()).then(|| serde_json::json!({ "type": "MultiPolygon", "coordinates": polys }))
+        }
+        _ => None,
+    }
+}
+
 fn parse_wkb_hex_to_geojson(s: &str) -> Option<Value> {
     let bytes = decode_hex_bytes(s)?;
-    let wkb = unwrap_wkb_slice(&bytes)?;
-    let mut off = 0usize;
-    parse_wkb_geom(wkb, &mut off)
+    if let Some(wkb) = unwrap_wkb_slice(&bytes) {
+        let mut off = 0usize;
+        if let Some(geom) = parse_wkb_geom(wkb, &mut off) {
+            return Some(geom);
+        }
+    }
+    parse_sqlserver_clr_geometry(&bytes)
 }
 
 fn strip_ewkt_srid(s: &str) -> &str {

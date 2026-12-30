@@ -26,3 +26,9 @@ strip = "symbols"
 [profile.release.build-override]
 # Avoid stripping build scripts in release mode (prevents os error 1450 on Windows).
 strip = "none"
+
+# Patch tiberius 0.12 to decode SQL Server CLR UDT (0xF0: geometry/geography/hierarchyid)
+# as raw PLP binary instead of panicking on `todo!()`.
+[patch.crates-io]
+tiberius = { path = "vendor/tiberius" }
+oracle-rs = { path = "vendor/oracle-rs" }

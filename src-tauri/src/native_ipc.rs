@@ -1131,7 +1131,13 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
                 }
             }
             let res = joined
-                .map_err(|_| "查询已取消。".to_string())?
+                .map_err(|e| {
+                    if e.is_cancelled() {
+                        "查询已取消。".to_string()
+                    } else {
+                        format!("查询执行内部异常：{e}")
+                    }
+                })?
                 .map_err(|e| e.to_string())?;
             #[derive(serde::Serialize)]
             #[serde(rename_all="camelCase")]

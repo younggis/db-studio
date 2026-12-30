@@ -1,6 +1,6 @@
 [package]
 name = "db-studio-desktop"
-version = "0.1.79"
+version = "0.1.80"
 description = "DB Studio desktop shell: Tauri host for the workbench renderer"
 authors = ["DB Studio contributors"]
 license = "MIT"
@@ -56,3 +56,5 @@ strip = "none"
 # version query; the patched crate falls back to the bundled runtime version.
 [patch.crates-io]
 wry = { path = "vendor/wry" }
+tiberius = { path = "../crates/vendor/tiberius" }
+oracle-rs = { path = "../crates/vendor/oracle-rs" }

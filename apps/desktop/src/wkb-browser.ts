@@ -254,11 +254,180 @@ export function parseWkbBrowser(value: unknown, options: { maxVertices?: number 
 
   try {
     const geometry = readGeometry(0);
-    if (!geometry) return undefined;
-    return { geometry, srid: topSrid, hasZ: false, hasM: false, truncated: vertexBudget.truncated };
+    if (geometry) {
+      return { geometry, srid: topSrid, hasZ: false, hasM: false, truncated: vertexBudget.truncated };
+    }
   } catch {
-    return undefined;
+    // Fall through to MySQL/MariaDB SRID-prefixed WKB and SQL Server CLR (MS-SSCLRT).
   }
+  // MySQL / MariaDB internal GEOMETRY format: 4-byte LE SRID + standard OGC WKB.
+  if (bytes.byteLength >= 13 && (bytes[4] === 0 || bytes[4] === 1)) {
+    const inner = parseWkbBrowser(bytes.subarray(4), options);
+    if (inner) {
+      const mysqlSrid = view.getUint32(0, true);
+      return { ...inner, srid: inner.srid ?? (mysqlSrid || null) };
+    }
+  }
+  return parseSqlServerClrGeometry(bytes, options.maxVertices);
+}
+
+/**
+ * Parse Microsoft SQL Server CLR geometry/geography binary format ([MS-SSCLRT]),
+ * e.g. `0xE6100000010408000000...`, so raw `SELECT *` / `SELECT Shape` results
+ * render directly in Spatial Preview without rewriting user SQL.
+ */
+function parseSqlServerClrGeometry(bytes: Uint8Array, maxVertices?: number): BrowserWkbResult | undefined {
+  if (bytes.byteLength < 6) return undefined;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const srid = view.getInt32(0, true);
+  const version = view.getUint8(4);
+  if (version !== 1 && version !== 2) return undefined;
+  const props = view.getUint8(5);
+  const hasZ = (props & 0x01) !== 0;
+  const hasM = (props & 0x02) !== 0;
+  const isSinglePoint = (props & 0x08) !== 0;
+  const isSingleLine = (props & 0x10) !== 0;
+  let offset = 6;
+
+  const orient = (a: number, b: number): [number, number] =>
+    (Math.abs(a) <= 90 && Math.abs(b) > 90 && Math.abs(b) <= 180) ? [b, a] : [a, b];
+
+  if (isSinglePoint) {
+    if (offset + 16 > view.byteLength) return undefined;
+    const x = view.getFloat64(offset, true);
+    const y = view.getFloat64(offset + 8, true);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return undefined;
+    return {
+      geometry: { type: "Point", coordinates: orient(x, y) },
+      srid,
+      hasZ,
+      hasM,
+      truncated: false,
+    };
+  }
+  if (isSingleLine) {
+    if (offset + 32 > view.byteLength) return undefined;
+    const p1 = orient(view.getFloat64(offset, true), view.getFloat64(offset + 8, true));
+    const p2 = orient(view.getFloat64(offset + 16, true), view.getFloat64(offset + 24, true));
+    return {
+      geometry: { type: "LineString", coordinates: [p1, p2] },
+      srid,
+      hasZ,
+      hasM,
+      truncated: false,
+    };
+  }
+
+  if (offset + 4 > view.byteLength) return undefined;
+  const numPoints = view.getUint32(offset, true);
+  offset += 4;
+  if (numPoints === 0 || numPoints > 2_000_000) return undefined;
+  const pointsByteLen = numPoints * 16;
+  const extraByteLen = (hasZ ? numPoints * 8 : 0) + (hasM ? numPoints * 8 : 0);
+  if (offset + pointsByteLen + extraByteLen + 8 > view.byteLength) return undefined;
+
+  const points: Array<[number, number]> = new Array(numPoints);
+  for (let i = 0; i < numPoints; i += 1) {
+    const a = view.getFloat64(offset, true);
+    const b = view.getFloat64(offset + 8, true);
+    offset += 16;
+    points[i] = orient(a, b);
+  }
+  offset += extraByteLen;
+
+  const numFigures = view.getUint32(offset, true);
+  offset += 4;
+  if (offset + numFigures * 5 + 4 > view.byteLength) return undefined;
+  const figures: Array<{ attr: number; pointOffset: number }> = new Array(numFigures);
+  for (let i = 0; i < numFigures; i += 1) {
+    const attr = view.getUint8(offset);
+    const pointOffset = view.getUint32(offset + 1, true);
+    offset += 5;
+    figures[i] = { attr, pointOffset };
+  }
+
+  const numShapes = view.getUint32(offset, true);
+  offset += 4;
+  if (numShapes === 0 || offset + numShapes * 9 > view.byteLength) return undefined;
+  const shapes: Array<{ parentOffset: number; figureOffset: number; openGisType: number }> = new Array(numShapes);
+  for (let i = 0; i < numShapes; i += 1) {
+    const parentOffset = view.getInt32(offset, true);
+    const figureOffset = view.getInt32(offset + 4, true);
+    const openGisType = view.getUint8(offset + 8);
+    offset += 9;
+    shapes[i] = { parentOffset, figureOffset, openGisType };
+  }
+
+  let truncated = false;
+  const budget = maxVertices === undefined ? Number.MAX_SAFE_INTEGER : Math.max(4, Math.floor(maxVertices));
+  const sliceFigure = (figIdx: number): Array<[number, number]> => {
+    const start = figures[figIdx]?.pointOffset ?? 0;
+    const end = figIdx + 1 < numFigures ? (figures[figIdx + 1]?.pointOffset ?? numPoints) : numPoints;
+    const raw = points.slice(start, Math.max(start, Math.min(end, numPoints)));
+    if (raw.length <= budget) return raw;
+    truncated = true;
+    const step = (raw.length - 1) / (budget - 1);
+    const sampled: Array<[number, number]> = [];
+    for (let i = 0; i < budget; i += 1) sampled.push(raw[Math.round(i * step)]!);
+    return sampled;
+  };
+
+  const figureEndForShape = (shapeIdx: number): number => {
+    for (let j = shapeIdx + 1; j < numShapes; j += 1) {
+      if (shapes[j]!.figureOffset >= 0) return shapes[j]!.figureOffset;
+    }
+    return numFigures;
+  };
+
+  const root = shapes[0]!;
+  if (root.openGisType === 1) {
+    return { geometry: { type: "Point", coordinates: points[0]! }, srid, hasZ, hasM, truncated };
+  }
+  if (root.openGisType === 2 && root.figureOffset >= 0) {
+    return { geometry: { type: "LineString", coordinates: sliceFigure(root.figureOffset) }, srid, hasZ, hasM, truncated };
+  }
+  if (root.openGisType === 3 && root.figureOffset >= 0) {
+    const endFig = figureEndForShape(0);
+    const rings: Array<Array<[number, number]>> = [];
+    for (let f = root.figureOffset; f < endFig; f += 1) {
+      const ring = sliceFigure(f);
+      if (ring.length >= 3) rings.push(ring);
+    }
+    return rings.length
+      ? { geometry: { type: "Polygon", coordinates: rings }, srid, hasZ, hasM, truncated }
+      : undefined;
+  }
+  if (root.openGisType === 4) {
+    return { geometry: { type: "MultiPoint", coordinates: points }, srid, hasZ, hasM, truncated };
+  }
+  if (root.openGisType === 5) {
+    const lines: Array<Array<[number, number]>> = [];
+    for (let f = 0; f < numFigures; f += 1) {
+      const line = sliceFigure(f);
+      if (line.length >= 2) lines.push(line);
+    }
+    return lines.length
+      ? { geometry: { type: "MultiLineString", coordinates: lines }, srid, hasZ, hasM, truncated }
+      : undefined;
+  }
+  if (root.openGisType === 6) {
+    const polys: Array<Array<Array<[number, number]>>> = [];
+    for (let s = 1; s < numShapes; s += 1) {
+      const sh = shapes[s]!;
+      if (sh.openGisType !== 3 || sh.figureOffset < 0) continue;
+      const endFig = figureEndForShape(s);
+      const rings: Array<Array<[number, number]>> = [];
+      for (let f = sh.figureOffset; f < endFig; f += 1) {
+        const ring = sliceFigure(f);
+        if (ring.length >= 3) rings.push(ring);
+      }
+      if (rings.length) polys.push(rings);
+    }
+    return polys.length
+      ? { geometry: { type: "MultiPolygon", coordinates: polys }, srid, hasZ, hasM, truncated }
+      : undefined;
+  }
+  return undefined;
 }
 
 /** Detect valid WKB / EWKB empty geometries (e.g. POLYGON EMPTY: 0103000020E610000000000000). */
