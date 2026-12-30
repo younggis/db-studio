@@ -189,3 +189,111 @@ export interface HostAliveReport {
   items: PortAliveItem[];
   summary: string;
 }
+
+// ---- HTTP 接口调试（完整版）----
+
+export interface HttpKvItem {
+  key: string;
+  value: string;
+  enabled: boolean;
+  description?: string | null;
+}
+
+export type HttpBodyIR =
+  | { type: "None" }
+  | { type: "Json"; data: string }
+  | { type: "Raw"; data: { content: string; content_type: string } }
+  | { type: "FormUrlEncoded"; data: HttpKvItem[] }
+  | { type: "Binary"; data: string };
+
+export type HttpAuthIR =
+  | { type: "None" }
+  | { type: "Bearer"; token: string }
+  | { type: "Basic"; username: string; password: string }
+  | { type: "ApiKey"; key: string; value: string; add_to: string };
+
+export interface HttpRequestOptions {
+  timeout_ms: number;
+  follow_redirects: boolean;
+  verify_ssl: boolean;
+  proxy_url?: string | null;
+  virtual_hosts: { domain: string; ip: string; enabled: boolean }[];
+}
+
+export interface HttpRequestIR {
+  id: string;
+  name: string;
+  method: string;
+  url: string;
+  query: HttpKvItem[];
+  headers: HttpKvItem[];
+  body: HttpBodyIR;
+  auth: HttpAuthIR;
+  options: HttpRequestOptions;
+}
+
+export interface HttpResponseSnapshot {
+  id: string;
+  request_id: string;
+  request_name: string;
+  method: string;
+  url: string;
+  status: number;
+  status_text: string;
+  duration_ms: number;
+  size_bytes: number;
+  headers: HttpKvItem[];
+  cookies: HttpKvItem[];
+  body: string;
+  content_type: string;
+  created_at: string;
+  error?: string | null;
+  is_binary?: boolean;
+  body_hex_preview?: string | null;
+  decode_warning?: string | null;
+}
+
+export interface HttpFolder {
+  id: string;
+  name: string;
+  parent_id: string;
+}
+
+export interface StoredHttpRequest {
+  id: string;
+  folder_id: string;
+  name: string;
+  ir_json: string;
+}
+
+export interface HttpCollection {
+  version: number;
+  name: string;
+  folders: HttpFolder[];
+  requests: StoredHttpRequest[];
+}
+
+export interface HttpEnvVar {
+  key: string;
+  value: string;
+  secret: boolean;
+}
+
+export interface HttpEnvironment {
+  id: string;
+  name: string;
+  variables: HttpEnvVar[];
+}
+
+export interface HttpEnvironmentFile {
+  version: number;
+  active_id: string;
+  environments: HttpEnvironment[];
+}
+
+export interface HttpWorkspaceSnapshot {
+  workspace_dir: string;
+  collection: HttpCollection;
+  environments: HttpEnvironmentFile;
+  history: HttpResponseSnapshot[];
+}

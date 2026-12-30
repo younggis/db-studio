@@ -21,6 +21,7 @@ mod icons;
 mod map_editor;
 mod map_view;
 mod markdown_ui;
+mod http_debugger;
 mod netdiag_workspace;
 mod print_layout;
 mod remote_terminal;

@@ -20,6 +20,7 @@ use uuid::Uuid;
 use crate::antd_ui::{
     antd_button_sized, antd_checkbox, antd_input_sized, antd_underline_tabs, AntPalette, BtnKind,
 };
+use crate::http_debugger::HttpDebuggerState;
 use crate::theme::{BRAND_DANGER, BRAND_EMERALD, BRAND_WARN};
 
 const MAX_MONITOR_POINTS: usize = 1000;
@@ -131,6 +132,7 @@ fn _nd_unused_stroke_kind(_: StrokeKind) {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NetDiagTab {
+    HttpDebugger,
     Connectivity,
     Waterfall,
     DnsTlsCors,
@@ -173,6 +175,7 @@ pub struct NetDiagWorkspaceState {
     rx: mpsc::UnboundedReceiver<NetDiagEvent>,
 
     active_tab: NetDiagTab,
+    http_dbg: HttpDebuggerState,
 
     // 1. Connectivity & Monitor
     quick_target: String,
@@ -284,6 +287,7 @@ impl Drop for NetDiagWorkspaceState {
 
 impl NetDiagWorkspaceState {
     pub fn new(rt: tokio::runtime::Handle) -> Self {
+        let http_dbg = HttpDebuggerState::new(rt.clone());
         let (tx, rx) = mpsc::unbounded_channel();
         let initial_subnet = subnet_calc("192.168.1.0/24").ok();
         Self {
@@ -291,7 +295,8 @@ impl NetDiagWorkspaceState {
             manager: Arc::new(NetDiagManager::new()),
             tx,
             rx,
-            active_tab: NetDiagTab::Connectivity,
+            active_tab: NetDiagTab::HttpDebugger,
+            http_dbg,
             quick_target: "127.0.0.1:5432".into(),
             quick_busy: false,
             quick_report: None,
@@ -554,6 +559,7 @@ impl NetDiagWorkspaceState {
         let pal = AntPalette::for_theme(dark);
 
         let labels = [
+            "接口调试",
             "连通性与监测",
             "HTTP 链路耗时",
             "DNS / TLS / CORS",
@@ -562,20 +568,22 @@ impl NetDiagWorkspaceState {
             "Webhook Echo",
         ];
         let mut idx = match self.active_tab {
-            NetDiagTab::Connectivity => 0,
-            NetDiagTab::Waterfall => 1,
-            NetDiagTab::DnsTlsCors => 2,
-            NetDiagTab::IpSubnetPorts => 3,
-            NetDiagTab::SocketTrace => 4,
-            NetDiagTab::Webhook => 5,
+            NetDiagTab::HttpDebugger => 0,
+            NetDiagTab::Connectivity => 1,
+            NetDiagTab::Waterfall => 2,
+            NetDiagTab::DnsTlsCors => 3,
+            NetDiagTab::IpSubnetPorts => 4,
+            NetDiagTab::SocketTrace => 5,
+            NetDiagTab::Webhook => 6,
         };
         if antd_underline_tabs(ui, &labels, &mut idx, dark) {
             self.active_tab = match idx {
-                0 => NetDiagTab::Connectivity,
-                1 => NetDiagTab::Waterfall,
-                2 => NetDiagTab::DnsTlsCors,
-                3 => NetDiagTab::IpSubnetPorts,
-                4 => NetDiagTab::SocketTrace,
+                0 => NetDiagTab::HttpDebugger,
+                1 => NetDiagTab::Connectivity,
+                2 => NetDiagTab::Waterfall,
+                3 => NetDiagTab::DnsTlsCors,
+                4 => NetDiagTab::IpSubnetPorts,
+                5 => NetDiagTab::SocketTrace,
                 _ => NetDiagTab::Webhook,
             };
         }
@@ -593,6 +601,7 @@ impl NetDiagWorkspaceState {
                 ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     match self.active_tab {
+                        NetDiagTab::HttpDebugger => self.http_dbg.render(ui, &mono, dark),
                         NetDiagTab::Connectivity => self.render_connectivity(ui, &mono, dark, pal),
                         NetDiagTab::Waterfall => self.render_waterfall(ui, &mono, dark),
                         NetDiagTab::DnsTlsCors => self.render_dns_tls_cors(ui, &mono, dark),

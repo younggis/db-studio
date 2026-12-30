@@ -287,6 +287,14 @@ pub fn run() {
             netdiag_commands::netdiag_webhook_stop,
             netdiag_commands::netdiag_webhook_status,
             netdiag_commands::netdiag_webhook_clear,
+            netdiag_commands::netdiag_http_load_workspace,
+            netdiag_commands::netdiag_http_send,
+            netdiag_commands::netdiag_http_save_folder,
+            netdiag_commands::netdiag_http_delete_folder,
+            netdiag_commands::netdiag_http_save_request,
+            netdiag_commands::netdiag_http_delete_request,
+            netdiag_commands::netdiag_http_save_environments,
+            netdiag_commands::netdiag_http_clear_history,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

@@ -4,9 +4,11 @@ use std::time::Duration;
 
 use netdiag::{
     batch_tcping, cors_check, http_waterfall, list_local_ports, local_interfaces,
-    quick_diagnose_host_port, start_monitor, start_webhook, subnet_calc, tcping, udp_probe,
-    NetDiagManager, TcpConnection,
+    quick_diagnose_host_port, send_request, send_sse, start_monitor, start_webhook, subnet_calc,
+    tcping, udp_probe, AuthIR, BodyIR, HttpEnvironmentFile, HttpEnvVar, HttpWorkspaceStore,
+    KeyValueItem, NetDiagManager, RequestIR, StoredHttpRequest, TcpConnection,
 };
+use std::collections::HashMap;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc;
@@ -179,4 +181,111 @@ async fn loopback_webhook_lifecycle_and_local_ports() {
         .unwrap();
     assert!(report.tcp_check.reachable);
     drop(rebound_listener);
+}
+
+#[tokio::test]
+async fn loopback_http_debugger_full_flow() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 8192];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first_line = req.lines().next().unwrap_or("");
+
+                let resp_bytes = if first_line.starts_with("GET /mvt") {
+                    let body = vec![0x1a, 0x05, 0x08, 0x01, 0x00, 0xfe, 0xff];
+                    let mut out = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.mapbox-vector-tile\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    )
+                    .into_bytes();
+                    out.extend_from_slice(&body);
+                    out
+                } else if first_line.starts_with("GET /events") {
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: tick\ndata: {\"n\":1}\n\n".to_vec()
+                } else {
+                    let body = format!(r#"{{"line":"{first_line}","has_auth":{}}}"#, req.to_ascii_lowercase().contains("authorization: bearer t-ok"));
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nSet-Cookie: sid=xyz; Path=/\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .into_bytes()
+                };
+                let _ = socket.write_all(&resp_bytes).await;
+            });
+        }
+    });
+
+    // 1. Variable interpolation + Bearer Auth + Query + Cookies
+    let mut env_file = HttpEnvironmentFile::default();
+    env_file.environments[0].variables.push(HttpEnvVar {
+        key: "BASE".into(),
+        value: format!("http://127.0.0.1:{port}"),
+        secret: false,
+    });
+    env_file.environments[0].variables.push(HttpEnvVar {
+        key: "TOK".into(),
+        value: "t-ok".into(),
+        secret: true,
+    });
+    let env_map: HashMap<String, String> = env_file.active_map();
+
+    let mut ir = RequestIR::default();
+    ir.name = "Echo".into();
+    ir.method = "POST".into();
+    ir.url = "{{BASE}}/echo".into();
+    ir.query.push(KeyValueItem::new("q", "hello", true));
+    ir.auth = AuthIR::Bearer {
+        token: "{{TOK}}".into(),
+    };
+    ir.body = BodyIR::Json(r#"{"a":1}"#.into());
+
+    let snap = send_request(&ir, &env_map).await;
+    assert_eq!(snap.status, 200);
+    assert!(!snap.is_binary);
+    assert!(snap.body.contains("POST /echo?q=hello"));
+    assert!(snap.body.contains(r#""has_auth":true"#));
+    assert!(snap.cookies.iter().any(|c| c.key == "sid" && c.value == "xyz"));
+
+    // 2. Binary MVT safe decoding & hex preview
+    let mut mvt_ir = RequestIR::default();
+    mvt_ir.url = format!("http://127.0.0.1:{port}/mvt");
+    let mvt_snap = send_request(&mvt_ir, &env_map).await;
+    assert_eq!(mvt_snap.status, 200);
+    assert!(mvt_snap.is_binary);
+    assert!(mvt_snap.body_hex_preview.as_deref().unwrap().contains("1a 05 08 01"));
+
+    // 3. SSE streaming
+    let mut sse_ir = RequestIR::default();
+    sse_ir.url = format!("http://127.0.0.1:{port}/events");
+    let mut sse = send_sse(&sse_ir, &env_map).await.unwrap();
+    let ev = sse.events.recv().await.unwrap();
+    assert_eq!(ev.event.as_deref(), Some("tick"));
+    assert_eq!(ev.data, r#"{"n":1}"#);
+
+    // 4. Persistence store roundtrip
+    let dir = std::env::temp_dir().join(format!("dbstudio-http-it-{}", uuid::Uuid::new_v4()));
+    let store = HttpWorkspaceStore::open(&dir).unwrap();
+    store.save_environments(&env_file).unwrap();
+    store
+        .upsert_request(StoredHttpRequest {
+            id: ir.id.clone(),
+            folder_id: String::new(),
+            name: ir.name.clone(),
+            ir_json: serde_json::to_string(&ir).unwrap(),
+        })
+        .unwrap();
+    store.append_history(snap).unwrap();
+    let loaded = store.load_snapshot();
+    assert_eq!(loaded.collection.requests.len(), 1);
+    assert_eq!(loaded.history.len(), 1);
+    assert_eq!(loaded.environments.environments[0].variables.len(), 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }

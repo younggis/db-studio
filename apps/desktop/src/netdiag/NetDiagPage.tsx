@@ -22,6 +22,7 @@ import {
   Play,
   Radar,
   RefreshCw,
+  Send,
   ShieldCheck,
   Square,
   Trash2,
@@ -53,6 +54,7 @@ import type {
   WebhookRecord,
   WebhookStatus,
 } from "./netdiag-types";
+import { HttpDebuggerPane } from "./HttpDebuggerPane";
 import "./netdiag.css";
 
 const { Text } = Typography;
@@ -625,6 +627,16 @@ export function NetDiagPage({ prefill }: NetDiagPageProps) {
           activeKey={activeTab}
           onChange={setActiveTab}
           items={[
+            {
+              key: "http_debugger",
+              label: (
+                <Space size={6}>
+                  <Send size={14} />
+                  接口调试
+                </Space>
+              ),
+              children: <HttpDebuggerPane />,
+            },
             {
               key: "connectivity",
               label: (

@@ -303,6 +303,7 @@
 | N06 | UDP 文本/Hex 探测、Traceroute 逐跳流式追踪、原始 TCP 双向会话控制台 | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
 | N07 | 本地 Webhook Echo Server（默认 `127.0.0.1`，可选 `0.0.0.0` 风险提示） | `[shared]` + `[web+rust]` | `NetDiagPage.tsx` + Tauri `Channel` | `netdiag_workspace.rs` | 已实现 |
 | N08 | 数据库连接右键 / 失败提示一键拉起网络诊断并预填 `host:port` | `[web+rust]` | `AppSource.tsx` + `workspaceStore.openNetDiag` | `main.rs` + `prefill_and_diagnose` | 已实现 |
+| N09 | HTTP 接口调试器（完整版）：Method/URL、`Params/Headers/Body/Auth/Settings`、`{{变量}}` 与内置变量、集合持久化、最近响应历史、二进制/MVT 安全 Hex 预览与畸形编码告警、SSE 流式引擎 | `[shared]` + `[web+rust]` | `HttpDebuggerPane.tsx` | `http_debugger.rs` | 已实现 |
 
 ## M. 双端未对齐 / 待补齐与有意差异化清单（2026-12-25 审计）
 

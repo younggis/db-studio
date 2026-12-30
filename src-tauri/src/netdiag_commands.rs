@@ -5,10 +5,12 @@ use std::sync::Arc;
 use netdiag::{
     batch_tcping, cidr_scan, cors_check, dns_compare, dns_lookup, host_alive_probe, http_waterfall,
     inspect_tls, ip_info, list_local_ports, parse_targets, quick_diagnose,
-    quick_diagnose_host_port, run_ping, start_monitor, start_traceroute, start_webhook_on,
-    subnet_calc, tcping, udp_probe, CancellationToken, CorsDiagnoseReport, DnsLookupResult,
-    HostAliveReport, HttpTimingWaterfall, IpInfoReport, LocalPort, NetDiagManager, PingResult,
-    QuickDiagnoseReport, SubnetInfo, TcpConnection, TcpMessage, TcpPingResult, TlsCertReport,
+    quick_diagnose_host_port, run_ping, send_request, start_monitor, start_traceroute,
+    start_webhook_on, subnet_calc, tcping, udp_probe, CancellationToken, CorsDiagnoseReport,
+    DnsLookupResult, HostAliveReport, HttpCollection, HttpEnvironmentFile, HttpFolder,
+    HttpTimingWaterfall, HttpWorkspaceSnapshot, HttpWorkspaceStore, IpInfoReport, LocalPort,
+    NetDiagManager, PingResult, QuickDiagnoseReport, RequestIR, ResponseSnapshot,
+    StoredHttpRequest, SubnetInfo, TcpConnection, TcpMessage, TcpPingResult, TlsCertReport,
     TraceHop, UdpProbeResult, WebhookRecord, WebhookStatus, DEFAULT_DB_PORTS,
 };
 use serde::Serialize;
@@ -418,4 +420,70 @@ pub async fn netdiag_webhook_clear(state: State<'_, NetDiagState>) -> Result<(),
         server.clear();
     }
     Ok(())
+}
+
+// ---- HTTP 接口调试（完整版：Send / Collections / Environments / History）----
+
+fn open_http_store() -> Result<HttpWorkspaceStore, String> {
+    HttpWorkspaceStore::open(HttpWorkspaceStore::default_dir()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn netdiag_http_load_workspace() -> Result<HttpWorkspaceSnapshot, String> {
+    Ok(open_http_store()?.load_snapshot())
+}
+
+#[tauri::command]
+pub async fn netdiag_http_send(
+    request: RequestIR,
+    env: Option<std::collections::HashMap<String, String>>,
+) -> Result<ResponseSnapshot, String> {
+    let store = open_http_store()?;
+    let env_map = env.unwrap_or_else(|| store.load_environments().active_map());
+    let snapshot = send_request(&request, &env_map).await;
+    let _ = store.append_history(snapshot.clone());
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub fn netdiag_http_save_folder(folder: HttpFolder) -> Result<HttpCollection, String> {
+    open_http_store()?
+        .upsert_folder(folder)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn netdiag_http_delete_folder(folder_id: String) -> Result<HttpCollection, String> {
+    open_http_store()?
+        .delete_folder(&folder_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn netdiag_http_save_request(item: StoredHttpRequest) -> Result<HttpCollection, String> {
+    open_http_store()?
+        .upsert_request(item)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn netdiag_http_delete_request(request_id: String) -> Result<HttpCollection, String> {
+    open_http_store()?
+        .delete_request(&request_id)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn netdiag_http_save_environments(
+    environments: HttpEnvironmentFile,
+) -> Result<HttpEnvironmentFile, String> {
+    open_http_store()?
+        .save_environments(&environments)
+        .map_err(|e| e.to_string())?;
+    Ok(environments)
+}
+
+#[tauri::command]
+pub fn netdiag_http_clear_history() -> Result<(), String> {
+    open_http_store()?.clear_history().map_err(|e| e.to_string())
 }

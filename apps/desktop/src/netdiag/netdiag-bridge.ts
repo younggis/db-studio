@@ -7,12 +7,19 @@ import type {
   CorsDiagnoseReport,
   DnsLookupResult,
   HostAliveReport,
+  HttpCollection,
+  HttpEnvironmentFile,
+  HttpFolder,
+  HttpRequestIR,
+  HttpResponseSnapshot,
   HttpTimingWaterfall,
+  HttpWorkspaceSnapshot,
   IpInfoReport,
   LocalPort,
   PingResult,
   QuickDiagnoseReport,
   ScanStreamEvent,
+  StoredHttpRequest,
   SubnetInfo,
   TcpClientEvent,
   TcpPingResult,
@@ -167,4 +174,27 @@ export const netdiagBridge = {
   webhookStatus: () => invokeNetDiag<WebhookStatus>("netdiag_webhook_status"),
 
   webhookClear: () => invokeNetDiag<void>("netdiag_webhook_clear"),
+
+  httpLoadWorkspace: () =>
+    invokeNetDiag<HttpWorkspaceSnapshot>("netdiag_http_load_workspace"),
+
+  httpSend: (request: HttpRequestIR, env?: Record<string, string>) =>
+    invokeNetDiag<HttpResponseSnapshot>("netdiag_http_send", { request, env }),
+
+  httpSaveFolder: (folder: HttpFolder) =>
+    invokeNetDiag<HttpCollection>("netdiag_http_save_folder", { folder }),
+
+  httpDeleteFolder: (folderId: string) =>
+    invokeNetDiag<HttpCollection>("netdiag_http_delete_folder", { folderId }),
+
+  httpSaveRequest: (item: StoredHttpRequest) =>
+    invokeNetDiag<HttpCollection>("netdiag_http_save_request", { item }),
+
+  httpDeleteRequest: (requestId: string) =>
+    invokeNetDiag<HttpCollection>("netdiag_http_delete_request", { requestId }),
+
+  httpSaveEnvironments: (environments: HttpEnvironmentFile) =>
+    invokeNetDiag<HttpEnvironmentFile>("netdiag_http_save_environments", { environments }),
+
+  httpClearHistory: () => invokeNetDiag<void>("netdiag_http_clear_history"),
 };
