@@ -285,7 +285,8 @@ async fn execute_sql(
             Some(QueryPreviewMeta {
                 has_more: true,
                 omitted_rows: 0,
-                total_bytes,
+                omitted_cells: 0,
+            total_bytes,
             })
         } else {
             None
@@ -387,7 +388,8 @@ pub async fn execute_dsl(
             Some(QueryPreviewMeta {
                 has_more: true,
                 omitted_rows: total.saturating_sub(row_count),
-                total_bytes,
+                omitted_cells: 0,
+            total_bytes,
             })
         } else {
             None

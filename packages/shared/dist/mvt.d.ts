@@ -43,14 +43,27 @@ export declare function createMvtPreviewValue(bytes: Uint8Array): MvtPreviewValu
 export declare function mvtCoordToMercator(x: number, y: number, extent: number, z: number, tileX: number, tileY: number): [number, number];
 /**
  * Transform an MVT feature geometry either into Web Mercator EPSG:3857 (when z/x/y
- * is provided) or into Y-up tile-local coordinates (0..extent) for standalone preview.
+ * or an explicit EPSG:3857 envelope is provided) or into Y-up tile-local coordinates
+ * (0..extent) for standalone preview.
  */
 export declare function projectMvtGeometry(geometry: GeoJSONGeometry, extent: number, zxy?: {
     z: number;
     x: number;
     y: number;
-}): GeoJSONGeometry;
-/** Extract constant ST_TileEnvelope(z, x, y) coordinates from SQL text if present. */
+}, envelope3857?: [number, number, number, number]): GeoJSONGeometry;
+/**
+ * Extract an EPSG:3857 bounding box from `ST_MakeEnvelope(xmin, ymin, xmax, ymax, srid)`
+ * in SQL text. Prefers explicit 3857/900913/3785 envelopes (common in `ST_AsMVTGeom`
+ * `bounds` CTEs) and falls back to 4326/4490 envelopes converted to Web Mercator.
+ */
+export declare function extractMercatorEnvelopeFromSql(sql?: string): [number, number, number, number] | undefined;
+/** Infer standard Google XYZ tile `(z, x, y)` from a Web Mercator EPSG:3857 envelope when aligned. */
+export declare function mercatorEnvelopeToZxy(envelope: [number, number, number, number]): {
+    z: number;
+    x: number;
+    y: number;
+} | undefined;
+/** Extract constant ST_TileEnvelope(z, x, y) or aligned ST_MakeEnvelope(..., 3857/4326) tile coordinates from SQL text. */
 export declare function extractTileZxyFromSql(sql?: string): {
     z: number;
     x: number;

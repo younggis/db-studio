@@ -387,6 +387,7 @@ async fn execute_query_inner(
         Some(QueryPreviewMeta {
             has_more: true,
             omitted_rows,
+            omitted_cells: 0,
             total_bytes,
         })
     } else {

@@ -131,6 +131,7 @@ pub async fn dm8_query(profile: Dm8ProfileInput, sql: String) -> Result<serde_js
         res.preview = Some(db_core::QueryPreviewMeta {
             has_more: true,
             omitted_rows,
+            omitted_cells: 0,
             total_bytes: 0,
         });
     }

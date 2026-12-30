@@ -470,33 +470,117 @@ function mapGeometryCoords(geometry, fn) {
             return geometry;
     }
 }
+function lonLatToMercatorMeters(lon, lat) {
+    const clampedLat = Math.max(-85.0511287798066, Math.min(85.0511287798066, lat));
+    const x = (lon * WEB_MERCATOR_HALF_WORLD) / 180;
+    const rad = (clampedLat * Math.PI) / 180;
+    const y = (Math.log(Math.tan(Math.PI / 4 + rad / 2)) * WEB_MERCATOR_HALF_WORLD) / Math.PI;
+    return [x, y];
+}
 /**
  * Transform an MVT feature geometry either into Web Mercator EPSG:3857 (when z/x/y
- * is provided) or into Y-up tile-local coordinates (0..extent) for standalone preview.
+ * or an explicit EPSG:3857 envelope is provided) or into Y-up tile-local coordinates
+ * (0..extent) for standalone preview.
  */
-export function projectMvtGeometry(geometry, extent, zxy) {
+export function projectMvtGeometry(geometry, extent, zxy, envelope3857) {
     if (zxy) {
         return mapGeometryCoords(geometry, (x, y) => mvtCoordToMercator(x, y, extent, zxy.z, zxy.x, zxy.y));
+    }
+    if (envelope3857) {
+        const [minX, minY, maxX, maxY] = envelope3857;
+        const spanX = maxX - minX;
+        const spanY = maxY - minY;
+        if (spanX > 0 && spanY > 0) {
+            return mapGeometryCoords(geometry, (x, y) => [
+                minX + (x / extent) * spanX,
+                maxY - (y / extent) * spanY,
+            ]);
+        }
     }
     // Flip Y so tile-local (0,0) top-left renders upright on Y-up map canvas.
     return mapGeometryCoords(geometry, (x, y) => [x, extent - y]);
 }
-/** Extract constant ST_TileEnvelope(z, x, y) coordinates from SQL text if present. */
+/**
+ * Extract an EPSG:3857 bounding box from `ST_MakeEnvelope(xmin, ymin, xmax, ymax, srid)`
+ * in SQL text. Prefers explicit 3857/900913/3785 envelopes (common in `ST_AsMVTGeom`
+ * `bounds` CTEs) and falls back to 4326/4490 envelopes converted to Web Mercator.
+ */
+export function extractMercatorEnvelopeFromSql(sql) {
+    if (!sql)
+        return undefined;
+    const re = /\bST_MakeEnvelope\s*\(\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)\s*,\s*([+-]?\d+(?:\.\d+)?)(?:\s*,\s*(\d+))?\s*\)/gi;
+    let fallback4326;
+    let match;
+    while ((match = re.exec(sql)) !== null) {
+        const x1 = Number(match[1]);
+        const y1 = Number(match[2]);
+        const x2 = Number(match[3]);
+        const y2 = Number(match[4]);
+        const srid = match[5] ? Number(match[5]) : undefined;
+        if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2))
+            continue;
+        const minX = Math.min(x1, x2);
+        const maxX = Math.max(x1, x2);
+        const minY = Math.min(y1, y2);
+        const maxY = Math.max(y1, y2);
+        if (maxX <= minX || maxY <= minY)
+            continue;
+        const is3857 = srid === 3857 || srid === 900913 || srid === 3785
+            || (srid === undefined && (Math.abs(maxX) > 180 || Math.abs(maxY) > 90));
+        if (is3857) {
+            return [minX, minY, maxX, maxY];
+        }
+        const is4326 = srid === 4326 || srid === 4490
+            || (srid === undefined && Math.abs(minX) <= 180 && Math.abs(maxX) <= 180 && Math.abs(minY) <= 90 && Math.abs(maxY) <= 90);
+        if (is4326 && !fallback4326) {
+            const [mx1, my1] = lonLatToMercatorMeters(minX, minY);
+            const [mx2, my2] = lonLatToMercatorMeters(maxX, maxY);
+            fallback4326 = [Math.min(mx1, mx2), Math.min(my1, my2), Math.max(mx1, mx2), Math.max(my1, my2)];
+        }
+    }
+    return fallback4326;
+}
+/** Infer standard Google XYZ tile `(z, x, y)` from a Web Mercator EPSG:3857 envelope when aligned. */
+export function mercatorEnvelopeToZxy(envelope) {
+    const [minX, minY, maxX, maxY] = envelope;
+    const spanX = maxX - minX;
+    const spanY = maxY - minY;
+    if (spanX <= 0 || spanY <= 0)
+        return undefined;
+    const worldSize = WEB_MERCATOR_HALF_WORLD * 2;
+    const z = Math.round(Math.log2(worldSize / spanX));
+    if (!Number.isInteger(z) || z < 0 || z > 22)
+        return undefined;
+    const tileSpan = worldSize / (2 ** z);
+    if (Math.abs(spanX - tileSpan) / tileSpan > 0.05 || Math.abs(spanY - tileSpan) / tileSpan > 0.05) {
+        return undefined;
+    }
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    const x = Math.floor((cx + WEB_MERCATOR_HALF_WORLD) / tileSpan);
+    const y = Math.floor((WEB_MERCATOR_HALF_WORLD - cy) / tileSpan);
+    const maxIndex = 2 ** z;
+    if (x < 0 || y < 0 || x >= maxIndex || y >= maxIndex)
+        return undefined;
+    return { z, x, y };
+}
+/** Extract constant ST_TileEnvelope(z, x, y) or aligned ST_MakeEnvelope(..., 3857/4326) tile coordinates from SQL text. */
 export function extractTileZxyFromSql(sql) {
     if (!sql)
         return undefined;
     const match = /\bST_TileEnvelope\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(sql);
-    if (!match)
-        return undefined;
-    const z = Number(match[1]);
-    const x = Number(match[2]);
-    const y = Number(match[3]);
-    if (!Number.isInteger(z) || z < 0 || z > 22)
-        return undefined;
-    const maxIndex = 2 ** z;
-    if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= maxIndex || y >= maxIndex) {
-        return undefined;
+    if (match) {
+        const z = Number(match[1]);
+        const x = Number(match[2]);
+        const y = Number(match[3]);
+        if (Number.isInteger(z) && z >= 0 && z <= 22) {
+            const maxIndex = 2 ** z;
+            if (Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < maxIndex && y < maxIndex) {
+                return { z, x, y };
+            }
+        }
     }
-    return { z, x, y };
+    const env = extractMercatorEnvelopeFromSql(sql);
+    return env ? mercatorEnvelopeToZxy(env) : undefined;
 }
 //# sourceMappingURL=mvt.js.map

@@ -510,6 +510,7 @@ fn grid(points: &[Value], max: usize, more: bool, start: Instant) -> Result<Quer
         preview: (more || omitted_rows > 0).then_some(QueryPreviewMeta {
             has_more: true,
             omitted_rows,
+            omitted_cells: 0,
             total_bytes: bytes,
         }),
         graph: None,

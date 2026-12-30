@@ -210,6 +210,44 @@ export function MapLibreSpatialResultMap({
     setMapReady(true);
   }, []);
 
+  const pendingBoundsRef = useRef<typeof bounds>(null);
+
+  const safeFitBounds = useCallback((map: MapLibreMap, b: NonNullable<typeof bounds>) => {
+    map.resize();
+    const container = map.getContainer();
+    const w = container.clientWidth;
+    const h = container.clientHeight;
+    if (w < 60 || h < 60) {
+      pendingBoundsRef.current = b;
+      return;
+    }
+    pendingBoundsRef.current = null;
+    const pad = Math.min(40, Math.floor(Math.min(w, h) / 6));
+    try {
+      map.fitBounds(b, { padding: pad, duration: 0, maxZoom: 16 });
+    } catch {
+      const cx = (b[0][0] + b[1][0]) / 2;
+      const cy = (b[0][1] + b[1][1]) / 2;
+      if (Number.isFinite(cx) && Number.isFinite(cy)) {
+        map.jumpTo({ center: [cx, cy], zoom: 10 });
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !mapReady) return;
+    const onResize = () => {
+      if (pendingBoundsRef.current) {
+        safeFitBounds(map, pendingBoundsRef.current);
+      }
+    };
+    map.on("resize", onResize);
+    return () => {
+      map.off("resize", onResize);
+    };
+  }, [mapReady, safeFitBounds]);
+
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !mapReady) return;
@@ -217,9 +255,9 @@ export function MapLibreSpatialResultMap({
     if (!src) return;
     src.setData(geojson);
     if (bounds) {
-      map.fitBounds(bounds, { padding: 40, duration: 0 });
+      safeFitBounds(map, bounds);
     }
-  }, [geojson, bounds, mapReady]);
+  }, [geojson, bounds, mapReady, safeFitBounds]);
 
   useEffect(() => {
     const map = mapRef.current;

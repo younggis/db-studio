@@ -535,8 +535,8 @@ fn format_oracle_timestamp(ts: &oracle_rs::types::OracleTimestamp) -> String {
     s
 }
 
-const ORACLE_CLOB_PREVIEW_CHARS: u64 = 64 * 1024;
-const ORACLE_BLOB_PREVIEW_BYTES: u64 = 256 * 1024;
+const ORACLE_CLOB_PREVIEW_CHARS: u64 = 256 * 1024;
+const ORACLE_BLOB_PREVIEW_BYTES: u64 = 16 * 1024 * 1024;
 
 async fn resolve_ora_val_to_json(conn: &Connection, v: &OraVal) -> Value {
     if let OraVal::Lob(lob) = v {
@@ -597,12 +597,12 @@ fn ora_val_to_json(v: &OraVal) -> Value {
         OraVal::Timestamp(ts) => Value::String(format_oracle_timestamp(ts)),
         OraVal::RowId(r) => Value::String(r.to_string().unwrap_or_default()),
         OraVal::Json(j) => j.clone(),
-        OraVal::Bytes(b) => Value::String(bytes_to_hex_preview(b, 256 * 1024)),
+        OraVal::Bytes(b) => Value::String(bytes_to_hex_preview(b, 16 * 1024 * 1024)),
         OraVal::Lob(LobValue::Null) => Value::Null,
         OraVal::Lob(LobValue::Empty) => Value::String(String::new()),
         OraVal::Lob(LobValue::Inline(b)) => match std::str::from_utf8(b) {
             Ok(s) => Value::String(s.to_string()),
-            Err(_) => Value::String(bytes_to_hex_preview(b, 256 * 1024)),
+            Err(_) => Value::String(bytes_to_hex_preview(b, 16 * 1024 * 1024)),
         },
         OraVal::Lob(LobValue::Locator(loc)) => {
             Value::String(format!("<LOB {} bytes>", loc.size()))
@@ -830,7 +830,8 @@ async fn execute_query_inner(
             Some(QueryPreviewMeta {
                 has_more: true,
                 omitted_rows,
-                total_bytes,
+                omitted_cells: 0,
+            total_bytes,
             })
         } else {
             None

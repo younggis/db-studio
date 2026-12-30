@@ -60,6 +60,7 @@ fn parse(bytes: &[u8], limit: usize) -> Result<QueryResult> {
         preview: Some(QueryPreviewMeta {
             has_more: omitted > 0,
             omitted_rows: omitted,
+            omitted_cells: 0,
             total_bytes: bytes.len(),
         }),
         graph: None,

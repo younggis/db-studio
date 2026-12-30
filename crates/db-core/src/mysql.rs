@@ -230,7 +230,7 @@ pub(crate) fn mysql_val_to_json(v: MyVal) -> Value {
             Ok(s) => Value::String(s),
             Err(e) => {
                 let raw = e.into_bytes();
-                if raw.len() <= 256 * 1024 {
+                if raw.len() <= 16 * 1024 * 1024 {
                     let mut h = String::with_capacity(2 + raw.len() * 2);
                     h.push_str("0x");
                     for byte in &raw {
@@ -425,7 +425,8 @@ pub(crate) async fn execute_query_inner(
             Some(QueryPreviewMeta {
                 has_more: true,
                 omitted_rows,
-                total_bytes,
+                omitted_cells: 0,
+            total_bytes,
             })
         } else {
             None

@@ -93,7 +93,7 @@ fn mssql_cell_to_json(row: &Row, idx: usize) -> Value {
         return Value::String(v.to_string());
     }
     if let Ok(Some(bytes)) = row.try_get::<&[u8], _>(idx) {
-        if bytes.len() <= 256 * 1024 {
+        if bytes.len() <= 16 * 1024 * 1024 {
             let mut h = String::with_capacity(2 + bytes.len() * 2);
             h.push_str("0x");
             for b in bytes {
@@ -307,7 +307,8 @@ async fn execute_query_inner(
             Some(QueryPreviewMeta {
                 has_more: true,
                 omitted_rows,
-                total_bytes,
+                omitted_cells: 0,
+            total_bytes,
             })
         } else {
             None

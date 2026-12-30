@@ -154,6 +154,7 @@ pub async fn search(
         preview: (omitted_rows > 0).then_some(QueryPreviewMeta {
             has_more: true,
             omitted_rows,
+            omitted_cells: 0,
             total_bytes,
         }),
         graph: None,

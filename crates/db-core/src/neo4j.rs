@@ -318,6 +318,7 @@ pub async fn execute_query_full(p: &ConnectionProfile, query: &str) -> Result<Qu
         preview: (omitted_rows > 0).then_some(QueryPreviewMeta {
             has_more: true,
             omitted_rows,
+            omitted_cells: 0,
             total_bytes: bytes,
         }),
         graph: extract_graph(&results),

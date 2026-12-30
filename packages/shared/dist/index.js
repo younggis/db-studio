@@ -45,7 +45,7 @@ export function isSpatialTransferValue(value) {
         && (candidate.srid === null || Number.isSafeInteger(candidate.srid));
 }
 export { createSpatialPreviewValue, isSpatialPreviewValue, looksLikeWkt, parseWkbDataView, parseWktGeometry, } from "./spatial-preview.js";
-export { createMvtPreviewValue, extractMvtBytes, extractTileZxyFromSql, isMvtPreviewValue, mvtCoordToMercator, parseMvtTile, projectMvtGeometry, } from "./mvt.js";
+export { createMvtPreviewValue, extractMercatorEnvelopeFromSql, extractMvtBytes, extractTileZxyFromSql, isMvtPreviewValue, mercatorEnvelopeToZxy, mvtCoordToMercator, parseMvtTile, projectMvtGeometry, } from "./mvt.js";
 export { buildPgvectorQuery, pgvectorDimensions } from "./pgvector.js";
 export { vectorPayloadPoint } from "./vector-payload.js";
 //# sourceMappingURL=index.js.map

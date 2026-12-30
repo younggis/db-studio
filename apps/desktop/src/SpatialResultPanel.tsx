@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Button, Drawer, Input, Modal, Select, Spin, Tag, message } from "antd";
 import { Crosshair, Download, Maximize2, Minimize2, Printer, Ruler, Scan, Sparkles, ZoomIn, ZoomOut } from "lucide-react";
 import {
+  extractMercatorEnvelopeFromSql,
   extractTileZxyFromSql,
   isMvtPreviewValue,
   isSpatialPreviewValue,
@@ -131,19 +132,22 @@ export function findGeometryColumns(result?: QueryResult): string[] {
 
 function readRowTileZxy(row: Record<string, unknown>): { z: number; x: number; y: number } | undefined {
   const keys = Object.keys(row);
-  const findNum = (candidates: string[]): number | undefined => {
+  const findNum = (candidates: string[]): { key: string; value: number } | undefined => {
     const key = keys.find((k) => candidates.includes(k.toLowerCase()));
     if (!key) return undefined;
     const n = Number(row[key]);
-    return Number.isInteger(n) && n >= 0 ? n : undefined;
+    return Number.isInteger(n) && n >= 0 ? { key: key.toLowerCase(), value: n } : undefined;
   };
-  const z = findNum(["z", "zoom", "tile_z"]);
-  const x = findNum(["x", "tile_x", "col"]);
-  const y = findNum(["y", "tile_y", "row"]);
-  if (z === undefined || x === undefined || y === undefined || z > 22) return undefined;
-  const max = 2 ** z;
-  if (x >= max || y >= max) return undefined;
-  return { z, x, y };
+  const zHit = findNum(["z", "zoom", "tile_z", "zoom_level"]);
+  const xHit = findNum(["x", "tile_x", "col", "tile_column"]);
+  const yHit = findNum(["y", "tile_y", "row", "tile_row"]);
+  if (!zHit || !xHit || !yHit || zHit.value > 22) return undefined;
+  const max = 2 ** zHit.value;
+  if (xHit.value >= max || yHit.value >= max) return undefined;
+  // MBTiles stores TMS-origin `tile_row` (Y-up); convert to Google XYZ (Y-down).
+  const isMbtilesTms = zHit.key === "zoom_level" && xHit.key === "tile_column" && yHit.key === "tile_row";
+  const y = isMbtilesTms ? max - 1 - yHit.value : yHit.value;
+  return { z: zHit.value, x: xHit.value, y };
 }
 
 function visitPositions(value: unknown, visit: (x: number, y: number) => void): void {
@@ -495,6 +499,7 @@ function SpatialResultPanel({
     });
   }, [effectiveResult, column]);
 
+  const sqlEnvelope = useMemo(() => extractMercatorEnvelopeFromSql(sql), [sql]);
   const sqlZxy = useMemo(() => extractTileZxyFromSql(sql), [sql]);
   const [mvtRowIndex, setMvtRowIndex] = useState(0);
   const [mvtLayerFilter, setMvtLayerFilter] = useState("");
@@ -542,15 +547,16 @@ function SpatialResultPanel({
       const tile = parseMvtTile(row[column]);
       if (!tile) continue;
       const zxy = readRowTileZxy(row) ?? manualMvtZxy;
-      if (zxy) isGeoReferenced = true;
+      const env = zxy ? undefined : sqlEnvelope;
+      if (zxy || env) isGeoReferenced = true;
       for (const layer of tile.layers) {
         layerSet.add(layer.name);
         tileExtent = layer.extent || 4096;
         if (mvtLayerFilter && layer.name !== mvtLayerFilter) continue;
         for (const feat of layer.features) {
           out.push({
-            geometry: projectMvtGeometry(feat.geometry, layer.extent, zxy),
-            srid: zxy ? 3857 : undefined,
+            geometry: projectMvtGeometry(feat.geometry, layer.extent, zxy, env),
+            srid: (zxy || env) ? 3857 : undefined,
             properties: {
               _layer: layer.name,
               ...(feat.id !== undefined ? { _id: feat.id } : {}),
@@ -736,7 +742,7 @@ function SpatialResultPanel({
     return points;
   }, [features, renderer]);
 
-  const useMapLibre = !webglFailed && !isMvtColumn && (crsKind === "4326" || crsKind === "3857") && features.length > 0;
+  const useMapLibre = !webglFailed && (!isMvtColumn || mvtParsed.isGeoReferenced) && (crsKind === "4326" || crsKind === "3857") && features.length > 0;
   const mapLibreFeatures = useMemo(() => {
     if (!useMapLibre) return [];
     return features.map((f) => {

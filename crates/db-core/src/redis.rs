@@ -1179,6 +1179,7 @@ fn truncate_rows(
         Some(QueryPreviewMeta {
             has_more: true,
             omitted_rows: total_rows.saturating_sub(kept.len()),
+            omitted_cells: 0,
             total_bytes,
         })
     } else {

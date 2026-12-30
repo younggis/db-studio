@@ -443,7 +443,8 @@ impl DpiSession {
                 Some(QueryPreviewMeta {
                     has_more: true,
                     omitted_rows,
-                    total_bytes,
+                    omitted_cells: 0,
+            total_bytes,
                 })
             } else {
                 None

@@ -25,7 +25,7 @@ pub struct MvtTile {
 }
 
 /// Extract optional `(z, x, y)` tile coordinates from SQL text such as
-/// `ST_TileEnvelope(12, 3368, 1672)` or `z = 12 ... x = 3368 ... y = 1672`.
+/// `ST_TileEnvelope(12, 3368, 1672)` or `ST_MakeEnvelope(xmin, ymin, xmax, ymax, 3857)`.
 pub fn extract_zxy_from_sql(sql: &str) -> Option<(u32, u32, u32)> {
     let lower = sql.to_ascii_lowercase();
     if let Some(pos) = lower.find("st_tileenvelope") {
@@ -48,38 +48,117 @@ pub fn extract_zxy_from_sql(sql: &str) -> Option<(u32, u32, u32)> {
             }
         }
     }
+    // Fallback: parse ST_MakeEnvelope(xmin, ymin, xmax, ymax, 3857|4326) and infer XYZ tile
+    const HALF_WORLD: f64 = 20037508.342789244;
+    let mut search_from = 0usize;
+    let mut fallback_4326: Option<(f64, f64, f64, f64)> = None;
+    let mut env_3857: Option<(f64, f64, f64, f64)> = None;
+    while let Some(rel) = lower[search_from..].find("st_makeenvelope") {
+        let pos = search_from + rel + "st_makeenvelope".len();
+        search_from = pos;
+        let rest = &lower[pos..];
+        let Some(open) = rest.find('(') else { continue };
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(')') else { continue };
+        let args: Vec<&str> = after[..close].split(',').map(|s| s.trim()).collect();
+        if args.len() < 4 {
+            continue;
+        }
+        let (Ok(x1), Ok(y1), Ok(x2), Ok(y2)) = (
+            args[0].parse::<f64>(),
+            args[1].parse::<f64>(),
+            args[2].parse::<f64>(),
+            args[3].parse::<f64>(),
+        ) else {
+            continue;
+        };
+        let srid = args.get(4).and_then(|s| s.parse::<i32>().ok());
+        let (min_x, max_x) = (x1.min(x2), x1.max(x2));
+        let (min_y, max_y) = (y1.min(y2), y1.max(y2));
+        if max_x <= min_x || max_y <= min_y {
+            continue;
+        }
+        let is_3857 = matches!(srid, Some(3857 | 900913 | 3785))
+            || (srid.is_none() && (max_x.abs() > 180.0 || max_y.abs() > 90.0));
+        if is_3857 {
+            env_3857 = Some((min_x, min_y, max_x, max_y));
+            break;
+        }
+        let is_4326 = matches!(srid, Some(4326 | 4490))
+            || (srid.is_none() && min_x.abs() <= 180.0 && max_x.abs() <= 180.0 && min_y.abs() <= 90.0 && max_y.abs() <= 90.0);
+        if is_4326 && fallback_4326.is_none() {
+            let to_m = |lon: f64, lat: f64| -> (f64, f64) {
+                let clat = lat.clamp(-85.0511287798066, 85.0511287798066);
+                let mx = lon * HALF_WORLD / 180.0;
+                let my = (std::f64::consts::FRAC_PI_4 + clat.to_radians() / 2.0).tan().ln() * HALF_WORLD / std::f64::consts::PI;
+                (mx, my)
+            };
+            let (mx1, my1) = to_m(min_x, min_y);
+            let (mx2, my2) = to_m(max_x, max_y);
+            fallback_4326 = Some((mx1.min(mx2), my1.min(my2), mx1.max(mx2), my1.max(my2)));
+        }
+    }
+    if let Some((min_x, min_y, max_x, max_y)) = env_3857.or(fallback_4326) {
+        let world = HALF_WORLD * 2.0;
+        let span_x = max_x - min_x;
+        let span_y = max_y - min_y;
+        let z_f = (world / span_x).log2().round();
+        if z_f >= 0.0 && z_f <= 22.0 {
+            let z = z_f as u32;
+            let tile_span = world / (1u64 << z) as f64;
+            if ((span_x - tile_span).abs() / tile_span <= 0.05)
+                && ((span_y - tile_span).abs() / tile_span <= 0.05)
+            {
+                let cx = (min_x + max_x) / 2.0;
+                let cy = (min_y + max_y) / 2.0;
+                let x = ((cx + HALF_WORLD) / tile_span).floor();
+                let y = ((HALF_WORLD - cy) / tile_span).floor();
+                let max_idx = (1u64 << z) as f64;
+                if x >= 0.0 && y >= 0.0 && x < max_idx && y < max_idx {
+                    return Some((z, x as u32, y as u32));
+                }
+            }
+        }
+    }
     None
 }
 
 /// Read `(z, x, y)` tile coordinates directly from a result row when present
-/// (supports `z`/`zoom`, `x`/`tile_x`, `y`/`tile_y` columns, case-insensitive).
+/// (supports `z`/`zoom`/`zoom_level`, `x`/`tile_x`/`tile_column`, `y`/`tile_y`/`tile_row`, case-insensitive;
+/// automatically converts MBTiles TMS-origin `tile_row` to Google XYZ).
 pub fn read_row_tile_zxy(row: &Map<String, Value>) -> Option<(u32, u32, u32)> {
-    let find_u32 = |names: &[&str]| -> Option<u32> {
+    let find_u32 = |names: &[&str]| -> Option<(String, u32)> {
         for (k, v) in row {
             let kl = k.to_ascii_lowercase();
             if names.contains(&kl.as_str()) {
                 if let Some(n) = v.as_u64() {
-                    return u32::try_from(n).ok();
+                    return u32::try_from(n).ok().map(|v| (kl, v));
                 }
                 if let Some(s) = v.as_str() {
                     if let Ok(n) = s.trim().parse::<u32>() {
-                        return Some(n);
+                        return Some((kl, n));
                     }
                 }
             }
         }
         None
     };
-    let z = find_u32(&["z", "zoom", "tile_z", "tile_zoom"])?;
-    let x = find_u32(&["x", "tile_x", "col", "tile_col"])?;
-    let y = find_u32(&["y", "tile_y", "row", "tile_row"])?;
+    let (zk, z) = find_u32(&["z", "zoom", "tile_z", "tile_zoom", "zoom_level"])?;
+    let (xk, x) = find_u32(&["x", "tile_x", "col", "tile_col", "tile_column"])?;
+    let (yk, y_raw) = find_u32(&["y", "tile_y", "row", "tile_row"])?;
     if z > 22 {
         return None;
     }
     let max = 1u64 << z;
-    if (x as u64) >= max || (y as u64) >= max {
+    if (x as u64) >= max || (y_raw as u64) >= max {
         return None;
     }
+    let is_mbtiles_tms = zk == "zoom_level" && xk == "tile_column" && yk == "tile_row";
+    let y = if is_mbtiles_tms {
+        (max - 1 - y_raw as u64) as u32
+    } else {
+        y_raw
+    };
     Some((z, x, y))
 }
 

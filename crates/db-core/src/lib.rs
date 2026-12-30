@@ -125,6 +125,8 @@ pub struct IndexInfo {
 pub struct QueryPreviewMeta {
     pub has_more: bool,
     pub omitted_rows: usize,
+    #[serde(default)]
+    pub omitted_cells: usize,
     pub total_bytes: usize,
 }
 
@@ -956,6 +958,7 @@ pub async fn execute_query(
 
 pub async fn execute_preview(profile:&ConnectionProfile, sql:&str, budget:PreviewBudget) -> Result<QueryResult> {
     let max_rows = budget.rows;
+    let read_bytes = budget.bytes.max(budget.single_row_max_bytes);
     let original_host = profile.host.clone();
     let tunneled = profile.ssh.as_ref().is_some_and(|s| s.enabled);
     let _tunnel = ssh_tunnel::open_if_configured(profile).await?;
@@ -964,7 +967,7 @@ pub async fn execute_preview(profile:&ConnectionProfile, sql:&str, budget:Previe
     let mut result = match profile.engine {
         DatabaseEngine::Sqlite => {
             let path = profile.path.clone().unwrap_or_else(|| ":memory:".into());
-            tokio::task::spawn_blocking(move || sqlite::execute_query_inner(&path, &sql, max_rows, budget.bytes))
+            tokio::task::spawn_blocking(move || sqlite::execute_query_inner(&path, &sql, max_rows, read_bytes))
                 .await
                 .map_err(|e| DbError::Query(e.to_string()))?
         }
@@ -984,13 +987,13 @@ pub async fn execute_preview(profile:&ConnectionProfile, sql:&str, budget:Previe
             }
         }
         DatabaseEngine::Postgres | DatabaseEngine::Kingbase | DatabaseEngine::Opengauss | DatabaseEngine::Greenplum => {
-            postgres::execute_query_inner(profile, &sql, max_rows, budget.bytes).await
+            postgres::execute_query_inner(profile, &sql, max_rows, read_bytes).await
         }
         DatabaseEngine::Mysql
         | DatabaseEngine::Mariadb
         | DatabaseEngine::Doris
         | DatabaseEngine::Starrocks
-        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::execute_query_inner(profile, &sql, max_rows, budget.bytes).await,
+        | DatabaseEngine::Tidb | DatabaseEngine::Oceanbase => mysql::execute_query_inner(profile, &sql, max_rows, read_bytes).await,
         DatabaseEngine::Tdengine => tdengine::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Clickhouse => clickhouse::execute_query(profile, &sql, max_rows).await,
         DatabaseEngine::Trino => trino::execute_query(profile, &sql, max_rows).await,

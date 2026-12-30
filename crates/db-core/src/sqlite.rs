@@ -90,7 +90,7 @@ fn value_ref_to_json(v: ValueRef<'_>) -> (Value, usize) {
             (Value::String(s), len)
         }
         ValueRef::Blob(bytes) => {
-            let hex = if bytes.len() <= 256 * 1024 {
+            let hex = if bytes.len() <= 16 * 1024 * 1024 {
                 let mut h = String::with_capacity(2 + bytes.len() * 2);
                 h.push_str("0x");
                 for b in bytes {
@@ -229,7 +229,8 @@ pub(crate) fn execute_query_inner(path: &str, sql: &str, max_rows: usize, max_by
             Some(QueryPreviewMeta {
                 has_more,
                 omitted_rows,
-                total_bytes,
+                omitted_cells: 0,
+            total_bytes,
             })
         } else {
             None

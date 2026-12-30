@@ -335,9 +335,11 @@ export {
 export type { ParsedSpatialGeometry, SpatialPreviewValue } from "./spatial-preview.js";
 export {
   createMvtPreviewValue,
+  extractMercatorEnvelopeFromSql,
   extractMvtBytes,
   extractTileZxyFromSql,
   isMvtPreviewValue,
+  mercatorEnvelopeToZxy,
   mvtCoordToMercator,
   parseMvtTile,
   projectMvtGeometry,
