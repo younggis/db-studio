@@ -3328,7 +3328,7 @@ export default function SqlWorkbenchPage() {
                   const countLabel = hasError
                     ? "失败"
                     : item.result
-                      ? `${item.result.rows.length} 行`
+                      ? `${(item.result.rowCount ?? item.result.rows.length).toLocaleString()} 行`
                       : "";
                   return (
                     <button
@@ -3352,7 +3352,18 @@ export default function SqlWorkbenchPage() {
                 })}
               </div>
             ) : (
-              <span>查询结果</span>
+              <>
+                <span>查询结果</span>
+                {!busy && result && (
+                  <span className="wb-result-tab-badge" style={{ marginLeft: 4 }}>
+                    {result.preview && (result.preview.omittedRows ?? 0) > 0
+                      ? `共 ${result.rowCount.toLocaleString()} 条（预览前 ${result.rows.length.toLocaleString()} 条）· ${result.durationMs} ms`
+                      : result.preview?.hasMore
+                        ? `预览前 ${result.rows.length.toLocaleString()} 条（还有更多）· ${result.durationMs} ms`
+                        : `共 ${(result.rowCount ?? result.rows.length).toLocaleString()} 条 · ${result.durationMs} ms`}
+                  </span>
+                )}
+              </>
             )}
             {(geoMatches || graphSpatialResult) && <button type="button" className="wb-result-tab" onClick={() => setSpatialOpen(true)}>
               地图预览
@@ -3475,7 +3486,11 @@ export default function SqlWorkbenchPage() {
             )}
             {!busy && result?.metrics && <QueryMetricsBar metrics={result.metrics} />}
             {result?.preview && <div className="wb-results-head" role="status">
-              {result.preview.hasMore ? "还有更多记录，未统计总数。" : `已省略 ${result.preview.omittedRows ?? 0} 行。`}
+              {(result.preview.omittedRows ?? 0) > 0
+                ? `共查询到 ${result.rowCount.toLocaleString()} 条记录，当前网格预览前 ${result.rows.length.toLocaleString()} 条（已省略 ${(result.preview.omittedRows ?? 0).toLocaleString()} 条）。`
+                : result.preview.hasMore
+                  ? `当前网格预览前 ${result.rows.length.toLocaleString()} 条（还有更多记录，未统计总数）。`
+                  : ""}
               {(result.preview.omittedCells ?? 0) > 0 ? `已省略 ${result.preview.omittedCells} 个大字段。` : ""}
               复制和网格导出仅包含预览，完整数据请使用查询导出。
             </div>}
