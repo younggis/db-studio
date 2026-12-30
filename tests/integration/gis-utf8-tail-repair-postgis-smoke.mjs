@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { createReadStream, existsSync } from "node:fs";
 import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -35,7 +35,7 @@ assert.ok(environment.PGDATABASE && environment.PGUSER && environment.PGPASSWORD
 const datasets = [
   {
     key: "city_road",
-    source: process.env.DBSTUDIO_GIS_UTF8_CITY_SOURCE ?? "F:/GeoData/city_road.shp",
+    source: process.env.DBSTUDIO_GIS_UTF8_CITY_SOURCE ?? "F:/temp/分地市道路(1)/city_road.shp",
     featureCount: 366_620,
     repairedCells: { CITY: 19_440 },
   },
@@ -71,6 +71,14 @@ try {
   await core.query("SELECT 1 AS ready");
   for (const dataset of datasets) {
     phase = `import-${dataset.key}`;
+    if (!existsSync(dataset.source)) {
+      results.push({
+        source: dataset.source,
+        status: "skipped",
+        reason: `Local fixture unavailable; set DBSTUDIO_GIS_UTF8_${dataset.key.toUpperCase()}_SOURCE to enable.`,
+      });
+      continue;
+    }
     const table = `dbstudio_utf8tail_${dataset.key}_${randomBytes(4).toString("hex")}`;
     const dbf = await findDbf(dataset.source);
     const sourceHashBefore = await sha256(dbf);
@@ -143,7 +151,7 @@ try {
     }
   }
 } catch (error) {
-  failure = { phase, type: error?.constructor?.name ?? "Error" };
+  failure = { phase, type: error?.constructor?.name ?? "Error", message: error?.message ?? String(error) };
 }
 
 const report = {

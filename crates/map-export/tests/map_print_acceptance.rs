@@ -656,6 +656,7 @@ fn tc_mp_01_02_03_10k_four_formats_and_spatial_pdf_accuracy() {
             north_arrow_position: map_export::spec::NorthArrowPosition::TopRight,
             show_border: true,
             show_graticule: true,
+            ..PrintLayoutSpec::default()
         },
     };
 
@@ -1200,6 +1201,7 @@ fn tc_mp_07_08_09_10_rules_icons_layout_and_template_roundtrip() {
             north_arrow_position: map_export::spec::NorthArrowPosition::TopRight,
             show_border: true,
             show_graticule: true,
+            ..PrintLayoutSpec::default()
         },
     };
 

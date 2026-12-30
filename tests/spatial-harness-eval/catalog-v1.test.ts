@@ -35,16 +35,16 @@ function loadSnapshot(): V1Snapshot {
 }
 
 describe("V1 GIS tool catalog snapshot parity (T01)", () => {
-  it("keeps exactly 63 unique built-in TS tools matching the V1 snapshot", () => {
+  it("keeps exactly 65 unique built-in TS tools matching the V1 snapshot", () => {
     const snapshot = loadSnapshot();
     const registry = createGisToolRegistry();
     const actualList = registry.list();
     const actualNames = actualList.map((t) => t.name).sort();
     const expectedNames = snapshot.tools.map((t) => t.name).sort();
 
-    expect(snapshot.expectedCount).toBe(63);
-    expect(actualNames).toHaveLength(63);
-    expect(new Set(actualNames).size).toBe(63);
+    expect(snapshot.expectedCount).toBe(65);
+    expect(actualNames).toHaveLength(65);
+    expect(new Set(actualNames).size).toBe(65);
 
     const missingInTs = expectedNames.filter((n) => !actualNames.includes(n));
     const extraInTs = actualNames.filter((n) => !expectedNames.includes(n));
@@ -80,7 +80,7 @@ describe("V1 GIS tool catalog snapshot parity (T01)", () => {
     expect(registry.get("gis_find_duplicates")?.risk).toBe("L2");
   });
 
-  it("counts plugin tools separately from the 63 built-in tools", () => {
+  it("counts plugin tools separately from the 65 built-in tools", () => {
     const baseRegistry = createGisToolRegistry();
     const withPlugin = createGisToolRegistry([
       {
@@ -91,8 +91,8 @@ describe("V1 GIS tool catalog snapshot parity (T01)", () => {
         execute: async () => ({ summary: "ok" }),
       },
     ]);
-    expect(baseRegistry.list()).toHaveLength(63);
-    expect(withPlugin.list()).toHaveLength(64);
+    expect(baseRegistry.list()).toHaveLength(65);
+    expect(withPlugin.list()).toHaveLength(66);
     expect(withPlugin.has("gis_custom_plugin_probe")).toBe(true);
   });
 });

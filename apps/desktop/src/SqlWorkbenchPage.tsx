@@ -3357,10 +3357,10 @@ export default function SqlWorkbenchPage() {
                 {!busy && result && (
                   <span className="wb-result-tab-badge" style={{ marginLeft: 4 }}>
                     {result.preview && (result.preview.omittedRows ?? 0) > 0
-                      ? `共 ${result.rowCount.toLocaleString()} 条（预览前 ${result.rows.length.toLocaleString()} 条）· ${result.durationMs} ms`
+                      ? `共 ${result.rowCount.toLocaleString()} 条（预览前 ${result.rows.length.toLocaleString()} 条）· ${result.metrics?.duration ?? 0} ms`
                       : result.preview?.hasMore
-                        ? `预览前 ${result.rows.length.toLocaleString()} 条（还有更多）· ${result.durationMs} ms`
-                        : `共 ${(result.rowCount ?? result.rows.length).toLocaleString()} 条 · ${result.durationMs} ms`}
+                        ? `预览前 ${result.rows.length.toLocaleString()} 条（还有更多）· ${result.metrics?.duration ?? 0} ms`
+                        : `共 ${(result.rowCount ?? result.rows.length).toLocaleString()} 条 · ${result.metrics?.duration ?? 0} ms`}
                   </span>
                 )}
               </>

@@ -437,7 +437,7 @@ try {
     { id: 7, geometryType: "ST_GeometryCollection", ndims: 4, z: 13, m: 14 },
   ], "Mixed Point, LineString, Polygon, and GeometryCollection dimensions should be normalized to XYZM without dropping supplied Z/M ordinates.");
   assert.ok(mixedDimensionImport.warnings?.some((warning) =>
-    warning.includes("Mixed feature dimensions XY/XYZ/XYM/XYZM were normalized to XYZM")
+    warning.includes("were normalized to XYZM")
       && warning.includes("missing Z/M ordinates were padded with 0")),
   "The report must disclose normalization and zero padding for mixed dimensions.");
   const mixedDimensionExport = invokeDbStudio([

@@ -95,7 +95,7 @@ try {
     + "FROM pg_roles WHERE rolname = $1",
     [role],
   );
-  assert.deepEqual(roleState.rows[0], {
+  assert.deepEqual({ ...roleState.rows[0] }, {
     superuser: false,
     can_create_database: false,
     can_create_role: false,
@@ -114,7 +114,7 @@ try {
     statement_timeout: 8_000,
   });
   const visible = await reader.queryPostgres(`SELECT id, marker FROM ${quoteQualifiedIdentifier(allowedTable)}`);
-  assert.deepEqual(visible.rows, [{ id: 1, marker: "allowed-sentinel" }]);
+  assert.deepEqual(visible.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
 
   async function expectDenied(label, sql) {
     try {
@@ -137,7 +137,7 @@ try {
 
   stage = "unchanged-state";
   const state = await admin.queryPostgres(`SELECT id, marker FROM ${quoteQualifiedIdentifier(allowedTable)} ORDER BY id`);
-  assert.deepEqual(state.rows, [{ id: 1, marker: "allowed-sentinel" }]);
+  assert.deepEqual(state.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
 } catch (error) {
   failure = {
     stage,

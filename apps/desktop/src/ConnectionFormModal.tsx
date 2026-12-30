@@ -44,7 +44,7 @@ function supportsTlsMode(engine: DatabaseEngine): boolean {
  * or unexpected length identifies the input side of the round-trip instead of
  * the server.
  */
-function describeTestFailure(message: string, password: string, engine?: DatabaseEngine): string {
+export function describeTestFailure(message: string, password: string, engine?: DatabaseEngine): string {
   if (!message) return "连接失败";
   if (/ssl_choose_client_version|unsupported protocol|wrong version number|EPROTO/i.test(message)) {
     return `${message}\n服务器不接受当前的 TLS 握手（旧版 SQL Server/PostgreSQL 常见）。请取消勾选“加密连接”（SQL Server）或改用 TLS 模式“不使用 TLS”后重试；要保留加密，需要在服务器上启用 TLS 1.2。`;
@@ -63,7 +63,7 @@ function describeTestFailure(message: string, password: string, engine?: Databas
  * `hasPassword` / `hasUri` instead of the secret itself. Those are view
  * metadata, not profile fields, and the IPC schema rejects unknown keys.
  */
-function draftProfile(values: ConnectionValues): Partial<ConnectionProfile> & { engine: DatabaseEngine } {
+export function draftProfile(values: ConnectionValues): Partial<ConnectionProfile> & { engine: DatabaseEngine } {
   const keys = [
     "id", "name", "engine", "host", "port", "database", "user", "password", "uri",
     "path", "encrypt", "trustServerCertificate", "ssl", "tlsMode", "tlsCaCertificates",
@@ -83,7 +83,7 @@ function draftProfile(values: ConnectionValues): Partial<ConnectionProfile> & { 
  * empty certificate, which would make the TLS handshake fail in a way the
  * user cannot diagnose.
  */
-function normalizeTlsValues(values: ConnectionValues): ConnectionValues {
+export function normalizeTlsValues(values: ConnectionValues): ConnectionValues {
   if (values.engine === "tdengine" || values.engine === "neo4j" || isCollectionEngine(values.engine)) {
     return { ...values, tlsMode: values.ssl ? "verify-full" : "disable", tlsCaCertificates: undefined };
   }

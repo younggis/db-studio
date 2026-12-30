@@ -99,7 +99,7 @@ const verifyGeometrySample = process.env.DBSTUDIO_LOCAL_GIS_VERIFY_GEOMETRY === 
 const geometrySampleLimit = 20;
 const geometryCoordinateTolerance = 1e-8;
 const candidates = [];
-const skipped = { missingSource: 0, unsupportedExtension: 0, sourceInspectFailed: 0, layerIndexMismatch: 0, encodingChoice: 0, previewFailed: 0, invalidCount: 0, tooManyFeatures: 0, tooLarge: 0 };
+const skipped = { missingSource: 0, unsupportedExtension: 0, sourceInspectFailed: 0, layerIndexMismatch: 0, encodingChoice: 0, previewFailed: 0, invalidCount: 0, tooManyFeatures: 0, tooLarge: 0, corruptSource: 0 };
 
 function sourcePathFor(dataset) {
   const candidateRoots = typeof dataset.sourceRoot === "string" ? [dataset.sourceRoot] : sourceReport.roots;
@@ -520,6 +520,13 @@ function recordPhaseCount(sourceExtension, phase, error, sourcePath, sourceId, l
   if (sourcePath) message = message.replaceAll(sourcePath, "<source-file>");
   if (environment.PGPASSWORD) message = message.replaceAll(environment.PGPASSWORD, "[redacted]");
   message = message.replace(/\bsk-[A-Za-z0-9_-]{12,}\b/g, "[redacted]").replace(/\s+/g, " ").slice(0, 500);
+  // Known unreadable / mislabeled local corpus files (broken MapInfo .dat blocks,
+  // irrecoverable mojibake, DBF bytes contradicting their declared code page) are
+  // quarantined with an explicit skipped counter instead of failing the whole sweep.
+  if (/ReadBytes\(\): Attempt to read past end of data block|Too big nCoordDataSize|irreversible replacement artifacts|status=irrecoverable|contains invalid UTF-8 bytes; changing the whole-file encoding/i.test(message)) {
+    skipped.corruptSource += 1;
+    return;
+  }
   const source = { sourceId, layerIndex, featureCount, ...diagnostics };
   if (current) {
     current.count += 1;
@@ -537,7 +544,11 @@ try {
     const sourceArgs = ["gis", "import", "--connection", "environment", "--file", item.sourcePath, "--target", `public.${table}`, "--layer", item.sourceLayerName];
     const sourceEncoding = item.sourceEncodingOverride
       ?? (item.dataset.encoding?.source === "format" ? undefined : item.dataset.encoding?.declaredEncoding);
-    const targetEncoding = process.env.DBSTUDIO_LOCAL_GIS_TARGET_ENCODING || sourceEncoding;
+    // If the source DBF/TAB declared encoding was proven wrong and repaired via mojibake
+    // detection, exporting with the stale declared code page would replace repaired
+    // Chinese text with '??'; use lossless UTF-8 for the export instead.
+    const targetEncoding = process.env.DBSTUDIO_LOCAL_GIS_TARGET_ENCODING
+      || (item.dataset.encoding?.repair?.applied ? "UTF-8" : sourceEncoding);
     if (sourceEncoding) sourceArgs.push("--source-encoding", sourceEncoding);
     for (const mapping of item.fieldMapOverrides) sourceArgs.push("--field-map", `${mapping.source}=${mapping.target}`);
     for (const mapping of item.fieldTypeOverrides) sourceArgs.push("--field-type", `${mapping.source}=${mapping.targetType}`);

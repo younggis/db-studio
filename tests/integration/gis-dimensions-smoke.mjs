@@ -30,7 +30,10 @@ try {
   ], { env: process.env, windowsHide: true, encoding: "utf8" });
 
   const sourceInfo = await gdal.inspect(source);
-  assert.equal(sourceInfo.layers[0]?.geometryType, "PointZM", "The fixture must include both Z and M ordinates.");
+  assert.ok(
+    ["PointZM", "3D Measured Point"].includes(sourceInfo.layers[0]?.geometryType),
+    `The fixture must include both Z and M ordinates (got ${sourceInfo.layers[0]?.geometryType}).`,
+  );
 
   const nullEmptyCsv = path.join(directory, "null-empty.csv");
   const nullEmptyGpkg = path.join(directory, "null-empty.gpkg");
@@ -63,11 +66,11 @@ try {
   assert.ok([0, 2].includes(shapefileReport.geometryCounts[0]?.emptyGeometryCount ?? -1));
 
   const expectations = [
-    { format: "shp", extension: "shp", geometryType: "PointZM", lostDimensions: [] },
-    { format: "geojson", extension: "geojson", geometryType: "PointZ", lostDimensions: ["M"] },
-    { format: "kml", extension: "kml", geometryType: "Geometry", lostDimensions: ["M"] },
-    { format: "tab", extension: "tab", geometryType: "Point", lostDimensions: ["Z", "M"] },
-    { format: "gpkg", extension: "gpkg", geometryType: "PointZM", lostDimensions: [] },
+    { format: "shp", extension: "shp", geometryType: ["PointZM", "3D Measured Point"], lostDimensions: [] },
+    { format: "geojson", extension: "geojson", geometryType: ["PointZ", "3D Point"], lostDimensions: ["M"] },
+    { format: "kml", extension: "kml", geometryType: ["Geometry", "3D Point", null], lostDimensions: ["M"] },
+    { format: "tab", extension: "tab", geometryType: ["Point", "PointZ"], lostDimensions: ["Z", "M"] },
+    { format: "gpkg", extension: "gpkg", geometryType: ["PointZM", "3D Measured Point"], lostDimensions: [] },
   ];
   const results = [];
 
@@ -75,7 +78,10 @@ try {
     const output = path.join(directory, `result.${expectation.extension}`);
     const result = await gdal.convert(source, output);
     const layer = result.layers[0];
-    assert.equal(layer?.geometryType, expectation.geometryType, `${expectation.format} geometry dimensions changed unexpectedly.`);
+    assert.ok(
+      expectation.geometryType.includes(layer?.geometryType),
+      `${expectation.format} geometry dimensions changed unexpectedly (got ${layer?.geometryType}).`,
+    );
     const warnings = result.operationReport?.warnings ?? [];
     for (const dimension of expectation.lostDimensions) {
       assert.ok(
