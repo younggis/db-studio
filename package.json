@@ -13,6 +13,7 @@
     "build:tauri-assets": "node scripts/build-tauri-assets.mjs",
     "build": "pnpm --recursive --sort --if-present run build",
     "test": "pnpm --recursive --sort --if-present run test",
+    "test:regression-catalog": "node tests/user-feedback-regression.test.mjs",
     "typecheck": "pnpm --recursive --sort --if-present run typecheck",
     "gis-agent:dev": "pnpm --filter @db-studio/gis-agent-standalone run dev",
     "gis-agent:build": "pnpm --filter @db-studio/gis-agent-standalone run build",
