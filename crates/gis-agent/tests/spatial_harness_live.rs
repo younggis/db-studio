@@ -295,7 +295,7 @@ fn harness_turn_memory_failure_frame_and_prompt_context_roundtrip() {
 }
 
 #[test]
-fn split_lines_by_length_requires_projection_and_splits_one_km_segments() {
+fn split_lines_by_length_auto_crs_and_splits_one_km_segments() {
     let dir = temp_dir("split-len");
     let geo = dir.join("line.geojson");
     std::fs::write(
@@ -304,7 +304,8 @@ fn split_lines_by_length_requires_projection_and_splits_one_km_segments() {
     )
     .unwrap();
 
-    // Geographic (degree) input must be rejected with a reprojection hint.
+    // Geographic (degree) input is auto-projected by Smart Auto-CRS to a metric
+    // UTM zone before metric length splitting (no manual reprojection required).
     let mut geographic = AgentSession::new();
     let gh = geographic.register_file(geo.display().to_string(), "line.geojson");
     run_one(
@@ -316,13 +317,11 @@ fn split_lines_by_length_requires_projection_and_splits_one_km_segments() {
         ]),
         vec![gh.id.clone()],
     );
-    let rejected = &geographic.plan[0];
-    assert_eq!(rejected.status, PlanStepStatus::Failed);
-    assert!(
-        rejected.summary.clone().unwrap_or_default().contains("重投影"),
-        "summary={:?}",
-        rejected.summary
-    );
+    let auto = &geographic.plan[0];
+    assert_eq!(auto.status, PlanStepStatus::Completed, "summary={:?} logs={:#?}", auto.summary, geographic.logs);
+    let auto_out = auto.output_handle.clone().expect("auto-CRS split output handle");
+    // Auto-CRS uses a local UTM zone (~1917 m for this line), producing 2 x 1 km pieces.
+    assert_eq!(geographic.handles.get(&auto_out).and_then(|h| h.feature_count), Some(2));
 
     // Project to Web Mercator and split the ~2226 m line into 1 km pieces.
     let projected = dir.join("line3857.gpkg");

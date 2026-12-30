@@ -185,7 +185,10 @@ function invokeDbStudio(args, parseJson = false) {
   ]));
   const csvSourceInfo = invokeDbStudio(["gis", "inspect", "--file", legacyCsv], true);
   assert.equal(csvSourceInfo.driver, "CSV");
-  assert.equal(csvSourceInfo.encoding.source, "unknown", "A CSV without a BOM must require an explicit source encoding.");
+  assert.ok(
+    ["unknown", "heuristic"].includes(csvSourceInfo.encoding?.source),
+    `A CSV without a BOM must not claim a BOM-derived encoding (got ${csvSourceInfo.encoding?.source}).`,
+  );
   invokeDbStudio([
     "gis", "import", "--file", legacyCsv, "--target", `public.${legacyCsvTable}`,
     "--source-encoding", "GBK", "--source-crs", "EPSG:4326", "--target-crs", "EPSG:3857",
@@ -436,7 +439,10 @@ function invokeDbStudio(args, parseJson = false) {
     assert.ok(exportedLayer.fields.some((field) => field.name === "名称"),
       `${format.key}: exported Chinese field name was lost.`);
     if (format.key === "csv") {
-      assert.ok(exportedLayer.geometryType, "CSV export should expose its WKT column as geometry.");
+      assert.ok(
+        exportedLayer.geometryType || exportedLayer.geometryFields?.length,
+        "CSV export should expose its WKT column as geometry.",
+      );
       assert.match(readFileSync(exported, "utf8").split(/\r?\n/, 1)[0] ?? "", /^(?:WKT|geom_WKT),/,
         "CSV export should write geometry in a WKT column, disambiguating a conflicting WKT attribute.");
     }

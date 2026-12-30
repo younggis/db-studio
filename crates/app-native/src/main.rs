@@ -5079,7 +5079,7 @@ impl DbStudioNextApp {
                     if ui.button("网络诊断工具箱").clicked() { self.workspace = WorkspaceMode::NetDiag; if self.drawer == RightDrawer::GisAgent { self.drawer = RightDrawer::None; } ui.close_menu(); }
                 });
                 ui.menu_button(RichText::new("Window").size(13.0), |ui| {
-                    if ui.button("Spatial Harness (63 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
+                    if ui.button("Spatial Harness (65 工具)").clicked() { self.toggle_drawer(RightDrawer::GisAgent); ui.close_menu(); }
                     if ui.button("AI 助手").clicked() { self.toggle_drawer(RightDrawer::AiAssistant); ui.close_menu(); }
                     if ui.button("BI 图表 / 仪表盘").clicked() { self.toggle_drawer(RightDrawer::BiCharts); ui.close_menu(); }
                     if ui.button("关闭右侧抽屉").clicked() { self.drawer = RightDrawer::None; ui.close_menu(); }

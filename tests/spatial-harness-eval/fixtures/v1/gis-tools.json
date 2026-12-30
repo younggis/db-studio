@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "baselineCommit": "8c189bc7822f7202250392e96a98e25e20ae4c8b",
-  "expectedCount": 63,
+  "expectedCount": 65,
   "knownDifferences": [
     {
       "tool": "gis_find_duplicates",
@@ -108,6 +108,8 @@
     { "name": "gis_union", "category": "Overlay", "rustRisk": "L2", "tsRisk": "L2", "producesOutput": true, "requiresDatabase": false },
     { "name": "gis_vector_to_raster", "category": "Raster", "rustRisk": "L2", "tsRisk": "L2", "producesOutput": true, "requiresDatabase": false },
     { "name": "gis_voronoi", "category": "Overlay", "rustRisk": "L2", "tsRisk": "L2", "producesOutput": true, "requiresDatabase": false },
+    { "name": "gis_whitebox_run", "category": "Raster", "rustRisk": "L2", "tsRisk": "L2", "producesOutput": true, "requiresDatabase": false },
+    { "name": "gis_whitebox_search", "category": "Raster", "rustRisk": "L1", "tsRisk": "L1", "producesOutput": false, "requiresDatabase": false },
     { "name": "gis_xy_to_points", "category": "VectorAdvanced", "rustRisk": "L2", "tsRisk": "L2", "producesOutput": true, "requiresDatabase": false },
     { "name": "gis_zonal_statistics", "category": "Raster", "rustRisk": "L1", "tsRisk": "L1", "producesOutput": false, "requiresDatabase": false }
   ]

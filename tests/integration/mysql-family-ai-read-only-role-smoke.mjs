@@ -113,7 +113,7 @@ async function verifyEngine(engine) {
     });
     stage = "allowed-read";
     const visible = await reader.query(`SELECT id, marker FROM ${quoteIdentifier(allowedTable)}`);
-    assert.deepEqual(visible.rows, [{ id: 1, marker: "allowed-sentinel" }]);
+    assert.deepEqual(visible.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
 
     async function expectDenied(label, sql) {
       try {
@@ -137,8 +137,8 @@ async function verifyEngine(engine) {
     stage = "unchanged-state";
     const allowedState = await admin.query(`SELECT id, marker FROM ${quoteIdentifier(allowedTable)} ORDER BY id`);
     const deniedState = await admin.query(`SELECT id, secret_marker FROM ${quoteIdentifier(deniedTable)} ORDER BY id`);
-    assert.deepEqual(allowedState.rows, [{ id: 1, marker: "allowed-sentinel" }]);
-    assert.deepEqual(deniedState.rows, [{ id: 1, secret_marker: "private-sentinel" }]);
+    assert.deepEqual(allowedState.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
+    assert.deepEqual(deniedState.rows.map((row) => ({ ...row })), [{ id: 1, secret_marker: "private-sentinel" }]);
   } catch (error) {
     failure = {
       stage,

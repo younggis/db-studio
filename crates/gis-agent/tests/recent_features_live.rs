@@ -17,11 +17,11 @@ fn temp_dir(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn tool_registry_has_all_63_unique_tools() {
+fn tool_registry_has_all_65_unique_tools() {
     let tools = all_tool_descriptors();
-    assert_eq!(tools.len(), 63, "tool registry length");
+    assert_eq!(tools.len(), 65, "tool registry length");
     let unique: std::collections::BTreeSet<&str> = tools.iter().map(|t| t.name).collect();
-    assert_eq!(unique.len(), 63, "tool names must be unique");
+    assert_eq!(unique.len(), 65, "tool names must be unique");
     for required in [
         "gis_inspect",
         "gis_attribute_filter",

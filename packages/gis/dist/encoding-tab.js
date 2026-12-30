@@ -171,6 +171,63 @@ export async function enforceMapInfoTabCharset(filePath, encoding) {
     const rewritten = rewriteTabCharset(header, charset, encoding === "UTF-8");
     if (rewritten !== header)
         await writeFile(filePath, Buffer.from(rewritten, "latin1"));
+    await normalizeMapInfoDatFieldNames(filePath, encoding, header);
+}
+/**
+ * GDAL 3.12 writes MapInfo .dat field names in UTF-8 even when -lco ENCODING=CP936
+ * (or another legacy MapInfo charset) is set, while the .tab header declares the
+ * legacy charset. Transcode those UTF-8 field-name slots to match the declared
+ * charset so exported field names round-trip without mojibake.
+ */
+async function normalizeMapInfoDatFieldNames(filePath, encoding, tabHeader) {
+    if (encoding === "UTF-8")
+        return;
+    const fieldsMatch = /^\s*Fields\s+(\d+)/im.exec(tabHeader);
+    const fieldCount = fieldsMatch ? Number(fieldsMatch[1]) : 0;
+    if (!Number.isFinite(fieldCount) || fieldCount <= 0)
+        return;
+    const datPath = filePath.slice(0, -4) + ".dat";
+    const datBytes = await readFile(datPath).catch(() => undefined);
+    if (!datBytes || datBytes.length < 32 + fieldCount * 32)
+        return;
+    const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
+    // The .tab header keeps the full field names in the declared charset; .dat
+    // slots are limited to 10 bytes and GDAL 3.12 may truncate UTF-8 names there.
+    const tabFieldNames = [...tabHeader.matchAll(/^[ \t]+(.+?)[ \t]+(?:Char|Integer|Real|Date|DateTime|Time|Decimal|Logical|Float)\b/gim)]
+        .map((match) => decodeTextStrict(Buffer.from(match[1] ?? "", "latin1"), encoding));
+    const next = Buffer.from(datBytes);
+    let changed = false;
+    for (let index = 0; index < fieldCount; index += 1) {
+        const slot = 32 + index * 32;
+        const rawName = next.subarray(slot, slot + 10);
+        let used = rawName.indexOf(0);
+        if (used < 0)
+            used = 10;
+        let encoded;
+        if (used > 0) {
+            try {
+                const decoded = utf8Decoder.decode(rawName.subarray(0, used));
+                encoded = encodeTextStrict(decoded, encoding);
+                if (encoded && encoded.length > 10)
+                    encoded = undefined;
+            }
+            catch { /* UTF-8 bytes truncated by the 10-byte .dat slot; fall back to .tab name */ }
+        }
+        if (!encoded && tabFieldNames[index]) {
+            const fallback = encodeTextStrict(tabFieldNames[index], encoding);
+            if (fallback && fallback.length <= 10)
+                encoded = fallback;
+        }
+        if (!encoded)
+            continue;
+        const updated = Buffer.concat([encoded, Buffer.alloc(10 - encoded.length)]);
+        if (!updated.equals(rawName)) {
+            updated.copy(next, slot);
+            changed = true;
+        }
+    }
+    if (changed)
+        await writeFile(datPath, next);
 }
 const TAB_SUFFIX_SET = new Set([".tab", ".dat", ".map", ".id", ".ind"]);
 async function companionEntries(filePath) {

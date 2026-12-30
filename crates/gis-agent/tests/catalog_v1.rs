@@ -66,16 +66,16 @@ fn category_str(category: ToolCategory) -> &'static str {
 }
 
 #[test]
-fn rust_v1_catalog_has_exact_63_unique_tools_matching_snapshot() {
+fn rust_v1_catalog_has_exact_65_unique_tools_matching_snapshot() {
     let snapshot = load_v1_snapshot();
     let descriptors = all_tool_descriptors();
 
-    assert_eq!(snapshot.expected_count, 63);
-    assert_eq!(descriptors.len(), 63);
+    assert_eq!(snapshot.expected_count, 65);
+    assert_eq!(descriptors.len(), 65);
 
     let actual_names: BTreeSet<String> = descriptors.iter().map(|d| d.name.to_string()).collect();
     let expected_names: BTreeSet<String> = snapshot.tools.iter().map(|t| t.name.clone()).collect();
-    assert_eq!(actual_names.len(), 63, "duplicate names in Rust V1 registry");
+    assert_eq!(actual_names.len(), 65, "duplicate names in Rust V1 registry");
 
     let missing: Vec<_> = expected_names.difference(&actual_names).cloned().collect();
     let extra: Vec<_> = actual_names.difference(&expected_names).cloned().collect();

@@ -1,0 +1,105 @@
+import { readFileSync, existsSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { databaseEngines, getEngineDefaultPort } from "@db-studio/shared";
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(HERE, "../../..");
+const read = (rel: string) => readFileSync(path.join(ROOT, rel), "utf8");
+
+// Guards the authoritative dual-end feature inventory (A-U) against doc/code drift
+// and guarantees the full-coverage test entry points stay wired.
+describe("feature inventory & full-coverage test contract", () => {
+  const inventory = read("docs/parity-audit/feature-inventory.md");
+  const lines = inventory.split(/\r?\n/);
+
+  it("uses one unified 6-column dual-end schema across all feature tables", () => {
+    const canon = "| ID | 功能点 | 归属 | `web` 版 | `rust` 版 | 说明 / 来源 |";
+    const headers = lines.filter((l) => l.startsWith("| ID |"));
+    expect(headers.length).toBe(21);
+    for (const h of headers) expect(h).toBe(canon);
+    const rows = lines.filter((l) => /^\| [A-U]\d{2} \|/.test(l));
+    for (const r of rows) expect(r.match(/\|/g)?.length).toBe(7);
+  });
+
+  it("tracks all 288 feature IDs with the expected module counts", () => {
+    const counts: Record<string, number> = {};
+    const ids: string[] = [];
+    for (const line of lines) {
+      const m = /^\| ([A-U]\d{2}) \|/.exec(line);
+      if (!m) continue;
+      ids.push(m[1]);
+      counts[m[1][0]] = (counts[m[1][0]] ?? 0) + 1;
+    }
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(ids.length).toBe(288);
+    expect(counts).toMatchObject({
+      A: 12, B: 22, C: 18, D: 35, E: 15, F: 18, G: 10, H: 12, I: 16, J: 10, K: 18,
+      L: 24, M: 10, N: 8, O: 6, P: 4, Q: 8, R: 10, S: 19, T: 6, U: 7,
+    });
+  });
+
+  it("contains no stale tool/engine/port/shell status markers", () => {
+    for (const stale of ["середине", "58 工具目录", "17 引擎定义", "MariaDB 3307", "源码就绪 / 外壳未挂载"]) {
+      expect(inventory).not.toContain(stale);
+    }
+    expect(inventory).toContain("65 个注册 V1 工具");
+    expect(inventory).toContain("152 项 V2 工具全集");
+  });
+
+  it("keeps remaining dual-end differences explicitly tracked in Q", () => {
+    for (const id of ["Q02", "Q04", "Q05", "Q06", "Q08"]) {
+      expect(lines.some((l) => l.startsWith(`| ${id} |`))).toBe(true);
+    }
+    expect(lines.some((l) => l.startsWith("| Q01 |") && l.includes("已关闭"))).toBe(true);
+  });
+
+  it("matches code constants for B08/J08/L01 (25 engines, MariaDB 3306)", () => {
+    expect(databaseEngines).toHaveLength(25);
+    expect(getEngineDefaultPort("mariadb")).toBe(3306);
+    expect(getEngineDefaultPort("postgres")).toBe(5432);
+  });
+});
+
+// N01-N08 / R01-R10 previously had zero automated Web IPC coverage.
+describe("netdiag & remote Tauri IPC parity", () => {
+  const rustCommands = (src: string, prefix: string) =>
+    new Set([...src.matchAll(new RegExp(`pub (?:async )?fn (${prefix}[a-z0-9_]+)`, "g"))].map((m) => m[1]));
+  const tsCommands = (src: string, prefix: string) =>
+    new Set([...src.matchAll(new RegExp(`["'](${prefix}[a-z0-9_]+)["']`, "g"))].map((m) => m[1]));
+
+  it("exposes the exact same 27 netdiag commands on Rust and Web bridge", () => {
+    const rust = rustCommands(read("src-tauri/src/netdiag_commands.rs"), "netdiag_");
+    const web = tsCommands(read("apps/desktop/src/netdiag/netdiag-bridge.ts"), "netdiag_");
+    expect(rust.size).toBe(27);
+    expect([...web].sort()).toEqual([...rust].sort());
+    expect(rust.has("netdiag_host_alive")).toBe(true);
+    expect(rust.has("netdiag_prefill_and_diagnose")).toBe(false); // N08 uses openNetDiag + host:port prefill
+  });
+
+  it("exposes the exact same 25 remote commands on Rust and Web bridge", () => {
+    const rust = rustCommands(read("src-tauri/src/remote_commands.rs"), "remote_");
+    const web = tsCommands(read("apps/desktop/src/remote/remote-bridge.ts"), "remote_");
+    expect(rust.size).toBe(25);
+    expect([...web].sort()).toEqual([...rust].sort());
+  });
+});
+
+describe("full test suite wiring (P03/P04 + test resources)", () => {
+  const runner = read("scripts/run-full-tests.ps1");
+
+  it("loads local gitignored docker/.env and covers every gate family", () => {
+    expect(existsSync(path.join(ROOT, "docker/.env.example"))).toBe(true);
+    expect(existsSync(path.join(ROOT, "docs/parity-audit/test-resources.md"))).toBe(true);
+    expect(runner).toContain("docker/.env");
+    expect(runner).toContain("DBSTUDIO_LIVE_TESTS");
+    for (const token of [
+      "pnpm", "typecheck", "build", "tests/integration/run-all.mjs",
+      "spatial-harness-eval/runner.test.ts", "generate-harness-protocol.mjs",
+      "crates/Cargo.toml", "--ignored", "docker_e2e", "check-win2012-compat.mjs",
+    ]) {
+      expect(runner).toContain(token);
+    }
+  });
+});

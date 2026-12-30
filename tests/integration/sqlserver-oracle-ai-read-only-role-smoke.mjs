@@ -116,7 +116,7 @@ async function verifySqlServer() {
     const reader = CoreService.fromSqlServerConfig({ ...config, user, password });
     stage = "allowed-read";
     const visible = await reader.query(`SELECT id AS [id], marker AS [marker] FROM ${allowed}`);
-    assert.deepEqual(visible.rows, [{ id: 1, marker: "allowed-sentinel" }]);
+    assert.deepEqual(visible.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
 
     stage = "denied-read";
     await expectDenied(reader, "sqlserver", "Reading an ungranted table", `SELECT secret_marker FROM ${denied}`);
@@ -130,8 +130,8 @@ async function verifySqlServer() {
     stage = "unchanged-state";
     const visibleState = await admin.query(`SELECT id AS [id], marker AS [marker] FROM ${allowed} ORDER BY id`);
     const privateState = await admin.query(`SELECT id AS [id], secret_marker AS [secret_marker] FROM ${denied} ORDER BY id`);
-    assert.deepEqual(visibleState.rows, [{ id: 1, marker: "allowed-sentinel" }]);
-    assert.deepEqual(privateState.rows, [{ id: 1, secret_marker: "private-sentinel" }]);
+    assert.deepEqual(visibleState.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
+    assert.deepEqual(privateState.rows.map((row) => ({ ...row })), [{ id: 1, secret_marker: "private-sentinel" }]);
   } catch (error) {
     failure = sanitizedFailure(stage, error);
   } finally {
@@ -150,6 +150,16 @@ async function verifySqlServer() {
       catch (error) { cleanupFailure ??= sanitizedFailure("drop-user", error); }
     }
     if (loginCreated) {
+      // SqlServerAdapter.close() retires idle pools asynchronously (~1s); wait for the
+      // least-privilege reader session to drain before DROP LOGIN.
+      for (let attempt = 0; attempt < 20; attempt++) {
+        const active = await admin.query(
+          "SELECT COUNT(*) AS active FROM sys.dm_exec_sessions WHERE login_name = @p1",
+          [login],
+        );
+        if (Number(active.rows[0]?.active) === 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 250));
+      }
       try { await admin.query(`DROP LOGIN ${quoteSqlServerIdentifier(login)}`); }
       catch (error) { cleanupFailure ??= sanitizedFailure("drop-login", error); }
     }
@@ -236,7 +246,7 @@ async function verifyOracle() {
     const reader = CoreService.fromOracleConfig({ user, password, connectString, connectTimeout: 10, callTimeout: 8_000 });
     stage = "allowed-read";
     const visible = await reader.query(`SELECT id AS "id", marker AS "marker" FROM ${allowed}`);
-    assert.deepEqual(visible.rows, [{ id: 1, marker: "allowed-sentinel" }]);
+    assert.deepEqual(visible.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
 
     stage = "denied-read";
     await expectDenied(reader, "oracle", "Reading an ungranted table", `SELECT secret_marker FROM ${denied}`);
@@ -250,8 +260,8 @@ async function verifyOracle() {
     stage = "unchanged-state";
     const visibleState = await admin.query(`SELECT id AS "id", marker AS "marker" FROM ${allowed} ORDER BY id`);
     const privateState = await admin.query(`SELECT id AS "id", secret_marker AS "secret_marker" FROM ${denied} ORDER BY id`);
-    assert.deepEqual(visibleState.rows, [{ id: 1, marker: "allowed-sentinel" }]);
-    assert.deepEqual(privateState.rows, [{ id: 1, secret_marker: "private-sentinel" }]);
+    assert.deepEqual(visibleState.rows.map((row) => ({ ...row })), [{ id: 1, marker: "allowed-sentinel" }]);
+    assert.deepEqual(privateState.rows.map((row) => ({ ...row })), [{ id: 1, secret_marker: "private-sentinel" }]);
   } catch (error) {
     failure = sanitizedFailure(stage, error);
   } finally {
