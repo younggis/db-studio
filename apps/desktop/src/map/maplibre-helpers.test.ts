@@ -63,6 +63,24 @@ describe("maplibre-helpers", () => {
     ]);
   });
 
+  it("ignores isolated Null Island (0, 0) outliers when real features exist", () => {
+    const bounds = computeGeoJsonBounds([
+      { geometry: { type: "Point", coordinates: [0, 0] } },
+      { geometry: { type: "Point", coordinates: [104.06, 30.67] } },
+      { geometry: { type: "Point", coordinates: [105.05, 30.05] } },
+    ]);
+    expect(bounds).toEqual([
+      [104.06, 30.05],
+      [105.05, 30.67],
+    ]);
+
+    // Still fits (0, 0) when all features are at (0, 0)
+    expect(computeGeoJsonBounds([{ geometry: { type: "Point", coordinates: [0, 0] } }])).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+  });
+
   it("merges multiple layer bounds accurately", () => {
     expect(
       mergeBounds([

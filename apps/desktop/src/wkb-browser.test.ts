@@ -116,13 +116,40 @@ describe("browser WKB preview vertex budget", () => {
     expect(isEmptyWkbBrowser("hello")).toBe(false);
   });
 
-  it("parses SQL Server CLR geography/geometry binary (MS-SSCLRT) hex strings", () => {
+  it("parses SQL Server CLR geography/geometry binary (MS-SSCLRT) hex strings including SRID=0 polygons", () => {
     const parsed = parseWkbBrowser("0xe6100000010ccdcccccccc0c3e403333333333435a40");
     expect(parsed?.srid).toBe(4326);
     expect(parsed?.geometry.type).toBe("Point");
     const coords = parsed?.geometry.coordinates as [number, number];
     expect(coords[0]).toBeCloseTo(105.05, 5);
     expect(coords[1]).toBeCloseTo(30.05, 5);
+
+    // SQL Server CLR Polygon with SRID=0 (0x00000000 01 04 05000000 ...) must NOT be
+    // hijacked as Big-Endian OGC WKB Point(0, 0).
+    const srid0Poly = new Uint8Array(4 + 1 + 1 + 4 + 5 * 16 + 4 + 5 + 4 + 9);
+    const dv = new DataView(srid0Poly.buffer);
+    dv.setInt32(0, 0, true); // SRID = 0
+    dv.setUint8(4, 1); // version = 1
+    dv.setUint8(5, 0x04); // IsValid
+    dv.setUint32(6, 5, true); // 5 points
+    const pts: Array<[number, number]> = [[104, 30], [104.1, 30], [104.1, 30.1], [104, 30.1], [104, 30]];
+    let off = 10;
+    for (const [x, y] of pts) {
+      dv.setFloat64(off, x, true);
+      dv.setFloat64(off + 8, y, true);
+      off += 16;
+    }
+    dv.setUint32(off, 1, true); off += 4; // 1 figure
+    dv.setUint8(off, 2); dv.setUint32(off + 1, 0, true); off += 5; // exterior ring @ 0
+    dv.setUint32(off, 1, true); off += 4; // 1 shape
+    dv.setInt32(off, -1, true); dv.setInt32(off + 4, 0, true); dv.setUint8(off + 8, 3); // Polygon
+    const parsedSrid0 = parseWkbBrowser(srid0Poly);
+    expect(parsedSrid0?.srid).toBe(0);
+    expect(parsedSrid0?.geometry.type).toBe("Polygon");
+    const ring = (parsedSrid0?.geometry.coordinates as number[][][])[0]!;
+    expect(ring).toHaveLength(5);
+    expect(ring[0]![0]).toBeCloseTo(104, 5);
+    expect(ring[0]![1]).toBeCloseTo(30, 5);
   });
 
   it("parses MySQL/MariaDB 4-byte SRID-prefixed WKB hex strings", () => {

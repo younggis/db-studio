@@ -166,14 +166,30 @@ function visitGeometryPositions(geometry: GeoJSONGeometry, visit: (x: number, y:
 }
 
 function boundsOf(features: Feature[]): Bounds | undefined {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  let allMinX = Infinity, allMinY = Infinity, allMaxX = -Infinity, allMaxY = -Infinity;
+  let nzMinX = Infinity, nzMinY = Infinity, nzMaxX = -Infinity, nzMaxY = -Infinity;
   for (const feature of features) {
+    let fMinX = Infinity, fMinY = Infinity, fMaxX = -Infinity, fMaxY = -Infinity;
     visitGeometryPositions(feature.geometry, (x, y) => {
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
-      minX = Math.min(minX, x); minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+      fMinX = Math.min(fMinX, x); fMinY = Math.min(fMinY, y);
+      fMaxX = Math.max(fMaxX, x); fMaxY = Math.max(fMaxY, y);
     });
+    if (!Number.isFinite(fMinX)) continue;
+    allMinX = Math.min(allMinX, fMinX); allMinY = Math.min(allMinY, fMinY);
+    allMaxX = Math.max(allMaxX, fMaxX); allMaxY = Math.max(allMaxY, fMaxY);
+    const isNullIsland =
+      Math.abs(fMinX) < 1e-6 && Math.abs(fMaxX) < 1e-6 &&
+      Math.abs(fMinY) < 1e-6 && Math.abs(fMaxY) < 1e-6;
+    if (!isNullIsland) {
+      nzMinX = Math.min(nzMinX, fMinX); nzMinY = Math.min(nzMinY, fMinY);
+      nzMaxX = Math.max(nzMaxX, fMaxX); nzMaxY = Math.max(nzMaxY, fMaxY);
+    }
   }
+  const minX = Number.isFinite(nzMinX) ? nzMinX : allMinX;
+  const minY = Number.isFinite(nzMinY) ? nzMinY : allMinY;
+  const maxX = Number.isFinite(nzMaxX) ? nzMaxX : allMaxX;
+  const maxY = Number.isFinite(nzMaxY) ? nzMaxY : allMaxY;
   if (!Number.isFinite(minX)) return undefined;
   const padX = (maxX - minX) * 0.06 || 0.5;
   const padY = (maxY - minY) * 0.06 || 0.5;

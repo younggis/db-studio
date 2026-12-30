@@ -1438,7 +1438,12 @@ fn parse_wkb_hex_to_geojson(s: &str) -> Option<Value> {
     if let Some(wkb) = unwrap_wkb_slice(&bytes) {
         let mut off = 0usize;
         if let Some(geom) = parse_wkb_geom(wkb, &mut off) {
-            return Some(geom);
+            // Standard OGC WKB / PostGIS EWKB / MySQL SRID-WKB must consume the entire slice.
+            // Prevents SQL Server MS-SSCLRT with SRID=0 (0x00000000 01 ...) from being
+            // misparsed as a 21-byte Big-Endian WKB Point(0, 0).
+            if off == wkb.len() {
+                return Some(geom);
+            }
         }
     }
     parse_sqlserver_clr_geometry(&bytes)

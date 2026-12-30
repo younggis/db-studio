@@ -141,10 +141,34 @@ export function expandBoundsFromGeometry(
 export function computeGeoJsonBounds(
   features: Array<{ geometry?: unknown }>,
 ): LngLatBoundsTuple | null {
-  const state = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, found: false };
+  const allState = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, found: false };
+  const nonZeroState = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, found: false };
   for (const f of features) {
-    if (f.geometry) expandBoundsFromGeometry(f.geometry, state);
+    if (!f.geometry) continue;
+    const fState = { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity, found: false };
+    expandBoundsFromGeometry(f.geometry, fState);
+    if (!fState.found) continue;
+    allState.found = true;
+    allState.minX = Math.min(allState.minX, fState.minX);
+    allState.minY = Math.min(allState.minY, fState.minY);
+    allState.maxX = Math.max(allState.maxX, fState.maxX);
+    allState.maxY = Math.max(allState.maxY, fState.maxY);
+    // Ignore isolated dirty Null Island (0, 0) features when fitting initial bounds
+    // if real non-zero geographic features exist in the result set.
+    const isNullIsland =
+      Math.abs(fState.minX) < 1e-6 &&
+      Math.abs(fState.maxX) < 1e-6 &&
+      Math.abs(fState.minY) < 1e-6 &&
+      Math.abs(fState.maxY) < 1e-6;
+    if (!isNullIsland) {
+      nonZeroState.found = true;
+      nonZeroState.minX = Math.min(nonZeroState.minX, fState.minX);
+      nonZeroState.minY = Math.min(nonZeroState.minY, fState.minY);
+      nonZeroState.maxX = Math.max(nonZeroState.maxX, fState.maxX);
+      nonZeroState.maxY = Math.max(nonZeroState.maxY, fState.maxY);
+    }
   }
+  const state = nonZeroState.found ? nonZeroState : allState;
   if (!state.found) return null;
   const minLat = Math.max(-85, Math.min(85, state.minY));
   const maxLat = Math.max(-85, Math.min(85, state.maxY));

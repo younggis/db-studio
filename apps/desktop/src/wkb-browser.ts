@@ -106,7 +106,9 @@ export function parseWkbBrowser(value: unknown, options: { maxVertices?: number 
 
   function readGeometryBody(depth: number): BrowserGeometry | undefined {
     if (depth > 24 || offset + 5 > view.byteLength) throw new Error("WKB too deep or truncated");
-    const little = view.getUint8(offset++) === 1;
+    const byteOrder = view.getUint8(offset++);
+    if (byteOrder !== 0 && byteOrder !== 1) throw new Error("Invalid WKB byte order");
+    const little = byteOrder === 1;
     const rawType = view.getUint32(offset, little);
     offset += 4;
 
@@ -254,7 +256,10 @@ export function parseWkbBrowser(value: unknown, options: { maxVertices?: number 
 
   try {
     const geometry = readGeometry(0);
-    if (geometry) {
+    // Standard OGC WKB / PostGIS EWKB must consume the entire byte buffer.
+    // Requiring exact length prevents SQL Server MS-SSCLRT with SRID=0
+    // (0x00000000 01 ...) from being misparsed as a 21-byte Big-Endian WKB Point(0, 0).
+    if (geometry && offset === view.byteLength) {
       return { geometry, srid: topSrid, hasZ: false, hasM: false, truncated: vertexBudget.truncated };
     }
   } catch {
@@ -425,6 +430,31 @@ function parseSqlServerClrGeometry(bytes: Uint8Array, maxVertices?: number): Bro
     }
     return polys.length
       ? { geometry: { type: "MultiPolygon", coordinates: polys }, srid, hasZ, hasM, truncated }
+      : undefined;
+  }
+  if (root.openGisType === 7) {
+    const geometries: BrowserGeometry[] = [];
+    for (let s = 1; s < numShapes; s += 1) {
+      const sh = shapes[s]!;
+      if (sh.figureOffset < 0) continue;
+      if (sh.openGisType === 1) {
+        const pts = sliceFigure(sh.figureOffset);
+        if (pts.length > 0) geometries.push({ type: "Point", coordinates: pts[0]! });
+      } else if (sh.openGisType === 2) {
+        const line = sliceFigure(sh.figureOffset);
+        if (line.length >= 2) geometries.push({ type: "LineString", coordinates: line });
+      } else if (sh.openGisType === 3) {
+        const endFig = figureEndForShape(s);
+        const rings: Array<Array<[number, number]>> = [];
+        for (let f = sh.figureOffset; f < endFig; f += 1) {
+          const ring = sliceFigure(f);
+          if (ring.length >= 3) rings.push(ring);
+        }
+        if (rings.length) geometries.push({ type: "Polygon", coordinates: rings });
+      }
+    }
+    return geometries.length
+      ? { geometry: { type: "GeometryCollection", coordinates: geometries }, srid, hasZ, hasM, truncated }
       : undefined;
   }
   return undefined;
