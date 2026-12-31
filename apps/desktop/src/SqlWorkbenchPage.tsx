@@ -43,6 +43,7 @@ import {
   isSelectionTooLarge,
   isSpatialPreviewValue,
   queryResultToCsv,
+  TABLE_IMPORT_ENCODING_OPTIONS,
 } from "@db-studio/shared";
 import {
   TextDelimiterPicker,
@@ -1809,6 +1810,7 @@ export default function SqlWorkbenchPage() {
       onClick: () => {
         let name = "imported_data";
         let delimiterSelection = loadSavedDelimiter();
+        let encoding = "AUTO";
         Modal.confirm({
           title: `导入到 ${targetSchema}`,
           width: 460,
@@ -1817,6 +1819,10 @@ export default function SqlWorkbenchPage() {
               <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                 <div style={{ fontSize: 12, fontWeight: 500, color: "#334155" }}>新表名称</div>
                 <Input aria-label="新表名称" defaultValue={name} onChange={(event) => { name = event.target.value; }} />
+              </div>
+              <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                <div style={{ fontSize: 12, fontWeight: 500, color: "#334155" }}>源文件编码</div>
+                <Select aria-label="源文件编码" style={{ width: "100%" }} value={encoding} onChange={(v) => { encoding = v; }} options={TABLE_IMPORT_ENCODING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} />
               </div>
               <UncontrolledDelimiterField
                 initialValue={delimiterSelection}
@@ -1836,7 +1842,7 @@ export default function SqlWorkbenchPage() {
                 connectionId,
                 name.trim(),
                 targetSchema,
-                { delimiter },
+                { delimiter, encoding },
               );
               if (imported) {
                 message.success(`已导入 ${imported.insertedRows} 行到 ${imported.table}`);
@@ -2197,12 +2203,17 @@ export default function SqlWorkbenchPage() {
             key: "import", label: "导入数据…",
             onClick: () => {
               let delimiterSelection = loadSavedDelimiter();
+              let encoding = "AUTO";
               Modal.confirm({
                 title: `向 ${tableSchema}.${table.name} 追加数据`,
                 width: 460,
                 content: (
                   <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 8 }}>
                     <div style={{ fontSize: 12, color: "#475569" }}>文件列名须与目标表匹配，导入会追加记录。支持 CSV / TSV / TXT / JSON / XLSX。</div>
+                    <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                      <div style={{ fontSize: 12, fontWeight: 500, color: "#334155" }}>源文件编码</div>
+                      <Select aria-label="源文件编码" style={{ width: "100%" }} value={encoding} onChange={(v) => { encoding = v; }} options={TABLE_IMPORT_ENCODING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} />
+                    </div>
                     <UncontrolledDelimiterField
                       initialValue={delimiterSelection}
                       onChange={(next) => { delimiterSelection = next; }}
@@ -2220,7 +2231,7 @@ export default function SqlWorkbenchPage() {
                       connectionId,
                       table.name,
                       tableSchema,
-                      { delimiter },
+                      { delimiter, encoding },
                     );
                     if (imported) message.success(`已追加 ${imported.insertedRows} 行`);
                   } catch (cause) { message.error(String(cause)); }

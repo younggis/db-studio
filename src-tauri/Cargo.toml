@@ -28,6 +28,8 @@ harness-core = { path = "../crates/harness-core" }
 harness-runtime = { path = "../crates/harness-runtime" }
 chrono = { version = "0.4", features = ["serde"] }
 serde_json = { version = "1.0", features = ["raw_value"] }
+rfd = "0.17"
+encoding_rs = "0.8"
 # Used for the WebView2 runtime self-check before the shell starts.
 wry = "0.58"
 serde = { version = "1.0", features = ["derive"] }

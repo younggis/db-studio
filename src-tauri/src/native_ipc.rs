@@ -172,6 +172,8 @@ fn supported_channels() -> Vec<&'static str> {
         "automation:run",
         "database:foreign-keys",
         "database:functions",
+        "database:import-table",
+        "database:import-table-new",
         "database:query:export",
         "database:query:export-geojson-temp",
         "database:table-indexes",
@@ -1486,6 +1488,37 @@ pub async fn dispatch(state: &NativeState, channel: &str, args: &[Value]) -> Nat
         }
 
         // ---------------- Additional Database Channels ----------------
+        "database:import-table" | "database:import-table-new" => {
+            let create_table = channel == "database:import-table-new";
+            let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
+            let table = args.get(1).and_then(Value::as_str).ok_or("缺少目标表名")?;
+            let schema = args.get(2).and_then(Value::as_str).unwrap_or("public");
+            let options = args.get(3);
+            let encoding = options.and_then(|o| o.get("encoding")).and_then(Value::as_str).unwrap_or("AUTO");
+            let delimiter = options.and_then(|o| o.get("delimiter")).and_then(Value::as_str).unwrap_or(",");
+            let file_path = options.and_then(|o| o.get("filePath")).and_then(Value::as_str).map(str::to_owned)
+                .unwrap_or_else(|| {
+                    let mut dialog = rfd::FileDialog::new();
+                    for (name, exts) in crate::table_file_import::IMPORT_FILE_FILTERS {
+                        dialog = dialog.add_filter(*name, exts);
+                    }
+                    dialog.pick_file().map(|p| p.display().to_string()).unwrap_or_default()
+                });
+            if file_path.is_empty() {
+                return Err("未选择要导入的文件".into());
+            }
+            let profile = state.find_connection(conn_id)?;
+            let imported = crate::table_file_import::import_tabular_file(
+                &profile, &file_path, encoding, delimiter, schema, table, create_table,
+            ).await.map_err(|e| e.to_string())?;
+            Ok(InvokeResponseBody::Json(serde_json::json!({
+                "path": file_path,
+                "table": imported.table,
+                "insertedRows": imported.inserted_rows,
+                "columns": imported.columns,
+                "inferredTypes": {},
+            }).to_string()))
+        }
         "database:functions" => {
             let conn_id = args.first().and_then(Value::as_str).ok_or("缺少连接 ID")?;
             let schema = args.get(1).and_then(Value::as_str).unwrap_or("public");

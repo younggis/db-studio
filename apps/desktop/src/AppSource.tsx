@@ -18,6 +18,7 @@ import type { editor as MonacoEditor, IPosition } from "monaco-editor";
 import type { GisAttributePreview, GisDatasetInfo, GisFieldMapping, GisFieldTargetType, GisGeometryValidationReport, GisLayerInfo, GisOperationReport, GisSpatialExtent } from "@db-studio/gis";
 import { gisPreviewFeatureLimit } from "@db-studio/gis/preview";
 import { queryResultToCsv } from "@db-studio/shared/format";
+import { TABLE_IMPORT_ENCODING_OPTIONS } from "@db-studio/shared";
 import type { ColumnInfo, DatabaseEngine, QueryResult, TableInfo } from "@db-studio/shared";
 import type { SqlAssistantTask } from "@db-studio/ai";
 import type { ConnectionSummary, ConnectionValues } from "./ConnectionFormModal";
@@ -693,15 +694,24 @@ export default function App() {
 
   function importTableData(table: TableInfo) {
     if (!activeId) return;
+    let encoding = "AUTO";
     void showConfirm({
       title: `向“${table.name}”追加数据？`,
-      content: "CSV、JSON 或 Excel 文件的列名必须与目标表匹配。Excel 导入使用第一个工作表；导入会追加记录，若任一行失败则整批回滚。",
+      content: (
+        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+          <div>CSV、TSV、JSON 或 Excel 文件的列名必须与目标表匹配。Excel 导入使用第一个工作表；导入会追加记录，若任一行失败则整批回滚。</div>
+          <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+            <span>源文件编码</span>
+            <Select aria-label="源文件编码" style={{ width: 260 }} value={encoding} onChange={(v) => { encoding = v; }} options={TABLE_IMPORT_ENCODING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} />
+          </div>
+        </div>
+      ),
       okText: "选择文件并导入",
       cancelText: "取消",
       onOk: async () => {
         setDataBusy(true);
         try {
-          const imported = await window.dbStudio.database.importTable(activeId, table.name, table.schema);
+          const imported = await window.dbStudio.database.importTable(activeId, table.name, table.schema, { encoding });
           if (imported) {
             message.success(`已导入 ${imported.insertedRows} 行到 ${table.name}`);
             await queryClient.invalidateQueries({ queryKey: ["tables", activeId] });
@@ -714,11 +724,16 @@ export default function App() {
 
   function importFileAsNewTable(connectionId: string, schema: string) {
     let tableName = "imported_data";
+    let encoding = "AUTO";
     void showConfirm({
       title: `在 ${schema} 新建数据表`,
-      content: <div>
-        <p>选择 CSV、JSON 或 Excel 文件。字段类型将根据文件中的值推断；同名表不会被覆盖。</p>
+      content: <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+        <p>选择 CSV、TSV、JSON 或 Excel 文件。字段类型将根据文件中的值推断；同名表不会被覆盖。</p>
         <Input aria-label="新表名称" defaultValue={tableName} onChange={(event: any) => { tableName = event.target.value; }} />
+        <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          <span>源文件编码</span>
+          <Select aria-label="源文件编码" style={{ width: 260 }} value={encoding} onChange={(v) => { encoding = v; }} options={TABLE_IMPORT_ENCODING_OPTIONS.map((o) => ({ value: o.value, label: o.label }))} />
+        </div>
       </div>,
       okText: "选择文件并导入",
       cancelText: "取消",
@@ -729,7 +744,7 @@ export default function App() {
         }
         setDataBusy(true);
         try {
-          const imported = await window.dbStudio.database.importTableToNewTable(connectionId, tableName.trim(), schema);
+          const imported = await window.dbStudio.database.importTableToNewTable(connectionId, tableName.trim(), schema, { encoding });
           if (imported) {
             message.success(`已新建 ${imported.table} 并导入 ${imported.insertedRows} 行`);
             await queryClient.invalidateQueries({ queryKey: ["tables", connectionId] });

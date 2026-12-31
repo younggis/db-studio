@@ -26,6 +26,8 @@ pub mod remote_commands;
 pub mod sidecar;
 mod desktop_dialog;
 mod dpapi;
+#[path = "../../crates/app-native/src/table_file_import.rs"]
+mod table_file_import;
 
 use tauri::{AppHandle, Manager, Runtime};
 

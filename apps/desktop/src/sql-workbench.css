@@ -322,7 +322,9 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
   color: transparent !important;
   -webkit-text-fill-color: transparent;
   caret-color: var(--wb-text, #202b38);
-  cursor: text;
+  /* Standard arrow stays visible on every WebView2/DPI theme; the thin I-beam
+     cursor can disappear over the transparent textarea used for syntax overlay. */
+  cursor: default;
 }
 .wb-sql-input:focus,
 .wb-sql-input:focus-visible {

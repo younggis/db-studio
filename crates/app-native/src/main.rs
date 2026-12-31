@@ -31,6 +31,7 @@ mod spatial_preview;
 mod mvt;
 mod sql_drafts;
 mod team_bundle;
+mod table_file_import;
 mod sql_format;
 mod sql_highlight;
 mod theme;
@@ -118,6 +119,7 @@ enum ActiveModal {
     GisDbAuth,
     ConfirmDangerousSql,
     ConfirmDeleteConnection,
+    ImportTableData,
 }
 
 struct ActiveBasemap {
@@ -830,6 +832,17 @@ struct DbStudioNextApp {
     tde_loading: bool,
     tde_saving: bool,
     tde_error: Option<String>,
+
+    // Tabular file import modal (CSV/TSV/TXT/XLSX/XLSM/ODS/JSON -> relational table)
+    tfi_file: String,
+    tfi_encoding: String,
+    tfi_delimiter: String,
+    tfi_schema: String,
+    tfi_table: String,
+    tfi_create_table: bool,
+    tfi_busy: bool,
+    tfi_error: Option<String>,
+    tfi_success: Option<String>,
 }
 
 fn spatial_preview_srid(value: &Value) -> Option<u32> {
@@ -1628,6 +1641,15 @@ impl DbStudioNextApp {
             tde_loading: false,
             tde_saving: false,
             tde_error: None,
+            tfi_file: String::new(),
+            tfi_encoding: "UTF-8".into(),
+            tfi_delimiter: ",".into(),
+            tfi_schema: String::new(),
+            tfi_table: String::new(),
+            tfi_create_table: false,
+            tfi_busy: false,
+            tfi_error: None,
+            tfi_success: None,
         };
         app.refresh_schemas_and_tables();
         app
@@ -6751,9 +6773,14 @@ impl DbStudioNextApp {
                     }
                 }
                 TreeAction::ImportTable(t) => {
-                    self.gis_target_table = if t.is_empty() { String::new() } else { format!("{schema_label}.{t}") };
-                    self.gis_mode = GisExchangeMode::Import;
-                    self.workspace = WorkspaceMode::GisExchange;
+                    // Tabular file → relational table import (CSV/TSV/XLSX/JSON),
+                    // NOT the GIS vector import workspace.
+                    self.tfi_schema = schema_label.clone();
+                    self.tfi_table = t.clone();
+                    self.tfi_create_table = t.is_empty();
+                    self.tfi_error = None;
+                    self.tfi_success = None;
+                    self.modal = ActiveModal::ImportTableData;
                 }
                 TreeAction::ExportTable(t) => {
                     self.gis_target_table = t;
@@ -21575,6 +21602,142 @@ impl DbStudioNextApp {
                         close_now = true;
                     }
                 } else {
+                    close_now = true;
+                }
+            }
+            ActiveModal::ImportTableData => {
+                let enc_options = table_file_import::ENCODING_OPTIONS;
+                let enc_label = enc_options.iter()
+                    .find(|(code, _)| code.eq_ignore_ascii_case(&self.tfi_encoding))
+                    .map(|(_, label)| *label)
+                    .unwrap_or("UTF-8");
+                let delim_label = match self.tfi_delimiter.as_str() {
+                    "\\t" | "TAB" | "tab" => "制表符 (Tab)",
+                    ";" => "分号 (;)",
+                    "|" => "竖线 (|)",
+                    _ => "逗号 (,)",
+                };
+                let mut tfi_file = self.tfi_file.clone();
+                let mut tfi_encoding = self.tfi_encoding.clone();
+                let mut tfi_delimiter = self.tfi_delimiter.clone();
+                let mut tfi_schema = self.tfi_schema.clone();
+                let mut tfi_table = self.tfi_table.clone();
+                let mut tfi_create_table = self.tfi_create_table;
+                let tfi_error = self.tfi_error.clone();
+                let tfi_success = self.tfi_success.clone();
+                let mut do_import = false;
+                let closed = antd_modal_show(
+                    ctx,
+                    "table_file_import_modal",
+                    640.0,
+                    Some(Icon::Table),
+                    "导入数据到数据表",
+                    Some("CSV / Excel / JSON → 关系表（可指定文件编码）"),
+                    dark,
+                    |ui| {
+                        antd_alert(ui, AlertKind::Info,
+                            "支持 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件导入到关系表。可指定源文件编码（如 GBK / CP936、GB18030）；追加导入要求列名与目标表匹配，失败整批回滚。", dark);
+                        ui.add_space(6.0);
+                        ui.horizontal(|ui| {
+                            ui.label("源文件");
+                            antd_input(ui, &mut tfi_file, "选择 .csv / .xlsx / .json 文件", 360.0, false, dark);
+                            if antd_button(ui, "选择文件…", Some(Icon::Folder), BtnKind::Default, dark).clicked() {
+                                let mut dialog = rfd::FileDialog::new();
+                                for (name, exts) in table_file_import::IMPORT_FILE_FILTERS {
+                                    dialog = dialog.add_filter(*name, exts);
+                                }
+                                if let Some(path) = dialog.pick_file() {
+                                    tfi_file = path.display().to_string();
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("文件编码");
+                            antd_select(ui, "tfi_encoding", enc_label, 260.0, dark, |ui| {
+                                for (code, label) in enc_options {
+                                    if ui.selectable_label(code.eq_ignore_ascii_case(&tfi_encoding), *label).clicked() {
+                                        tfi_encoding = (*code).to_string();
+                                    }
+                                }
+                            });
+                            ui.label("分隔符");
+                            antd_select(ui, "tfi_delimiter", delim_label, 140.0, dark, |ui| {
+                                for (code, label) in [(",", "逗号 (,)"), ("\\t", "制表符 (Tab)"), (";", "分号 (;)"), ("|", "竖线 (|)")] {
+                                    if ui.selectable_label(tfi_delimiter == code, label).clicked() {
+                                        tfi_delimiter = code.to_string();
+                                    }
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label("目标 Schema");
+                            antd_input(ui, &mut tfi_schema, "public", 150.0, false, dark);
+                            ui.label("目标表");
+                            antd_input(ui, &mut tfi_table, "表名", 220.0, false, dark);
+                            antd_checkbox(ui, &mut tfi_create_table, "新建目标表", dark);
+                        });
+                        if let Some(err) = &tfi_error {
+                            ui.add_space(4.0);
+                            antd_alert(ui, AlertKind::Warning, err, dark);
+                        }
+                        if let Some(ok) = &tfi_success {
+                            ui.add_space(4.0);
+                            antd_alert(ui, AlertKind::Success, ok, dark);
+                        }
+                    },
+                    Some(|ui: &mut egui::Ui| {
+                        let ready = !self.tfi_busy && !self.tfi_file.trim().is_empty()
+                            && !self.tfi_table.trim().is_empty() && self.active_profile().is_some();
+                        if antd_button(ui, if self.tfi_busy { "正在导入…" } else { "开始导入" }, Some(Icon::Upload), BtnKind::Primary, dark)
+                            .on_hover_text(if ready { "按所选编码解析并写入目标表" } else { "请选择文件、填写目标表并连接数据库" })
+                            .clicked() && ready
+                        {
+                            do_import = true;
+                        }
+                        ui.add_space(8.0);
+                        if antd_button(ui, "关闭", None, BtnKind::Default, dark).clicked() {
+                            close_now = true;
+                        }
+                    }),
+                );
+                self.tfi_file = tfi_file;
+                self.tfi_encoding = tfi_encoding;
+                self.tfi_delimiter = tfi_delimiter;
+                self.tfi_schema = tfi_schema;
+                self.tfi_table = tfi_table;
+                self.tfi_create_table = tfi_create_table;
+                if do_import {
+                    if let Some(profile) = self.active_profile().cloned() {
+                        self.tfi_busy = true;
+                        self.tfi_error = None;
+                        self.tfi_success = None;
+                        let result = self.rt.block_on(table_file_import::import_tabular_file(
+                            &profile,
+                            &self.tfi_file,
+                            &self.tfi_encoding,
+                            &self.tfi_delimiter,
+                            &self.tfi_schema,
+                            &self.tfi_table,
+                            self.tfi_create_table,
+                        ));
+                        self.tfi_busy = false;
+                        match result {
+                            Ok(imported) => {
+                                let msg = format!("已导入 {} 行到 {}（列：{}）", imported.inserted_rows, imported.table, imported.columns.join(", "));
+                                self.tfi_success = Some(msg.clone());
+                                self.status_text = msg.clone();
+                                self.push_toast(ToastKind::Success, msg);
+                                self.refresh_schemas_and_tables();
+                            }
+                            Err(err) => {
+                                self.tfi_error = Some(err.clone());
+                                self.push_toast(ToastKind::Error, err);
+                            }
+                        }
+                    }
+                } else if closed || close_now {
                     close_now = true;
                 }
             }

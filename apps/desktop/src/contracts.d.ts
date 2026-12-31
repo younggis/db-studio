@@ -218,13 +218,13 @@ export interface DbStudioApi {
       id: string,
       table: string,
       schema?: string,
-      options?: { delimiter?: string },
+      options?: { delimiter?: string; encoding?: string; filePath?: string },
     ): Promise<{ path: string; insertedRows: number; columns: string[] } | null>;
     importTableToNewTable(
       id: string,
       table: string,
       schema?: string,
-      options?: { delimiter?: string },
+      options?: { delimiter?: string; encoding?: string; filePath?: string },
     ): Promise<{ path: string; table: string; insertedRows: number; columns: string[]; inferredTypes: Record<string, string> } | null>;
     transferTable(id: string, input: {
       targetConnectionId: string;

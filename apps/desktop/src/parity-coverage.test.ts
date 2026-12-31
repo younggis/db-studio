@@ -2,7 +2,7 @@ import { readFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { databaseEngines, getEngineDefaultPort } from "@db-studio/shared";
+import { TABLE_IMPORT_ENCODING_OPTIONS, databaseEngines, getEngineDefaultPort, normalizeTableImportEncoding } from "@db-studio/shared";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "../../..");
@@ -83,6 +83,43 @@ describe("netdiag & remote Tauri IPC parity", () => {
     const web = tsCommands(read("apps/desktop/src/remote/remote-bridge.ts"), "remote_");
     expect(rust.size).toBe(25);
     expect([...web].sort()).toEqual([...rust].sort());
+  });
+});
+
+// Regression guards for user-reported issues:
+// UF-002 SQL editor mouse cursor invisible; object-browser "导入数据" must import
+// CSV/Excel/JSON into a relational table with explicit source encoding (not GIS vector import).
+describe("user-reported regression guards", () => {
+  it("keeps a visible cursor over the SQL editor textarea (UF-002)", () => {
+    const css = read("apps/desktop/src/sql-workbench.css");
+    const inputRule = [...css.matchAll(/^\.wb-sql-input\s*\{([^}]*)\}/gm)].map((m) => m[1]).join("\n");
+    expect(inputRule).not.toMatch(/cursor:\s*none/i);
+    expect(inputRule).toMatch(/cursor:\s*default/i);
+    expect(inputRule).toMatch(/caret-color:/i);
+    const editor = read("apps/desktop/src/SqlCodeEditor.tsx");
+    expect(editor).not.toContain("cursorWakeTimerRef");
+    expect(editor).not.toContain("pointerMayBeHiddenRef");
+  });
+
+  it("routes object-browser import to relational table import with encoding, not GIS vector import", () => {
+    const rustMain = read("crates/app-native/src/main.rs");
+    const importArm = /TreeAction::ImportTable\(t\)\s*=>\s*\{([\s\S]*?)\n\s*\}/.exec(rustMain)?.[1] ?? "";
+    expect(importArm).toContain("ActiveModal::ImportTableData");
+    expect(importArm).not.toContain("GisExchangeMode::Import");
+    expect(importArm).not.toContain("WorkspaceMode::GisExchange");
+    const ipc = read("src-tauri/src/native_ipc.rs");
+    expect(ipc).toContain('"database:import-table"');
+    expect(ipc).toContain('"database:import-table-new"');
+    expect(ipc).toContain('get("encoding")');
+  });
+
+  it("keeps dual-end tabular import encoding options in sync", () => {
+    const rustImport = read("crates/app-native/src/table_file_import.rs");
+    const rustCodes = [...rustImport.matchAll(/^\s*\("([A-Z0-9-]+)",\s*"/gm)].map((m) => m[1]);
+    expect(rustCodes.length).toBeGreaterThanOrEqual(10);
+    expect(TABLE_IMPORT_ENCODING_OPTIONS.map((o) => o.value)).toEqual(rustCodes);
+    expect(normalizeTableImportEncoding("gbk")).toBe("CP936");
+    expect(normalizeTableImportEncoding("utf-8-sig")).toBe("UTF-8");
   });
 });
 

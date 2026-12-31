@@ -1,13 +1,13 @@
 # DB Studio 用户反馈回归测试用例集
 
-本用例集汇总 Codex、Antigravity、OpenCode 三个智能体历史会话中人类用户报告的真实缺陷、失败、回归与错误结果，覆盖 2026-11-23 ~ 2026-12-30。对三份原始清单（Codex 17 条、Antigravity 44 条、OpenCode 34 条，共 95 条）按根因与症状跨智能体语义去重，合并为 **69 条**唯一回归用例，其中 **49 条**标记为「曾修复后再次反馈/再现」。去重时保留每一条的来源智能体、合并后反馈次数、日期范围、每端最多 3 个代表会话 ID 与复发证据；仅保留可定位的缺陷反馈，剔除功能新增需求、授权确认、泛化排查请求及外部工具问题（Clash/Tailscale/Antigravity 登录等）；OpenCode 第 34 条仅附截图且正文为「有报错」、无同轮上下文可定位，予以省略，Codex 第 15 条虽同为截图反馈但同轮上下文可定位根因而保留，具体截图类模糊反馈亦已并入相关用例。双端范围说明：影响范围 `[web]` 为 Electron/Tauri + React 桌面版（含 Win2012 `legacy` 通道），`[rust]` 为 `crates/app-native` 纯 Rust 原生版，`[web+rust]` 为双端共有或共享层问题，`[shared]` 为 `crates/gis-core` 等共享内核，`[unknown]` 为用户要求双端排查但尚未定位归属；业务语义与数据格式两端对齐，性能阈值按端配置（web 保守预览上限、rust 更高上限），预览截断/采样均须显式提示。
+本用例集汇总 Codex、Antigravity、OpenCode 三个智能体历史会话中人类用户报告的真实缺陷、失败、回归与错误结果，覆盖 2026-11-23 ~ 2026-12-30。对三份原始清单（Codex 17 条、Antigravity 44 条、OpenCode 34 条，共 95 条）按根因与症状跨智能体语义去重，合并为 **70 条**唯一回归用例，其中 **49 条**标记为「曾修复后再次反馈/再现」。去重时保留每一条的来源智能体、合并后反馈次数、日期范围、每端最多 3 个代表会话 ID 与复发证据；仅保留可定位的缺陷反馈，剔除功能新增需求、授权确认、泛化排查请求及外部工具问题（Clash/Tailscale/Antigravity 登录等）；OpenCode 第 34 条仅附截图且正文为「有报错」、无同轮上下文可定位，予以省略，Codex 第 15 条虽同为截图反馈但同轮上下文可定位根因而保留，具体截图类模糊反馈亦已并入相关用例。双端范围说明：影响范围 `[web]` 为 Electron/Tauri + React 桌面版（含 Win2012 `legacy` 通道），`[rust]` 为 `crates/app-native` 纯 Rust 原生版，`[web+rust]` 为双端共有或共享层问题，`[shared]` 为 `crates/gis-core` 等共享内核，`[unknown]` 为用户要求双端排查但尚未定位归属；业务语义与数据格式两端对齐，性能阈值按端配置（web 保守预览上限、rust 更高上限），预览截断/采样均须显式提示。
 
 ## 汇总表
 
 | 用例ID | 分类 | 问题标题 | 影响范围 | 是否再现 | 来源智能体 | 自动化覆盖 |
 | --- | --- | --- | --- | --- | --- | --- |
 | UF-001 | SQL 执行与结果预览 | SQL 编辑器无法只执行选中语句，点击「执行查询」或右键后选中态消失 | [web+rust] | 是 | Codex、Antigravity | 部分覆盖，交互待补 |
-| UF-002 | SQL 执行与结果预览 | SQL 编辑器鼠标光标不可见或异常放大模糊 | [web+rust] | 是 | Antigravity、OpenCode | 待补自动化用例 |
+| UF-002 | SQL 执行与结果预览 | SQL 编辑器鼠标光标不可见或异常放大模糊 | [web+rust] | 是 | Antigravity、OpenCode | `apps/desktop/src/parity-coverage.test.ts` |
 | UF-003 | SQL 执行与结果预览 | SQL 编辑器文本选择与编辑缺陷：选中错行、双击选词带入尾空格、撤销/重做失效 | [web] | 是 | Antigravity | 待补自动化用例 |
 | UF-004 | SQL 执行与结果预览 | SQL 编辑器切换表/窗口时顶部数据库连接不联动，且只能打开一个编辑器 | [web+rust] | 是 | OpenCode | 待补自动化用例 |
 | UF-005 | SQL 执行与结果预览 | SQL 执行报前端 undefined 与 IPC 参数校验错误 | [web] | 否 | Antigravity | `packages/shared/src/ipc-contracts.test.ts` |
@@ -75,6 +75,7 @@
 | UF-067 | 网络诊断与远程运维 | 网络诊断功能迁移不全，接口调试等能力缺失 | [web+rust] | 否 | Antigravity | `crates/netdiag/tests/integration_netdiag.rs` |
 | UF-068 | 网络诊断与远程运维 | MVT 大瓦片经 Nginx 转发后被截断 | [web] | 否 | Antigravity | `test:integration:postgis-mvt` |
 | UF-069 | 其他 | 测试覆盖不足、缺少真实数据库验收、测试报告存在 pending/fail 与门禁未通过 | [web+rust] | 是 | OpenCode | `pnpm run test`、`pnpm run test:regression-catalog` |
+| UF-070 | 对象浏览器与连接管理 | 对象浏览器「导入数据」误跳 GIS 导入矢量数据，应为 CSV/Excel/JSON 导入关系表并支持指定文件编码 | [web+rust] | 是 | 用户直接反馈（2026-12-31） | `apps/desktop/src/parity-coverage.test.ts`、`crates/app-native/src/table_file_import.rs`、`test:integration:*` 全量门禁 |
 
 ## SQL 执行与结果预览
 
@@ -93,7 +94,7 @@
 - **来源**：Antigravity、OpenCode；反馈 4 次；2026-12-02 ~ 2026-12-27；会话 `35632562-59a0-4386-b376-aee8b73c48ae`、`de94e7ff-ddf6-43bb-8fef-d323c8bfbc4e`、`ses_dcb912856ffeNxD9LkdIOEyUDy`；是否再现：是（12-08 曾修复，12-27 反馈「现在又出现了一个之前解决过的 bug」，且修复后光标变大模糊）
 - **复现步骤**：1) 打开 SQL 编辑器并在编辑区移动鼠标；2) 观察 I-beam 光标是否可见与清晰；3) 聚焦编辑器观察光标图标样式。
 - **预期结果**：鼠标移入 SQL 编辑器后光标始终可见、尺寸与清晰度与系统/旧版一致；聚焦图标无异常加粗或模糊。
-- **自动化覆盖**：待补自动化用例（原因：需真实桌面/WebView 光标位图与样式验证，单元测试无法断言原生光标可见性）。
+- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（断言 `.wb-sql-input` 使用可见 `cursor: default` 且无 `cursor: none`、移除 45ms 复位计时器；Rust 端 `set_cursor_icon(CursorIcon::Text)` 与 `visuals.text_cursor.stroke`）。
 
 ### UF-003 SQL 编辑器文本选择与编辑缺陷：选中错行、双击选词带入尾空格、撤销/重做失效
 - **分类**：SQL 执行与结果预览
@@ -658,3 +659,11 @@
 - **复现步骤**：1) 运行全量单元与集成测试及未通过门禁的三项检查，查看测试报告中 pending/fail 条目；2) 检查是否基于本地 Docker 各类型测试数据库、矢量样例与大模型配置完成验收；3) 对「本地没有的数据库」核对测试执行方式。
 - **预期结果**：全量测试与门禁无 pending/fail；覆盖本地 Docker 各引擎真实数据库、矢量样例与模型配置的验收结果可追溯；本用户反馈回归用例集每次改动后通过 `pnpm run test:regression-catalog` 校验。
 - **自动化覆盖**：`pnpm run test`、`pnpm run typecheck`、`pnpm run test:integration:all`、`pnpm run test:regression-catalog`、`cargo test --manifest-path crates/Cargo.toml`。
+
+### UF-070 对象浏览器「导入数据」误跳 GIS 导入矢量数据，应导入 CSV/Excel/JSON 并支持指定文件编码
+- **分类**：对象浏览器与连接管理
+- **影响范围**：[web+rust]
+- **来源**：用户直接反馈；反馈 1 次；2026-12-31；是否再现：是（Rust 原生版 `TreeAction::ImportTable` 直接切到 `GisExchangeMode::Import`，Web 版 `database:import-table` IPC 未实现）
+- **复现步骤**：1) 在对象浏览器表节点右键选择「导入数据…」；2) 观察是否跳转到 GIS 交换页的「导入矢量数据」；3) 检查是否支持指定源文件编码（如 GBK/CP936、GB18030）。
+- **预期结果**：「导入数据」应打开 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件并追加或新建关系表，提供源文件编码与分隔符选择，按所选编码正确转码后写入目标表；不应跳转到 GIS 矢量导入面板。
+- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（路由与双端编码选项一致性）、`crates/app-native/src/table_file_import.rs` 单元测试 + `live_import_gbk_csv_into_postgis_table` 真库用例、`scripts/run-full-tests.ps1`。

@@ -149,6 +149,7 @@ $rustIgnored = @(
   @{ N="rust live P0"; A=@("test","--offline","--manifest-path","crates/Cargo.toml","-p","db-core","--test","p0_live","--","--ignored","--nocapture") },
   @{ N="rust live Redis"; A=@("test","--offline","--manifest-path","crates/Cargo.toml","-p","db-core","--test","redis_live","--","--ignored","--nocapture") },
   @{ N="rust live harness read"; A=@("test","--offline","--manifest-path","crates/Cargo.toml","-p","db-core","--test","harness_read","--","--ignored","--nocapture") },
+  @{ N="rust live tabular import (GBK CSV)"; A=@("test","--offline","--manifest-path","crates/Cargo.toml","-p","app-native","--bin","db-studio-next","--","--ignored","live_import_gbk_csv_into_postgis_table","--nocapture") },
   @{ N="rust live GIS/projection"; A=@("test","--offline","--manifest-path","crates/Cargo.toml","-p","gis-core") },
   @{ N="rust remote SSH/FTP E2E"; A=@("test","--offline","--manifest-path","crates/Cargo.toml","-p","remote-core","--test","docker_e2e","--","--ignored","--nocapture") }
 )

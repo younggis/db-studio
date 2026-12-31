@@ -95,8 +95,6 @@ function SqlCodeEditor({
   });
   const menuRef = useRef<HTMLDivElement>(null);
   const findInputRef = useRef<HTMLInputElement>(null);
-  const pointerMayBeHiddenRef = useRef(true);
-  const cursorWakeTimerRef = useRef<number | null>(null);
   const [value, setValue] = useState(propValue);
   const valueRef = useRef(propValue);
   const lastSyncedRef = useRef(propValue);
@@ -204,7 +202,6 @@ function SqlCodeEditor({
         historyMapRef.current.set(documentId, createEditorHistory(propValue));
       }
       lastSelectionRef.current = { start: propValue.length, end: propValue.length };
-      pointerMayBeHiddenRef.current = true;
       return;
     }
 
@@ -231,14 +228,9 @@ function SqlCodeEditor({
       valueRef.current = propValue;
       setValue(propValue);
     }
-    pointerMayBeHiddenRef.current = true;
   }, [documentId, propValue]);
 
   useEffect(() => () => {
-    if (cursorWakeTimerRef.current !== null) {
-      window.clearTimeout(cursorWakeTimerRef.current);
-      cursorWakeTimerRef.current = null;
-    }
     if (completionTimerRef.current !== null) {
       window.clearTimeout(completionTimerRef.current);
       completionTimerRef.current = null;
@@ -641,7 +633,6 @@ function SqlCodeEditor({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    pointerMayBeHiddenRef.current = true;
     if (completionState && completionMatches.length > 0) {
       if (event.key === "ArrowDown") {
         event.preventDefault();
@@ -844,36 +835,18 @@ function SqlCodeEditor({
           }}
           onClick={() => setCompletionState(null)}
           onKeyDown={handleKeyDown}
-          onFocus={() => {
-            pointerMayBeHiddenRef.current = true;
-          }}
-          onCompositionStart={() => {
-            pointerMayBeHiddenRef.current = true;
-          }}
-          onCompositionEnd={() => {
-            pointerMayBeHiddenRef.current = true;
-          }}
           onPointerEnter={(event) => {
             if (event.buttons === 0 && document.body.style.cursor) {
               document.body.style.cursor = "";
             }
-            pointerMayBeHiddenRef.current = true;
+            event.currentTarget.style.cursor = "default";
           }}
           onPointerMove={(event) => {
             if (event.buttons === 0 && document.body.style.cursor) {
               document.body.style.cursor = "";
             }
-            if (pointerMayBeHiddenRef.current) {
-              pointerMayBeHiddenRef.current = false;
-              const target = event.currentTarget;
-              target.style.cursor = "default";
-              if (cursorWakeTimerRef.current !== null) {
-                window.clearTimeout(cursorWakeTimerRef.current);
-              }
-              cursorWakeTimerRef.current = window.setTimeout(() => {
-                cursorWakeTimerRef.current = null;
-                target.style.cursor = "";
-              }, 45);
+            if (event.currentTarget.style.cursor !== "default") {
+              event.currentTarget.style.cursor = "default";
             }
           }}
           onContextMenu={handleContextMenu}
