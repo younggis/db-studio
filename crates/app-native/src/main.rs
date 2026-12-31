@@ -23194,6 +23194,15 @@ impl eframe::App for DbStudioNextApp {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
 
+        // egui's TextEdit sets CursorIcon::Text internally on every hovered frame,
+        // overriding earlier cursor choices and making the thin I-beam intermittently
+        // invisible. Enforce the always-visible arrow cursor as the final frame output.
+        ctx.output_mut(|o| {
+            if o.cursor_icon == egui::CursorIcon::Text {
+                o.cursor_icon = egui::CursorIcon::Default;
+            }
+        });
+
         // Crisp 1px outer border when window is unmaximized (frameless window)
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
         if !is_max {

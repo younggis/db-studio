@@ -103,6 +103,7 @@ describe("user-reported regression guards", () => {
     const rustMain = read("crates/app-native/src/main.rs");
     expect(rustMain).toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Default)");
     expect(rustMain).not.toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Text)");
+    expect(rustMain).toContain("if o.cursor_icon == egui::CursorIcon::Text");
   });
 
   it("routes object-browser import to relational table import with encoding, not GIS vector import", () => {
