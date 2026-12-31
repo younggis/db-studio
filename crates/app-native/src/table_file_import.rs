@@ -44,16 +44,107 @@ pub fn gdal_open_options(path: &str, encoding: &str, delimiter: &str) -> Vec<Str
     if matches!(ext.as_str(), "csv" | "tsv" | "txt") {
         options.push("HEADERS=YES".to_string());
         options.push("AUTODETECT_TYPE=NO".to_string());
-        let sep = match delimiter {
-            "\\t" | "TAB" | "tab" => "TAB",
-            "|" => "PIPE",
-            ";" => "SEMICOLON",
+        let sep = match normalize_custom_delimiter(delimiter).ok().as_deref() {
+            Some("\t") => "TAB",
+            Some("|") => "PIPE",
+            Some(";") => "SEMICOLON",
+            Some(" ") => "SPACE",
+            // Custom/multi-character delimiters are rewritten to comma CSV in staging.
             _ => "COMMA",
         };
         options.push(format!("SEPARATOR={sep}"));
     }
     let _ = encoding;
     options
+}
+
+/// Normalizes a user-entered delimiter (supports `\t` escape and named options).
+pub fn normalize_custom_delimiter(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let value = match trimmed.to_ascii_uppercase().as_str() {
+        "TAB" | "\\T" | "\\t" => "\t".to_string(),
+        "COMMA" => ",".to_string(),
+        "SEMICOLON" => ";".to_string(),
+        "PIPE" => "|".to_string(),
+        "SPACE" => " ".to_string(),
+        _ => trimmed.replace("\\t", "\t"),
+    };
+    if value.is_empty() {
+        return Err("分隔符不能为空".into());
+    }
+    if value.chars().count() > 8 {
+        return Err("分隔符长度不能超过 8 个字符".into());
+    }
+    Ok(value)
+}
+
+/// Rewrites a custom-delimited text table into RFC-4180 comma CSV consumed by GDAL.
+pub fn rewrite_delimited_text_to_comma_csv(text: &str, delimiter: &str) -> String {
+    let delim = match normalize_custom_delimiter(delimiter) {
+        Ok(d) if d.chars().count() == 1 && matches!(d.as_str(), "," | ";" | "\t" | "|" | " ") => return text.to_string(),
+        Ok(d) => d,
+        Err(_) => return text.to_string(),
+    };
+    let delim_chars: Vec<char> = delim.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let mut first_field_in_line = true;
+    while i < chars.len() {
+        let mut field = String::new();
+        if chars[i] == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '"' {
+                    if i + 1 < chars.len() && chars[i + 1] == '"' {
+                        field.push('"');
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                field.push(chars[i]);
+                i += 1;
+            }
+            // Consume trailing characters until delimiter or newline.
+            while i < chars.len() && chars[i] != '\n' && chars[i] != '\r'
+                && !chars[i..].starts_with(&delim_chars[..]) {
+                i += 1;
+            }
+        } else {
+            while i < chars.len() && chars[i] != '\n' && chars[i] != '\r'
+                && !chars[i..].starts_with(&delim_chars[..]) {
+                field.push(chars[i]);
+                i += 1;
+            }
+        }
+        if !first_field_in_line {
+            out.push(',');
+        }
+        first_field_in_line = false;
+        if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
+            out.push('"');
+            out.push_str(&field.replace('"', "\"\""));
+            out.push('"');
+        } else {
+            out.push_str(&field);
+        }
+        if i < chars.len() && chars[i..].starts_with(&delim_chars[..]) {
+            i += delim_chars.len();
+            continue;
+        }
+        if i < chars.len() && chars[i] == '\r' {
+            out.push('\r');
+            i += 1;
+        }
+        if i < chars.len() && chars[i] == '\n' {
+            out.push('\n');
+            i += 1;
+        }
+        first_field_in_line = true;
+    }
+    out
 }
 
 /// Maps canonical import encoding codes to WHATWG/encoding_rs labels.
@@ -90,6 +181,7 @@ pub fn decode_tabular_text(bytes: &[u8], encoding: &str) -> Result<String, Strin
 pub fn stage_utf8_source(
     file_path: &str,
     encoding: &str,
+    delimiter: &str,
     temp_dir: &Path,
 ) -> Result<(String, String), String> {
     let ext = Path::new(file_path).extension().and_then(|s| s.to_str()).unwrap_or("").to_lowercase();
@@ -110,8 +202,10 @@ pub fn stage_utf8_source(
     } else {
         decode_tabular_text(&bytes, &selected)?
     };
+    let normalized_delim = normalize_custom_delimiter(delimiter)?;
+    let staged_text = rewrite_delimited_text_to_comma_csv(&utf8, &normalized_delim);
     let staged = temp_dir.join("utf8_source.csv");
-    std::fs::write(&staged, utf8.as_bytes()).map_err(|e| e.to_string())?;
+    std::fs::write(&staged, staged_text.as_bytes()).map_err(|e| e.to_string())?;
     let resolved = if selected == "AUTO" || selected.is_empty() { "AUTO（已转码为 UTF-8）" } else { selected.as_str() };
     Ok((staged.display().to_string(), resolved.to_string()))
 }
@@ -228,7 +322,7 @@ pub async fn import_tabular_file(
     let temp_dir = std::env::temp_dir().join(format!("dbstudio-table-import-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
     let staging = temp_dir.join("rows.geojson");
-    let (gdal_source, _resolved_encoding) = stage_utf8_source(file_path, encoding, &temp_dir)?;
+    let (gdal_source, _resolved_encoding) = stage_utf8_source(file_path, encoding, delimiter, &temp_dir)?;
     let mut args = vec![
         "-f".to_string(), "GeoJSON".to_string(),
         "-lco".to_string(), "RFC7946=YES".to_string(),
@@ -336,10 +430,20 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let csv = dir.join("legacy.csv");
         std::fs::write(&csv, gbk).unwrap();
-        let (staged, label) = stage_utf8_source(csv.to_str().unwrap(), "GBK", &dir).unwrap();
+        let (staged, label) = stage_utf8_source(csv.to_str().unwrap(), "GBK", ",", &dir).unwrap();
         assert_eq!(label, "CP936");
         assert_eq!(std::fs::read_to_string(staged).unwrap(), "名称,city\r\n成都,1\r\n");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rewrites_custom_delimiter_to_comma_csv() {
+        assert_eq!(normalize_custom_delimiter("\\t").unwrap(), "\t");
+        assert_eq!(normalize_custom_delimiter("||").unwrap(), "||");
+        assert!(normalize_custom_delimiter("").is_err());
+        let input = "名称||city\r\n\"成都||市\"||1\r\n绵阳||2\r\n";
+        let csv = rewrite_delimited_text_to_comma_csv(input, "||");
+        assert_eq!(csv, "名称,city\r\n成都||市,1\r\n绵阳,2\r\n");
     }
 
     #[test]
@@ -415,6 +519,48 @@ mod tests {
         assert_eq!(queried.rows.len(), 2);
         assert_eq!(queried.rows[0].get("名称").and_then(Value::as_str), Some("成都"));
         assert_eq!(queried.rows[1].get("名称").and_then(Value::as_str), Some("绵阳"));
+        let _ = db_core::execute_query(&profile, &format!("DROP TABLE IF EXISTS public.{table}"), 1).await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires local PostGIS Docker container"]
+    async fn live_import_custom_delimiter_csv_into_postgis_table() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap().parent().unwrap();
+        let env_text = std::fs::read_to_string(root.join("docker/.env")).unwrap_or_default();
+        let env: std::collections::BTreeMap<String, String> = env_text.lines()
+            .filter_map(|line| line.split_once('=').map(|(k, v)| (k.trim().to_string(), v.trim().to_string())))
+            .collect();
+        let port = env.get("DBSTUDIO_POSTGIS_PORT").and_then(|v| v.parse().ok()).unwrap_or(25432);
+        let now = chrono::Utc::now();
+        let profile = ConnectionProfile {
+            id: "live-table-import-custom".into(),
+            name: "Live Table Import Custom".into(),
+            engine: DatabaseEngine::Postgres,
+            host: Some("127.0.0.1".into()),
+            port: Some(port),
+            database: Some(env.get("DBSTUDIO_PG_DATABASE").cloned().unwrap_or_else(|| "dbstudio_test".into())),
+            user: Some(env.get("DBSTUDIO_PG_USER").cloned().unwrap_or_else(|| "dbstudio".into())),
+            password: Some(env.get("DBSTUDIO_PG_PASSWORD").cloned().unwrap_or_default()),
+            path: None, uri: None, encrypt: None, trust_server_certificate: None,
+            ssl: false, tls_mode: storage_core::TlsMode::Disable,
+            tls_ca_pem: None, tls_client_cert_pem: None, tls_client_key_pem: None, tls_client_key_passphrase: None,
+            read_only: false, ssh: None, service_name: None,
+            created_at: now, updated_at: now,
+        };
+        let dir = std::env::temp_dir().join(format!("dbstudio-tfi-custom-{}", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let csv = dir.join("custom.csv");
+        std::fs::write(&csv, "city||note\r\n成都||\"a||b\"\r\n绵阳||ok\r\n").unwrap();
+        let table = format!("tfi_custom_{}", uuid::Uuid::new_v4().simple());
+        let result = import_tabular_file(&profile, csv.to_str().unwrap(), "UTF-8", "||", "public", &table, true)
+            .await.expect("custom delimiter CSV import must succeed");
+        assert_eq!(result.inserted_rows, 2);
+        assert_eq!(result.columns, vec!["city", "note"]);
+        let queried = db_core::execute_query(&profile, &format!("SELECT city, note FROM public.{table} ORDER BY city"), 10)
+            .await.expect("select imported rows");
+        assert_eq!(queried.rows[0].get("city").and_then(Value::as_str), Some("成都"));
+        assert_eq!(queried.rows[0].get("note").and_then(Value::as_str), Some("a||b"));
         let _ = db_core::execute_query(&profile, &format!("DROP TABLE IF EXISTS public.{table}"), 1).await;
         let _ = std::fs::remove_dir_all(&dir);
     }

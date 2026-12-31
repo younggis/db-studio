@@ -179,7 +179,7 @@ body.sql-tree-overlay-active:not(.sql-wb-active) #sql-wb-overlay-root .wb-sideba
 .wb-sql-splitter:hover span, .wb-sql-splitter.is-dragging span { background: var(--wb-brand); }
 .wb-sql-splitter:focus-visible { outline: 1px solid var(--wb-brand); outline-offset: -1px; }
 
-.wb-sql-editor { flex: 1 1 auto; min-height: 0; height: auto; padding: var(--wb-space-2); display: flex; flex-direction: column; gap: 4px; }
+.wb-sql-editor { flex: 1 1 auto; min-height: 0; height: auto; padding: var(--wb-space-2); display: flex; flex-direction: column; gap: 4px; cursor: default; }
 
 /* One tab per SQL window; the "+" button creates a new independent buffer. */
 .wb-query-tabs { flex: 0 0 auto; }

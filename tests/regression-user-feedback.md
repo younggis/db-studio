@@ -75,7 +75,7 @@
 | UF-067 | 网络诊断与远程运维 | 网络诊断功能迁移不全，接口调试等能力缺失 | [web+rust] | 否 | Antigravity | `crates/netdiag/tests/integration_netdiag.rs` |
 | UF-068 | 网络诊断与远程运维 | MVT 大瓦片经 Nginx 转发后被截断 | [web] | 否 | Antigravity | `test:integration:postgis-mvt` |
 | UF-069 | 其他 | 测试覆盖不足、缺少真实数据库验收、测试报告存在 pending/fail 与门禁未通过 | [web+rust] | 是 | OpenCode | `pnpm run test`、`pnpm run test:regression-catalog` |
-| UF-070 | 对象浏览器与连接管理 | 对象浏览器「导入数据」误跳 GIS 导入矢量数据，应为 CSV/Excel/JSON 导入关系表并支持指定文件编码 | [web+rust] | 是 | 用户直接反馈（2026-12-31） | `apps/desktop/src/parity-coverage.test.ts`、`crates/app-native/src/table_file_import.rs`、`test:integration:*` 全量门禁 |
+| UF-070 | 对象浏览器与连接管理 | 对象浏览器「导入数据」误跳 GIS 导入矢量数据，应为 CSV/Excel/JSON 导入关系表并支持指定文件编码与自定义分隔符、继承右键节点 Schema | [web+rust] | 是 | 用户直接反馈（2026-12-31） | `apps/desktop/src/parity-coverage.test.ts`、`crates/app-native/src/table_file_import.rs`、`test:integration:*` 全量门禁 |
 
 ## SQL 执行与结果预览
 
@@ -94,7 +94,7 @@
 - **来源**：Antigravity、OpenCode；反馈 4 次；2026-12-02 ~ 2026-12-27；会话 `35632562-59a0-4386-b376-aee8b73c48ae`、`de94e7ff-ddf6-43bb-8fef-d323c8bfbc4e`、`ses_dcb912856ffeNxD9LkdIOEyUDy`；是否再现：是（12-08 曾修复，12-27 反馈「现在又出现了一个之前解决过的 bug」，且修复后光标变大模糊）
 - **复现步骤**：1) 打开 SQL 编辑器并在编辑区移动鼠标；2) 观察 I-beam 光标是否可见与清晰；3) 聚焦编辑器观察光标图标样式。
 - **预期结果**：鼠标移入 SQL 编辑器后光标始终可见、尺寸与清晰度与系统/旧版一致；聚焦图标无异常加粗或模糊。
-- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（断言 `.wb-sql-input` 使用可见 `cursor: default` 且无 `cursor: none`、移除 45ms 复位计时器；Rust 端 `set_cursor_icon(CursorIcon::Text)` 与 `visuals.text_cursor.stroke`）。
+- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（断言 `.wb-sql-input` / `.wb-sql-editor` 使用可见 `cursor: default` 且无 `cursor: none`、移除 45ms 复位计时器；Rust 端 `set_cursor_icon(CursorIcon::Default)` 取代细 I-beam 的 `CursorIcon::Text` 与 `visuals.text_cursor.stroke`）。
 
 ### UF-003 SQL 编辑器文本选择与编辑缺陷：选中错行、双击选词带入尾空格、撤销/重做失效
 - **分类**：SQL 执行与结果预览
@@ -660,10 +660,10 @@
 - **预期结果**：全量测试与门禁无 pending/fail；覆盖本地 Docker 各引擎真实数据库、矢量样例与模型配置的验收结果可追溯；本用户反馈回归用例集每次改动后通过 `pnpm run test:regression-catalog` 校验。
 - **自动化覆盖**：`pnpm run test`、`pnpm run typecheck`、`pnpm run test:integration:all`、`pnpm run test:regression-catalog`、`cargo test --manifest-path crates/Cargo.toml`。
 
-### UF-070 对象浏览器「导入数据」误跳 GIS 导入矢量数据，应导入 CSV/Excel/JSON 并支持指定文件编码
+### UF-070 对象浏览器「导入数据」误跳 GIS 导入矢量数据，应导入 CSV/Excel/JSON 并支持指定文件编码与自定义分隔符、继承右键节点 Schema
 - **分类**：对象浏览器与连接管理
 - **影响范围**：[web+rust]
-- **来源**：用户直接反馈；反馈 1 次；2026-12-31；是否再现：是（Rust 原生版 `TreeAction::ImportTable` 直接切到 `GisExchangeMode::Import`，Web 版 `database:import-table` IPC 未实现）
-- **复现步骤**：1) 在对象浏览器表节点右键选择「导入数据…」；2) 观察是否跳转到 GIS 交换页的「导入矢量数据」；3) 检查是否支持指定源文件编码（如 GBK/CP936、GB18030）。
-- **预期结果**：「导入数据」应打开 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件并追加或新建关系表，提供源文件编码与分隔符选择，按所选编码正确转码后写入目标表；不应跳转到 GIS 矢量导入面板。
-- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（路由与双端编码选项一致性）、`crates/app-native/src/table_file_import.rs` 单元测试 + `live_import_gbk_csv_into_postgis_table` 真库用例、`scripts/run-full-tests.ps1`。
+- **来源**：用户直接反馈；反馈 2 次；2026-12-31；是否再现：是（Rust 原生版 `TreeAction::ImportTable` 直接切到 `GisExchangeMode::Import`，Web 版 `database:import-table` IPC 未实现；首轮修复后反馈分隔符不可自定义、从具体 Schema 的 Tables 节点右键仍要求手填目标 Schema）
+- **复现步骤**：1) 在对象浏览器表节点或具体 Schema 的 Tables 节点右键选择「导入数据…」；2) 观察是否跳转到 GIS 交换页的「导入矢量数据」；3) 检查是否支持指定源文件编码（如 GBK/CP936、GB18030）与自定义分隔符；4) 检查目标 Schema 是否已按右键所在 Schema 自动固定。
+- **预期结果**：「导入数据」应打开 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件并追加或新建关系表，提供源文件编码与分隔符（含自定义分隔符）选择，按所选编码与分隔符正确解析后写入目标表；目标 Schema 由右键树节点自动固定（表节点时目标表亦固定），不应跳转到 GIS 矢量导入面板。
+- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（路由、双端编码选项、自定义分隔符与固定 Schema）、`crates/app-native/src/table_file_import.rs` 单元测试 + `live_import_gbk_csv_into_postgis_table` / `live_import_custom_delimiter_csv_into_postgis_table` 真库用例、`scripts/run-full-tests.ps1`。

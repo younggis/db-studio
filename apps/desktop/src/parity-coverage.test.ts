@@ -96,9 +96,13 @@ describe("user-reported regression guards", () => {
     expect(inputRule).not.toMatch(/cursor:\s*none/i);
     expect(inputRule).toMatch(/cursor:\s*default/i);
     expect(inputRule).toMatch(/caret-color:/i);
+    expect(read("apps/desktop/src/sql-workbench.css")).toMatch(/\.wb-sql-editor\s*\{[^}]*cursor:\s*default/);
     const editor = read("apps/desktop/src/SqlCodeEditor.tsx");
     expect(editor).not.toContain("cursorWakeTimerRef");
     expect(editor).not.toContain("pointerMayBeHiddenRef");
+    const rustMain = read("crates/app-native/src/main.rs");
+    expect(rustMain).toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Default)");
+    expect(rustMain).not.toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Text)");
   });
 
   it("routes object-browser import to relational table import with encoding, not GIS vector import", () => {
@@ -120,6 +124,18 @@ describe("user-reported regression guards", () => {
     expect(TABLE_IMPORT_ENCODING_OPTIONS.map((o) => o.value)).toEqual(rustCodes);
     expect(normalizeTableImportEncoding("gbk")).toBe("CP936");
     expect(normalizeTableImportEncoding("utf-8-sig")).toBe("UTF-8");
+  });
+
+  it("supports custom delimiters and keeps the tree-selected schema fixed (UF-070)", () => {
+    const rustMain = read("crates/app-native/src/main.rs");
+    const rustImport = read("crates/app-native/src/table_file_import.rs");
+    const importArm = /TreeAction::ImportTable\(t\)\s*=>\s*\{([\s\S]*?)\n\s*\}/.exec(rustMain)?.[1] ?? "";
+    expect(importArm).toContain("self.tfi_fixed_schema = true");
+    expect(importArm).toContain("self.tfi_schema = schema_label.clone()");
+    expect(rustMain).toContain('("CUSTOM", "自定义…")');
+    expect(rustMain).toContain('format!("目标 Schema（由表节点确定）：{tfi_schema}")');
+    expect(rustImport).toContain("pub fn normalize_custom_delimiter");
+    expect(rustImport).toContain("pub fn rewrite_delimited_text_to_comma_csv");
   });
 });
 

@@ -837,8 +837,10 @@ struct DbStudioNextApp {
     tfi_file: String,
     tfi_encoding: String,
     tfi_delimiter: String,
+    tfi_custom_delimiter: String,
     tfi_schema: String,
     tfi_table: String,
+    tfi_fixed_schema: bool,
     tfi_create_table: bool,
     tfi_busy: bool,
     tfi_error: Option<String>,
@@ -1644,8 +1646,10 @@ impl DbStudioNextApp {
             tfi_file: String::new(),
             tfi_encoding: "UTF-8".into(),
             tfi_delimiter: ",".into(),
+            tfi_custom_delimiter: String::new(),
             tfi_schema: String::new(),
             tfi_table: String::new(),
+            tfi_fixed_schema: false,
             tfi_create_table: false,
             tfi_busy: false,
             tfi_error: None,
@@ -6777,7 +6781,8 @@ impl DbStudioNextApp {
                     // NOT the GIS vector import workspace.
                     self.tfi_schema = schema_label.clone();
                     self.tfi_table = t.clone();
-                    self.tfi_create_table = t.is_empty();
+                    self.tfi_fixed_schema = true;
+                    self.tfi_create_table = false;
                     self.tfi_error = None;
                     self.tfi_success = None;
                     self.modal = ActiveModal::ImportTableData;
@@ -7889,7 +7894,9 @@ impl DbStudioNextApp {
                                     .layouter(&mut layouter)
                                     .show(ui);
                                 if edit_out.response.hovered() {
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                                    // Always-visible arrow cursor: the thin I-beam cursor can
+                                    // intermittently disappear over the transparent SQL editor.
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
                                 }
                                 let menu_open = edit_out.response.context_menu_opened();
                                 let secondary_in_editor = ui.input(|i| {
@@ -21612,6 +21619,7 @@ impl DbStudioNextApp {
                     .map(|(_, label)| *label)
                     .unwrap_or("UTF-8");
                 let delim_label = match self.tfi_delimiter.as_str() {
+                    "CUSTOM" => "自定义…",
                     "\\t" | "TAB" | "tab" => "制表符 (Tab)",
                     ";" => "分号 (;)",
                     "|" => "竖线 (|)",
@@ -21620,6 +21628,8 @@ impl DbStudioNextApp {
                 let mut tfi_file = self.tfi_file.clone();
                 let mut tfi_encoding = self.tfi_encoding.clone();
                 let mut tfi_delimiter = self.tfi_delimiter.clone();
+                let mut tfi_custom_delimiter = self.tfi_custom_delimiter.clone();
+                let tfi_fixed_schema = self.tfi_fixed_schema;
                 let mut tfi_schema = self.tfi_schema.clone();
                 let mut tfi_table = self.tfi_table.clone();
                 let mut tfi_create_table = self.tfi_create_table;
@@ -21663,21 +21673,39 @@ impl DbStudioNextApp {
                             });
                             ui.label("分隔符");
                             antd_select(ui, "tfi_delimiter", delim_label, 140.0, dark, |ui| {
-                                for (code, label) in [(",", "逗号 (,)"), ("\\t", "制表符 (Tab)"), (";", "分号 (;)"), ("|", "竖线 (|)")] {
+                                for (code, label) in [(",", "逗号 (,)"), ("\\t", "制表符 (Tab)"), (";", "分号 (;)"), ("|", "竖线 (|)"), ("CUSTOM", "自定义…")] {
                                     if ui.selectable_label(tfi_delimiter == code, label).clicked() {
                                         tfi_delimiter = code.to_string();
                                     }
                                 }
                             });
+                            if tfi_delimiter == "CUSTOM" {
+                                ui.label("自定义");
+                                antd_input(ui, &mut tfi_custom_delimiter, "如 ||、^、\\t", 120.0, false, dark);
+                            }
                         });
                         ui.add_space(4.0);
-                        ui.horizontal(|ui| {
-                            ui.label("目标 Schema");
-                            antd_input(ui, &mut tfi_schema, "public", 150.0, false, dark);
-                            ui.label("目标表");
-                            antd_input(ui, &mut tfi_table, "表名", 220.0, false, dark);
-                            antd_checkbox(ui, &mut tfi_create_table, "新建目标表", dark);
-                        });
+                        if tfi_fixed_schema {
+                            ui.horizontal(|ui| {
+                                ui.label(format!("目标 Schema（由表节点确定）：{tfi_schema}"));
+                                if !tfi_table.is_empty() {
+                                    ui.label(format!("目标表：{tfi_table}"));
+                                    tfi_create_table = false;
+                                } else {
+                                    ui.label("目标表");
+                                    antd_input(ui, &mut tfi_table, "表名", 220.0, false, dark);
+                                    antd_checkbox(ui, &mut tfi_create_table, "新建目标表", dark);
+                                }
+                            });
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.label("目标 Schema");
+                                antd_input(ui, &mut tfi_schema, "public", 150.0, false, dark);
+                                ui.label("目标表");
+                                antd_input(ui, &mut tfi_table, "表名", 220.0, false, dark);
+                                antd_checkbox(ui, &mut tfi_create_table, "新建目标表", dark);
+                            });
+                        }
                         if let Some(err) = &tfi_error {
                             ui.add_space(4.0);
                             antd_alert(ui, AlertKind::Warning, err, dark);
@@ -21705,6 +21733,7 @@ impl DbStudioNextApp {
                 self.tfi_file = tfi_file;
                 self.tfi_encoding = tfi_encoding;
                 self.tfi_delimiter = tfi_delimiter;
+                self.tfi_custom_delimiter = tfi_custom_delimiter;
                 self.tfi_schema = tfi_schema;
                 self.tfi_table = tfi_table;
                 self.tfi_create_table = tfi_create_table;
@@ -21713,11 +21742,20 @@ impl DbStudioNextApp {
                         self.tfi_busy = true;
                         self.tfi_error = None;
                         self.tfi_success = None;
+                        let effective_delimiter = if self.tfi_delimiter == "CUSTOM" {
+                            if self.tfi_custom_delimiter.trim().is_empty() {
+                                ",".to_string()
+                            } else {
+                                self.tfi_custom_delimiter.clone()
+                            }
+                        } else {
+                            self.tfi_delimiter.clone()
+                        };
                         let result = self.rt.block_on(table_file_import::import_tabular_file(
                             &profile,
                             &self.tfi_file,
                             &self.tfi_encoding,
-                            &self.tfi_delimiter,
+                            &effective_delimiter,
                             &self.tfi_schema,
                             &self.tfi_table,
                             self.tfi_create_table,
