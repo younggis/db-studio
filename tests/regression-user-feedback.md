@@ -94,7 +94,7 @@
 - **来源**：Antigravity、OpenCode；反馈 4 次；2026-12-02 ~ 2026-12-27；会话 `35632562-59a0-4386-b376-aee8b73c48ae`、`de94e7ff-ddf6-43bb-8fef-d323c8bfbc4e`、`ses_dcb912856ffeNxD9LkdIOEyUDy`；是否再现：是（12-08 曾修复，12-27 反馈「现在又出现了一个之前解决过的 bug」，且修复后光标变大模糊）
 - **复现步骤**：1) 打开 SQL 编辑器并在编辑区移动鼠标；2) 观察 I-beam 光标是否可见与清晰；3) 聚焦编辑器观察光标图标样式。
 - **预期结果**：鼠标移入 SQL 编辑器后光标始终可见、尺寸与清晰度与系统/旧版一致；聚焦图标无异常加粗或模糊。
-- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（断言 `.wb-sql-input` / `.wb-sql-editor` 使用可见 `cursor: default` 且无 `cursor: none`、移除 45ms 复位计时器；Rust 端 `set_cursor_icon(CursorIcon::Default)` 取代细 I-beam 的 `CursorIcon::Text` 与 `visuals.text_cursor.stroke`）。
+- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（断言 `.wb-sql-input` / `.wb-sql-editor` 使用带白描边的高对比 I-beam 自定义光标且无 `cursor: none`、移除 45ms 复位计时器；Rust 端 `text_cursor.rs` 通过 WndProc 子类在 SQL 编辑区安装带白描边的 I-beam，其余区域保持标准光标）。
 
 ### UF-003 SQL 编辑器文本选择与编辑缺陷：选中错行、双击选词带入尾空格、撤销/重做失效
 - **分类**：SQL 执行与结果预览
@@ -665,5 +665,5 @@
 - **影响范围**：[web+rust]
 - **来源**：用户直接反馈；反馈 2 次；2026-12-31；是否再现：是（Rust 原生版 `TreeAction::ImportTable` 直接切到 `GisExchangeMode::Import`，Web 版 `database:import-table` IPC 未实现；首轮修复后反馈分隔符不可自定义、从具体 Schema 的 Tables 节点右键仍要求手填目标 Schema）
 - **复现步骤**：1) 在对象浏览器表节点或具体 Schema 的 Tables 节点右键选择「导入数据…」；2) 观察是否跳转到 GIS 交换页的「导入矢量数据」；3) 检查是否支持指定源文件编码（如 GBK/CP936、GB18030）与自定义分隔符；4) 检查目标 Schema 是否已按右键所在 Schema 自动固定。
-- **预期结果**：「导入数据」应打开 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件并追加或新建关系表，提供源文件编码与分隔符（含自定义分隔符）选择，按所选编码与分隔符正确解析后写入目标表；目标 Schema 由右键树节点自动固定（表节点时目标表亦固定），不应跳转到 GIS 矢量导入面板。
-- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（路由、双端编码选项、自定义分隔符与固定 Schema）、`crates/app-native/src/table_file_import.rs` 单元测试 + `live_import_gbk_csv_into_postgis_table` / `live_import_custom_delimiter_csv_into_postgis_table` 真库用例、`scripts/run-full-tests.ps1`。
+- **预期结果**：「导入数据」应打开 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件并追加或新建关系表，提供源文件编码与分隔符（含自定义分隔符）选择，按所选编码与分隔符正确解析后写入目标表；目标 Schema 由右键树节点自动固定（表节点时目标表亦固定），表单标签与输入/选择框同一水平线垂直居中对齐，不应跳转到 GIS 矢量导入面板。
+- **自动化覆盖**：`apps/desktop/src/parity-coverage.test.ts`（路由、双端编码选项、自定义分隔符、固定 Schema 与 `antd_form_label` 对齐）、`crates/app-native/src/table_file_import.rs` 单元测试 + `live_import_gbk_csv_into_postgis_table` / `live_import_custom_delimiter_csv_into_postgis_table` 真库用例、`scripts/run-full-tests.ps1`。

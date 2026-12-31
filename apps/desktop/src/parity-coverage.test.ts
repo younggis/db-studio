@@ -94,16 +94,18 @@ describe("user-reported regression guards", () => {
     const css = read("apps/desktop/src/sql-workbench.css");
     const inputRule = [...css.matchAll(/^\.wb-sql-input\s*\{([^}]*)\}/gm)].map((m) => m[1]).join("\n");
     expect(inputRule).not.toMatch(/cursor:\s*none/i);
-    expect(inputRule).toMatch(/cursor:\s*default/i);
+    expect(inputRule).toMatch(/cursor:\s*url\("data:image\/svg\+xml[^"]+"\)\s+12 16,\s*text/i);
     expect(inputRule).toMatch(/caret-color:/i);
-    expect(read("apps/desktop/src/sql-workbench.css")).toMatch(/\.wb-sql-editor\s*\{[^}]*cursor:\s*default/);
+    expect(read("apps/desktop/src/sql-workbench.css")).toMatch(/\.wb-sql-editor\s*\{[^}]*cursor:\s*url\("data:image\/svg\+xml/);
     const editor = read("apps/desktop/src/SqlCodeEditor.tsx");
     expect(editor).not.toContain("cursorWakeTimerRef");
     expect(editor).not.toContain("pointerMayBeHiddenRef");
     const rustMain = read("crates/app-native/src/main.rs");
-    expect(rustMain).toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Default)");
-    expect(rustMain).not.toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Text)");
-    expect(rustMain).toContain("if o.cursor_icon == egui::CursorIcon::Text");
+    expect(rustMain).toContain("ui.ctx().set_cursor_icon(egui::CursorIcon::Text)");
+    expect(rustMain).toContain("text_cursor::install(frame)");
+    const rustCursor = read("crates/app-native/src/text_cursor.rs");
+    expect(rustCursor).toContain("create_high_contrast_ibeam");
+    expect(rustCursor).toContain("WM_SETCURSOR");
   });
 
   it("routes object-browser import to relational table import with encoding, not GIS vector import", () => {
@@ -137,6 +139,10 @@ describe("user-reported regression guards", () => {
     expect(rustMain).toContain('format!("目标 Schema（由表节点确定）：{tfi_schema}")');
     expect(rustImport).toContain("pub fn normalize_custom_delimiter");
     expect(rustImport).toContain("pub fn rewrite_delimited_text_to_comma_csv");
+    const antdUi = read("crates/app-native/src/antd_ui.rs");
+    expect(antdUi).toContain("pub fn antd_form_label");
+    expect(rustMain).toContain('antd_form_label(ui, "文件编码", dark)');
+    expect(rustMain).toContain('antd_form_label(ui, "分隔符", dark)');
   });
 });
 

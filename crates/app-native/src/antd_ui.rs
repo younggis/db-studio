@@ -124,7 +124,7 @@ pub fn antd_checkbox(ui: &mut Ui, checked: &mut bool, label: &str, dark: bool) -
     let pal = AntPalette::for_theme(dark);
     let galley = ui.painter().layout_no_wrap(label.to_string(), FontId::proportional(12.5), pal.text);
     let gap = if label.is_empty() { 0.0 } else { 7.0 };
-    let desired = vec2(16.0 + gap + galley.size().x, 26.0);
+    let desired = vec2(16.0 + gap + galley.size().x, 27.0);
     let (rect, mut resp) = ui.allocate_exact_size(desired, Sense::click());
 
     if resp.clicked() {
@@ -414,7 +414,20 @@ pub fn antd_icon_btn(ui: &mut Ui, icon: Icon, dark: bool) -> Response {
     resp
 }
 
-/// AntD-styled ComboBox dropdown locked to exact `26px` height to align with `antd_input` and `antd_button`.
+/// Form row label painted at the exact vertical center of 27px AntD inputs/selects/buttons.
+pub fn antd_form_label(ui: &mut Ui, text: impl Into<String>, dark: bool) {
+    let pal = AntPalette::for_theme(dark);
+    let font = FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(text.into(), font, pal.text);
+    let (rect, _) = ui.allocate_exact_size(vec2(galley.size().x, 27.0), Sense::hover());
+    ui.painter().galley(
+        pos2(rect.left(), rect.center().y - galley.size().y * 0.5),
+        galley,
+        pal.text,
+    );
+}
+
+/// AntD-styled ComboBox dropdown locked to exact `27px` height to align with `antd_input` and `antd_button`.
 pub fn antd_select(
     ui: &mut Ui,
     id_salt: impl std::hash::Hash,
@@ -423,7 +436,7 @@ pub fn antd_select(
     dark: bool,
     add_contents: impl FnOnce(&mut Ui),
 ) {
-    antd_select_sized(ui, id_salt, selected_text, width, 26.0, dark, add_contents);
+    antd_select_sized(ui, id_salt, selected_text, width, 27.0, dark, add_contents);
 }
 
 pub fn antd_select_sized(

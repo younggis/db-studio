@@ -32,6 +32,8 @@ mod mvt;
 mod sql_drafts;
 mod team_bundle;
 mod table_file_import;
+#[cfg(windows)]
+mod text_cursor;
 mod sql_format;
 mod sql_highlight;
 mod theme;
@@ -54,7 +56,7 @@ use egui_plot::{Bar, BarChart, Line, Plot, PlotPoints, Points};
 use serde_json::Value;
 use antd_ui::{
     antd_alert, antd_button, antd_checkbox, antd_context_menu_style, antd_drawer_show,
-    antd_empty_state, antd_field_label, antd_icon_btn, antd_input,
+    antd_empty_state, antd_field_label, antd_form_label, antd_icon_btn, antd_input,
     antd_menu_divider, antd_menu_item, antd_modal_show, antd_search_input, antd_select,
     antd_button_sized, antd_input_sized, antd_modal_frame, antd_search_input_sized,
     antd_select_sized, antd_submenu, antd_switch, antd_trash_btn, antd_underline_tabs, AlertKind,
@@ -7894,9 +7896,18 @@ impl DbStudioNextApp {
                                     .layouter(&mut layouter)
                                     .show(ui);
                                 if edit_out.response.hovered() {
-                                    // Always-visible arrow cursor: the thin I-beam cursor can
-                                    // intermittently disappear over the transparent SQL editor.
-                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+                                    // Text I-beam signals an editable SQL editor; on Windows a
+                                    // high-contrast outlined I-beam is installed in text_cursor.rs
+                                    // so it stays visible on both light and dark themes.
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+                                }
+                                #[cfg(windows)]
+                                {
+                                    let ppp = ui.ctx().pixels_per_point();
+                                    let r = edit_out.response.rect;
+                                    text_cursor::set_editor_rect(Some([
+                                        r.left() * ppp, r.top() * ppp, r.right() * ppp, r.bottom() * ppp,
+                                    ]));
                                 }
                                 let menu_open = edit_out.response.context_menu_opened();
                                 let secondary_in_editor = ui.input(|i| {
@@ -19658,6 +19669,8 @@ impl DbStudioNextApp {
         if self.modal == ActiveModal::None {
             return;
         }
+        #[cfg(windows)]
+        text_cursor::set_editor_rect(None);
         let dark = self.dark_mode;
         let mut close_now = false;
         match self.modal {
@@ -21649,7 +21662,7 @@ impl DbStudioNextApp {
                             "支持 CSV / TSV / TXT / XLSX / XLSM / ODS / JSON 文件导入到关系表。可指定源文件编码（如 GBK / CP936、GB18030）；追加导入要求列名与目标表匹配，失败整批回滚。", dark);
                         ui.add_space(6.0);
                         ui.horizontal(|ui| {
-                            ui.label("源文件");
+                            antd_form_label(ui, "源文件", dark);
                             antd_input(ui, &mut tfi_file, "选择 .csv / .xlsx / .json 文件", 360.0, false, dark);
                             if antd_button(ui, "选择文件…", Some(Icon::Folder), BtnKind::Default, dark).clicked() {
                                 let mut dialog = rfd::FileDialog::new();
@@ -21663,7 +21676,7 @@ impl DbStudioNextApp {
                         });
                         ui.add_space(4.0);
                         ui.horizontal(|ui| {
-                            ui.label("文件编码");
+                            antd_form_label(ui, "文件编码", dark);
                             antd_select(ui, "tfi_encoding", enc_label, 260.0, dark, |ui| {
                                 for (code, label) in enc_options {
                                     if ui.selectable_label(code.eq_ignore_ascii_case(&tfi_encoding), *label).clicked() {
@@ -21671,7 +21684,7 @@ impl DbStudioNextApp {
                                     }
                                 }
                             });
-                            ui.label("分隔符");
+                            antd_form_label(ui, "分隔符", dark);
                             antd_select(ui, "tfi_delimiter", delim_label, 140.0, dark, |ui| {
                                 for (code, label) in [(",", "逗号 (,)"), ("\\t", "制表符 (Tab)"), (";", "分号 (;)"), ("|", "竖线 (|)"), ("CUSTOM", "自定义…")] {
                                     if ui.selectable_label(tfi_delimiter == code, label).clicked() {
@@ -21680,28 +21693,28 @@ impl DbStudioNextApp {
                                 }
                             });
                             if tfi_delimiter == "CUSTOM" {
-                                ui.label("自定义");
+                                antd_form_label(ui, "自定义", dark);
                                 antd_input(ui, &mut tfi_custom_delimiter, "如 ||、^、\\t", 120.0, false, dark);
                             }
                         });
                         ui.add_space(4.0);
                         if tfi_fixed_schema {
                             ui.horizontal(|ui| {
-                                ui.label(format!("目标 Schema（由表节点确定）：{tfi_schema}"));
+                                antd_form_label(ui, format!("目标 Schema（由表节点确定）：{tfi_schema}"), dark);
                                 if !tfi_table.is_empty() {
-                                    ui.label(format!("目标表：{tfi_table}"));
+                                    antd_form_label(ui, format!("目标表：{tfi_table}"), dark);
                                     tfi_create_table = false;
                                 } else {
-                                    ui.label("目标表");
+                                    antd_form_label(ui, "目标表", dark);
                                     antd_input(ui, &mut tfi_table, "表名", 220.0, false, dark);
                                     antd_checkbox(ui, &mut tfi_create_table, "新建目标表", dark);
                                 }
                             });
                         } else {
                             ui.horizontal(|ui| {
-                                ui.label("目标 Schema");
+                                antd_form_label(ui, "目标 Schema", dark);
                                 antd_input(ui, &mut tfi_schema, "public", 150.0, false, dark);
-                                ui.label("目标表");
+                                antd_form_label(ui, "目标表", dark);
                                 antd_input(ui, &mut tfi_table, "表名", 220.0, false, dark);
                                 antd_checkbox(ui, &mut tfi_create_table, "新建目标表", dark);
                             });
@@ -22326,7 +22339,12 @@ impl eframe::App for DbStudioNextApp {
         }
     }
 
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn update(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        #[cfg(windows)]
+        {
+            text_cursor::install(frame);
+            text_cursor::set_editor_rect(None);
+        }
         self.poll_events(ctx);
         let agent_paused_for_checkpoint = self
             .agent_session
@@ -23193,15 +23211,6 @@ impl eframe::App for DbStudioNextApp {
         if bg_active {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-
-        // egui's TextEdit sets CursorIcon::Text internally on every hovered frame,
-        // overriding earlier cursor choices and making the thin I-beam intermittently
-        // invisible. Enforce the always-visible arrow cursor as the final frame output.
-        ctx.output_mut(|o| {
-            if o.cursor_icon == egui::CursorIcon::Text {
-                o.cursor_icon = egui::CursorIcon::Default;
-            }
-        });
 
         // Crisp 1px outer border when window is unmaximized (frameless window)
         let is_max = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
